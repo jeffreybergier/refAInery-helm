@@ -34,6 +34,10 @@
 #define SPRING_C 22.0
 #define BOUNCE_REST 0.32
 #define FLING_MIN 60.0
+#define BAR_W 3
+#define BAR_MIN 28
+#define BAR_FADE 16
+#define BAR_MAX 110
 
 /* Fixed-size window over SQLite rows. The row count comes from COUNT(*) and
  * only the visible cells are fetched, UITableView-style; the texture cache
@@ -83,7 +87,7 @@ typedef struct {
   int pop_id, pop_age, fade;
   int sparkle;
   double scroll_float, velocity;
-  int fling;
+  int fling, bar;
   double drag_anchor, drag_total;
   unsigned last_move, tick_last;
   int bake_budget;
@@ -509,6 +513,31 @@ static View live_view(App *app)
   return v;
 }
 
+/* iOS-style scroll indicator: two fill rects, only while it is on screen.
+ * Alpha decays to zero after scrolling stops so idle frames cost nothing. */
+static void draw_bar(App *app)
+{
+  long total = total_rows(app);
+  double max = scroll_max(app);
+  if (!app->bar || app->screen == HOME || total <= 0 || max <= 0) return;
+  int track = area_height(app) - 8;
+  int len = (int)((double)area_height(app) /
+                  ((double)total * row_height(app)) * track);
+  if (len < BAR_MIN) len = BAR_MIN;
+  if (len > track) len = track;
+  double p = app->scroll_float;
+  if (p < 0) p = 0;
+  if (p > max) p = max;
+  int y = HEAD + 4 + (int)(p / max * (track - len));
+  int x = WIDTH - BAR_W - 3;
+  SDL_Color tint = app->theme->ink;
+  tint.a = (Uint8)app->bar;
+  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+  rf_fill(app->renderer, (SDL_Rect){ x + 1, y, 1, len }, tint);
+  rf_fill(app->renderer, (SDL_Rect){ x, y + 1, BAR_W, len - 2 }, tint);
+  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+}
+
 static void draw(App *app)
 {
   const RFTheme *theme = app->theme;
@@ -529,6 +558,7 @@ static void draw(App *app)
     View live = live_view(app);
     draw_screen(app, &live, 0, (int)app->enter_t, -1.0, 1);
   }
+  draw_bar(app);
   int y = app->height - FOOT;
   rf_fill(app->renderer, (SDL_Rect){ 0, y, WIDTH, FOOT }, theme->dark);
   const char *status = app->notice ? app->notice :
@@ -663,6 +693,7 @@ static void go(App *app, Screen next, int dir)
   app->scroll_float = 0;
   app->velocity = 0;
   app->fling = 0;
+  app->bar = 0;
   app->notice = NULL;
   app->writing = 0;
   app->draft[0] = '\0';
@@ -948,6 +979,13 @@ static int advance(App *app, int snapshot_chat)
   if (dt > 0.033) dt = 0.033;
   if (dt < 0) dt = 0;
   physics(app, dt);
+  if (app->screen != HOME && (app->down || app->fling)) {
+    app->bar = BAR_MAX;
+  } else if (app->bar > 0) {
+    app->bar -= BAR_MAX / BAR_FADE;
+    if (app->bar < 0) app->bar = 0;
+  }
+  if (app->bar) app->dirty = 1;
   if (app->screen != HOME) refill(app);
   if (!app->dirty || app->background) return 0;
   draw(app);

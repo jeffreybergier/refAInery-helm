@@ -162,12 +162,15 @@ def build():
     archive = OUT / 'libSDL2.a'
     archive.unlink(missing_ok=True)
     run(TOOLS / 'ar', 'rcs', archive, *vendor)
-    flags = [*external, '-std=c11', '-Wextra', '-Wpedantic']
+    flags = [*external, '-I', str(ROOT / 'source' / 'shared'),
+             '-std=c11', '-Wextra', '-Wpedantic']
     app = []
-    for name in ('main', 'store', 'worker', 'viewport', 'theme', 'text_coretext'):
-        source = ROOT / 'src' / (name + '.c')
+    sources = [ROOT / 'source' / 'shared' / (name + '.c')
+               for name in ('main', 'store', 'worker', 'viewport', 'theme')]
+    sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
+    for source in sources:
         run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
-            source, '-o', objects / (name + '.plist'))
+            source, '-o', objects / (source.stem + '.plist'))
         app.append(compile_source(source, flags))
     payload = OUT / 'Payload'
     bundle = payload / (NAME + '.app')

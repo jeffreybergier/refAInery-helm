@@ -8,11 +8,12 @@ TEXT_LIBS := $(shell $(PKG_CONFIG) --libs pangocairo)
 DB_FLAGS := $(shell $(PKG_CONFIG) --cflags sqlite3)
 DB_LIBS := $(shell $(PKG_CONFIG) --libs sqlite3)
 WARNINGS = -Wall -Wextra -Wpedantic -Werror
-CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isrc
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isource/shared
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
-GUI = src/main.c src/theme.c src/text_pango.c src/viewport.c src/worker.c src/store.c
-HEADERS = $(wildcard src/*.h)
+GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
+  source/shared/viewport.c source/shared/worker.c source/shared/store.c
+HEADERS = $(wildcard source/shared/*.h)
 
 .PHONY: all test analyze demo clean
 all: build/refainery-preview
@@ -23,14 +24,14 @@ build:
 build/refainery-preview: $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
 
-build/store-test: tests/store_test.c src/store.c src/store.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) tests/store_test.c src/store.c $(LDFLAGS) $(DB_LIBS) -o $@
+build/store-test: source/tests/store_test.c source/shared/store.c source/shared/store.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/store_test.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
 
-build/viewport-test: tests/viewport_test.c src/viewport.c src/viewport.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/viewport_test.c src/viewport.c $(LDFLAGS) -o $@
+build/viewport-test: source/tests/viewport_test.c source/shared/viewport.c source/shared/viewport.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/viewport_test.c source/shared/viewport.c $(LDFLAGS) -o $@
 
-build/worker-test: tests/worker_test.c src/worker.c src/store.c $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(DB_FLAGS) tests/worker_test.c src/worker.c src/store.c $(LDFLAGS) $(SDL_LIBS) $(DB_LIBS) -o $@
+build/worker-test: source/tests/worker_test.c source/shared/worker.c source/shared/store.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(DB_FLAGS) source/tests/worker_test.c source/shared/worker.c source/shared/store.c $(LDFLAGS) $(SDL_LIBS) $(DB_LIBS) -o $@
 
 test: all build/store-test build/viewport-test build/worker-test
 	build/store-test
@@ -43,7 +44,7 @@ demo: all
 	build/refainery-preview
 
 analyze: | build
-	@set -e; for source in $(GUI) $(wildcard tests/*.c); do \
+	@set -e; for source in $(GUI) $(wildcard source/tests/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
 

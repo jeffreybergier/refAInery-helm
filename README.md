@@ -2,7 +2,7 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**This build is deliberately synthetic.** It makes no network calls, does not sign into NOC from iOS, and does not send commands to a real provider. “Queue” writes a local outbox entry before it appears. It does not claim delivery. The full release contract and remaining work are in [SPEC.md](SPEC.md).
+**This build is deliberately synthetic.** It makes no network calls, does not sign into NOC from iOS, and does not send commands to a real provider. “Queue” writes a local outbox entry before it appears. It does not claim delivery. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 

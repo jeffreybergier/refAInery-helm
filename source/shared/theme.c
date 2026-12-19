@@ -22,18 +22,51 @@ void rf_fill(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color value)
   (void)SDL_RenderFillRect(renderer, &rect);
 }
 
-void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme)
+static SDL_Color blend(SDL_Color a, SDL_Color b, int t)
 {
+  SDL_Color out;
+  out.r = (Uint8)(a.r + ((int)b.r - a.r) * t / 256);
+  out.g = (Uint8)(a.g + ((int)b.g - a.g) * t / 256);
+  out.b = (Uint8)(a.b + ((int)b.b - a.b) * t / 256);
+  out.a = 255;
+  return out;
+}
+
+void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme,
+              RFState state)
+{
+  SDL_Color fill = theme->plate;
+  SDL_Color edge = theme->edge;
+  if (state == RF_STATE_PRESSED) {
+    fill = blend(theme->plate, theme->dark, 160);
+    edge = theme->dark;
+  } else if (state == RF_STATE_HOVER) {
+    edge = blend(theme->edge, theme->brass, 110);
+  }
   rf_fill(renderer, (SDL_Rect){ rect.x + 2, rect.y + 3, rect.w, rect.h }, theme->dark);
-  rf_fill(renderer, rect, theme->plate);
-  color(renderer, theme->edge);
+  rf_fill(renderer, rect, fill);
+  color(renderer, edge);
   (void)SDL_RenderDrawRect(renderer, &rect);
-  rf_fill(renderer, (SDL_Rect){ rect.x + 1, rect.y + 1, rect.w - 2, 1 }, theme->brass);
+  if (state == RF_STATE_PRESSED) {
+    /* Pressed plates lose the top highlight and gain an inset shadow. */
+    rf_fill(renderer, (SDL_Rect){ rect.x + 1, rect.y + 1, rect.w - 2, 1 }, theme->dark);
+  } else {
+    rf_fill(renderer, (SDL_Rect){ rect.x + 1, rect.y + 1, rect.w - 2, 1 }, theme->brass);
+  }
   for (int i = 0; i < 2; ++i) {
     int x = i ? rect.x + rect.w - 9 : rect.x + 6;
     rf_fill(renderer, (SDL_Rect){ x, rect.y + 7, 3, 3 }, theme->brass);
     rf_fill(renderer, (SDL_Rect){ x, rect.y + 9, 3, 1 }, theme->dark);
   }
+}
+
+void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color tint, Uint8 alpha)
+{
+  tint.a = alpha;
+  SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+  color(renderer, tint);
+  (void)SDL_RenderDrawRect(renderer, &rect);
+  SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 }
 
 SDL_Texture *rf_backdrop(SDL_Renderer *renderer, int width, int height,

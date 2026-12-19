@@ -18,6 +18,8 @@
 #define FOOT 68
 #define CACHE 72
 #define TEXT_LIMIT 3000
+#define FADE_FRAMES 7
+#define POP_FRAMES 12
 
 /* Fixed-size window over SQLite rows. Texture cache is independent of the
  * window and survives no-op redraws, incremental scrolling and theme edits. */
@@ -41,6 +43,9 @@ typedef struct {
   unsigned serial, frame;
   int waiting, dirty, next_frame, writing, scroll, older, background;
   int height, down, dragged, y_down, y_last;
+  int pressed, hover;
+  int pop_id, pop_age, fade;
+  int sparkle;
   double scroll_float, velocity;
   int bake_budget;
   SDL_FingerID finger;
@@ -102,9 +107,9 @@ static void label(App *app, const char *text, int x, int y, int width,
     (void)SDL_RenderCopy(app->renderer, hit->texture, NULL, &where);
 }
 
-static void badge(App *app, SDL_Rect box, const char *text)
+static void badge(App *app, SDL_Rect box, const char *text, RFState state)
 {
-  rf_plate(app->renderer, box, app->theme);
+  rf_plate(app->renderer, box, app->theme, state);
   label(app, text, box.x + 12, box.y + 8, box.w - 21, 13, 1, 1, app->theme->brass);
 }
 
@@ -219,6 +224,74 @@ static void accept(App *app)
 
 static SDL_Rect more_box(void) { return (SDL_Rect){ 256, 69, 92, 33 }; }
 static SDL_Rect latest_box(void) { return (SDL_Rect){ 163, 69, 86, 33 }; }
+static SDL_Rect back_box(void) { return (SDL_Rect){ 12, 10, 72, 50 }; }
+static SDL_Rect card_box(int i) { return (SDL_Rect){ 23, 211 + i * 122, 314, 101 }; }
+static SDL_Rect finish_box(const App *app)
+{ return (SDL_Rect){ 24, app->height - FOOT - 48, 158, 36 }; }
+static SDL_Rect composer_box(const App *app)
+{ return (SDL_Rect){ 15, app->height - FOOT + 25, 241, 35 }; }
+static SDL_Rect queue_box(const App *app)
+{ return (SDL_Rect){ 264, app->height - FOOT + 25, 83, 35 }; }
+
+typedef enum {
+  ELEM_NONE = 0, ELEM_BACK, ELEM_MORE, ELEM_LATEST, ELEM_QUEUE,
+  ELEM_COMPOSER, ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_ROWS = 64
+} Elem;
+
+static RFState state_for(const App *app, int id)
+{
+  if (app->pressed == id) return RF_STATE_PRESSED;
+  if (app->hover == id) return RF_STATE_HOVER;
+  return RF_STATE_NORMAL;
+}
+
+/* Interactive element under a point; mirrors the hit order of click(). */
+static int hit(App *app, int x, int y)
+{
+  if (app->screen == HOME) {
+    if (inside(finish_box(app), x, y)) return ELEM_FINISH;
+    for (int i = 0; i < 2; ++i)
+      if (inside(card_box(i), x, y)) return i ? ELEM_FLOOR : ELEM_MESS;
+    return ELEM_NONE;
+  }
+  if (inside(back_box(), x, y)) return ELEM_BACK;
+  if (app->older && !app->waiting && inside(latest_box(), x, y)) return ELEM_LATEST;
+  if (app->page && can_page(app) && inside(more_box(), x, y)) return ELEM_MORE;
+  if (app->screen == DETAIL) {
+    if (inside(composer_box(app), x, y)) return ELEM_COMPOSER;
+    if (inside(queue_box(app), x, y)) return ELEM_QUEUE;
+    return ELEM_NONE;
+  }
+  if (app->page && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
+    size_t i = (size_t)(app->scroll + y - HEAD) / (size_t)row_height(app);
+    if (i < app->page->count) return ELEM_ROWS + (int)i;
+  }
+  return ELEM_NONE;
+}
+
+static int box_for(const App *app, int id, SDL_Rect *out)
+{
+  switch (id) {
+    case ELEM_BACK: *out = back_box(); return 1;
+    case ELEM_MORE: *out = more_box(); return 1;
+    case ELEM_LATEST: *out = latest_box(); return 1;
+    case ELEM_QUEUE: *out = queue_box(app); return 1;
+    case ELEM_COMPOSER: *out = composer_box(app); return 1;
+    case ELEM_FINISH: *out = finish_box(app); return 1;
+    case ELEM_MESS: *out = card_box(0); return 1;
+    case ELEM_FLOOR: *out = card_box(1); return 1;
+    default: break;
+  }
+  if (id >= ELEM_ROWS && app->screen == LIST && app->page) {
+    int i = id - ELEM_ROWS;
+    if (i >= 0 && (size_t)i < app->page->count) {
+      *out = (SDL_Rect){ 16, HEAD + i * row_height(app) - app->scroll + 4,
+                         328, row_height(app) - 9 };
+      return 1;
+    }
+  }
+  return 0;
+}
 
 static void home(App *app)
 {
@@ -230,13 +303,14 @@ static void home(App *app)
   };
   for (int i = 0; i < 2; ++i) {
     int y = 211 + 122 * i;
-    rf_plate(app->renderer, (SDL_Rect){ 23, y, 314, 101 }, app->theme);
+    rf_plate(app->renderer, card_box(i), app->theme,
+             state_for(app, i ? ELEM_FLOOR : ELEM_MESS));
     rf_fill(app->renderer, (SDL_Rect){ 41, y + 80, 5, 5 }, app->theme->signal);
     label(app, sections[i], 41, y + 18, 200, 24, 1, 1, app->theme->brass);
     label(app, descriptions[i], 41, y + 54, 240, 15, 1, 0, app->theme->ink);
     label(app, ">", 292, y + 25, 27, 22, 1, 1, app->theme->brass);
   }
-  badge(app, (SDL_Rect){ 24, app->height - FOOT - 48, 158, 36 }, "Switch finish");
+  badge(app, finish_box(app), "Switch finish", state_for(app, ELEM_FINISH));
 }
 
 static void rows(App *app)
@@ -251,7 +325,8 @@ static void rows(App *app)
     int y = HEAD + (int)i * height - app->scroll;
     if (app->screen == LIST) {
       const RFThread *item = &app->page->rows.threads[i];
-      rf_plate(app->renderer, (SDL_Rect){ 16, y + 4, 328, height - 9 }, theme);
+      rf_plate(app->renderer, (SDL_Rect){ 16, y + 4, 328, height - 9 }, theme,
+               state_for(app, ELEM_ROWS + (int)i));
       label(app, item->title, 33, y + 18, 265, 17, 1, 1, theme->ink);
       label(app, ">", 310, y + 18, 20, 15, 1, 1, theme->brass);
     } else {
@@ -271,13 +346,49 @@ static void rows(App *app)
       } else {
         p -= page->count;
         const RFSend *item = &page->pending[page->pending_count - p - 1];
-        rf_plate(app->renderer, (SDL_Rect){ 43, y + 5, 300, height - 10 }, theme);
+        rf_plate(app->renderer, (SDL_Rect){ 43, y + 5, 300, height - 10 }, theme,
+                 RF_STATE_NORMAL);
         label(app, "YOU / LOCAL OUTBOX", 61, y + 11, 249, 13, 1, 1, theme->signal);
         label(app, item->text, 61, y + 34, 263, 15, 2, 0, theme->ink);
       }
     }
   }
   (void)SDL_RenderSetClipRect(app->renderer, NULL);
+}
+
+/* Sparkle layer: pulsing status dot, release ripple and transition veil.
+ * Only runs when sparkle is on, so snapshot mode always converges. */
+static void sparkle_frame(App *app)
+{
+  int phase = (int)(app->frame % 90);
+  int k = phase < 45 ? phase : 90 - phase;
+  SDL_Color pulse = app->theme->signal;
+  pulse.a = (Uint8)(50 + k * 205 / 45);
+  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+  rf_fill(app->renderer, (SDL_Rect){ 339, app->height - FOOT + 8, 4, 4 }, pulse);
+  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+  app->next_frame = 1;
+  if (app->pop_id != ELEM_NONE && app->pop_age < POP_FRAMES) {
+    SDL_Rect box = { 0, 0, 0, 0 };
+    if (box_for(app, app->pop_id, &box)) {
+      int grow = app->pop_age + 1;
+      SDL_Rect ring = { box.x - grow, box.y - grow,
+                        box.w + grow * 2, box.h + grow * 2 };
+      rf_ring(app->renderer, ring, app->theme->brass,
+              (Uint8)(170 * (POP_FRAMES - app->pop_age) / POP_FRAMES));
+    }
+    ++app->pop_age;
+    app->next_frame = 1;
+  }
+  if (app->fade > 0) {
+    SDL_Color veil = app->theme->soot;
+    veil.a = (Uint8)(255 * app->fade / FADE_FRAMES);
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+    rf_fill(app->renderer, (SDL_Rect){ 0, 0, WIDTH, app->height }, veil);
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+    --app->fade;
+    app->next_frame = 1;
+  }
 }
 
 static void draw(App *app)
@@ -288,16 +399,24 @@ static void draw(App *app)
   app->next_frame = 0;
   rf_fill(app->renderer, (SDL_Rect){ 0, 0, WIDTH, app->height }, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, NULL);
-  rf_plate(app->renderer, (SDL_Rect){ 12, 10, 336, 50 }, theme);
+  rf_plate(app->renderer, (SDL_Rect){ 12, 10, 336, 50 }, theme, RF_STATE_NORMAL);
   label(app, app->screen == HOME ? "refAInery / FOUNDRY" : module_name(app),
         app->screen == HOME ? 29 : 88, 22, 300, 22, 1, 1, theme->brass);
   if (app->screen == HOME) {
     home(app);
   } else {
+    RFState back = state_for(app, ELEM_BACK);
+    if (back != RF_STATE_NORMAL) {
+      SDL_Color tint = back == RF_STATE_PRESSED ? theme->dark : theme->brass;
+      tint.a = back == RF_STATE_PRESSED ? 150 : 46;
+      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+      rf_fill(app->renderer, (SDL_Rect){ 14, 12, 68, 46 }, tint);
+      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+    }
     label(app, "< Back", 27, 26, 56, 13, 1, 1, theme->ink);
     if (app->screen == DETAIL) label(app, app->title, 16, 77, 140, 14, 1, 1, theme->ink);
-    if (app->older && !app->waiting) badge(app, latest_box(), "Latest");
-    if (can_page(app)) badge(app, more_box(), app->screen == LIST ? "Next page" : "Older");
+    if (app->older && !app->waiting) badge(app, latest_box(), "Latest", state_for(app, ELEM_LATEST));
+    if (can_page(app)) badge(app, more_box(), app->screen == LIST ? "Next page" : "Older", state_for(app, ELEM_MORE));
     rows(app);
   }
   int y = app->height - FOOT;
@@ -306,13 +425,14 @@ static void draw(App *app)
     "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
   if (app->screen == DETAIL) {
-    rf_plate(app->renderer, (SDL_Rect){ 15, y + 25, 241, 35 }, theme);
+    rf_plate(app->renderer, composer_box(app), theme, state_for(app, ELEM_COMPOSER));
     const char *prompt = app->module == RF_MESS ? "Write a message" : "Write a reply";
     if (app->composition[0]) prompt = app->composition;
     else if (app->draft[0]) prompt = app->draft;
     label(app, prompt, 27, y + 33, 214, 14, 1, 0, theme->ink);
-    badge(app, (SDL_Rect){ 264, y + 25, 83, 35 }, "Queue");
+    badge(app, queue_box(app), "Queue", state_for(app, ELEM_QUEUE));
   }
+  if (app->sparkle) sparkle_frame(app);
   app->dirty = app->next_frame;
 }
 
@@ -326,23 +446,25 @@ static void click(App *app, int x, int y)
 {
   if (app->waiting) return;
   if (app->screen == HOME) {
-    if (inside((SDL_Rect){ 24, app->height - FOOT - 48, 158, 36 }, x, y)) {
+    if (inside(finish_box(app), x, y)) {
       app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
       destroy_texture(app->backdrop);
       app->backdrop = rf_backdrop(app->renderer, WIDTH, app->height, app->theme);
+      if (app->sparkle) app->fade = FADE_FRAMES;
       app->dirty = 1;
       return;
     }
     for (int i = 0; i < 2; ++i) {
-      if (!inside((SDL_Rect){ 23, 211 + i * 122, 314, 101 }, x, y)) continue;
+      if (!inside(card_box(i), x, y)) continue;
       app->module = i ? RF_FLOOR : RF_MESS;
       app->screen = LIST;
+      if (app->sparkle) app->fade = FADE_FRAMES;
       load(app, RF_LOAD_LIST, NULL);
       return;
     }
     return;
   }
-  if (inside((SDL_Rect){ 12, 10, 72, 50 }, x, y)) {
+  if (inside(back_box(), x, y)) {
     Screen last = app->screen;
     app->screen = last == LIST ? HOME : LIST;
     if (last == DETAIL) SDL_StopTextInput();
@@ -350,6 +472,7 @@ static void click(App *app, int x, int y)
     app->draft[0] = '\0';
     app->composition[0] = '\0';
     reset_page(app);
+    if (app->sparkle) app->fade = FADE_FRAMES;
     if (app->screen == LIST) load(app, RF_LOAD_LIST, NULL);
     else SDL_SetWindowTitle(app->window, "refAInery / Foundry");
     return;
@@ -367,8 +490,7 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->screen == DETAIL) {
-    int foot = app->height - FOOT;
-    if (inside((SDL_Rect){ 15, foot + 25, 241, 35 }, x, y)) {
+    if (inside(composer_box(app), x, y)) {
       SDL_Window *window = SDL_GetKeyboardFocus();
       if (window) {
         int w = 0;
@@ -379,7 +501,7 @@ static void click(App *app, int x, int y)
       }
       SDL_StartTextInput();
       app->writing = 1;
-    } else if (inside((SDL_Rect){ 264, foot + 25, 83, 35 }, x, y) && compose_ready(app)) {
+    } else if (inside(queue_box(app), x, y) && compose_ready(app)) {
       SDL_StopTextInput();
       app->writing = 0;
       load(app, RF_COMPOSE, NULL);
@@ -393,12 +515,13 @@ static void click(App *app, int x, int y)
     (void)snprintf(app->thread, sizeof app->thread, "%s", row->id);
     (void)snprintf(app->title, sizeof app->title, "%s", row->title);
     app->screen = DETAIL;
+    if (app->sparkle) app->fade = FADE_FRAMES;
     reset_page(app);
     load(app, RF_LOAD_DETAIL, NULL);
   }
 }
 
-static void pointer(App *app, int event, int x, int y)
+static void pointer(App *app, int event, int x, int y, int mouse)
 {
   if (event == 0) {
     app->down = 1;
@@ -406,20 +529,52 @@ static void pointer(App *app, int event, int x, int y)
     app->y_down = y;
     app->y_last = y;
     app->velocity = 0;
-  } else if (event == 1 && app->down && app->screen != HOME &&
-             app->y_down >= HEAD && app->y_down < app->height - FOOT) {
-    if (abs(y - app->y_down) > 5) app->dragged = 1;
-    if (app->dragged) {
-      int delta = app->y_last - y;
-      scroll_to(app, app->scroll_float + delta);
-      app->velocity = 0.6 * app->velocity + 0.4 * delta;
-      if (app->velocity > 52) app->velocity = 52;
-      if (app->velocity < -52) app->velocity = -52;
+    int id = hit(app, x, y);
+    if (id != app->pressed) {
+      app->pressed = id;
+      app->dirty = 1;
     }
-    app->y_last = y;
+  } else if (event == 1) {
+    if (app->down && app->screen != HOME &&
+        app->y_down >= HEAD && app->y_down < app->height - FOOT) {
+      if (!app->dragged && abs(y - app->y_down) > 5) {
+        app->dragged = 1;
+        if (app->pressed != ELEM_NONE) {
+          app->pressed = ELEM_NONE;
+          app->dirty = 1;
+        }
+      }
+      if (app->dragged) {
+        int delta = app->y_last - y;
+        scroll_to(app, app->scroll_float + delta);
+        app->velocity = 0.6 * app->velocity + 0.4 * delta;
+        if (app->velocity > 52) app->velocity = 52;
+        if (app->velocity < -52) app->velocity = -52;
+      }
+      app->y_last = y;
+    } else if (!app->down && mouse) {
+      int id = hit(app, x, y);
+      if (id != app->hover) {
+        app->hover = id;
+        app->dirty = 1;
+      }
+    }
   } else if (event == 2 && app->down) {
     app->down = 0;
-    if (!app->dragged) click(app, x, y);
+    int id = hit(app, x, y);
+    if (!app->dragged) {
+      if (app->sparkle && id != ELEM_NONE && id == app->pressed) {
+        app->pop_id = id;
+        app->pop_age = 0;
+      }
+      app->pressed = ELEM_NONE;
+      app->hover = mouse ? id : ELEM_NONE;
+      app->dirty = 1;
+      click(app, x, y);
+    } else if (app->pressed != ELEM_NONE) {
+      app->pressed = ELEM_NONE;
+      app->dirty = 1;
+    }
   }
 }
 
@@ -453,25 +608,25 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     case SDL_MOUSEBUTTONUP:
       if (event->button.which != SDL_TOUCH_MOUSEID && event->button.button == SDL_BUTTON_LEFT)
         pointer(app, event->type == SDL_MOUSEBUTTONDOWN ? 0 : 2,
-                event->button.x, event->button.y);
+                event->button.x, event->button.y, 1);
       break;
     case SDL_MOUSEMOTION:
       if (event->motion.which != SDL_TOUCH_MOUSEID)
-        pointer(app, 1, event->motion.x, event->motion.y);
+        pointer(app, 1, event->motion.x, event->motion.y, 1);
       break;
     case SDL_FINGERDOWN:
       if (!app->finger_active) {
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
         pointer(app, 0, (int)(event->tfinger.x * WIDTH),
-                (int)(event->tfinger.y * app->height));
+                (int)(event->tfinger.y * app->height), 0);
       }
       break;
     case SDL_FINGERMOTION:
     case SDL_FINGERUP:
       if (app->finger_active && event->tfinger.fingerId == app->finger) {
         pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
-                (int)(event->tfinger.x * WIDTH), (int)(event->tfinger.y * app->height));
+                (int)(event->tfinger.x * WIDTH), (int)(event->tfinger.y * app->height), 0);
         if (event->type == SDL_FINGERUP) app->finger_active = 0;
       }
       break;
@@ -609,6 +764,8 @@ int main(int argc, char **argv)
   app->worker = rf_worker_start(path);
   if (!app->renderer || !app->worker) goto cleanup;
   app->theme = &rf_foundry;
+  /* Snapshot runs must converge on a still frame, so no ambient animation. */
+  app->sparkle = !snapshot && !snapshot_chat;
   layout(app, window);
   SDL_StopTextInput();
   if (snapshot_chat) click(app, 40, 235);

@@ -4,6 +4,7 @@
 #include "store.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,11 @@
 #define WIN_ROWS 96
 #define WIN_OVER 24
 #define OUTBOX_MAX 8
+#define FRICTION 2.6
+#define SPRING_K 170.0
+#define SPRING_C 22.0
+#define BOUNCE_REST 0.32
+#define FLING_MIN 60.0
 
 /* Fixed-size window over SQLite rows. The row count comes from COUNT(*) and
  * only the visible cells are fetched, UITableView-style; the texture cache
@@ -52,7 +58,7 @@ typedef struct {
   RFThread *threads;
   RFEntry *entries;
   RFSend *pending;
-  int scroll;
+  double scroll;
   const char *title;
 } View;
 
@@ -77,6 +83,9 @@ typedef struct {
   int pop_id, pop_age, fade;
   int sparkle;
   double scroll_float, velocity;
+  int fling;
+  double drag_anchor, drag_total;
+  unsigned last_move, tick_last;
   int bake_budget;
   SDL_FingerID finger;
   int finger_active;
@@ -166,17 +175,84 @@ static size_t total_rows(const App *app)
     ? (size_t)(app->count + (long)app->pending_n) : (size_t)app->count;
 }
 
+static double scroll_max(const App *app)
+{
+  double total = (double)total_rows(app) * row_height(app);
+  double max = total - area_height(app);
+  return max > 0 ? max : 0;
+}
+
+/* Diminishing resistance past the ends, like pulling a rubber band. */
+static double soft(double d) { return d * 120.0 / (120.0 + d) * 1.6; }
+
+static double rubber(double pos, double max)
+{
+  if (pos > max) return max + soft(pos - max);
+  if (pos < 0) return -soft(-pos);
+  return pos;
+}
+
+static void set_scroll(App *app, double pos)
+{
+  app->scroll_float = pos;
+  int clamped = rf_scroll_clamp((int)pos, area_height(app), row_height(app),
+                                total_rows(app));
+  if (clamped != app->scroll) {
+    app->scroll = clamped;
+    app->dirty = 1;
+  }
+}
+
 static void scroll_to(App *app, double y)
 {
   if (y > INT_MAX) y = INT_MAX;
   if (y < 0) y = 0;
   int clamped = rf_scroll_clamp((int)y, area_height(app), row_height(app),
                                 total_rows(app));
-  app->scroll_float = clamped == (int)y ? y : clamped;
-  if (clamped != app->scroll) {
-    app->scroll = clamped;
-    app->dirty = 1;
+  app->velocity = 0;
+  app->fling = 0;
+  set_scroll(app, (double)clamped);
+}
+
+/* Fling friction, edge bounce and underdamped spring-back. Runs after the
+ * finger leaves, in real seconds. */
+static void physics(App *app, double dt)
+{
+  if (!app->fling || app->down) return;
+  double max = scroll_max(app);
+  double pos = app->scroll_float;
+  double v = app->velocity;
+  if (pos < 0.0 || pos > max) {
+    double target = pos < 0.0 ? 0.0 : max;
+    double a = -SPRING_K * (pos - target) - SPRING_C * v;
+    v += a * dt;
+    pos += v * dt;
+    if (fabs(pos - target) < 0.5 && fabs(v) < 8.0) {
+      pos = target;
+      v = 0;
+      app->fling = 0;
+    }
+  } else {
+    v -= v * FRICTION * dt;
+    double next = pos + v * dt;
+    if ((v > 0 && next > max) || (v < 0 && next < 0)) {
+      pos = v > 0 ? max : 0;
+      v = -v * BOUNCE_REST;
+      if (fabs(v) < 40) {
+        v = 0;
+        app->fling = 0;
+      }
+    } else {
+      pos = next;
+    }
+    if (fabs(v) < 6.0 && pos >= 0 && pos <= max) {
+      v = 0;
+      app->fling = 0;
+    }
   }
+  app->velocity = v;
+  set_scroll(app, pos);
+  app->dirty = 1;
 }
 
 /* Gentle smoothstep for the slide; a low-overshoot back curve for the
@@ -296,9 +372,9 @@ static void rows_in(App *app, const View *v, int dx, int anim, double exitp)
   int height = v->screen == LIST ? 60 : 86;
   SDL_Rect clip = { 0, HEAD, WIDTH, area_height(app) };
   (void)SDL_RenderSetClipRect(app->renderer, &clip);
-  RFRange range = rf_visible(v->scroll, clip.h, height, total);
+  RFRange range = rf_visible((int)v->scroll, clip.h, height, total);
   for (size_t i = range.first; i < range.end; ++i) {
-    int y = HEAD + (int)i * height - v->scroll;
+    int y = HEAD + (int)i * height - (int)v->scroll;
     if (anim >= 0) {
       y += row_drop(anim - (int)i * ROW_STAGGER);
     } else if (exitp >= 0.0) {
@@ -428,7 +504,7 @@ static View live_view(App *app)
   v.threads = app->win_threads;
   v.entries = app->win_entries;
   v.pending = app->win_pending;
-  v.scroll = app->scroll;
+  v.scroll = app->scroll_float;
   v.title = app->title;
   return v;
 }
@@ -563,7 +639,7 @@ static void go(App *app, Screen next, int dir)
   g->view.win_first = app->win_first;
   g->view.win_n = app->win_n;
   g->view.pending_n = app->pending_n;
-  g->view.scroll = app->scroll;
+  g->view.scroll = app->scroll_float;
   (void)snprintf(g->title, sizeof g->title, "%s", app->title);
   g->view.title = g->title;
   int n = app->win_n > WIN_ROWS ? WIN_ROWS : app->win_n;
@@ -586,6 +662,7 @@ static void go(App *app, Screen next, int dir)
   app->scroll = 0;
   app->scroll_float = 0;
   app->velocity = 0;
+  app->fling = 0;
   app->notice = NULL;
   app->writing = 0;
   app->draft[0] = '\0';
@@ -682,6 +759,10 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->y_down = y;
     app->y_last = y;
     app->velocity = 0;
+    app->fling = 0;
+    app->drag_anchor = app->scroll_float;
+    app->drag_total = 0;
+    app->last_move = SDL_GetTicks();
     int id = hit(app, x, y);
     if (id != app->pressed) {
       app->pressed = id;
@@ -699,10 +780,17 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       }
       if (app->dragged) {
         int delta = app->y_last - y;
-        scroll_to(app, app->scroll_float + delta);
-        app->velocity = 0.6 * app->velocity + 0.4 * delta;
-        if (app->velocity > 52) app->velocity = 52;
-        if (app->velocity < -52) app->velocity = -52;
+        app->drag_total += delta;
+        set_scroll(app, rubber(app->drag_anchor + app->drag_total,
+                               scroll_max(app)));
+        unsigned now = SDL_GetTicks();
+        unsigned dt = now - app->last_move;
+        if (dt > 0) {
+          double inst = (double)delta * 1000.0 / dt;
+          app->velocity += (inst - app->velocity) * 0.35;
+        }
+        app->last_move = now;
+        app->dirty = 1;
       }
       app->y_last = y;
     } else if (!app->down && mouse) {
@@ -724,9 +812,17 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
       click(app, x, y);
-    } else if (app->pressed != ELEM_NONE) {
-      app->pressed = ELEM_NONE;
-      app->dirty = 1;
+    } else {
+      /* Release: hand the position to the physics loop as a fling, or let
+       * the spring pull an overscrolled list back to its ends. */
+      double max = scroll_max(app);
+      app->fling = app->scroll_float < 0.0 || app->scroll_float > max ||
+        fabs(app->velocity) >= FLING_MIN;
+      if (!app->fling) app->velocity = 0;
+      if (app->pressed != ELEM_NONE) {
+        app->pressed = ELEM_NONE;
+        app->dirty = 1;
+      }
     }
   }
 }
@@ -742,7 +838,7 @@ static void layout(App *app, SDL_Window *window)
   (void)SDL_RenderSetLogicalSize(app->renderer, WIDTH, app->height);
   destroy_texture(app->backdrop);
   app->backdrop = rf_backdrop(app->renderer, WIDTH, app->height, app->theme);
-  scroll_to(app, app->scroll);
+  scroll_to(app, app->scroll_float);
   app->dirty = 1;
 }
 
@@ -846,10 +942,12 @@ static int advance(App *app, int snapshot_chat)
   }
   if (snapshot_chat && app->screen == LIST && app->count > 0)
     click(app, 40, HEAD + 20);
-  if (!app->down && (app->velocity > 0.25 || app->velocity < -0.25)) {
-    scroll_to(app, app->scroll_float + app->velocity);
-    app->velocity *= 0.89;
-  }
+  unsigned now = SDL_GetTicks();
+  double dt = (now - app->tick_last) / 1000.0;
+  app->tick_last = now;
+  if (dt > 0.033) dt = 0.033;
+  if (dt < 0) dt = 0;
+  physics(app, dt);
   if (app->screen != HOME) refill(app);
   if (!app->dirty || app->background) return 0;
   draw(app);

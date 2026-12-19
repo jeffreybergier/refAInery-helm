@@ -8,6 +8,7 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 |---|---|---|
 | `client-store` | SQLite projections, immediate row counts with bounded virtualized windows, durable outbox, atomic cursors | — |
 | `client-viewport` | Themeable SDL navigation and bounded visible-row rendering | `client-store` |
+| `client-listview` | Generic virtualized list core: scroll physics, indicator and window dispatch behind a data-model vtable | `client-viewport` |
 | `client-sync` | NOC reads and mutations, with status reconciliation after reconnect | `client-store` |
 | `client-native` | Altivec SDL2 + AltivecCore libcurl/SQLite; iOS 5.0 ARMv7 deployment target | `client-viewport`, `client-sync` |
 | `client-web` | NOC-hosted WASM, browser Fetch and persistent SQLite off the render loop | `client-viewport`, `client-sync` |

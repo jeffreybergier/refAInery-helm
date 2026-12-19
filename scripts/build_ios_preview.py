@@ -166,7 +166,7 @@ def build():
              '-std=c11', '-Wextra', '-Wpedantic']
     app = []
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
-               for name in ('main', 'store', 'viewport', 'theme')]
+               for name in ('main', 'store', 'viewport', 'listview', 'theme')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
     for source in sources:
         run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',

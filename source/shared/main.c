@@ -1,3 +1,4 @@
+#include "listview.h"
 #include "text.h"
 #include "theme.h"
 #include "viewport.h"
@@ -23,21 +24,10 @@
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
-#define BOUNCE_FRAMES 10
-#define ROW_STAGGER 1
 #define ENTER_MAX 32
 #define WIN_ROWS 96
 #define WIN_OVER 24
 #define OUTBOX_MAX 8
-#define FRICTION 2.6
-#define SPRING_K 170.0
-#define SPRING_C 22.0
-#define BOUNCE_REST 0.32
-#define FLING_MIN 60.0
-#define BAR_W 3
-#define BAR_MIN 28
-#define BAR_FADE 16
-#define BAR_MAX 110
 
 /* Fixed-size window over SQLite rows. The row count comes from COUNT(*) and
  * only the visible cells are fetched, UITableView-style; the texture cache
@@ -57,18 +47,15 @@ typedef struct {
   Screen screen;
   RFModule module;
   long count;
-  int win_first, win_n;
   size_t pending_n;
-  RFThread *threads;
-  RFEntry *entries;
-  RFSend *pending;
-  double scroll;
+  const RFListView *lv;
   const char *title;
 } View;
 
 /* Snapshot of the outgoing screen, kept while the slide transition plays. */
 typedef struct {
   View view;
+  RFListView lv;
   char title[RF_TITLE_SIZE];
 } Ghost;
 
@@ -81,15 +68,13 @@ typedef struct {
   Screen screen;
   RFModule module;
   unsigned frame;
-  int dirty, next_frame, writing, scroll, background;
+  int dirty, next_frame, writing, background;
   int height, down, dragged, y_down, y_last;
   int pressed, hover;
   int pop_id, pop_age, fade;
   int sparkle;
-  double scroll_float, velocity;
-  int fling, bar;
-  double drag_anchor, drag_total;
-  unsigned last_move, tick_last;
+  RFListView lv;
+  unsigned tick_last;
   int bake_budget;
   SDL_FingerID finger;
   int finger_active;
@@ -179,103 +164,8 @@ static size_t total_rows(const App *app)
     ? (size_t)(app->count + (long)app->pending_n) : (size_t)app->count;
 }
 
-static double scroll_max(const App *app)
-{
-  double total = (double)total_rows(app) * row_height(app);
-  double max = total - area_height(app);
-  return max > 0 ? max : 0;
-}
-
-/* Diminishing resistance past the ends, like pulling a rubber band. */
-static double soft(double d) { return d * 120.0 / (120.0 + d) * 1.6; }
-
-static double rubber(double pos, double max)
-{
-  if (pos > max) return max + soft(pos - max);
-  if (pos < 0) return -soft(-pos);
-  return pos;
-}
-
-static void set_scroll(App *app, double pos)
-{
-  app->scroll_float = pos;
-  int clamped = rf_scroll_clamp((int)pos, area_height(app), row_height(app),
-                                total_rows(app));
-  if (clamped != app->scroll) {
-    app->scroll = clamped;
-    app->dirty = 1;
-  }
-}
-
-static void scroll_to(App *app, double y)
-{
-  if (y > INT_MAX) y = INT_MAX;
-  if (y < 0) y = 0;
-  int clamped = rf_scroll_clamp((int)y, area_height(app), row_height(app),
-                                total_rows(app));
-  app->velocity = 0;
-  app->fling = 0;
-  set_scroll(app, (double)clamped);
-}
-
-/* Fling friction, edge bounce and underdamped spring-back. Runs after the
- * finger leaves, in real seconds. */
-static void physics(App *app, double dt)
-{
-  if (!app->fling || app->down) return;
-  double max = scroll_max(app);
-  double pos = app->scroll_float;
-  double v = app->velocity;
-  if (pos < 0.0 || pos > max) {
-    double target = pos < 0.0 ? 0.0 : max;
-    double a = -SPRING_K * (pos - target) - SPRING_C * v;
-    v += a * dt;
-    pos += v * dt;
-    if (fabs(pos - target) < 0.5 && fabs(v) < 8.0) {
-      pos = target;
-      v = 0;
-      app->fling = 0;
-    }
-  } else {
-    v -= v * FRICTION * dt;
-    double next = pos + v * dt;
-    if ((v > 0 && next > max) || (v < 0 && next < 0)) {
-      pos = v > 0 ? max : 0;
-      v = -v * BOUNCE_REST;
-      if (fabs(v) < 40) {
-        v = 0;
-        app->fling = 0;
-      }
-    } else {
-      pos = next;
-    }
-    if (fabs(v) < 6.0 && pos >= 0 && pos <= max) {
-      v = 0;
-      app->fling = 0;
-    }
-  }
-  app->velocity = v;
-  set_scroll(app, pos);
-  app->dirty = 1;
-}
-
-/* Gentle smoothstep for the slide; a low-overshoot back curve for the
- * little settle when menu items build in. */
+/* Gentle smoothstep for the slide. */
 static double ease(double p) { return p * p * (3.0 - 2.0 * p); }
-
-static double ease_drop(double p)
-{
-  const double c1 = 0.7, c3 = c1 + 1.0;
-  double q = p - 1.0;
-  return 1.0 + c3 * q * q * q + c1 * q * q;
-}
-
-static int row_drop(int t)
-{
-  if (t <= 0) return 10;
-  if (t >= BOUNCE_FRAMES) return 0;
-  return (int)((1.0 - ease_drop((double)t / BOUNCE_FRAMES)) * 10.0);
-}
 
 static SDL_Rect back_box(void) { return (SDL_Rect){ 12, 10, 72, 50 }; }
 static SDL_Rect card_box(int i) { return (SDL_Rect){ 23, 211 + i * 122, 314, 101 }; }
@@ -298,6 +188,114 @@ static RFState state_for(const App *app, int id)
   return RF_STATE_NORMAL;
 }
 
+/* Row context handed to the generic list model: one per view (live or the
+ * frozen ghost), so the same model serves both screens during a slide. */
+typedef struct {
+  App *app;
+  Screen screen;
+  RFModule module;
+  long count;
+  size_t pending_n;
+  int frozen;
+} RowCtx;
+
+static long row_count(void *ctx)
+{
+  const RowCtx *rc = ctx;
+  return rc->screen == DETAIL ? rc->count + (long)rc->pending_n : rc->count;
+}
+
+static int row_h(void *ctx)
+{
+  return ((const RowCtx *)ctx)->screen == LIST ? 60 : 86;
+}
+
+/* Fetch the cached window covering the visible cells, only when the current
+ * window no longer does. SQLite counts are immediate, so nothing else to
+ * wait for. */
+static void ensure_rows(void *ctx, int first, int last)
+{
+  RowCtx *rc = ctx;
+  App *app = rc->app;
+  if (rc->frozen || rc->screen == HOME) return;
+  long d_first = rc->screen == LIST ? (long)first
+                                    : rc->count - (long)last;
+  if (d_first < 0) d_first = 0;
+  if (app->win_n > 0 && app->win_first <= d_first &&
+      app->win_first + app->win_n >= d_first + (last - first))
+    return;
+  int want = (int)d_first - WIN_OVER;
+  if (want < 0) want = 0;
+  int need = last - first + 2 * WIN_OVER;
+  if (need > WIN_ROWS) need = WIN_ROWS;
+  size_t got = 0;
+  int rc2 = rc->screen == LIST ?
+    rf_store_threads_at(&app->store, rc->module, want,
+                        app->win_threads, (size_t)need, &got) :
+    rf_store_entries_at(&app->store, rc->module, app->thread, want,
+                        app->win_entries, (size_t)need, &got);
+  if (rc2 == SQLITE_OK) {
+    app->win_first = want;
+    app->win_n = (int)got;
+    app->dirty = 1;
+  } else {
+    app->notice = "Local database error";
+  }
+}
+
+static RFState row_state(void *ctx, int row)
+{
+  return state_for(((RowCtx *)ctx)->app, ELEM_ROWS + row);
+}
+
+static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
+                     int row, int y, int width, int dx)
+{
+  (void)width;
+  RowCtx *rc = ctx;
+  App *app = rc->app;
+  int height = rc->screen == LIST ? 60 : 86;
+  if (rc->screen == LIST) {
+    long idx = (long)row - app->win_first;
+    if (idx < 0 || idx >= app->win_n) return;
+    const RFThread *item = &app->win_threads[idx];
+    rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, 328, height - 9 },
+             theme, row_state(ctx, row));
+    label(app, item->title, 33 + dx, y + 18, 265, 17, 1, 1, theme->ink);
+    label(app, ">", 310 + dx, y + 18, 20, 15, 1, 1, theme->brass);
+  } else if ((long)row < rc->count) {
+    long d = rc->count - 1 - (long)row;
+    long idx = d - app->win_first;
+    if (idx < 0 || idx >= app->win_n) return;
+    const RFEntry *item = &app->win_entries[idx];
+    rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, 326, height - 10 }, theme->plate);
+    rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, 2, height - 10 }, theme->edge);
+    label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
+    label(app, item->text, 32 + dx, y + 31, 293, 15, 2, 0, theme->ink);
+  } else {
+    long q = (long)row - rc->count;
+    if (q < 0 || (size_t)q >= rc->pending_n) return;
+    const RFSend *item = &app->win_pending[rc->pending_n - (size_t)q - 1];
+    rf_plate(renderer, (SDL_Rect){ 43 + dx, y + 5, 300, height - 10 },
+             theme, RF_STATE_NORMAL);
+    label(app, "YOU / LOCAL OUTBOX", 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
+    label(app, item->text, 61 + dx, y + 34, 263, 15, 2, 0, theme->ink);
+  }
+}
+
+static RFListModel make_model(RowCtx *ctx)
+{
+  RFListModel model;
+  model.ctx = ctx;
+  model.count = row_count;
+  model.row_height = row_h;
+  model.ensure = ensure_rows;
+  model.state_of = row_state;
+  model.draw_row = draw_row;
+  return model;
+}
+
+
 /* Interactive element under a point; mirrors the hit order of click(). */
 static int hit(App *app, int x, int y)
 {
@@ -314,8 +312,11 @@ static int hit(App *app, int x, int y)
     return ELEM_NONE;
   }
   if (app->count > 0 && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
-    size_t i = (size_t)(app->scroll + y - HEAD) / (size_t)row_height(app);
-    if (i < (size_t)app->count) return ELEM_ROWS + (int)i;
+    RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    int i = rf_list_row_at(&app->lv, &model, HEAD, y,
+                           area_height(app));
+    if (i >= 0) return ELEM_ROWS + i;
   }
   return ELEM_NONE;
 }
@@ -334,7 +335,9 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   if (id >= ELEM_ROWS && app->screen == LIST && app->count > 0) {
     int i = id - ELEM_ROWS;
     if (i >= 0 && (long)i < app->count) {
-      *out = (SDL_Rect){ 16, HEAD + i * row_height(app) - app->scroll + 4,
+      int s = rf_scroll_clamp((int)app->lv.pos, area_height(app),
+                              row_height(app), total_rows(app));
+      *out = (SDL_Rect){ 16, HEAD + i * row_height(app) - s + 4,
                          328, row_height(app) - 9 };
       return 1;
     }
@@ -351,7 +354,7 @@ static void home(App *app, int dx, int anim)
     "Conversations and dispatch", "Runs and agent transcripts"
   };
   for (int i = 0; i < 2; ++i) {
-    int y = 211 + 122 * i + (anim >= 0 ? row_drop(anim - i * 2) : 0);
+    int y = 211 + 122 * i + (anim >= 0 ? rf_list_drop(anim - i * 2) : 0);
     SDL_Rect box = card_box(i);
     box.x += dx;
     box.y = y;
@@ -362,60 +365,6 @@ static void home(App *app, int dx, int anim)
     label(app, descriptions[i], 41 + dx, y + 54, 240, 15, 1, 0, app->theme->ink);
     label(app, ">", 292 + dx, y + 25, 27, 22, 1, 1, app->theme->brass);
   }
-}
-
-/* Rows for one view. `anim` counts frames since the view started entering
- * (staggered build-in); `exitp` is 0..1 while the view slides out (rows sink
- * away staggered). -1 disables each. */
-static void rows_in(App *app, const View *v, int dx, int anim, double exitp)
-{
-  size_t total = v->screen == DETAIL
-    ? (size_t)(v->count + (long)v->pending_n) : (size_t)v->count;
-  if (!total) return;
-  const RFTheme *theme = app->theme;
-  int height = v->screen == LIST ? 60 : 86;
-  SDL_Rect clip = { 0, HEAD, WIDTH, area_height(app) };
-  (void)SDL_RenderSetClipRect(app->renderer, &clip);
-  RFRange range = rf_visible((int)v->scroll, clip.h, height, total);
-  for (size_t i = range.first; i < range.end; ++i) {
-    int y = HEAD + (int)i * height - (int)v->scroll;
-    if (anim >= 0) {
-      y += row_drop(anim - (int)i * ROW_STAGGER);
-    } else if (exitp >= 0.0) {
-      double p = exitp * 1.5 - (double)i * 0.04;
-      if (p > 0.0) {
-        if (p > 1.0) p = 1.0;
-        y += (int)(p * p * 8.0);
-      }
-    }
-    if (v->screen == LIST) {
-      long idx = (long)i - v->win_first;
-      if (idx < 0 || idx >= v->win_n) continue;
-      const RFThread *item = &v->threads[idx];
-      rf_plate(app->renderer, (SDL_Rect){ 16 + dx, y + 4, 328, height - 9 },
-               theme, state_for(app, ELEM_ROWS + (int)i));
-      label(app, item->title, 33 + dx, y + 18, 265, 17, 1, 1, theme->ink);
-      label(app, ">", 310 + dx, y + 18, 20, 15, 1, 1, theme->brass);
-    } else if ((long)i < v->count) {
-      long d = v->count - 1 - (long)i;
-      long idx = d - v->win_first;
-      if (idx < 0 || idx >= v->win_n) continue;
-      const RFEntry *item = &v->entries[idx];
-      rf_fill(app->renderer, (SDL_Rect){ 17 + dx, y + 5, 326, height - 10 }, theme->plate);
-      rf_fill(app->renderer, (SDL_Rect){ 17 + dx, y + 5, 2, height - 10 }, theme->edge);
-      label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
-      label(app, item->text, 32 + dx, y + 31, 293, 15, 2, 0, theme->ink);
-    } else {
-      long q = (long)i - v->count;
-      if (q < 0 || (size_t)q >= v->pending_n) continue;
-      const RFSend *item = &v->pending[v->pending_n - (size_t)q - 1];
-      rf_plate(app->renderer, (SDL_Rect){ 43 + dx, y + 5, 300, height - 10 },
-               theme, RF_STATE_NORMAL);
-      label(app, "YOU / LOCAL OUTBOX", 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
-      label(app, item->text, 61 + dx, y + 34, 263, 15, 2, 0, theme->ink);
-    }
-  }
-  (void)SDL_RenderSetClipRect(app->renderer, NULL);
 }
 
 /* Sparkle layer: pulsing status dot, release ripple and theme-switch veil.
@@ -480,7 +429,12 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   }
   label(app, "< Back", 27 + dx, 26, 56, 13, 1, 1, theme->ink);
   if (v->screen == DETAIL) label(app, v->title ? v->title : "", 16 + dx, 77, 140, 14, 1, 1, theme->ink);
-  rows_in(app, v, dx, anim, exitp);
+  {
+    RowCtx rc = { app, v->screen, v->module, v->count, v->pending_n, !live };
+    RFListModel model = make_model(&rc);
+    rf_list_draw(v->lv, &model, app->renderer, theme, HEAD,
+                 WIDTH, area_height(app), dx, anim, exitp);
+  }
   if (v->screen == DETAIL) {
     int y = app->height - FOOT;
     SDL_Rect box = composer_box(app);
@@ -502,40 +456,10 @@ static View live_view(App *app)
   v.screen = app->screen;
   v.module = app->module;
   v.count = app->count;
-  v.win_first = app->win_first;
-  v.win_n = app->win_n;
   v.pending_n = app->pending_n;
-  v.threads = app->win_threads;
-  v.entries = app->win_entries;
-  v.pending = app->win_pending;
-  v.scroll = app->scroll_float;
+  v.lv = &app->lv;
   v.title = app->title;
   return v;
-}
-
-/* iOS-style scroll indicator: two fill rects, only while it is on screen.
- * Alpha decays to zero after scrolling stops so idle frames cost nothing. */
-static void draw_bar(App *app)
-{
-  long total = total_rows(app);
-  double max = scroll_max(app);
-  if (!app->bar || app->screen == HOME || total <= 0 || max <= 0) return;
-  int track = area_height(app) - 8;
-  int len = (int)((double)area_height(app) /
-                  ((double)total * row_height(app)) * track);
-  if (len < BAR_MIN) len = BAR_MIN;
-  if (len > track) len = track;
-  double p = app->scroll_float;
-  if (p < 0) p = 0;
-  if (p > max) p = max;
-  int y = HEAD + 4 + (int)(p / max * (track - len));
-  int x = WIDTH - BAR_W - 3;
-  SDL_Color tint = app->theme->ink;
-  tint.a = (Uint8)app->bar;
-  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-  rf_fill(app->renderer, (SDL_Rect){ x + 1, y, 1, len }, tint);
-  rf_fill(app->renderer, (SDL_Rect){ x, y + 1, BAR_W, len - 2 }, tint);
-  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
 }
 
 static void draw(App *app)
@@ -558,7 +482,13 @@ static void draw(App *app)
     View live = live_view(app);
     draw_screen(app, &live, 0, (int)app->enter_t, -1.0, 1);
   }
-  draw_bar(app);
+  if (app->screen != HOME) {
+    RowCtx rc = { app, app->screen, app->module, app->count,
+                  app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    rf_list_bar(&app->lv, &model, app->renderer, theme, HEAD,
+                WIDTH, area_height(app));
+  }
   int y = app->height - FOOT;
   rf_fill(app->renderer, (SDL_Rect){ 0, y, WIDTH, FOOT }, theme->dark);
   const char *status = app->notice ? app->notice :
@@ -575,44 +505,6 @@ static int compose_ready(const App *app)
     app->draft[strspn(app->draft, " \t\r\n")] != '\0' && !app->composition[0];
 }
 
-/* Fetch the cached window covering the visible cells, only when the current
- * window no longer does. SQLite counts are immediate, so nothing else to wait
- * for. */
-static void refill(App *app)
-{
-  if (app->screen == HOME) return;
-  int height = row_height(app);
-  RFRange v = rf_visible(app->scroll, area_height(app), height, total_rows(app));
-  long first, span;
-  if (app->screen == LIST) {
-    first = (long)v.first;
-    span = (long)(v.end - v.first);
-  } else {
-    first = app->count - (long)v.end;
-    span = (long)(v.end - v.first);
-  }
-  if (first < 0) first = 0;
-  if (app->win_n > 0 && app->win_first <= first &&
-      app->win_first + app->win_n >= first + span) return;
-  int want = (int)first - WIN_OVER;
-  if (want < 0) want = 0;
-  int need = (int)span + 2 * WIN_OVER;
-  if (need > WIN_ROWS) need = WIN_ROWS;
-  size_t got = 0;
-  int rc = app->screen == LIST ?
-    rf_store_threads_at(&app->store, app->module, want,
-                        app->win_threads, (size_t)need, &got) :
-    rf_store_entries_at(&app->store, app->module, app->thread, want,
-                        app->win_entries, (size_t)need, &got);
-  if (rc == SQLITE_OK) {
-    app->win_first = want;
-    app->win_n = (int)got;
-    app->dirty = 1;
-  } else {
-    app->notice = "Local database error";
-  }
-}
-
 static void open_list(App *app)
 {
   long count = 0;
@@ -624,7 +516,6 @@ static void open_list(App *app)
   }
   app->win_first = -1;
   app->win_n = 0;
-  refill(app);
   SDL_SetWindowTitle(app->window, module_name(app->module));
   app->dirty = 1;
 }
@@ -644,17 +535,18 @@ static void open_detail(App *app)
   app->pending_n = n;
   app->win_first = -1;
   app->win_n = 0;
-  scroll_to(app, INT_MAX);
-  refill(app);
+  {
+    RowCtx rc = { app, app->screen, app->module, app->count,
+                  app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
+  }
   SDL_SetWindowTitle(app->window, app->title);
   app->dirty = 1;
 }
 
 static void ghost_clear(Ghost *g)
 {
-  free(g->view.threads);
-  free(g->view.entries);
-  free(g->view.pending);
   memset(g, 0, sizeof *g);
 }
 
@@ -666,34 +558,19 @@ static void go(App *app, Screen next, int dir)
   g->view.screen = app->screen;
   g->view.module = app->module;
   g->view.count = app->count;
-  g->view.win_first = app->win_first;
-  g->view.win_n = app->win_n;
   g->view.pending_n = app->pending_n;
-  g->view.scroll = app->scroll_float;
   (void)snprintf(g->title, sizeof g->title, "%s", app->title);
   g->view.title = g->title;
-  int n = app->win_n > WIN_ROWS ? WIN_ROWS : app->win_n;
-  if (n > 0) {
-    g->view.threads = malloc(sizeof *app->win_threads * (size_t)n);
-    g->view.entries = malloc(sizeof *app->win_entries * (size_t)n);
-    g->view.pending = malloc(sizeof *app->win_pending * OUTBOX_MAX);
-    if (g->view.threads && g->view.entries && g->view.pending) {
-      memcpy(g->view.threads, app->win_threads, sizeof *app->win_threads * (size_t)n);
-      memcpy(g->view.entries, app->win_entries, sizeof *app->win_entries * (size_t)n);
-      memcpy(g->view.pending, app->win_pending, sizeof *app->win_pending * OUTBOX_MAX);
-    } else {
-      ghost_clear(g);
-    }
-  }
+  g->view.lv = &g->lv;
+  g->lv = app->lv;
+  g->lv.velocity = 0;
+  g->lv.fling = 0;
+  g->lv.bar = 0;
   app->count = 0;
   app->pending_n = 0;
   app->win_first = -1;
   app->win_n = 0;
-  app->scroll = 0;
-  app->scroll_float = 0;
-  app->velocity = 0;
-  app->fling = 0;
-  app->bar = 0;
+  rf_list_reset(&app->lv);
   app->notice = NULL;
   app->writing = 0;
   app->draft[0] = '\0';
@@ -770,8 +647,11 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->count > 0 && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
-    size_t i = (size_t)(app->scroll + y - HEAD) / (size_t)row_height(app);
-    if ((long)i >= app->count) return;
+    RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    int i = rf_list_row_at(&app->lv, &model, HEAD, y,
+                           area_height(app));
+    if (i < 0) return;
     long idx = (long)i - app->win_first;
     if (idx < 0 || idx >= app->win_n) return;
     const RFThread *row = &app->win_threads[idx];
@@ -789,11 +669,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->dragged = 0;
     app->y_down = y;
     app->y_last = y;
-    app->velocity = 0;
-    app->fling = 0;
-    app->drag_anchor = app->scroll_float;
-    app->drag_total = 0;
-    app->last_move = SDL_GetTicks();
+    rf_list_press(&app->lv, app->lv.pos, SDL_GetTicks());
     int id = hit(app, x, y);
     if (id != app->pressed) {
       app->pressed = id;
@@ -810,17 +686,11 @@ static void pointer(App *app, int event, int x, int y, int mouse)
         }
       }
       if (app->dragged) {
-        int delta = app->y_last - y;
-        app->drag_total += delta;
-        set_scroll(app, rubber(app->drag_anchor + app->drag_total,
-                               scroll_max(app)));
-        unsigned now = SDL_GetTicks();
-        unsigned dt = now - app->last_move;
-        if (dt > 0) {
-          double inst = (double)delta * 1000.0 / dt;
-          app->velocity += (inst - app->velocity) * 0.35;
-        }
-        app->last_move = now;
+        RowCtx rc = { app, app->screen, app->module, app->count,
+                      app->pending_n, 0 };
+        RFListModel model = make_model(&rc);
+        rf_list_move(&app->lv, app->y_last - y, &model,
+                     area_height(app), SDL_GetTicks());
         app->dirty = 1;
       }
       app->y_last = y;
@@ -846,10 +716,10 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */
-      double max = scroll_max(app);
-      app->fling = app->scroll_float < 0.0 || app->scroll_float > max ||
-        fabs(app->velocity) >= FLING_MIN;
-      if (!app->fling) app->velocity = 0;
+      RowCtx rc = { app, app->screen, app->module, app->count,
+                    app->pending_n, 0 };
+      RFListModel model = make_model(&rc);
+      rf_list_release(&app->lv, &model, area_height(app));
       if (app->pressed != ELEM_NONE) {
         app->pressed = ELEM_NONE;
         app->dirty = 1;
@@ -869,7 +739,12 @@ static void layout(App *app, SDL_Window *window)
   (void)SDL_RenderSetLogicalSize(app->renderer, WIDTH, app->height);
   destroy_texture(app->backdrop);
   app->backdrop = rf_backdrop(app->renderer, WIDTH, app->height, app->theme);
-  scroll_to(app, app->scroll_float);
+  {
+    RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    rf_list_scroll_to(&app->lv, &model, area_height(app),
+                      app->lv.pos);
+  }
   app->dirty = 1;
 }
 
@@ -911,8 +786,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       }
       break;
     case SDL_MOUSEWHEEL:
-      if (app->screen != HOME)
-        scroll_to(app, app->scroll_float - (double)event->wheel.y * 48);
+      if (app->screen != HOME) {
+        RowCtx rc = { app, app->screen, app->module, app->count,
+                      app->pending_n, 0 };
+        RFListModel model = make_model(&rc);
+        rf_list_scroll_to(&app->lv, &model, area_height(app),
+                          app->lv.pos - (double)event->wheel.y * 48);
+      }
       break;
     case SDL_TEXTINPUT:
       if (app->writing && app->screen == DETAIL) {
@@ -978,15 +858,13 @@ static int advance(App *app, int snapshot_chat)
   app->tick_last = now;
   if (dt > 0.033) dt = 0.033;
   if (dt < 0) dt = 0;
-  physics(app, dt);
-  if (app->screen != HOME && (app->down || app->fling)) {
-    app->bar = BAR_MAX;
-  } else if (app->bar > 0) {
-    app->bar -= BAR_MAX / BAR_FADE;
-    if (app->bar < 0) app->bar = 0;
-  }
-  if (app->bar) app->dirty = 1;
-  if (app->screen != HOME) refill(app);
+  RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+  RFListModel model = make_model(&rc);
+  if (rf_list_physics(&app->lv, &model, area_height(app), dt))
+    app->dirty = 1;
+  if (app->screen != HOME &&
+      rf_list_bar_tick(&app->lv, app->down || app->lv.fling))
+    app->dirty = 1;
   if (!app->dirty || app->background) return 0;
   draw(app);
   return 1;

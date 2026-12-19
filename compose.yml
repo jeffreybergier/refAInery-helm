@@ -1,0 +1,20 @@
+services:
+  ios-preview:
+    image: ${ALTIVEC_IMAGE:-ghcr.io/jeffreybergier/altivec-intelligence@sha256:22033c360ff94b6cee232a010514399c52414338c8324cd52fe0525bf8233383}
+    working_dir: /repo/user
+    volumes:
+      - .:/repo/user
+      - ios-sdk:/osxcross/modern/SDK:ro
+    entrypoint: [python3, /repo/user/scripts/build_ios_preview.py]
+  wasm-preview:
+    image: docker.io/emscripten/emsdk@sha256:835a0e39f40a84d0b754d946d70c2da62239dad2c9cd5d9316f246a12f399f42
+    working_dir: /src
+    volumes:
+      - .:/src
+      - em-cache:/emsdk/upstream/emscripten/cache
+    entrypoint: [sh, scripts/build_wasm_preview.sh]
+volumes:
+  ios-sdk:
+    external: true
+    name: ${ALTIVEC_IOS_SDK_VOLUME:-altivec-sdk-modern}
+  em-cache:

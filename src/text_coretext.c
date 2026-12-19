@@ -1,0 +1,89 @@
+#include "text.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreText/CoreText.h>
+
+static CTTypesetterRef typesetter(const char *text, int size, int bold)
+{
+  CFStringRef string = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+  if (!string) return NULL;
+  CTFontRef font = CTFontCreateWithName(bold ? CFSTR("HelveticaNeue-Bold") :
+    CFSTR("HelveticaNeue"), (CGFloat)size, NULL);
+  CTTypesetterRef result = NULL;
+  if (font) {
+    const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
+    const void *values[] = { font, kCFBooleanTrue };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 2,
+      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (attrs) {
+      CFAttributedStringRef attributed = CFAttributedStringCreate(NULL, string, attrs);
+      if (attributed) {
+        result = CTTypesetterCreateWithAttributedString(attributed);
+        CFRelease(attributed);
+      }
+      CFRelease(attrs);
+    }
+    CFRelease(font);
+  }
+  CFRelease(string);
+  return result;
+}
+
+static void paint(CGContextRef context, CTTypesetterRef type, int size,
+                  int width, int lines, int height)
+{
+  CGContextSetTextMatrix(context, CGAffineTransformIdentity);
+  CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+  CFIndex offset = 0;
+  for (int i = 0; i < lines; ++i) {
+    CFIndex length = CTTypesetterSuggestLineBreak(type, offset, width);
+    if (!length) length = CTTypesetterSuggestClusterBreak(type, offset, width);
+    if (length <= 0) break;
+    CTLineRef line = CTTypesetterCreateLine(type, CFRangeMake(offset, length));
+    if (!line) break;
+    CGContextSetTextPosition(context, 0, height - size - i * (size + 5));
+    CTLineDraw(line, context);
+    CFRelease(line);
+    offset += length;
+  }
+}
+
+SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
+                          int size, int width, int lines, int bold)
+{
+  int height = (size + 5) * lines;
+  CTTypesetterRef type = typesetter(text, size, bold);
+  if (!type) return NULL;
+  SDL_Surface *surface = SDL_CreateRGBSurface(0, width, height, 32,
+    0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
+  SDL_Texture *texture = NULL;
+  if (surface && SDL_LockSurface(surface) == 0) {
+    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    if (color) {
+      CGContextRef context = CGBitmapContextCreate(surface->pixels,
+        (size_t)width, (size_t)height, 8, (size_t)surface->pitch, color,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+      if (context) {
+        CGContextClearRect(context, CGRectMake(0, 0, width, height));
+        paint(context, type, size, width, lines, height);
+        CGContextRelease(context);
+        for (int y = 0; y < height; ++y) {
+          Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
+          for (int x = 0; x < width; ++x) line[x] |= 0x00ffffffu;
+        }
+        SDL_UnlockSurface(surface);
+        texture = SDL_CreateTextureFromSurface(renderer, surface);
+      } else {
+        SDL_UnlockSurface(surface);
+      }
+      CGColorSpaceRelease(color);
+    } else {
+      SDL_UnlockSurface(surface);
+    }
+  }
+  SDL_FreeSurface(surface);
+  CFRelease(type);
+  if (texture) (void)SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+  return texture;
+}

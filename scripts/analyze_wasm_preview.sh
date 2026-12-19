@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+src=build/wasm-src
+sysroot="$src/analyzer-sysroot"
+sqlite="$src/sqlite-amalgamation-3430200"
+for unit in main store worker viewport theme text_canvas; do
+  clang --analyze --target=wasm32-unknown-emscripten --sysroot="$sysroot" \
+    -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -Werror -pthread \
+    -isystem "$sysroot/include/SDL2" -isystem "$sysroot/include/compat" \
+    -isystem "$sqlite" "src/$unit.c" -o "$src/$unit.plist"
+done

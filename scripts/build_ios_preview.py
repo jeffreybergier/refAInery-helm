@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Build the isolated ARMv7 preview inside the Altivec Intelligence image."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from pathlib import Path
+import os
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import tarfile
+import zlib
+from zipfile import ZipFile, ZIP_DEFLATED
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'build/ios-preview'
+SDK = Path('/osxcross/modern/SDK/iPhoneOS8.4.sdk')
+TOOLS = Path('/osxcross/modern/bin')
+CORE = Path('/altivec/libs/core/build-phone')
+NAME = 'RefAIneryPreview'
+SDL_VERSION = '2.0.3'
+SDL_SHA = 'a5a69a6abf80bcce713fa873607735fe712f44276a7f048d60a61bb2f6b3c90c'
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def change(root, path, before, after):
+    path = root / path
+    original = path.read_text()
+    if original.count(before) != 1:
+        raise ValueError(f'unexpected SDL source: {path}')
+    path.write_text(original.replace(before, after))
+
+
+def prepare_sdl():
+    archive = OUT / f'SDL2-{SDL_VERSION}.tar.gz'
+    if not archive.is_file():
+        temporary = archive.with_suffix('.download')
+        run('curl', '--fail', '--silent', '--show-error', '--location',
+            f'https://www.libsdl.org/release/{archive.name}', '-o', temporary)
+        temporary.rename(archive)
+    if sha256(archive.read_bytes()).hexdigest() != SDL_SHA:
+        raise ValueError(f'unexpected SDL source archive: {archive}')
+    source = OUT / f'SDL2-{SDL_VERSION}'
+    if source.exists():
+        shutil.rmtree(source)
+    with tarfile.open(archive) as package:
+        package.extractall(OUT, filter='data')
+    # SDK declares a const-qualified array of string pointers. Match its API.
+    change(source, 'src/render/opengles2/SDL_gles2funcs.h',
+           'glShaderSource, (GLuint, GLsizei, const char **, const GLint *)',
+           'glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)')
+    change(source, 'src/render/opengles2/SDL_render_gles2.c',
+           '        data->glShaderSource(entry->id, 1, (const char **)&instance->data, NULL);',
+           '        const GLchar *source = (const GLchar *)instance->data;\n'
+           '        data->glShaderSource(entry->id, 1, &source, NULL);')
+    change(source, 'src/render/opengles2/SDL_render_gles2.c',
+           '            if (!shader->instances)\n                continue;\n', '')
+    change(source, 'src/video/uikit/SDL_uikitopenglview.m',
+           '            return NO;', '            return nil;')
+    change(source, 'src/video/uikit/SDL_uikitopengles.m',
+           'static int UIKit_GL_Initialize(_THIS);\n', '')
+    change(source, 'src/video/uikit/SDL_uikitwindow.m',
+           '    UIWindow *uiwindow = ((SDL_WindowData *) window->driverdata)->uiwindow;\n\n    if (fullscreen)',
+           '    if (fullscreen)')
+    change(source, 'src/video/uikit/SDL_uikitviewcontroller.m', '        BOOL rotate = NO;\n', '')
+    for filename in ('SDL_uikitappdelegate.m', 'SDL_uikitviewcontroller.m'):
+        path = 'src/video/uikit/' + filename
+        change(source, path, '- (NSUInteger)supportedInterfaceOrientations\n',
+               '- (NSUInteger)XPOrientationMask\n')
+        change(source, path, '- (BOOL)shouldAutorotateToInterfaceOrientation:',
+               '- (NSUInteger)supportedInterfaceOrientations\n{\n'
+               '    return [self XPOrientationMask];\n}\n\n'
+               '- (BOOL)shouldAutorotateToInterfaceOrientation:')
+        change(source, path, '[self supportedInterfaceOrientations]', '[self XPOrientationMask]')
+    change(source, 'include/SDL_config_iphoneos.h', '#define SDL_AUDIO_DRIVER_COREAUDIO 1\n', '')
+    # The X86 CPUID abstraction has four outputs even when callers need only one.
+    for code, indent in (('00000000', '            '), ('00000001', '        '),
+                         ('80000005', '        ')):
+        line = f'{indent}cpuid(0x{code}, a, b, c, d);\n'
+        change(source, 'src/cpuinfo/SDL_cpuinfo.c', line, line + indent + '(void)a;\n')
+    path = source / 'src/video/SDL_blit_auto.c'
+    # XRGB destinations do not store alpha. Remove that dead extraction from
+    # the ten generated scaling kernels that actually discard it.
+    prefix = re.compile(r'(static void SDL_Blit_[A-Z0-9]+_(?:RGB|BGR)888_Scale\(SDL_BlitInfo \*info\)\n'
+                        r'\{\n    Uint32 pixel;\n    Uint32 R, G, B, A;.+?\n\})', re.S)
+    count = 0
+    def without_alpha(match):
+        nonlocal count
+        block = match.group(1)
+        if len(re.findall(r'\bA\b', block)) != 2 or not re.search(r' A = [^;]+;', block):
+            return block
+        count += 1
+        return re.sub(r' A = [^;]+;', '', block.replace('R, G, B, A;', 'R, G, B;'))
+    text = prefix.sub(without_alpha, path.read_text())
+    if count != 10:
+        raise ValueError(f'expected ten XRGB scaling kernels, found {count}')
+    path.write_text(text)
+    return source
+
+
+def sdl_sources(source):
+    project = source / 'Xcode-iOS/SDL/SDL.xcodeproj/project.pbxproj'
+    phase = project.read_text().split('/* Begin PBXSourcesBuildPhase section */', 1)[1]
+    phase = phase.split('/* End PBXSourcesBuildPhase section */', 1)[0]
+    # Keep the upstream source phase, but omit the deprecated UIAccelerometer
+    # adapter. The UI uses the touchscreen, not a controller or accelerometer.
+    choices = {
+        'SDL_sysjoystick.m': ['joystick/dummy/SDL_sysjoystick.c'],
+        'SDLUIAccelerationDelegate.m': [],
+        'SDL_coreaudio.c': [],
+        'SDL_dynapi.c': [],  # disabled by SDL on iOS
+        'SDL_yuv_mmx.c': [],  # x86 only
+        'SDL_systimer.c': ['timer/unix/SDL_systimer.c'],
+        'SDL_sysloadso.c': ['loadso/dummy/SDL_sysloadso.c'],
+        'SDL_syshaptic.c': ['haptic/dummy/SDL_syshaptic.c'],
+        **{f'SDL_sys{part}.c': [f'thread/pthread/SDL_sys{part}.c']
+           for part in ('cond', 'mutex', 'sem', 'thread', 'tls')},
+    }
+    for name in dict.fromkeys(re.findall(r'/\* (\S+) in Sources \*/', phase)):
+        if name in choices:
+            yield from (source / 'src' / item for item in choices[name])
+        else:
+            paths = list((source / 'src').rglob(name))
+            if len(paths) != 1:
+                raise ValueError(f'ambiguous Xcode input: {name}')
+            yield paths[0]
+
+
+def launch_image(width, height):
+    def chunk(tag, data):
+        return (struct.pack('>I', len(data)) + tag + data +
+                struct.pack('>I', zlib.crc32(tag + data)))
+    header = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+    scanline = b'\x00' + b'\x19\x15\x11' * width
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) +
+            chunk(b'IDAT', zlib.compress(scanline * height)) + chunk(b'IEND', b''))
+
+
+def build():
+    OUT.mkdir(parents=True, exist_ok=True)
+    if not SDK.is_dir() or not (CORE / 'lib/libsqlite3.a').is_file():
+        raise SystemExit('The Altivec modern iOS SDK and Core phone libraries are required.')
+    sdl = prepare_sdl()
+    base = ['clang', '-target', 'armv7-apple-ios5.0', '-isysroot', str(SDK),
+            '-B' + str(TOOLS), '-O2', '-Wall', '-Werror', '-Wunguarded-availability']
+    external = ['-isystem', str(sdl / 'include'), '-isystem', str(CORE / 'include')]
+    objects = OUT / 'objects'
+    objects.mkdir(exist_ok=True)
+
+    def compile_source(source, flags):
+        name = '_'.join(source.relative_to(ROOT).parts)
+        dest = objects / (name + '.o')
+        run(*base, *flags, '-c', source, '-o', dest)
+        return dest
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        vendor = list(pool.map(lambda s: compile_source(s, external), sdl_sources(sdl)))
+    archive = OUT / 'libSDL2.a'
+    archive.unlink(missing_ok=True)
+    run(TOOLS / 'ar', 'rcs', archive, *vendor)
+    flags = [*external, '-std=c11', '-Wextra', '-Wpedantic']
+    app = []
+    for name in ('main', 'store', 'worker', 'viewport', 'theme', 'text_coretext'):
+        source = ROOT / 'src' / (name + '.c')
+        run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
+            source, '-o', objects / (name + '.plist'))
+        app.append(compile_source(source, flags))
+    payload = OUT / 'Payload'
+    bundle = payload / (NAME + '.app')
+    bundle.mkdir(parents=True, exist_ok=True)
+    binary = bundle / NAME
+    for image, width, height in (('Default.png', 320, 480),
+                                 ('Default@2x.png', 640, 960),
+                                 ('Default-568h@2x.png', 640, 1136)):
+        (bundle / image).write_bytes(launch_image(width, height))
+    frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
+                  'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
+    run(*base, '-o', binary, *app, archive, CORE / 'lib/libsqlite3.a',
+        '-lobjc', '-lm', '-lz',
+        *(arg for framework in frameworks for arg in ('-framework', framework)))
+    run('ldid', '-S', binary)
+    (bundle / 'Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleIdentifier': 'test.refainery.foundry',
+        'CFBundleDisplayName': 'refAInery Lab', 'CFBundleName': NAME,
+        'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
+        'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
+        'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
+        'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait'],
+        'CFBundleURLTypes': [{'CFBundleURLSchemes': ['refainery-foundry-preview']}],
+    }))
+    with ZipFile(OUT / (NAME + '.ipa'), 'w', ZIP_DEFLATED) as ipa:
+        for path in sorted(bundle.iterdir()):
+            ipa.write(path, path.relative_to(OUT))
+    print(OUT / (NAME + '.ipa'))
+
+
+if __name__ == '__main__':
+    os.chdir(ROOT)
+    build()

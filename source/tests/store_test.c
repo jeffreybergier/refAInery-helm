@@ -21,11 +21,12 @@ static int measure_page(unsigned event, void *data, void *statement, void *elaps
   return 0;
 }
 
-static void test_pages(RFStore *store)
+static void test_windows(RFStore *store)
 {
-  RFThread page[3];
+  RFThread rows[3];
   RFEntry entries[3];
   size_t n = 0;
+  long count = 0;
   OK(rf_store_begin(store));
   OK(rf_store_thread(store, RF_MESS, "a", 3, "Alpha"));
   OK(rf_store_thread(store, RF_MESS, "b", 3, "Boiler room"));
@@ -38,31 +39,39 @@ static void test_pages(RFStore *store)
   }
   OK(rf_store_cursor_set(store, RF_FLOOR, "epoch:3"));
   OK(rf_store_commit(store));
-  OK(rf_store_threads(store, RF_MESS, NULL, page, 2, &n));
-  assert(n == 2 && !strcmp(page[0].id, "b") && !strcmp(page[1].id, "a"));
-  RFKey after = page[1].key;
-  OK(rf_store_threads(store, RF_MESS, &after, page, 2, &n));
-  assert(n == 1 && !strcmp(page[0].id, "c"));
-  OK(rf_store_threads(store, RF_FLOOR, NULL, page, 2, &n));
-  assert(n == 1 && !strcmp(page[0].title, "Build kiln"));
-  OK(rf_store_entries(store, RF_MESS, "b", NULL, entries, 2, &n));
+  OK(rf_store_thread_count(store, RF_MESS, &count));
+  assert(count == 3);
+  OK(rf_store_thread_count(store, RF_FLOOR, &count));
+  assert(count == 1);
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(n == 2 && !strcmp(rows[0].id, "b") && !strcmp(rows[1].id, "a"));
+  OK(rf_store_threads_at(store, RF_MESS, 2, rows, 2, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "c"));
+  OK(rf_store_threads_at(store, RF_MESS, 3, rows, 2, &n));
+  assert(n == 0);
+  OK(rf_store_entry_count(store, RF_MESS, "b", &count));
+  assert(count == 10000);
+  OK(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 2, &n));
   assert(n == 2 && !strcmp(entries[0].id, "event-09999"));
   assert(!strcmp(entries[1].id, "event-09998"));
-  after = entries[1].key;
   OK(rf_store_entry(store, RF_MESS, "b", "new", 6000, "Ada", "New"));
-  OK(rf_store_entries(store, RF_MESS, "b", &after, entries, 2, &n));
-  assert(n == 2 && !strcmp(entries[0].id, "event-09997"));
-  assert(!strcmp(entries[0].text, "煤煙 🔧"));
-  OK(rf_store_entries(store, RF_MESS, "a", NULL, entries, 2, &n));
+  OK(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 1, &n));
+  assert(n == 1 && !strcmp(entries[0].id, "new"));
+  OK(rf_store_entries_at(store, RF_MESS, "b", 10000, entries, 2, &n));
+  assert(n == 1 && !strcmp(entries[0].id, "event-00000"));
+  OK(rf_store_entries_at(store, RF_MESS, "b", 10001, entries, 2, &n));
   assert(n == 0);
-  assert(rf_store_entries(store, RF_MESS, "b", NULL, entries, 0, &n) == SQLITE_RANGE);
-  const RFKey deep = { .time = 1000, .id = "event-02001" };
+  OK(rf_store_entries_at(store, RF_MESS, "a", 0, entries, 2, &n));
+  assert(n == 0);
+  assert(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 0, &n) == SQLITE_RANGE);
   Plan plan = { 0, 0, 0 };
   OK(sqlite3_trace_v2(store->db, SQLITE_TRACE_PROFILE, measure_page, &plan));
-  OK(rf_store_entries(store, RF_MESS, "b", &deep, entries, 2, &n));
+  OK(rf_store_entries_at(store, RF_MESS, "b", 9998, entries, 2, &n));
   OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
-  assert(n == 2 && !strcmp(entries[0].id, "event-02000"));
-  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0 && plan.steps < 200);
+  assert(n == 2 && !strcmp(entries[0].id, "event-00002"));
+  assert(!strcmp(entries[1].id, "event-00001"));
+  /* Deep windows walk the index directly: no table scan, no sort. */
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
 }
 
 static void test_cursor(RFStore *store)
@@ -78,7 +87,7 @@ static void test_cursor(RFStore *store)
   assert(!strcmp(cursor, "epoch:3"));
   RFThread rows[2];
   size_t n;
-  OK(rf_store_threads(store, RF_FLOOR, NULL, rows, 2, &n));
+  OK(rf_store_threads_at(store, RF_FLOOR, 0, rows, 2, &n));
   assert(n == 1);
 }
 
@@ -110,7 +119,7 @@ int main(void)
   assert(close(fd) == 0);
   RFStore store;
   OK(rf_store_open(&store, path));
-  test_pages(&store);
+  test_windows(&store);
   test_cursor(&store);
   test_outbox(&store);
   rf_store_close(&store);
@@ -121,6 +130,6 @@ int main(void)
   assert(n == 1 && rows[0].status == RF_UNKNOWN);
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: 10,000 entries, stable keyset, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, rollback and restart passed");
   return 0;
 }

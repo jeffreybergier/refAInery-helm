@@ -12,7 +12,7 @@ CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isource/shared
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
 GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
-  source/shared/viewport.c source/shared/worker.c source/shared/store.c
+  source/shared/viewport.c source/shared/store.c
 HEADERS = $(wildcard source/shared/*.h)
 
 .PHONY: all test analyze demo clean
@@ -30,13 +30,9 @@ build/store-test: source/tests/store_test.c source/shared/store.c source/shared/
 build/viewport-test: source/tests/viewport_test.c source/shared/viewport.c source/shared/viewport.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/viewport_test.c source/shared/viewport.c $(LDFLAGS) -o $@
 
-build/worker-test: source/tests/worker_test.c source/shared/worker.c source/shared/store.c $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(DB_FLAGS) source/tests/worker_test.c source/shared/worker.c source/shared/store.c $(LDFLAGS) $(SDL_LIBS) $(DB_LIBS) -o $@
-
-test: all build/store-test build/viewport-test build/worker-test
+test: all build/store-test build/viewport-test
 	build/store-test
 	build/viewport-test
-	build/worker-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

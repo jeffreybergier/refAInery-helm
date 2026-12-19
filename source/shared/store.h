@@ -49,11 +49,16 @@ int rf_store_thread(RFStore *store, RFModule module, const char *id,
 int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
                    const char *text);
-int rf_store_threads(RFStore *store, RFModule module, const RFKey *before,
-                     RFThread *rows, size_t limit, size_t *count);
-int rf_store_entries(RFStore *store, RFModule module, const char *thread,
-                     const RFKey *before, RFEntry *rows, size_t limit,
-                     size_t *count);
+/* Row counts are immediate; windows are virtualized fetches (OFFSET/LIMIT)
+ * so the UI can load only the cells it is about to show, UITableView-style. */
+int rf_store_thread_count(RFStore *store, RFModule module, long *count);
+int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
+                         long *count);
+int rf_store_threads_at(RFStore *store, RFModule module, long offset,
+                        RFThread *rows, size_t limit, size_t *count);
+int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
+                        long offset, RFEntry *rows, size_t limit,
+                        size_t *count);
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out);
 int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor);
 int rf_store_send(RFStore *store, const RFSend *send);

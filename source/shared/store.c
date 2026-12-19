@@ -135,29 +135,52 @@ static int key(sqlite3_stmt *stmt, RFKey *out, char *id)
   return rc;
 }
 
-static int query(RFStore *store, const char *sql, RFModule module,
-                 const char *thread, const RFKey *before, size_t limit,
-                 sqlite3_stmt **stmt)
+static int window(RFStore *store, const char *sql, RFModule module,
+                  const char *thread, long offset, size_t limit,
+                  sqlite3_stmt **stmt)
 {
-  if (limit == 0 || limit > RF_PAGE_MAX) return SQLITE_RANGE;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0) return SQLITE_RANGE;
   int rc = sqlite3_prepare_v2(store->db, sql, -1, stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(*stmt, 1, module);
   if (rc == SQLITE_OK && thread) rc = BIND_TEXT(*stmt, 2, thread);
-  if (rc == SQLITE_OK && before) rc = sqlite3_bind_int64(*stmt, 3, before->time);
-  if (rc == SQLITE_OK && before) rc = BIND_TEXT(*stmt, 4, before->id);
-  if (rc == SQLITE_OK) rc = sqlite3_bind_int(*stmt, 5, (int)limit);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(*stmt, 3, offset);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(*stmt, 4, (int)limit);
   return rc;
 }
 
-int rf_store_threads(RFStore *store, RFModule module, const RFKey *before,
-                     RFThread *rows, size_t limit, size_t *count)
+static int count_rows(RFStore *store, const char *sql, RFModule module,
+                      const char *thread, long *count)
 {
-  const char *sql = before ?
-    THREAD_COLUMNS " AND (time,id)<(?3,?4) ORDER BY time DESC,id DESC LIMIT ?5" :
-    THREAD_COLUMNS " ORDER BY time DESC,id DESC LIMIT ?5";
+  *count = 0;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK && thread) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_thread_count(RFStore *store, RFModule module, long *count)
+{
+  return count_rows(store, "SELECT COUNT(*) FROM threads WHERE module=?1",
+                    module, NULL, count);
+}
+
+int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
+                         long *count)
+{
+  return count_rows(store, "SELECT COUNT(*) FROM entries WHERE module=?1 AND thread=?2",
+                    module, thread, count);
+}
+
+int rf_store_threads_at(RFStore *store, RFModule module, long offset,
+                        RFThread *rows, size_t limit, size_t *count)
+{
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  int rc = query(store, sql, module, NULL, before, limit, &stmt);
+  int rc = window(store, THREAD_COLUMNS " ORDER BY time DESC,id DESC"
+                  " LIMIT ?4 OFFSET ?3", module, NULL, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFThread *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
@@ -167,16 +190,13 @@ int rf_store_threads(RFStore *store, RFModule module, const RFKey *before,
   return finish(stmt, rc);
 }
 
-int rf_store_entries(RFStore *store, RFModule module, const char *thread,
-                     const RFKey *before, RFEntry *rows, size_t limit,
-                     size_t *count)
+int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
+                        long offset, RFEntry *rows, size_t limit, size_t *count)
 {
-  const char *sql = before ?
-    ENTRY_COLUMNS " AND (time,id)<(?3,?4) ORDER BY time DESC,id DESC LIMIT ?5" :
-    ENTRY_COLUMNS " ORDER BY time DESC,id DESC LIMIT ?5";
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  int rc = query(store, sql, module, thread, before, limit, &stmt);
+  int rc = window(store, ENTRY_COLUMNS " ORDER BY time DESC,id DESC"
+                  " LIMIT ?4 OFFSET ?3", module, thread, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFEntry *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
@@ -257,10 +277,14 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
 {
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  int rc = query(store,
+  int rc = sqlite3_prepare_v2(store->db,
     "SELECT operation,body,created,state FROM outbox "
-    "WHERE module=?1 AND thread=?2 ORDER BY created DESC,operation DESC LIMIT ?5",
-    module, thread, NULL, limit, &stmt);
+    "WHERE module=?1 AND thread=?2 ORDER BY created DESC,operation DESC LIMIT ?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK && limit == 0) rc = SQLITE_RANGE;
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, (int)limit);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFSend *row = &rows[*count];
     row->module = module;

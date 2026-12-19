@@ -16,7 +16,7 @@ sqlite="$src/sqlite-amalgamation-$version"
 emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
-  -isystem "$sqlite" source/shared/main.c source/shared/store.c source/shared/worker.c \
+  -isystem "$sqlite" source/shared/main.c source/shared/store.c \
   source/shared/viewport.c source/shared/theme.c source/shared/text_canvas.c \
   "$src/sqlite.o" -o "$out/foundry.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers

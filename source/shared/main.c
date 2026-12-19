@@ -20,6 +20,10 @@
 #define TEXT_LIMIT 3000
 #define FADE_FRAMES 7
 #define POP_FRAMES 12
+#define SLIDE_FRAMES 16
+#define BOUNCE_FRAMES 12
+#define ROW_STAGGER 2
+#define ENTER_MAX 48
 
 /* Fixed-size window over SQLite rows. Texture cache is independent of the
  * window and survives no-op redraws, incremental scrolling and theme edits. */
@@ -40,6 +44,13 @@ typedef struct {
   const RFTheme *theme;
   Screen screen;
   RFModule module;
+  Screen from;
+  RFModule from_module;
+  RFPage *from_page, *from_newer;
+  int from_scroll;
+  char from_title[RF_TITLE_SIZE];
+  int slide, dir;
+  unsigned enter_t;
   unsigned serial, frame;
   int waiting, dirty, next_frame, writing, scroll, older, background;
   int height, down, dragged, y_down, y_last;
@@ -58,9 +69,26 @@ typedef struct {
   Ink cache[CACHE];
 } App;
 
-static const char *module_name(const App *app)
+static const char *module_name(RFModule module)
 {
-  return app->module == RF_MESS ? "MESS" : "FLOOR";
+  return module == RF_MESS ? "MESS" : "FLOOR";
+}
+
+/* Penner ease-out-back: overshoots slightly, then settles — the little
+ * bounce menu items build in with. */
+static double ease_out_back(double p)
+{
+  const double c1 = 1.70158, c3 = c1 + 1.0;
+  double q = p - 1.0;
+  return 1.0 + c3 * q * q * q + c1 * q * q;
+}
+
+/* Vertical build-in offset for a row or card that started t frames ago. */
+static int row_drop(int t)
+{
+  if (t <= 0) return 18;
+  if (t >= BOUNCE_FRAMES) return 0;
+  return (int)((1.0 - ease_out_back((double)t / BOUNCE_FRAMES)) * 18.0);
 }
 
 static void destroy_texture(SDL_Texture *texture)
@@ -151,10 +179,17 @@ static void scroll_to(App *app, double y)
   }
 }
 
-static void reset_page(App *app)
+/* Push or pop a screen, keeping the outgoing view for the slide transition. */
+static void go(App *app, Screen next, int dir)
 {
-  free(app->page);
-  free(app->newer);
+  free(app->from_page);
+  free(app->from_newer);
+  app->from = app->screen;
+  app->from_module = app->module;
+  app->from_page = app->page;
+  app->from_newer = app->newer;
+  app->from_scroll = app->scroll;
+  (void)snprintf(app->from_title, sizeof app->from_title, "%s", app->title);
   app->page = NULL;
   app->newer = NULL;
   app->scroll = 0;
@@ -162,6 +197,13 @@ static void reset_page(App *app)
   app->velocity = 0;
   app->older = 0;
   app->notice = NULL;
+  app->writing = 0;
+  app->draft[0] = '\0';
+  app->composition[0] = '\0';
+  app->screen = next;
+  app->dir = dir;
+  app->slide = SLIDE_FRAMES;
+  app->enter_t = 0;
   app->dirty = 1;
 }
 
@@ -211,7 +253,7 @@ static void accept(App *app)
     free(app->newer);
     app->page = page;
     app->newer = NULL;
-    SDL_SetWindowTitle(app->window, app->screen == DETAIL ? app->title : module_name(app));
+    SDL_SetWindowTitle(app->window, app->screen == DETAIL ? app->title : module_name(app->module));
     if (page->action == RF_COMPOSE) {
       app->draft[0] = '\0';
       app->composition[0] = '\0';
@@ -293,63 +335,79 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   return 0;
 }
 
-static void home(App *app)
+static void home(App *app, int dx, int anim)
 {
-  label(app, "PLANT CONTROL", 23, 116, 280, 29, 1, 1, app->theme->ink);
-  label(app, "Select a department", 24, 158, 250, 16, 1, 0, app->theme->dim);
+  label(app, "PLANT CONTROL", 23 + dx, 116, 280, 29, 1, 1, app->theme->ink);
+  label(app, "Select a department", 24 + dx, 158, 250, 16, 1, 0, app->theme->dim);
   static const char *const sections[] = { "MESS", "FLOOR" };
   static const char *const descriptions[] = {
     "Conversations and dispatch", "Runs and agent transcripts"
   };
   for (int i = 0; i < 2; ++i) {
-    int y = 211 + 122 * i;
-    rf_plate(app->renderer, card_box(i), app->theme,
+    int y = 211 + 122 * i + (anim >= 0 ? row_drop(anim - i * 3) : 0);
+    SDL_Rect box = card_box(i);
+    box.x += dx;
+    box.y = y;
+    rf_plate(app->renderer, box, app->theme,
              state_for(app, i ? ELEM_FLOOR : ELEM_MESS));
-    rf_fill(app->renderer, (SDL_Rect){ 41, y + 80, 5, 5 }, app->theme->signal);
-    label(app, sections[i], 41, y + 18, 200, 24, 1, 1, app->theme->brass);
-    label(app, descriptions[i], 41, y + 54, 240, 15, 1, 0, app->theme->ink);
-    label(app, ">", 292, y + 25, 27, 22, 1, 1, app->theme->brass);
+    rf_fill(app->renderer, (SDL_Rect){ 41 + dx, y + 80, 5, 5 }, app->theme->signal);
+    label(app, sections[i], 41 + dx, y + 18, 200, 24, 1, 1, app->theme->brass);
+    label(app, descriptions[i], 41 + dx, y + 54, 240, 15, 1, 0, app->theme->ink);
+    label(app, ">", 292 + dx, y + 25, 27, 22, 1, 1, app->theme->brass);
   }
-  badge(app, finish_box(app), "Switch finish", state_for(app, ELEM_FINISH));
 }
 
-static void rows(App *app)
+/* Rows for one screen view. `anim` counts frames since the view started
+ * entering (staggered bounce build-in); `exitp` is 0..1 while the view is
+ * sliding out (rows sink away staggered). -1 disables each. */
+static void rows_in(App *app, Screen screen, RFPage *page, RFPage *newer,
+                    int scroll, int dx, int anim, double exitp)
 {
-  if (!app->page) return;
+  if (!page) return;
   const RFTheme *theme = app->theme;
+  int height = screen == LIST ? 60 : 86;
+  size_t count = page_rows(page) + page_rows(newer);
   SDL_Rect clip = { 0, HEAD, WIDTH, area_height(app) };
   (void)SDL_RenderSetClipRect(app->renderer, &clip);
-  int height = row_height(app);
-  RFRange range = rf_visible(app->scroll, clip.h, height, row_count(app));
+  RFRange range = rf_visible(scroll, clip.h, height, count);
   for (size_t i = range.first; i < range.end; ++i) {
-    int y = HEAD + (int)i * height - app->scroll;
-    if (app->screen == LIST) {
-      const RFThread *item = &app->page->rows.threads[i];
-      rf_plate(app->renderer, (SDL_Rect){ 16, y + 4, 328, height - 9 }, theme,
-               state_for(app, ELEM_ROWS + (int)i));
-      label(app, item->title, 33, y + 18, 265, 17, 1, 1, theme->ink);
-      label(app, ">", 310, y + 18, 20, 15, 1, 1, theme->brass);
-    } else {
-      const RFPage *page = app->page;
-      size_t p = i;
-      if (p >= page_rows(page)) {
-        p -= page_rows(page);
-        page = app->newer;
+    int y = HEAD + (int)i * height - scroll;
+    if (anim >= 0) {
+      y += row_drop(anim - (int)i * ROW_STAGGER);
+    } else if (exitp >= 0.0) {
+      double p = exitp * 1.5 - (double)i * 0.05;
+      if (p > 0.0) {
+        if (p > 1.0) p = 1.0;
+        y += (int)(p * p * 14.0);
       }
-      if (!page || p >= page_rows(page)) continue;
-      if (p < page->count) {
-        const RFEntry *item = &page->rows.entries[page->count - p - 1];
-        rf_fill(app->renderer, (SDL_Rect){ 17, y + 5, 326, height - 10 }, theme->plate);
-        rf_fill(app->renderer, (SDL_Rect){ 17, y + 5, 2, height - 10 }, theme->edge);
-        label(app, item->author, 32, y + 10, 270, 13, 1, 1, theme->brass);
-        label(app, item->text, 32, y + 31, 293, 15, 2, 0, theme->ink);
+    }
+    if (screen == LIST) {
+      const RFThread *item = &page->rows.threads[i];
+      rf_plate(app->renderer, (SDL_Rect){ 16 + dx, y + 4, 328, height - 9 },
+               theme, state_for(app, ELEM_ROWS + (int)i));
+      label(app, item->title, 33 + dx, y + 18, 265, 17, 1, 1, theme->ink);
+      label(app, ">", 310 + dx, y + 18, 20, 15, 1, 1, theme->brass);
+    } else {
+      const RFPage *src = page;
+      size_t p = i;
+      if (p >= page_rows(src)) {
+        p -= page_rows(src);
+        src = newer;
+      }
+      if (!src || p >= page_rows(src)) continue;
+      if (p < src->count) {
+        const RFEntry *item = &src->rows.entries[src->count - p - 1];
+        rf_fill(app->renderer, (SDL_Rect){ 17 + dx, y + 5, 326, height - 10 }, theme->plate);
+        rf_fill(app->renderer, (SDL_Rect){ 17 + dx, y + 5, 2, height - 10 }, theme->edge);
+        label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
+        label(app, item->text, 32 + dx, y + 31, 293, 15, 2, 0, theme->ink);
       } else {
-        p -= page->count;
-        const RFSend *item = &page->pending[page->pending_count - p - 1];
-        rf_plate(app->renderer, (SDL_Rect){ 43, y + 5, 300, height - 10 }, theme,
-                 RF_STATE_NORMAL);
-        label(app, "YOU / LOCAL OUTBOX", 61, y + 11, 249, 13, 1, 1, theme->signal);
-        label(app, item->text, 61, y + 34, 263, 15, 2, 0, theme->ink);
+        p -= src->count;
+        const RFSend *item = &src->pending[src->pending_count - p - 1];
+        rf_plate(app->renderer, (SDL_Rect){ 43 + dx, y + 5, 300, height - 10 },
+                 theme, RF_STATE_NORMAL);
+        label(app, "YOU / LOCAL OUTBOX", 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
+        label(app, item->text, 61 + dx, y + 34, 263, 15, 2, 0, theme->ink);
       }
     }
   }
@@ -391,6 +449,54 @@ static void sparkle_frame(App *app)
   }
 }
 
+/* One screen view at horizontal offset dx. `anim` frames since entering
+ * (staggered build-in), `exitp` slide-out progress, `live` draws the
+ * interactive chrome (badges, back tint). */
+static void draw_screen(App *app, Screen screen, RFModule module, RFPage *page,
+                        RFPage *newer, int scroll, const char *title, int dx,
+                        int anim, double exitp, int live)
+{
+  const RFTheme *theme = app->theme;
+  rf_plate(app->renderer, (SDL_Rect){ 12 + dx, 10, 336, 50 }, theme, RF_STATE_NORMAL);
+  label(app, screen == HOME ? "refAInery / FOUNDRY" : module_name(module),
+        (screen == HOME ? 29 : 88) + dx, 22, 300, 22, 1, 1, theme->brass);
+  if (screen == HOME) {
+    home(app, dx, anim);
+    if (live) badge(app, finish_box(app), "Switch finish", state_for(app, ELEM_FINISH));
+    return;
+  }
+  if (live) {
+    RFState back = state_for(app, ELEM_BACK);
+    if (back != RF_STATE_NORMAL) {
+      SDL_Color tint = back == RF_STATE_PRESSED ? theme->dark : theme->brass;
+      tint.a = back == RF_STATE_PRESSED ? 150 : 46;
+      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+      rf_fill(app->renderer, (SDL_Rect){ 14 + dx, 12, 68, 46 }, tint);
+      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+    }
+  }
+  label(app, "< Back", 27 + dx, 26, 56, 13, 1, 1, theme->ink);
+  if (screen == DETAIL) label(app, title, 16 + dx, 77, 140, 14, 1, 1, theme->ink);
+  if (live) {
+    if (app->older && !app->waiting) badge(app, latest_box(), "Latest", state_for(app, ELEM_LATEST));
+    if (can_page(app)) badge(app, more_box(), screen == LIST ? "Next page" : "Older", state_for(app, ELEM_MORE));
+  }
+  rows_in(app, screen, page, newer, scroll, dx, anim, exitp);
+  if (screen == DETAIL) {
+    int y = app->height - FOOT;
+    SDL_Rect box = composer_box(app);
+    box.x += dx;
+    rf_plate(app->renderer, box, theme, state_for(app, ELEM_COMPOSER));
+    const char *prompt = module == RF_MESS ? "Write a message" : "Write a reply";
+    if (live && app->composition[0]) prompt = app->composition;
+    else if (live && app->draft[0]) prompt = app->draft;
+    label(app, prompt, 27 + dx, y + 33, 214, 14, 1, 0, theme->ink);
+    SDL_Rect queue = queue_box(app);
+    queue.x += dx;
+    badge(app, queue, "Queue", state_for(app, ELEM_QUEUE));
+  }
+}
+
 static void draw(App *app)
 {
   const RFTheme *theme = app->theme;
@@ -399,40 +505,27 @@ static void draw(App *app)
   app->next_frame = 0;
   rf_fill(app->renderer, (SDL_Rect){ 0, 0, WIDTH, app->height }, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, NULL);
-  rf_plate(app->renderer, (SDL_Rect){ 12, 10, 336, 50 }, theme, RF_STATE_NORMAL);
-  label(app, app->screen == HOME ? "refAInery / FOUNDRY" : module_name(app),
-        app->screen == HOME ? 29 : 88, 22, 300, 22, 1, 1, theme->brass);
-  if (app->screen == HOME) {
-    home(app);
+  if (app->slide > 0) {
+    /* Push/pop: both screens move, with a slight overshoot settle. */
+    double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
+    int off = (int)(ease_out_back(p) * WIDTH);
+    draw_screen(app, app->from, app->from_module, app->from_page, app->from_newer,
+                app->from_scroll, app->from_title, -app->dir * off, -1, p, 0);
+    draw_screen(app, app->screen, app->module, app->page, app->newer,
+                app->scroll, app->title, app->dir * (WIDTH - off),
+                (int)app->enter_t, -1.0, 1);
+    app->next_frame = 1;
   } else {
-    RFState back = state_for(app, ELEM_BACK);
-    if (back != RF_STATE_NORMAL) {
-      SDL_Color tint = back == RF_STATE_PRESSED ? theme->dark : theme->brass;
-      tint.a = back == RF_STATE_PRESSED ? 150 : 46;
-      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-      rf_fill(app->renderer, (SDL_Rect){ 14, 12, 68, 46 }, tint);
-      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
-    }
-    label(app, "< Back", 27, 26, 56, 13, 1, 1, theme->ink);
-    if (app->screen == DETAIL) label(app, app->title, 16, 77, 140, 14, 1, 1, theme->ink);
-    if (app->older && !app->waiting) badge(app, latest_box(), "Latest", state_for(app, ELEM_LATEST));
-    if (can_page(app)) badge(app, more_box(), app->screen == LIST ? "Next page" : "Older", state_for(app, ELEM_MORE));
-    rows(app);
+    draw_screen(app, app->screen, app->module, app->page, app->newer,
+                app->scroll, app->title, 0, (int)app->enter_t, -1.0, 1);
   }
   int y = app->height - FOOT;
   rf_fill(app->renderer, (SDL_Rect){ 0, y, WIDTH, FOOT }, theme->dark);
   const char *status = app->notice ? app->notice : app->waiting ? "Reading local database…" :
     "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
-  if (app->screen == DETAIL) {
-    rf_plate(app->renderer, composer_box(app), theme, state_for(app, ELEM_COMPOSER));
-    const char *prompt = app->module == RF_MESS ? "Write a message" : "Write a reply";
-    if (app->composition[0]) prompt = app->composition;
-    else if (app->draft[0]) prompt = app->draft;
-    label(app, prompt, 27, y + 33, 214, 14, 1, 0, theme->ink);
-    badge(app, queue_box(app), "Queue", state_for(app, ELEM_QUEUE));
-  }
   if (app->sparkle) sparkle_frame(app);
+  if (app->slide > 0 || app->enter_t < ENTER_MAX) app->next_frame = 1;
   app->dirty = app->next_frame;
 }
 
@@ -457,8 +550,7 @@ static void click(App *app, int x, int y)
     for (int i = 0; i < 2; ++i) {
       if (!inside(card_box(i), x, y)) continue;
       app->module = i ? RF_FLOOR : RF_MESS;
-      app->screen = LIST;
-      if (app->sparkle) app->fade = FADE_FRAMES;
+      go(app, LIST, 1);
       load(app, RF_LOAD_LIST, NULL);
       return;
     }
@@ -466,13 +558,8 @@ static void click(App *app, int x, int y)
   }
   if (inside(back_box(), x, y)) {
     Screen last = app->screen;
-    app->screen = last == LIST ? HOME : LIST;
     if (last == DETAIL) SDL_StopTextInput();
-    app->writing = 0;
-    app->draft[0] = '\0';
-    app->composition[0] = '\0';
-    reset_page(app);
-    if (app->sparkle) app->fade = FADE_FRAMES;
+    go(app, last == LIST ? HOME : LIST, -1);
     if (app->screen == LIST) load(app, RF_LOAD_LIST, NULL);
     else SDL_SetWindowTitle(app->window, "refAInery / Foundry");
     return;
@@ -514,9 +601,7 @@ static void click(App *app, int x, int y)
     const RFThread *row = &app->page->rows.threads[i];
     (void)snprintf(app->thread, sizeof app->thread, "%s", row->id);
     (void)snprintf(app->title, sizeof app->title, "%s", row->title);
-    app->screen = DETAIL;
-    if (app->sparkle) app->fade = FADE_FRAMES;
-    reset_page(app);
+    go(app, DETAIL, 1);
     load(app, RF_LOAD_DETAIL, NULL);
   }
 }
@@ -680,6 +765,19 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
   accept(app);
+  if (app->slide > 0) {
+    if (--app->slide == 0) {
+      free(app->from_page);
+      free(app->from_newer);
+      app->from_page = NULL;
+      app->from_newer = NULL;
+    }
+    ++app->enter_t;
+    app->dirty = 1;
+  } else if (app->enter_t < ENTER_MAX) {
+    ++app->enter_t;
+    app->dirty = 1;
+  }
   if (snapshot_chat && app->screen == LIST && app->page) click(app, 40, HEAD + 20);
   if (!app->down && (app->velocity > 0.25 || app->velocity < -0.25)) {
     scroll_to(app, app->scroll_float + app->velocity);
@@ -799,6 +897,8 @@ cleanup:
     rf_worker_stop(app->worker);
     free(app->page);
     free(app->newer);
+    free(app->from_page);
+    free(app->from_newer);
     destroy_texture(app->backdrop);
     for (size_t i = 0; i < CACHE; ++i) destroy_texture(app->cache[i].texture);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);

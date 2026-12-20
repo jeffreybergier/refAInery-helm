@@ -447,8 +447,8 @@ static void put_metric(char *line, size_t size, const char *label,
   double value = metric_value(usage, name);
   if (value < 0) (void)snprintf(line, size, "%s: not recorded", label);
   else if (metric_recorded(usage, name) < (int)number(usage, "records"))
-    (void)snprintf(line, size, "%s: %.0f of %.0f records", label, value,
-                   number(usage, "records"));
+    (void)snprintf(line, size, "%s: %.0f of %lld records", label, value,
+                   (long long)number(usage, "records"));
   else (void)snprintf(line, size, "%s: %.0f", label, value);
 }
 
@@ -462,9 +462,11 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
   if (!data) return 0;
   const cJSON *usage = get(data, "usage");
   if (max > *out)
-    (void)snprintf(lines[*out++], 128, "Span: %.0f ms recorded", number(data, "spanMs"));
+    (void)snprintf(lines[*out++], 128, "Span: %lld ms recorded",
+                   (long long)number(data, "spanMs"));
   if (max > *out)
-    (void)snprintf(lines[*out++], 128, "Records: %.0f", number(usage, "records"));
+    (void)snprintf(lines[*out++], 128, "Records: %lld",
+                   (long long)number(usage, "records"));
   const char *labels[] = { "Input", "Output", "Cache read", "Cache write" };
   const char *names[] = { "input", "output", "cacheRead", "cacheWrite" };
   for (int i = 0; i < 4 && *out < max; ++i) {
@@ -482,7 +484,8 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
   if (max > *out)
     (void)snprintf(lines[*out++], 128, "Last: %s", str_or(data, "lastActivity"));
   size_t models = 0;
-  cJSON_ArrayForEach(const cJSON *model, get(data, "byModel")) {
+  cJSON *model = NULL;
+  cJSON_ArrayForEach(model, get(data, "byModel")) {
     if (models >= 2 || *out >= max) break;
     (void)snprintf(lines[*out++], 128, "Model %s/%s: %.0f tokens",
                    str_or(model, "provider"), str_or(model, "model"),
@@ -490,14 +493,16 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
     ++models;
   }
   size_t tools = 0;
-  cJSON_ArrayForEach(const cJSON *tool, get(data, "byTool")) {
+  cJSON *tool = NULL;
+  cJSON_ArrayForEach(tool, get(data, "byTool")) {
     if (tools >= 3 || *out >= max) break;
-    (void)snprintf(lines[*out++], 128, "Tool %s: %.0f calls",
-                   str_or(tool, "name"), number(tool, "calls"));
+    (void)snprintf(lines[*out++], 128, "Tool %s: %lld calls",
+                   str_or(tool, "name"), (long long)number(tool, "calls"));
     ++tools;
   }
   size_t agents = 0;
-  cJSON_ArrayForEach(const cJSON *agent, get(get(data, "rollup"), "agents")) {
+  cJSON *agent = NULL;
+  cJSON_ArrayForEach(agent, get(get(data, "rollup"), "agents")) {
     if (agents >= 3 || *out >= max) break;
     (void)snprintf(lines[*out++], 128, "Agent %s: %.0f tokens",
                    str_or(agent, "id"),
@@ -505,8 +510,8 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
     ++agents;
   }
   if (max > *out && number(data, "missing") > 0)
-    (void)snprintf(lines[*out++], 128, "Missing subagent transcripts: %.0f",
-                   number(data, "missing"));
+    (void)snprintf(lines[*out++], 128, "Missing subagent transcripts: %lld",
+                   (long long)number(data, "missing"));
   cJSON_Delete(data);
   return 1;
 }

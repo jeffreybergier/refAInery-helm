@@ -1,3 +1,8 @@
+#include <stdarg.h>
+#include <stdio.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include "listview.h"
 #include "session_model.h"
 #include "text.h"
@@ -1388,8 +1393,39 @@ static int seed(RFStore *store)
   return rc;
 }
 
+/* Breadcrumb log written next to the bundle so headless boots are
+ * diagnosable; stderr keeps the same messages when a terminal exists. */
+static FILE *boot_log;
+static void boot(const char *fmt, ...)
+{
+  va_list ap;
+  if (boot_log) {
+    va_start(ap, fmt);
+    vfprintf(boot_log, fmt, ap);
+    va_end(ap);
+    fflush(boot_log);
+  }
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+}
+
+static void trace_stage(const char *stage) { boot("store: %s\n", stage); }
+
 int main(int argc, char **argv)
 {
+#if defined(__APPLE__)
+  char exe[1024];
+  uint32_t size = sizeof exe;
+  if (_NSGetExecutablePath(exe, &size) == 0) {
+    char *slash = strrchr(exe, '/');
+    if (slash) {
+      *slash = '\0';
+      (void)snprintf(exe, sizeof exe, "%s/../Documents/rf-boot.log", exe);
+      boot_log = fopen(exe, "w");
+    }
+  }
+#endif
   const char *path = ":memory:";
   const char *snapshot = NULL;
   int snapshot_chat = 0;
@@ -1414,8 +1450,10 @@ int main(int argc, char **argv)
   (void)SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait");
   flags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #endif
+  boot("boot: sdl-init-ok\n");
   SDL_Window *window = SDL_CreateWindow("refAInery / Foundry", SDL_WINDOWPOS_CENTERED,
     SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, flags);
+  boot("boot: window=%p\n", (void *)window);
   App *app = calloc(1, sizeof *app);
   char *pref = NULL;
   int status = 1;
@@ -1441,12 +1479,17 @@ int main(int argc, char **argv)
   app->window = window;
   app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+  boot("boot: store-open path=%s\n", path);
+  rf_store_trace = trace_stage;
   if (rf_store_open(&app->store, path) != SQLITE_OK) goto cleanup;
+  rf_store_trace = NULL;
+  boot("boot: store-open-ok\n");
 #ifdef RF_NATIVE_NOC
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
     app->fixture_write = rf_noc_worker_writable(app->noc);
     if (!rf_noc_worker_start(app->noc)) app->notice = "NOC worker unavailable";
+    boot("boot: worker-started\n");
   }
 #endif
   if (!app->networked) (void)seed(&app->store);

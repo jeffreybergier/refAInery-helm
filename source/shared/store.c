@@ -68,16 +68,23 @@ static int exec(RFStore *store, const char *sql)
 
 static int migrate(RFStore *store);
 
+void (*rf_store_trace)(const char *stage) = NULL;
+
 int rf_store_open(RFStore *store, const char *path)
 {
   store->db = NULL;
+  if (rf_store_trace) rf_store_trace("open");
   int rc = sqlite3_open_v2(path, &store->db,
                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
                            SQLITE_OPEN_NOMUTEX, NULL);
+  if (rf_store_trace) rf_store_trace("opened");
   if (rc == SQLITE_OK) rc = sqlite3_busy_timeout(store->db, 500);
   if (rc == SQLITE_OK) rc = exec(store, "PRAGMA journal_mode=WAL;");
+  if (rf_store_trace) rf_store_trace("wal");
   if (rc == SQLITE_OK) rc = exec(store, schema);
+  if (rf_store_trace) rf_store_trace("schema");
   if (rc == SQLITE_OK) rc = migrate(store);
+  if (rf_store_trace) rf_store_trace("migrated");
   if (rc != SQLITE_OK) rf_store_close(store);
   return rc;
 }

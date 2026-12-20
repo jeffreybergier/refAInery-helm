@@ -85,6 +85,8 @@ typedef struct {
 /* Own this connection from one worker. Inputs are borrowed through return.
  * Results are copied to caller arrays; no SQLite pointer escapes a call.
  * Return SQLite status codes. Ignore output after a non-OK result. */
+/* Optional stage tracer for boot diagnostics; NULL in normal runs. */
+extern void (*rf_store_trace)(const char *stage);
 int rf_store_open(RFStore *store, const char *path);
 void rf_store_close(RFStore *store);
 int rf_store_begin(RFStore *store);

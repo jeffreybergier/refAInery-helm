@@ -2,7 +2,7 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**The default preview is synthetic.** Without an explicit native profile it makes no network calls, and “Queue” writes only a local preview entry. The ARMv7 IPA also has an opt-in NOC mode. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
+**The standalone preview is synthetic.** Its “Queue” writes only a local preview entry. The ARMv7 IPA has an opt-in NOC mode, and the bundle served by NOC at `/foundry/` connects read-only to FLOOR. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -31,7 +31,14 @@ podman compose run --rm wasm-preview
 sh scripts/analyze_wasm_preview.sh
 ```
 
-WASM links the same SQLite source version as the pinned Altivec image. To serve the preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Do not expose the trusted-local listener. The browser needs the cross-origin isolation headers NOC supplies to launch the SQLite worker.
+WASM links the same SQLite source version as the pinned Altivec image. To serve the connected preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Use the companion NOC and FLOOR changes for `/foundry/context`, `/api/sync?ready=1`, and `format=text` transcript reads. The dedicated PAT-free listener does not serve this bundle. The browser needs the cross-origin isolation headers NOC supplies for threaded WASM. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
+
+For the read-only browser fixture, pass the isolated NOC checkout explicitly. The smoke test opens and closes its own tab in the `pw` test browser, using no deployed service or live data:
+
+```sh
+node --test source/tests/noc_browser_test.mjs
+node scripts/test_browser_noc.mjs /path/to/noc-checkout build/wasm-preview
+```
 
 ## Native NOC on the disposable VM
 
@@ -48,7 +55,8 @@ The Compose iOS build also produces standalone ARMv7 `noc-probe` and `noc-sync-t
 
 ## Still to do before real use
 
-- Keychain-backed provisioning and account lifecycle UI; authenticated Fetch and persistent cache on the web; MESS live invalidation and richer projections. Deployed profiles currently remain read-only.
+- Keychain-backed native provisioning, account lifecycle UI, persistent browser SQLite, and production write policies. The browser preview and remote native profiles are read-only.
+- Complete FLOOR intake and detail controls, MESS chat and mail, Config, and browser accessibility before replacing any legacy application view.
 - Full-length, variable-height transcript rows and mobile IME coverage beyond the preview. Current rows show bounded excerpts.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 

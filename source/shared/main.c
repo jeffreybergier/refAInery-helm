@@ -18,6 +18,13 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+EM_JS(int, web_enabled, (void), { return Module.nocEnabled ? 1 : 0; });
+EM_JS(void, web_start, (void), { Module.startNoc(); });
+EM_JS(void, web_select, (const char *key), { Module.selectNoc(UTF8ToString(key)); });
+EM_JS(void, web_older, (const char *key), { Module.olderNoc(UTF8ToString(key)); });
+EM_JS(void, web_position, (const char *key, double position), {
+  Module.rememberNoc(UTF8ToString(key), position);
+});
 #endif
 
 #define WIDTH 360
@@ -72,6 +79,10 @@ typedef struct {
 #ifdef RF_NATIVE_NOC
   RFNocWorker *noc;
   unsigned noc_revision;
+#endif
+#if defined(__EMSCRIPTEN__)
+  int web_state, web_detail, web_older, web_tx, web_ok;
+  double web_restore;
 #endif
   int networked, fixture_write, can_queue;
   const RFTheme *theme;
@@ -509,6 +520,17 @@ static void draw(App *app)
   }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+#if defined(__EMSCRIPTEN__)
+  if (!app->notice && app->networked) {
+    static const char *const modes[] = { "NOC / CONNECTING", "FLOOR / CACHED OR RECONNECTING",
+      "FLOOR / CURRENT", "NOC / UNAVAILABLE", "NOC / SIGN-IN REQUIRED" };
+    status = modes[app->web_state];
+    if (app->web_state == 2 && app->screen == DETAIL && !app->web_detail)
+      status = "TRANSCRIPT / NOT CURRENT";
+    if (app->web_older && app->screen == DETAIL)
+      badge(app, (SDL_Rect){ 17, y + 25, 149, 34 }, "Load older", RF_STATE_NORMAL);
+  }
+#endif
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
   if (app->fixture_write && app->screen == LIST && app->module == RF_FLOOR)
     badge(app, (SDL_Rect){ 17, y + 25, 125, 34 }, "New goal", RF_STATE_NORMAL);
@@ -528,6 +550,9 @@ static void open_list(App *app)
   long count = 0;
 #ifdef RF_NATIVE_NOC
   rf_noc_worker_select(app->noc, app->module, "");
+#endif
+#if defined(__EMSCRIPTEN__)
+  if (app->networked) web_select("");
 #endif
   if (rf_store_thread_count(&app->store, app->module, &count) == SQLITE_OK)
     app->count = count;
@@ -566,6 +591,13 @@ static void open_detail(App *app)
 {
 #ifdef RF_NATIVE_NOC
   rf_noc_worker_select(app->noc, app->module, app->thread);
+#endif
+#if defined(__EMSCRIPTEN__)
+  if (app->networked) {
+    app->web_detail = app->web_older = 0;
+    app->web_restore = -1;
+    web_select(app->thread);
+  }
 #endif
   refresh_detail(app);
   RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
@@ -624,6 +656,13 @@ static void click(App *app, int x, int y)
     }
     for (int i = 0; i < 2; ++i) {
       if (!inside(card_box(i), x, y)) continue;
+#if defined(__EMSCRIPTEN__)
+      if (app->networked && !i) {
+        app->notice = "MESS / NOT CONNECTED IN THIS BUILD";
+        app->dirty = 1;
+        return;
+      }
+#endif
       app->module = i ? RF_FLOOR : RF_MESS;
       go(app, LIST, 1);
       open_list(app);
@@ -640,6 +679,12 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->screen == DETAIL) {
+#if defined(__EMSCRIPTEN__)
+    if (app->web_older && inside((SDL_Rect){ 17, app->height - FOOT + 25, 149, 34 }, x, y)) {
+      web_older(app->thread);
+      return;
+    }
+#endif
     if ((!app->networked || app->can_queue) && inside(composer_box(app), x, y)) {
       SDL_Window *window = SDL_GetKeyboardFocus();
       if (window) {
@@ -704,6 +749,134 @@ static void click(App *app, int x, int y)
     open_detail(app);
   }
 }
+
+#if defined(__EMSCRIPTEN__)
+/* The browser worker parses and commits the persistent projection. These
+ * callbacks materialize its published rows in SDL's in-memory SQLite view. */
+static App *web_app;
+
+static int web_sql(const char *sql, const char *key)
+{
+  sqlite3_stmt *stmt = NULL;
+  int ok = sqlite3_prepare_v2(web_app->store.db, sql, -1, &stmt, NULL) == SQLITE_OK &&
+    (!key || sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT) == SQLITE_OK) &&
+    sqlite3_step(stmt) == SQLITE_DONE;
+  sqlite3_finalize(stmt);
+  return ok;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_state(int state)
+{
+  App *app = web_app;
+  if (!app || state < 0 || state > 4) return;
+  app->web_state = state;
+  app->notice = NULL;
+  if (state != 2) app->web_detail = 0;
+  if (state == 4) {
+    (void)web_sql("DELETE FROM entries WHERE module=2", NULL);
+    (void)web_sql("DELETE FROM threads WHERE module=2", NULL);
+    go(app, HOME, -1);
+    ghost_clear(&app->ghost);
+    app->slide = 0;
+  }
+  app->dirty = 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int rf_web_begin(int detail, const char *key, int replace)
+{
+  App *app = web_app;
+  if (!app || app->web_tx || (detail && (app->screen != DETAIL || strcmp(app->thread, key)))) return 0;
+  if (rf_store_begin(&app->store) != SQLITE_OK) return 0;
+  app->web_tx = app->web_ok = 1;
+  if (detail && replace) app->web_ok = web_sql("DELETE FROM entries WHERE module=2 AND thread=?1", key);
+  else if (!detail && replace) app->web_ok = web_sql("DELETE FROM threads WHERE module=2", NULL);
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_thread(const char *key, double time, const char *title)
+{
+  App *app = web_app;
+  if (app->web_tx && app->web_ok)
+    app->web_ok = rf_store_thread(&app->store, RF_FLOOR, key, (int64_t)time, title) == SQLITE_OK;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_remove(const char *key)
+{
+  App *app = web_app;
+  if (app->web_tx && app->web_ok)
+    app->web_ok = web_sql("DELETE FROM threads WHERE module=2 AND id=?1", key) &&
+      web_sql("DELETE FROM entries WHERE module=2 AND thread=?1", key);
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_entry(const char *key, const char *id, double line,
+                                     const char *name, const char *text)
+{
+  App *app = web_app;
+  if (app->web_tx && app->web_ok)
+    app->web_ok = rf_store_entry(&app->store, RF_FLOOR, key, id, (int64_t)line, name, text) == SQLITE_OK;
+}
+
+EMSCRIPTEN_KEEPALIVE int rf_web_end(int detail, int older, int prepended)
+{
+  App *app = web_app;
+  if (!app->web_tx) return 0;
+  app->web_tx = 0;
+  if (!app->web_ok || rf_store_commit(&app->store) != SQLITE_OK) {
+    (void)rf_store_rollback(&app->store);
+    app->notice = "Could not update the local projection";
+    app->dirty = 1;
+    return 0;
+  }
+  if (app->screen == LIST) {
+    if (rf_store_thread_count(&app->store, app->module, &app->count) != SQLITE_OK) app->count = 0;
+  } else if (detail && app->screen == DETAIL) {
+    app->web_older = older;
+    const long prior_count = app->count;
+    refresh_detail(app);
+    RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    const double pos = app->web_restore >= 0 ? app->web_restore : prior_count == 0 ? INT_MAX :
+      app->lv.pos + prepended * (double)row_h(&rc);
+    app->web_restore = -1;
+    rf_list_scroll_to(&app->lv, &model, area_height(app), pos);
+  }
+  app->win_first = -1;
+  app->win_n = 0;
+  app->dirty = 1;
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_title(const char *key, const char *title)
+{
+  App *app = web_app;
+  if (app->screen == DETAIL && !strcmp(key, app->thread) && strcmp(title, app->title)) {
+    snprintf(app->title, sizeof app->title, "%s", title);
+    SDL_SetWindowTitle(app->window, app->title);
+    app->dirty = 1;
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_detail_state(const char *key, int current)
+{
+  App *app = web_app;
+  if (app->screen == DETAIL && !strcmp(key, app->thread)) {
+    app->web_detail = current;
+    app->dirty = 1;
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_web_restore(const char *key, const char *title, double pos)
+{
+  App *app = web_app;
+  if (app->screen != HOME) return;
+  app->module = RF_FLOOR;
+  snprintf(app->thread, sizeof app->thread, "%s", key);
+  snprintf(app->title, sizeof app->title, "%s", title);
+  go(app, DETAIL, 1);
+  open_detail(app);
+  app->web_restore = pos;
+}
+#endif
 
 static void pointer(App *app, int event, int x, int y, int mouse)
 {
@@ -855,6 +1028,25 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       }
       break;
     case SDL_KEYDOWN:
+#if defined(__EMSCRIPTEN__)
+      if (app->networked && app->screen != HOME) {
+        const SDL_Keycode key = event->key.keysym.sym;
+        if (key == SDLK_l && app->screen == DETAIL && app->web_older) {
+          web_older(app->thread);
+          break;
+        }
+        if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN || key == SDLK_HOME || key == SDLK_END) {
+          RowCtx rows = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+          RFListModel model = make_model(&rows);
+          const int height = area_height(app);
+          const double pos = key == SDLK_HOME ? 0 : key == SDLK_END ? INT_MAX :
+            app->lv.pos + (key == SDLK_PAGEUP ? -height : height);
+          rf_list_scroll_to(&app->lv, &model, height, pos);
+          app->dirty = 1;
+          break;
+        }
+      }
+#endif
       if (event->key.keysym.sym == SDLK_ESCAPE && app->screen != HOME) click(app, 30, 27);
       else if (app->screen == HOME && event->key.keysym.sym == SDLK_1) click(app, 40, 235);
       else if (app->screen == HOME && event->key.keysym.sym == SDLK_2) click(app, 40, 356);
@@ -936,7 +1128,11 @@ static void browser_frame(void *data)
 {
   App *app = data;
   int drew = advance(app, 0);
-  if (drew > 0) SDL_RenderPresent(app->renderer);
+  if (drew > 0) {
+    SDL_RenderPresent(app->renderer);
+    if (app->networked && app->screen == DETAIL && app->count && app->web_restore < 0)
+      web_position(app->thread, app->lv.pos);
+  }
   /* No pthread join on the browser main thread. The page owns this process. */
   if (drew < 0) emscripten_cancel_main_loop();
 }
@@ -1071,6 +1267,10 @@ int main(int argc, char **argv)
     if (!rf_noc_worker_start(app->noc)) app->notice = "NOC worker unavailable";
   }
 #endif
+#if defined(__EMSCRIPTEN__)
+  app->networked = web_enabled();
+  web_app = app;
+#endif
   if (!app->networked) (void)seed(&app->store);
   app->theme = &rf_foundry;
   /* Snapshot runs must converge on a still frame, so no ambient animation. */
@@ -1079,7 +1279,10 @@ int main(int argc, char **argv)
   SDL_StopTextInput();
   if (snapshot_chat) click(app, 40, 235);
 #if defined(__EMSCRIPTEN__)
-  if (!snapshot) emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
+  if (!snapshot) {
+    if (app->networked) web_start();
+    emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
+  }
 #endif
   Uint32 deadline = SDL_GetTicks() + 6000;
   SDL_RendererInfo info = { 0 };

@@ -33,5 +33,7 @@ translation units.
 
 - Keep platform-specific code out of `source/shared/`; add a sibling folder
   under `source/` instead.
-- The preview is deliberately synthetic: no network calls, no provider
-  commands. Keep it that way until SPEC.md says otherwise.
+- The standalone preview is deliberately synthetic. The NOC-hosted WASM
+  browser increment is read-only and uses only its same-origin client API.
+  Native writes remain fixture-only; do not use real targets during tests.
+  See `docs/SPEC.md` for the current release boundary.

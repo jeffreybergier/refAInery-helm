@@ -66,6 +66,12 @@ static int finish(RFStore *db, int ok)
   return 0;
 }
 
+static int64_t epoch(double value)
+{
+  if (value > 1e11) value /= 1000.0;
+  return (int64_t)value;
+}
+
 static int key_ok(const char *key)
 {
   return key && strlen(key) == 64 && strspn(key, "0123456789abcdef") == 64;
@@ -125,7 +131,7 @@ static void fill_session(RFSession *s, const cJSON *session)
   (void)utf8_copy(s->goal, sizeof s->goal, str(session, "goal"));
   (void)utf8_copy(s->prompt, sizeof s->prompt, str(session, "promptPreview"));
   (void)utf8_copy(s->answer, sizeof s->answer, str(session, "answerPreview"));
-  s->modified = number(session, "modified");
+  s->modified = epoch(number(session, "modified"));
   s->unread = cJSON_IsTrue(get(session, "unread"));
   if (managed) {
     (void)utf8_copy(s->m_status, sizeof s->m_status, str(managed, "status"));
@@ -181,8 +187,8 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
   if (!cJSON_IsArray(rows) || (!snapshot && !cJSON_IsArray(removed)) ||
       !cursor || !*cursor || strlen(cursor) >= RF_CURSOR_SIZE ||
       rf_store_begin(db) != SQLITE_OK) return 0;
-  int ok = !snapshot || sql(db, "DELETE FROM threads WHERE module=2") == SQLITE_OK;
-  if (ok && snapshot) ok = sql(db, "DELETE FROM sessions") == SQLITE_OK;
+  int ok = !snapshot || sql(db, "DELETE FROM threads WHERE module=2");
+  if (ok && snapshot) ok = sql(db, "DELETE FROM sessions");
   ok = ok && save_requests(db, get(value, "requests"));
   const cJSON *row;
   cJSON_ArrayForEach(row, rows) {
@@ -194,7 +200,7 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     }
     RFSession full;
     fill_session(&full, session);
-    ok = rf_store_thread(db, RF_FLOOR, key, number(session, "modified"), title) == SQLITE_OK &&
+    ok = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title) == SQLITE_OK &&
       rf_store_session(db, &full) == SQLITE_OK;
   }
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
@@ -252,7 +258,7 @@ int rf_noc_mess(const RFNoc *noc, RFStore *db)
         char title[RF_TITLE_SIZE];
         const char *id = str(row, "id");
         if (!id || !utf8_copy(title, sizeof title, str(row, "title")) ||
-            rf_store_thread(db, RF_MESS, id, number(row, "timestamp"), title) != SQLITE_OK ||
+            rf_store_thread(db, RF_MESS, id, epoch(number(row, "timestamp")), title) != SQLITE_OK ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
                          cJSON_IsTrue(get(row, "sendText")) && str(row, "provider") && str(row, "account")) ||
             rf_store_thread_meta(db, RF_MESS, id,

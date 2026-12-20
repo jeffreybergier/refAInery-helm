@@ -201,22 +201,9 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     }
     RFSession full;
     fill_session(&full, session);
-    {
-      int t = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title);
-      int s = t == SQLITE_OK ? rf_store_session(db, &full) : t;
-#ifdef RF_SYNC_DEBUG
-      if (s != SQLITE_OK) fprintf(stderr, "row %d fail t=%d s=%d key=%s titlelen=%zu\n",
-                                  __LINE__, t, s, key, strlen(title));
-#endif
-      ok = s == SQLITE_OK;
-#ifdef RF_SYNC_DEBUG
-      fprintf(stderr, "row iter ok=%d\n", ok);
-#endif
-    }
+    ok = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title) == SQLITE_OK &&
+      rf_store_session(db, &full) == SQLITE_OK;
   }
-#ifdef RF_SYNC_DEBUG
-  fprintf(stderr, "ff: loop done ok=%d\n", ok);
-#endif
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
     const char *key = cJSON_GetStringValue(row);
     if (!ok || !key_ok(key)) { ok = 0; break; }

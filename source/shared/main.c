@@ -212,6 +212,7 @@ static int list_height(const App *app)
 {
   return area_height(app) - (list_top(app) - HEAD);
 }
+// @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(int i) { return (SDL_Rect){ 16 + i * 82, HEAD + 2, 78, 30 }; }
 static SDL_Rect search_box(void) { return (SDL_Rect){ 16, HEAD + CTRL_H + 2, 328, SRCH_H - 4 }; }
 static size_t total_rows(const App *app)

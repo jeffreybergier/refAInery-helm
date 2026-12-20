@@ -179,6 +179,7 @@ static int save_requests(RFStore *db, const cJSON *requests)
   return 1;
 }
 
+// @relation(RF-SW-HELM-008, scope=line, role=Implementation)
 static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
 {
   const cJSON *rows = get(value, snapshot ? "sessions" : "upserts");
@@ -257,6 +258,7 @@ int rf_noc_floor(const RFNoc *noc, RFStore *db)
   return ok && !reset;
 }
 
+// @relation(RF-SW-HELM-008, scope=line, role=Implementation)
 int rf_noc_mess(const RFNoc *noc, RFStore *db)
 {
   char cursor[3 * RF_ID_SIZE] = "";
@@ -385,6 +387,7 @@ static int save_history(RFStore *db, RFModule module, const char *thread,
   return finish(db, ok);
 }
 
+// @relation(RF-SW-HELM-010, scope=line, role=Implementation)
 int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
 {
   char target[3 * RF_ID_SIZE], path[4096];
@@ -471,6 +474,7 @@ static void put_metric(char *line, size_t size, const char *label,
   else (void)snprintf(line, size, "%s: %.0f", label, value);
 }
 
+// @relation(RF-SW-HELM-010, scope=line, role=Implementation)
 int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
                              size_t max)
 {

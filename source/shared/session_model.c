@@ -102,6 +102,7 @@ static int compare_items(const Item *a, const Item *b, RFSessionSort sort)
   return strcmp(a->unit.key, b->unit.key);
 }
 
+// @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 int rf_session_build(const RFSession *sessions, size_t ns,
                      const RFRequest *requests, size_t nr,
                      const RFSessionQuery *q, RFSessionModel *model)

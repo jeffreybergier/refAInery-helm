@@ -3,6 +3,7 @@
 #include <cJSON.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const cJSON *get(const cJSON *node, const char *key)
@@ -13,6 +14,11 @@ static const cJSON *get(const cJSON *node, const char *key)
 static const char *str(const cJSON *node, const char *key)
 {
   return cJSON_GetStringValue(get(node, key));
+}
+static const char *str_or(const cJSON *node, const char *key)
+{
+  const char *v = str(node, key);
+  return v ? v : "";
 }
 
 static int64_t number(const cJSON *node, const char *key)
@@ -107,6 +113,66 @@ static cJSON *json_get(const RFNoc *noc, const char *path)
   return value;
 }
 
+static void fill_session(RFSession *s, const cJSON *session)
+{
+  memset(s, 0, sizeof *s);
+  const cJSON *managed = get(session, "managed");
+  const cJSON *job = get(session, "job");
+  const cJSON *digest = get(session, "digest");
+  (void)utf8_copy(s->key, sizeof s->key, str(session, "key"));
+  (void)utf8_copy(s->title, sizeof s->title, str(session, "title"));
+  (void)utf8_copy(s->cwd, sizeof s->cwd, str(session, "cwd"));
+  (void)utf8_copy(s->goal, sizeof s->goal, str(session, "goal"));
+  (void)utf8_copy(s->prompt, sizeof s->prompt, str(session, "promptPreview"));
+  (void)utf8_copy(s->answer, sizeof s->answer, str(session, "answerPreview"));
+  s->modified = number(session, "modified");
+  s->unread = cJSON_IsTrue(get(session, "unread"));
+  if (managed) {
+    (void)utf8_copy(s->m_status, sizeof s->m_status, str(managed, "status"));
+    (void)utf8_copy(s->m_kind, sizeof s->m_kind, str(managed, "kind"));
+    (void)utf8_copy(s->m_agent, sizeof s->m_agent, str(managed, "agentId"));
+    (void)utf8_copy(s->m_run, sizeof s->m_run, str(managed, "runId"));
+    (void)utf8_copy(s->m_request, sizeof s->m_request, str(managed, "requestId"));
+    s->depth = (int)number(managed, "depth");
+    const cJSON *root = get(managed, "isRoot");
+    s->is_root = root ? cJSON_IsTrue(root)
+                      : s->m_agent[0] && !strcmp(s->m_agent, "agent-001");
+  }
+  if (job) {
+    (void)utf8_copy(s->j_status, sizeof s->j_status, str(job, "status"));
+    (void)utf8_copy(s->j_root, sizeof s->j_root, str(job, "rootAgent"));
+    (void)utf8_copy(s->j_priority, sizeof s->j_priority, str(job, "priority"));
+    (void)utf8_copy(s->j_received, sizeof s->j_received, str(job, "receivedAt"));
+    s->cancel = cJSON_IsTrue(get(job, "cancelRequested"));
+  }
+  if (digest) {
+    (void)utf8_copy(s->d_first, sizeof s->d_first, str(digest, "firstActivity"));
+    (void)utf8_copy(s->d_last, sizeof s->d_last, str(digest, "lastActivity"));
+  }
+}
+
+static int save_requests(RFStore *db, const cJSON *requests)
+{
+  if (!cJSON_IsArray(requests)) return 1;
+  const cJSON *item;
+  cJSON_ArrayForEach(item, requests) {
+    const char *id = str(item, "id");
+    RFRequest r;
+    memset(&r, 0, sizeof r);
+    if (!id || !*id) return 0;
+    (void)snprintf(r.id, sizeof r.id, "%s", id);
+    (void)snprintf(r.status, sizeof r.status, "%s", str_or(item, "status"));
+    (void)snprintf(r.received, sizeof r.received, "%s", str_or(item, "receivedAt"));
+    (void)snprintf(r.run, sizeof r.run, "%s", str_or(item, "runId"));
+    (void)snprintf(r.goal, sizeof r.goal, "%s", str_or(item, "goal"));
+    (void)snprintf(r.root, sizeof r.root, "%s", str_or(item, "root"));
+    (void)snprintf(r.priority, sizeof r.priority, "%s", str_or(item, "priority"));
+    r.cancel = cJSON_IsTrue(get(item, "cancelRequested"));
+    if (rf_store_request(db, &r) != SQLITE_OK) return 0;
+  }
+  return 1;
+}
+
 static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
 {
   const cJSON *rows = get(value, snapshot ? "sessions" : "upserts");
@@ -115,7 +181,9 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
   if (!cJSON_IsArray(rows) || (!snapshot && !cJSON_IsArray(removed)) ||
       !cursor || !*cursor || strlen(cursor) >= RF_CURSOR_SIZE ||
       rf_store_begin(db) != SQLITE_OK) return 0;
-  int ok = !snapshot || sql(db, "DELETE FROM threads WHERE module=2");
+  int ok = !snapshot || sql(db, "DELETE FROM threads WHERE module=2") == SQLITE_OK;
+  if (ok && snapshot) ok = sql(db, "DELETE FROM sessions") == SQLITE_OK;
+  ok = ok && save_requests(db, get(value, "requests"));
   const cJSON *row;
   cJSON_ArrayForEach(row, rows) {
     const cJSON *session = get(row, "session");
@@ -124,12 +192,16 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     if (!ok || !key_ok(key) || !utf8_copy(title, sizeof title, str(session, "title"))) {
       ok = 0; break;
     }
-    ok = rf_store_thread(db, RF_FLOOR, key, number(session, "modified"), title) == SQLITE_OK;
+    RFSession full;
+    fill_session(&full, session);
+    ok = rf_store_thread(db, RF_FLOOR, key, number(session, "modified"), title) == SQLITE_OK &&
+      rf_store_session(db, &full) == SQLITE_OK;
   }
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
     const char *key = cJSON_GetStringValue(row);
     if (!ok || !key_ok(key)) { ok = 0; break; }
-    ok = by_id(db, "DELETE FROM threads WHERE module=2 AND id=?1", key);
+    ok = by_id(db, "DELETE FROM threads WHERE module=2 AND id=?1", key) &&
+      by_id(db, "DELETE FROM sessions WHERE key=?1", key);
   }
   ok = ok && sql(db, "DELETE FROM entries WHERE module=2 AND NOT EXISTS "
                 "(SELECT 1 FROM threads WHERE module=2 AND id=entries.thread)") &&
@@ -182,7 +254,11 @@ int rf_noc_mess(const RFNoc *noc, RFStore *db)
         if (!id || !utf8_copy(title, sizeof title, str(row, "title")) ||
             rf_store_thread(db, RF_MESS, id, number(row, "timestamp"), title) != SQLITE_OK ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
-                         cJSON_IsTrue(get(row, "sendText")) && str(row, "provider") && str(row, "account"))) {
+                         cJSON_IsTrue(get(row, "sendText")) && str(row, "provider") && str(row, "account")) ||
+            rf_store_thread_meta(db, RF_MESS, id,
+                                 str_or(row, "provider"),
+                                 str_or(row, "kind"),
+                                 cJSON_IsTrue(get(row, "unread"))) != SQLITE_OK) {
           ok = 0; break;
         }
       }
@@ -270,9 +346,65 @@ static int save_history(RFStore *db, RFModule module, const char *thread,
         rf_store_entry(db, module, thread, id, time, author, text) != SQLITE_OK) {
       ok = 0; break;
     }
+    if (module == RF_MESS && ok) {
+      const cJSON *media = get(item, "media");
+      int edited = cJSON_IsTrue(get(item, "edited"));
+      int redacted = cJSON_IsTrue(get(item, "redacted"));
+      const char *thread_root = str(item, "threadRoot");
+      int rich = edited || redacted || thread_root || media;
+      if (rich) {
+        char kind[RF_SMALL_SIZE] = "", name[RF_TITLE_SIZE] = "";
+        (void)utf8_copy(kind, sizeof kind, media ? str(media, "kind") : NULL);
+        (void)utf8_copy(name, sizeof name, media ? str(media, "name") : NULL);
+        ok = rf_store_entry_meta(db, module, thread, id, edited, redacted,
+                                 thread_root ? thread_root : "", kind, name,
+                                 media && cJSON_IsTrue(get(media, "available"))) == SQLITE_OK;
+      }
+    }
   }
   if (module == RF_FLOOR) ok = ok && transcript_set(db, thread, str(document, "cursor"), older);
   return finish(db, ok);
+}
+
+int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
+{
+  char target[3 * RF_ID_SIZE], path[4096];
+  if (!key_ok(key) || !encode(target, sizeof target, key)) return 0;
+  int n = snprintf(path, sizeof path, "/api/pi-sessions/%s/statistics", target);
+  if (n < 0 || (size_t)n >= sizeof path) return 0;
+  cJSON *value = json_get(noc, path);
+  if (!value) return 0;
+  char *body = cJSON_PrintUnformatted(value);
+  cJSON_Delete(value);
+  if (!body) return 0;
+  sqlite3_exec(db->db, "CREATE TABLE IF NOT EXISTS noc_statistics("
+    "session TEXT PRIMARY KEY,body TEXT NOT NULL);", NULL, NULL, NULL);
+  sqlite3_stmt *q = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "INSERT INTO noc_statistics VALUES(?1,?2) ON CONFLICT(session) "
+    "DO UPDATE SET body=excluded.body", -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_bind_text(q, 1, key, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(q, 2, body, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_step(q) == SQLITE_DONE;
+  sqlite3_finalize(q);
+  free(body);
+  return ok;
+}
+
+int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size)
+{
+  sqlite3_stmt *q = NULL;
+  out[0] = '\0';
+  int ok = sqlite3_prepare_v2(db->db,
+    "SELECT body FROM noc_statistics WHERE session=?1", -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_bind_text(q, 1, key, -1, SQLITE_TRANSIENT) == SQLITE_OK;
+  if (ok && sqlite3_step(q) == SQLITE_ROW) {
+    const char *body = (const char *)sqlite3_column_text(q, 0);
+    ok = body && strlen(body) < size && !memchr(body, 0, strlen(body));
+    if (ok) memcpy(out, body, strlen(body) + 1);
+  }
+  sqlite3_finalize(q);
+  return ok;
 }
 
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id)

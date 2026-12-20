@@ -122,6 +122,26 @@ int main(void)
   (void)snprintf(requests[0].status, sizeof requests[0].status, "running");
   assert(rf_session_wrapup(&requests[0]) && rf_session_cancellable(&requests[0]));
 
+  /* Sort stress: a full page must sort completely and lose no unit. */
+  {
+    static RFSession many[40];
+    RFSessionModel big;
+    char key[64], title[32];
+    for (int i = 0; i < 40; ++i) {
+      (void)snprintf(key, sizeof key, "k%02d", i);
+      (void)snprintf(title, sizeof title, "t%02d", i);
+      set_session(&many[i], key, title, 1000 + i * 7, "", 1, "", "", 0, "", "");
+    }
+    RFSessionQuery q2 = { .scope = RF_SCOPE_PI, .sort = RF_SORT_UPDATED };
+    assert(rf_session_build(many, 40, requests, 0, &q2, &big) == SQLITE_OK);
+    assert(big.count == 40);
+    for (int i = 1; i < 40; ++i) {
+      assert(big.units[i].updated <= big.units[i - 1].updated);
+      for (int j = 0; j < i; ++j)
+        assert(strcmp(big.units[i].key, big.units[j].key));
+    }
+  }
+
   puts("session-model: grouping, scope, search, unread, sort and gates passed");
   return 0;
 }

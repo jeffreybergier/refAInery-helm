@@ -239,10 +239,10 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     order[visible++] = i;
   }
   for (size_t i = 1; i < visible; ++i) {
-    size_t j = i;
-    while (j && compare_items(&items[order[j - 1]], &items[order[j]], q->sort) > 0) --j;
+    size_t j = i, v = order[i];
+    while (j && compare_items(&items[order[j - 1]], &items[v], q->sort) > 0) --j;
     for (size_t k = i; k > j; --k) order[k] = order[k - 1];
-    order[j] = i;
+    order[j] = v;
   }
   for (size_t u = 0; u < visible; ++u) {
     model->units[u] = items[order[u]].unit;

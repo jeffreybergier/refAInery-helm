@@ -349,7 +349,7 @@ int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,
     " ORDER BY modified DESC,key LIMIT ?1", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, (int)limit);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-    if (*count >= limit) rc = SQLITE_RANGE;
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
     rc = read_session(stmt, &rows[*count]);
     if (rc == SQLITE_OK) ++*count;
   }
@@ -388,7 +388,7 @@ int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
     "ORDER BY id LIMIT ?1", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, (int)limit);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-    if (*count >= limit) rc = SQLITE_RANGE;
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
     RFRequest *row = &rows[*count];
     rc = copy_column(stmt, 0, row->id, sizeof row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->status, sizeof row->status);

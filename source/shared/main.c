@@ -338,8 +338,26 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFEntry *item = &app->win_entries[idx];
     rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, 326, height - 10 }, theme->plate);
     rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, 2, height - 10 }, theme->edge);
+    char body[RF_TEXT_SIZE];
+    const char *text = item->text;
+    if (item->redacted) text = "[Message redacted]";
+    else {
+      size_t used = snprintf(body, sizeof body, "%s", text);
+      if (item->edited && used + 9 < sizeof body)
+        (void)snprintf(body + used, sizeof body - used, " · edited");
+      if (item->media_kind[0] && used + 9 < sizeof body)
+        (void)snprintf(body + used, sizeof body - used, " · %s",
+                       item->media_name[0] ? item->media_name : item->media_kind);
+      if (item->media_kind[0] && !item->media_available &&
+          used + 14 < sizeof body)
+        (void)snprintf(body + used, sizeof body - used, " (unavailable)");
+      if (item->thread_root[0])
+        (void)snprintf(body, sizeof body, "↳ %s", text);
+      text = body;
+    }
     label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
-    label(app, item->text, 32 + dx, y + 31, 293, 15, 2, 0, theme->ink);
+    label(app, text, 32 + dx, y + 31, 293, 15, 2, 0,
+          item->redacted ? theme->dim : theme->ink);
   } else {
     long q = (long)row - rc->count;
     if (q < 0 || (size_t)q >= rc->pending_n) return;

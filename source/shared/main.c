@@ -839,8 +839,11 @@ static void ghost_clear(Ghost *g)
 }
 
 /* Push or pop a screen, keeping the outgoing view for the slide transition. */
+static void boot(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
 static void go(App *app, Screen next, int dir)
 {
+  boot("nav: %d->%d dir=%d\n", app->screen, next, dir);
   Ghost *g = &app->ghost;
   ghost_clear(g);
   g->view.screen = app->screen;
@@ -1056,6 +1059,7 @@ static void click(App *app, int x, int y)
 
 static void pointer(App *app, int event, int x, int y, int mouse)
 {
+  boot("ptr: ev=%d x=%d y=%d mouse=%d\n", event, x, y, mouse);
   if (event == 0) {
     app->down = 1;
     app->dragged = 0;
@@ -1260,8 +1264,12 @@ static int advance(App *app, int snapshot_chat)
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf)) {
     if (!strcmp(app->outcome_buf, "STATISTICS UPDATED")) {
       app->stats_n = 0;
-      if (rf_noc_statistics_render(&app->store, app->thread,
-                                   app->stats_lines, 14, &app->stats_n))
+      boot("stats: render start thread=%s\n", app->thread);
+      int n = rf_noc_statistics_render(&app->store, app->thread,
+                                       app->stats_lines, 14);
+      app->stats_n = n > 0 ? (size_t)n : 0;
+      boot("stats: render n=%zu\n", app->stats_n);
+      if (n > 0)
         app->stats_open = 1;
       else
         app->notice = "Statistics unavailable";

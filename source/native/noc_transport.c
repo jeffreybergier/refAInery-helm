@@ -50,6 +50,14 @@ static int header(struct curl_slist **list, const char *value)
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {
+  return rf_noc_request_kind(noc, path,
+    !strcmp(path, "/api/mess/send") ? "mess-send" :
+    !strcmp(path, "/api/requests") ? "submit" : "reply", json, response);
+}
+
+int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
+                        const char *json, RFResponse *response)
+{
   if (!rf_noc_origin_valid(noc->origin) || !noc->ca || !*noc->ca || !noc->pat ||
       strlen(noc->pat) != 68 || strncmp(noc->pat, "rfn_", 4) ||
       strspn(noc->pat + 4, "0123456789abcdef") != 64 ||
@@ -70,10 +78,12 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
   if (json) {
     char origin[300];
     snprintf(origin, sizeof origin, "Origin: %s", noc->origin);
-    if (!header(&headers, origin) || !header(&headers, "Content-Type: application/json") ||
-        !header(&headers, !strcmp(path, "/api/mess/send") ? "X-Refainery-Request: mess-send" :
-          !strcmp(path, "/api/requests") ? "X-Refainery-Request: submit" :
-          "X-Refainery-Request: reply")) goto done;
+    char request_header[64];
+    if (snprintf(request_header, sizeof request_header,
+                 "X-Refainery-Request: %s", kind) < 0 || strlen(kind) > 16 ||
+        !header(&headers, origin) ||
+        !header(&headers, "Content-Type: application/json") ||
+        !header(&headers, request_header)) goto done;
     SET(CURLOPT_POSTFIELDS, json);
   }
   SET(CURLOPT_URL, url);

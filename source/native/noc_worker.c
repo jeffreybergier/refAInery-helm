@@ -19,6 +19,9 @@ struct RFNocWorker {
   SDL_atomic_t stop, revision;
   RFModule module;
   int fixture;
+  /* Single in-flight action slot; the UI enqueues and the worker executes. */
+  char a_kind[16], a_path[512], a_body[2048], outcome[96];
+  int a_pending, a_running;
 };
 
 static int append(char *out, size_t size, const char *prefix, const char *name)
@@ -105,6 +108,38 @@ static int work(void *opaque)
     before = sqlite3_total_changes(db.db);
     if (!SDL_AtomicGet(&w->stop) && *selected) (void)rf_noc_history(&noc, &db, module, selected);
     if (before != sqlite3_total_changes(db.db)) SDL_AtomicIncRef(&w->revision);
+    char kind[16], path[512], body[2048];
+    SDL_LockMutex(w->lock);
+    int pending = w->a_pending;
+    if (pending) {
+      memcpy(kind, w->a_kind, sizeof kind);
+      memcpy(path, w->a_path, sizeof path);
+      memcpy(body, w->a_body, sizeof body);
+      w->a_pending = 0;
+      w->a_running = 1;
+    }
+    SDL_UnlockMutex(w->lock);
+    if (pending) {
+      char result[96];
+      if (!strcmp(kind, "statistics")) {
+        int ok = rf_noc_statistics(&noc, &db, path);
+        (void)snprintf(result, sizeof result, "%s",
+                       ok ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+      } else {
+        static const char *const names[] = {
+          "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
+          "ACTION REJECTED"
+        };
+        int outcome = rf_noc_action(&noc, kind, path, body[0] ? body : NULL);
+        (void)snprintf(result, sizeof result, "%s",
+                       (unsigned)outcome < sizeof names / sizeof names[0]
+                         ? names[outcome] : "ACTION FAILED");
+      }
+      SDL_LockMutex(w->lock);
+      (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
+      w->a_running = 0;
+      SDL_UnlockMutex(w->lock);
+    }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
       SDL_LockMutex(w->lock);
@@ -126,6 +161,48 @@ int rf_noc_worker_start(RFNocWorker *w)
 }
 
 int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->fixture; }
+
+int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,
+                         const char *json)
+{
+  if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
+      strlen(path) >= sizeof w->a_path) return 0;
+  int ok = 0;
+  SDL_LockMutex(w->lock);
+  if (!w->a_pending && !w->a_running) {
+    (void)snprintf(w->a_kind, sizeof w->a_kind, "%s", kind);
+    (void)snprintf(w->a_path, sizeof w->a_path, "%s", path);
+    (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? : "");
+    w->a_pending = 1;
+    ok = 1;
+  }
+  SDL_UnlockMutex(w->lock);
+  return ok;
+}
+
+int rf_noc_worker_busy(const RFNocWorker *w)
+{
+  if (!w) return 0;
+  int busy;
+  SDL_LockMutex(w->lock);
+  busy = w->a_pending || w->a_running;
+  SDL_UnlockMutex(w->lock);
+  return busy;
+}
+
+int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size)
+{
+  if (!w) return 0;
+  int has = 0;
+  SDL_LockMutex(w->lock);
+  if (w->outcome[0]) {
+    (void)snprintf(out, size, "%s", w->outcome);
+    w->outcome[0] = '\0';
+    has = 1;
+  }
+  SDL_UnlockMutex(w->lock);
+  return has;
+}
 
 void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
 {

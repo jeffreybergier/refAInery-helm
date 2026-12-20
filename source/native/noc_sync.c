@@ -407,6 +407,22 @@ int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size)
   return ok;
 }
 
+int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
+                  const char *json)
+{
+  RFResponse r = { 0 };
+  if (!rf_noc_request_kind(noc, path, kind, json ? json : "", &r)) {
+    rf_noc_response_free(&r);
+    return RF_ACTION_FAILED;
+  }
+  int outcome;
+  if (r.status >= 200 && r.status < 300) outcome = RF_ACTION_ACCEPTED;
+  else if (r.status == 502 || r.status == 504) outcome = RF_ACTION_UNKNOWN;
+  else outcome = RF_ACTION_REJECTED;
+  rf_noc_response_free(&r);
+  return outcome;
+}
+
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
 {
   char target[3 * RF_ID_SIZE], cursor[RF_CURSOR_SIZE] = "";

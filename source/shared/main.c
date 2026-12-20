@@ -1222,6 +1222,10 @@ int main(int argc, char **argv)
       return 2;
     }
   }
+#if defined(__EMSCRIPTEN__)
+  /* Do not let SDL intercept keyboard navigation in the HTML workspace. */
+  (void)SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
+#endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
     SDL_Log("SDL init: %s", SDL_GetError());
     return 1;

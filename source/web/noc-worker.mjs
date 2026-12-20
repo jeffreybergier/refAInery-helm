@@ -1,15 +1,17 @@
+import { createActions } from './noc-actions.mjs';
 import { applyFloor, boundedJson, feedFrames, mergeTranscript, sessionKey, transcriptRows } from './noc-protocol.mjs';
 
 let scope, database, floor, detail, selected = '', detailRequest, feedRequest;
-let connected = false, selection = 0, unauthorized = false;
+let connected = false, selection = 0, unauthorized = false, writable = false;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const options = { credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
+const scoped = signal => ({ ...options, signal, headers: { 'X-RefAInery-Cache-Scope': scope } });
 const send = (type, fields = {}) => postMessage({ type, ...fields });
 const state = status => send('state', { status });
 
 function openCache() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('refainery-helm-noc-v1', 1);
+    const request = indexedDB.open('refainery-helm-noc-v2', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('projection');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -45,6 +47,7 @@ function put(key, value, previous) {
 }
 
 function publishFloor(next, previous) {
+  send('workspace-floor', { sessions: next.rows, requests: next.requests ?? [] });
   if (!previous) send('floor', { replace: true, rows: next.rows, remove: [] });
   else {
     const old = new Map(previous.rows.map(row => [row.key, row]));
@@ -94,7 +97,7 @@ function refreshDetail(older = false) {
   void (async () => {
     const query = new URLSearchParams({ tier: '2', order: 'desc', errors: '0', format: 'text' });
     async function read() {
-      const response = await fetch(`/api/pi-sessions/${key}?${query}`, { ...options, signal: controller.signal });
+      const response = await fetch(`/api/pi-sessions/${key}?${query}`, scoped(controller.signal));
       if (response.status === 401) revoke();
       if (!response.ok) throw new Error('Detail unavailable');
       const doc = await boundedJson(response);
@@ -144,7 +147,15 @@ function refreshDetail(older = false) {
   });
 }
 
+const workspace = createActions({ db: () => database, scope: () => unauthorized ? null : scope,
+  writeEnabled: () => writable && !unauthorized, onUnauthorized: revoke });
+
 self.onmessage = ({ data }) => {
+  if (data.type === 'workspace') {
+    void workspace(data).then(body => send('workspace-answer', { id: data.id, body }),
+      error => send('workspace-answer', { id: data.id, error: error.message }));
+    return;
+  }
   if (data.type === 'older' && data.key === selected) { refreshDetail(true); return; }
   if (unauthorized || data.type !== 'select' || typeof data.key !== 'string' || (data.key !== '' && !sessionKey.test(data.key))) return;
   detailRequest?.abort();
@@ -170,7 +181,9 @@ async function run() {
       const context = await fetch('/foundry/context', { ...options, signal: abort.signal });
       if (context.status === 401) { revoke(); return; }
       if (!context.ok) throw new Error('NOC unavailable');
-      const { cacheScope } = await boundedJson(context);
+      const { cacheScope, writes } = await boundedJson(context);
+      writable = writes === true;
+      send('workspace-policy', { writable });
       if (typeof cacheScope !== 'string' || !sessionKey.test(cacheScope)) throw new Error('Invalid cache scope');
       if (cacheScope !== scope) {
         if (scope) clearView();
@@ -185,7 +198,7 @@ async function run() {
       }
       const query = new URLSearchParams({ ready: '1' });
       if (floor) query.set('cursor', floor.cursor);
-      const feed = await fetch(`/api/sync?${query}`, { ...options, signal: abort.signal });
+      const feed = await fetch(`/api/sync?${query}`, scoped(abort.signal));
       if (feed.status === 401) { revoke(); return; }
       if (!feed.ok || !feed.body || !feed.headers.get('content-type')?.startsWith('text/event-stream')) {
         throw new Error('FLOOR unavailable');

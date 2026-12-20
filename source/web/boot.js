@@ -17,7 +17,36 @@ Module.startNoc = function () {
   const states = { cached: 1, current: 2, unavailable: 3 };
   const messages = { cached: 'FLOOR: cached or reconnecting', current: 'FLOOR: current', unavailable: 'NOC unavailable' };
   const call = (name, result, types, args) => Module.ccall(`rf_web_${name}`, result, types, args);
-  let worker, scope, saved, pending, last, writeTimer;
+  let worker, scope, saved, pending, last, writeTimer, workspace;
+  const workspaceButton = document.getElementById('workspace-toggle');
+  const workspaceRoot = document.getElementById('workspace');
+  const messagesForWorkspace = new Map(), rpcPending = new Map();
+  let requestId = 0;
+  workspaceButton.addEventListener('click', async () => {
+    if (!workspaceRoot.hidden) {
+      workspaceRoot.hidden = true; Module.canvas.hidden = false;
+      workspaceButton.textContent = 'Open browser workspace';
+      Module.canvas.focus();
+      return;
+    }
+    try {
+      if (!workspace) {
+        const { makeWorkspace } = await import('./workspace.mjs');
+        workspace = makeWorkspace(workspaceRoot, data => new Promise((resolve, reject) => {
+          const id = ++requestId;
+          const timer = setTimeout(() => { rpcPending.delete(id); reject(new Error('NOC response is unconfirmed.')); }, 65000);
+          rpcPending.set(id, { resolve, reject, timer });
+          worker.postMessage({ ...data, id, type: 'workspace' });
+        }));
+        for (const message of messagesForWorkspace.values()) workspace.update(message);
+        messagesForWorkspace.clear();
+      }
+      workspaceRoot.hidden = false; Module.canvas.hidden = true;
+      workspaceButton.textContent = 'Show SDL viewport';
+      workspace.show();
+      workspaceRoot.querySelector('nav button')?.focus();
+    } catch { status.textContent = 'Could not start the browser workspace.'; }
+  });
   const storageKey = () => `refainery-helm-position:${scope}`;
   function flush() {
     clearTimeout(writeTimer);
@@ -47,8 +76,26 @@ Module.startNoc = function () {
   }
   try { worker = new Worker('noc-worker.mjs', { type: 'module' }); }
   catch { failed(); return; }
-  worker.onerror = () => { worker.terminate(); failed(); };
+  worker.onerror = () => {
+    worker.terminate();
+    workspaceButton.hidden = true;
+    workspaceRoot.hidden = true;
+    if (!signIn.hidden) return;
+    Module.canvas.hidden = false;
+    failed();
+  };
+  workspaceButton.hidden = false;
   worker.onmessage = ({ data }) => {
+    if (data.type === 'workspace-answer') {
+      const pending = rpcPending.get(data.id);
+      if (pending) {
+        rpcPending.delete(data.id); clearTimeout(pending.timer);
+        if (data.error) pending.reject(new Error(data.error)); else pending.resolve(data.body);
+      }
+      return;
+    }
+    if (workspace) workspace.update(data);
+    else if (['scope', 'state', 'workspace-policy', 'workspace-floor'].includes(data.type)) messagesForWorkspace.set(data.type, data);
     switch (data.type) {
       case 'scope':
         scope = data.scope;
@@ -61,11 +108,12 @@ Module.startNoc = function () {
         call('state', null, ['number'], [4]);
         status.classList.remove('visually-hidden');
         status.textContent = 'Your NOC session is no longer authorized.';
-        Module.canvas.hidden = true;
+        Module.canvas.hidden = workspaceRoot.hidden = workspaceButton.hidden = true;
         signIn.hidden = false;
         break;
       case 'state':
-        Module.canvas.hidden = false;
+        Module.canvas.hidden = !workspaceRoot.hidden;
+        workspaceButton.hidden = false;
         signIn.hidden = true;
         status.classList.add('visually-hidden');
         status.textContent = messages[data.status];

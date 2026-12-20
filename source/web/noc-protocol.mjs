@@ -59,9 +59,16 @@ export function applyFloor(state, event, value) {
   for (const { session } of source) {
     if (typeof session?.key !== 'string' || !sessionKey.test(session.key) || typeof session.title !== 'string' ||
         !Number.isFinite(session.modified) || session.modified < 0 || session.modified >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid FLOOR session');
-    rows.set(session.key, { key: session.key, title: safe(session.title, 512), modified: Math.trunc(session.modified) });
+    const { managed, job, digest, unread, cwd, promptPreview, answerPreview } = session;
+    const row = { key: session.key, title: safe(session.title, 512), modified: Math.trunc(session.modified) };
+    for (const [key, item] of Object.entries({ managed, job, digest, unread, cwd, promptPreview, answerPreview })) {
+      if (item !== undefined) row[key] = item;
+    }
+    rows.set(session.key, row);
   }
-  return { cursor: value.cursor, rows: [...rows.values()] };
+  const requests = value.requests ?? (snapshot ? undefined : state?.requests);
+  if (requests !== undefined && !Array.isArray(requests)) throw new Error('Invalid FLOOR requests');
+  return { cursor: value.cursor, rows: [...rows.values()], ...(requests && { requests }) };
 }
 
 export function transcriptRows(value) {

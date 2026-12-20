@@ -33,11 +33,14 @@ sh scripts/analyze_wasm_preview.sh
 
 WASM links the same SQLite source version as the pinned Altivec image. To serve the connected preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Use the companion NOC and FLOOR changes for `/foundry/context`, `/api/sync?ready=1`, and `format=text` transcript reads. The dedicated PAT-free listener does not serve this bundle. The browser needs the cross-origin isolation headers NOC supplies for threaded WASM. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
 
-For the read-only browser fixture, pass the isolated NOC checkout explicitly. The smoke test opens and closes its own tab in the `pw` test browser, using no deployed service or live data:
+**Open browser workspace** opens the HTML controls for FLOOR, Messages, Mail and Config. Writes are disabled unless the isolated NOC listener sets `REFAINERY_NOC_FOUNDRY_WRITES=1`. See [rollout and cutover](docs/browser-cutover.md) for proposed URL compatibility and outstanding acceptance gates.
+
+The smoke tests open and close their own tabs in the `pw` test browser, using no deployed service or live data:
 
 ```sh
-node --test source/tests/noc_browser_test.mjs
+node --test source/tests/*_test.mjs
 node scripts/test_browser_noc.mjs /path/to/noc-checkout build/wasm-preview
+node scripts/test_browser_noc.mjs /path/to/noc-checkout build/wasm-preview --workspace
 ```
 
 ## Native NOC on the disposable VM

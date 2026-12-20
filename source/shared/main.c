@@ -383,6 +383,7 @@ static int tools_hit(App *app, int x, int y)
   return ELEM_NONE;
 }
 
+#ifdef RF_NATIVE_NOC
 /* Minimal JSON string escaper for action bodies. */
 static void json_put(char *out, size_t size, const char *text)
 {
@@ -453,6 +454,9 @@ static void tool_action(App *app, int tool)
     app->notice = "Could not queue action";
   app->dirty = 1;
 }
+#else
+static void tool_action(App *app, int tool) { (void)app; (void)tool; }
+#endif
 
 
 

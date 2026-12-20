@@ -417,7 +417,8 @@ static void json_put(char *out, size_t size, const char *text)
 
 static void tool_action(App *app, int tool)
 {
-  char path[512], body[2048];
+  char path[512];
+  char body[2048] = { 0 };
   if (rf_noc_worker_busy(app->noc)) {
     app->notice = "Action in flight";
     return;
@@ -953,7 +954,7 @@ static void click(App *app, int x, int y)
           queued = rf_noc_worker_action(app->noc, "reply", path, body);
         } else {
           (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/prompt", app->thread);
-          (void)snprintf(body, sizeof body, "{\"prompt\":\"", 0);
+          (void)snprintf(body, sizeof body, "{\"prompt\":\"");
           json_put(body + strlen(body), sizeof body - strlen(body), app->draft);
           (void)strcat(body, "\"}");
           queued = rf_noc_worker_action(app->noc, "submit", path, body);

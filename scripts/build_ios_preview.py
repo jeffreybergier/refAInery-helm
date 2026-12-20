@@ -170,7 +170,7 @@ def build():
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
     app = []
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
-               for name in ('main', 'store', 'viewport', 'listview', 'theme')]
+               for name in ('main', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
     sources.extend([*native, ROOT / 'source/native/noc_worker.c'])
     for source in sources:

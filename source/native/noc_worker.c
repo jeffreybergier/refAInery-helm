@@ -172,7 +172,7 @@ int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,
   if (!w->a_pending && !w->a_running) {
     (void)snprintf(w->a_kind, sizeof w->a_kind, "%s", kind);
     (void)snprintf(w->a_path, sizeof w->a_path, "%s", path);
-    (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? : "");
+    (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? json : "");
     w->a_pending = 1;
     ok = 1;
   }

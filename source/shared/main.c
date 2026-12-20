@@ -105,6 +105,14 @@ typedef struct {
   RFSessionModel smodel;
   int search_on;
   char search[RF_SMALL_SIZE];
+  int steer, arm, session_detail, session_managed, can_cancel, can_wrap;
+  char request_id[RF_OPERATION_SIZE];
+  char agent_id[RF_SMALL_SIZE];
+  char notice_buf[96];
+  char outcome_buf[96];
+  char stats_lines[14][128];
+  size_t stats_n;
+  int stats_open;
   const char *notice;
   Ghost ghost;
   int slide, dir;
@@ -201,7 +209,6 @@ static int list_height(const App *app)
 }
 static SDL_Rect chip_box(int i) { return (SDL_Rect){ 16 + i * 82, HEAD + 2, 78, 30 }; }
 static SDL_Rect search_box(void) { return (SDL_Rect){ 16, HEAD + CTRL_H + 2, 328, SRCH_H - 4 }; }
-
 static size_t total_rows(const App *app)
 {
   return app->screen == DETAIL
@@ -223,7 +230,8 @@ static SDL_Rect queue_box(const App *app)
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
-  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64
+  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64,
+  ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -359,11 +367,103 @@ static RFListModel make_model(RowCtx *ctx)
   model.draw_row = draw_row;
   return model;
 }
+static SDL_Rect tool_box(int i) { return (SDL_Rect){ 16 + i * 64, 90, 60, 18 }; }
+
+/* FLOOR session detail shows an action toolbar mirroring the NOC web gates. */
+static int tools_visible(const App *app)
+{
+  return app->networked && app->module == RF_FLOOR &&
+    app->screen == DETAIL && app->session_detail;
+}
+static int tools_hit(App *app, int x, int y)
+{
+  if (!tools_visible(app)) return ELEM_NONE;
+  for (int i = 0; i < 5; ++i)
+    if (inside(tool_box(i), x, y)) return ELEM_TOOL0 + i;
+  return ELEM_NONE;
+}
+
+/* Minimal JSON string escaper for action bodies. */
+static void json_put(char *out, size_t size, const char *text)
+{
+  size_t n = 0;
+  for (const char *p = text; *p && n + 6 < size; ++p) {
+    if (*p == '"' || *p == '\\') out[n++] = '\\', out[n++] = *p;
+    else if (*p == '\n') out[n++] = '\\', out[n++] = 'n';
+    else if ((unsigned char)*p < 0x20) out[n++] = ' ';
+    else out[n++] = *p;
+  }
+  out[n] = '\0';
+}
+
+static void tool_action(App *app, int tool)
+{
+  char path[512], body[2048];
+  if (rf_noc_worker_busy(app->noc)) {
+    app->notice = "Action in flight";
+    return;
+  }
+  const char *kind = NULL;
+  switch (tool) {
+    case 0:
+      (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/read", app->thread);
+      kind = "read";
+      break;
+    case 1:
+      if (!app->request_id[0] || !app->can_wrap) {
+        app->notice = "Wrap-up not available";
+        return;
+      }
+      (void)snprintf(path, sizeof path, "/api/requests/%s/wrap-up", app->request_id);
+      kind = "wrap-up";
+      break;
+    case 2:
+      if (!app->request_id[0] || !app->can_cancel) {
+        app->notice = "Cancel not available";
+        return;
+      }
+      if (app->arm <= (int)app->frame) {
+        app->arm = (int)app->frame + 300;
+        app->dirty = 1;
+        return;
+      }
+      (void)snprintf(path, sizeof path, "/api/requests/%s/cancel", app->request_id);
+      kind = "cancel";
+      break;
+    case 3:
+      if (app->stats_open) {
+        app->stats_open = 0;
+        app->dirty = 1;
+        return;
+      }
+      if (app->stats_n) {
+        app->stats_open = 1;
+        app->dirty = 1;
+        return;
+      }
+      (void)snprintf(path, sizeof path, "%s", app->thread);
+      kind = "statistics";
+      break;
+    default:
+      app->steer = !app->steer;
+      app->dirty = 1;
+      return;
+  }
+  if (!rf_noc_worker_action(app->noc, kind, path, body[0] ? body : NULL))
+    app->notice = "Could not queue action";
+  app->dirty = 1;
+}
+
 
 
 /* Interactive element under a point; mirrors the hit order of click(). */
 static int hit(App *app, int x, int y)
 {
+  if (app->stats_open) {
+    if (inside((SDL_Rect){ 140, app->height - 92, 80, 30 }, x, y))
+      return ELEM_STATCLOSE;
+    return ELEM_NONE;
+  }
   if (app->screen == HOME) {
     if (inside(finish_box(app), x, y)) return ELEM_FINISH;
     for (int i = 0; i < 2; ++i)
@@ -372,6 +472,8 @@ static int hit(App *app, int x, int y)
   }
   if (inside(back_box(), x, y)) return ELEM_BACK;
   if (app->screen == DETAIL) {
+    int tool = tools_hit(app, x, y);
+    if (tool != ELEM_NONE) return tool;
     if (inside(composer_box(app), x, y)) return ELEM_COMPOSER;
     if (inside(queue_box(app), x, y)) return ELEM_QUEUE;
     return ELEM_NONE;
@@ -405,6 +507,9 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   }
   if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
     *out = chip_box(id - ELEM_SCOPE); return 1;
+  }
+  if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5 && tools_visible(app)) {
+    *out = tool_box(id - ELEM_TOOL0); return 1;
   }
   if (id >= ELEM_ROWS && app->screen == LIST && app->count > 0) {
     int i = id - ELEM_ROWS;
@@ -503,6 +608,17 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   }
   label(app, "< Back", 27 + dx, 26, 56, 13, 1, 1, theme->ink);
   if (v->screen == DETAIL) label(app, v->title ? v->title : "", 16 + dx, 77, 140, 14, 1, 1, theme->ink);
+  if (live && v->screen == DETAIL && tools_visible(app)) {
+    static const char *const labels[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
+    for (int i = 0; i < 5; ++i) {
+      RFState state = state_for(app, ELEM_TOOL0 + i);
+      if (i == 4 && app->steer) state = RF_STATE_PRESSED;
+      const char *text = labels[i];
+      if (i == 2 && app->arm > (int)app->frame) text = "CONFIRM";
+      badge(app, (SDL_Rect){ tool_box(i).x + dx, tool_box(i).y, tool_box(i).w,
+                             tool_box(i).h }, text, state);
+    }
+  }
   {
     int top = v->screen == LIST ? list_top(app) : HEAD;
     int high = v->screen == LIST ? list_height(app) : area_height(app);
@@ -529,13 +645,17 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
             app->search[0] ? theme->ink : theme->dim);
     }
   }
-  if (v->screen == DETAIL && (!app->networked || (live && app->can_queue))) {
+  if (v->screen == DETAIL &&
+      (!app->networked || (live && app->can_queue) ||
+       (live && tools_visible(app)))) {
     int y = app->height - FOOT;
     SDL_Rect box = composer_box(app);
     box.x += dx;
     rf_plate(app->renderer, box, theme, state_for(app, ELEM_COMPOSER));
     const char *prompt = v->module == RF_MESS ? "Write a message" :
-      app->networked && !app->thread[0] ? "Write a goal" : "Write a reply";
+      app->networked && !app->thread[0] ? "Write a goal" :
+      app->steer ? "Steer instruction" :
+      app->session_managed ? "Write a reply" : "Write a follow-up";
     if (live && app->composition[0]) prompt = app->composition;
     else if (live && app->draft[0]) prompt = app->draft;
     label(app, prompt, 27 + dx, y + 33, 214, 14, 1, 0, theme->ink);
@@ -585,6 +705,15 @@ static void draw(App *app)
     RFListModel model = make_model(&rc);
     rf_list_bar(&app->lv, &model, app->renderer, theme, list_top(app),
                 WIDTH, list_height(app));
+  }
+  if (app->stats_open) {
+    rf_plate(app->renderer, (SDL_Rect){ 12, 70, 336, app->height - 140 },
+             theme, RF_STATE_NORMAL);
+    label(app, "SESSION STATISTICS", 28, 86, 300, 18, 1, 1, theme->brass);
+    for (size_t i = 0; i < app->stats_n; ++i)
+      label(app, app->stats_lines[i], 28, 118 + i * 26, 304, 13, 1, 0, theme->ink);
+    badge(app, (SDL_Rect){ 140, app->height - 92, 80, 30 }, "CLOSE",
+          state_for(app, ELEM_STATCLOSE));
   }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
@@ -715,6 +844,13 @@ static void go(App *app, Screen next, int dir)
 
 static void click(App *app, int x, int y)
 {
+  if (app->stats_open) {
+    if (inside((SDL_Rect){ 140, app->height - 92, 80, 30 }, x, y)) {
+      app->stats_open = 0;
+      app->dirty = 1;
+    }
+    return;
+  }
   if (app->screen == HOME) {
     if (inside(finish_box(app), x, y)) {
       app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
@@ -742,7 +878,13 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->screen == DETAIL) {
-    if ((!app->networked || app->can_queue) && inside(composer_box(app), x, y)) {
+    int tool = tools_hit(app, x, y);
+    if (tool != ELEM_NONE) {
+      tool_action(app, tool - ELEM_TOOL0);
+      return;
+    }
+    if ((!app->networked || app->can_queue || tools_visible(app)) &&
+        inside(composer_box(app), x, y)) {
       SDL_Window *window = SDL_GetKeyboardFocus();
       if (window) {
         int w = 0;
@@ -765,7 +907,45 @@ static void click(App *app, int x, int y)
       (void)snprintf(send.text, sizeof send.text, "%s", app->draft);
       int queued;
 #ifdef RF_NATIVE_NOC
-      if (app->networked) queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
+      if (app->networked && app->module == RF_FLOOR && app->session_detail) {
+        char path[512], body[2048];
+        unsigned int id[4];
+        sqlite3_randomness((int)sizeof id, id);
+        char operation[64];
+        (void)snprintf(operation, sizeof operation, "helm-%08x%08x%08x%08x",
+                       id[0], id[1], id[2], id[3]);
+        if (app->steer && app->request_id[0] && app->agent_id[0]) {
+          (void)snprintf(path, sizeof path, "/api/requests/%s/agents/%s/steer",
+                         app->request_id, app->agent_id);
+          (void)snprintf(body, sizeof body,
+                         "{\"operationId\":\"%s\",\"message\":\"", operation);
+          json_put(body + strlen(body), sizeof body - strlen(body), app->draft);
+          (void)strcat(body, "\"}");
+          queued = rf_noc_worker_action(app->noc, "steer", path, body);
+        } else if (app->session_managed && app->request_id[0]) {
+          (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/reply", app->thread);
+          (void)snprintf(body, sizeof body,
+                         "{\"operationId\":\"%s\",\"message\":\"", operation);
+          json_put(body + strlen(body), sizeof body - strlen(body), app->draft);
+          (void)strcat(body, "\"}");
+          queued = rf_noc_worker_action(app->noc, "reply", path, body);
+        } else {
+          (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/prompt", app->thread);
+          (void)snprintf(body, sizeof body, "{\"prompt\":\"", 0);
+          json_put(body + strlen(body), sizeof body - strlen(body), app->draft);
+          (void)strcat(body, "\"}");
+          queued = rf_noc_worker_action(app->noc, "submit", path, body);
+        }
+        if (queued) {
+          size_t n = 0;
+          (void)rf_store_outbox(&app->store, app->module, app->thread,
+                                app->win_pending, OUTBOX_MAX, &n);
+          app->pending_n = n;
+          app->draft[0] = '\0';
+          app->composition[0] = '\0';
+        }
+      } else if (app->networked)
+        queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
       else
 #endif
         queued = rf_store_send(&app->store, &send) == SQLITE_OK;
@@ -805,6 +985,7 @@ static void click(App *app, int x, int y)
   if (app->fixture_write && app->module == RF_FLOOR &&
       inside((SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, x, y)) {
     app->thread[0] = '\0';
+    app->session_detail = 0;
     snprintf(app->title, sizeof app->title, "New FLOOR goal");
     go(app, DETAIL, 1);
     open_detail(app);
@@ -823,6 +1004,14 @@ static void click(App *app, int x, int y)
       (void)snprintf(app->thread, sizeof app->thread, "%s",
                      u->session_key[0] ? u->session_key : u->key);
       (void)snprintf(app->title, sizeof app->title, "%s", u->title);
+      app->session_detail = 1;
+      app->session_managed = u->managed && u->has_request;
+      (void)snprintf(app->request_id, sizeof app->request_id, "%s",
+                     app->session_managed ? u->key : "");
+      (void)snprintf(app->agent_id, sizeof app->agent_id, "%s", u->agent);
+      app->can_cancel = rf_session_cancellable_status(u->status, u->cancel);
+      app->can_wrap = rf_session_wrapup_status(u->status);
+      app->steer = 0;
       go(app, DETAIL, 1);
       open_detail(app);
       return;
@@ -1039,6 +1228,20 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NATIVE_NOC
+  if (app->networked &&
+      rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf)) {
+    if (!strcmp(app->outcome_buf, "STATISTICS UPDATED")) {
+      app->stats_n = 0;
+      if (rf_noc_statistics_render(&app->store, app->thread,
+                                   app->stats_lines, 14, &app->stats_n))
+        app->stats_open = 1;
+      else
+        app->notice = "Statistics unavailable";
+    } else {
+      app->notice = app->outcome_buf;
+    }
+    app->dirty = 1;
+  }
   unsigned revision = rf_noc_worker_revision(app->noc);
   if (revision != app->noc_revision) {
     app->noc_revision = revision;

@@ -67,5 +67,7 @@ int rf_session_children_at(const RFSessionModel *model, size_t unit, long offset
 /* Run action eligibility mirroring the NOC web gates. */
 int rf_session_cancellable(const RFRequest *request);
 int rf_session_wrapup(const RFRequest *request);
+int rf_session_cancellable_status(const char *status, int cancel);
+int rf_session_wrapup_status(const char *status);
 
 #endif

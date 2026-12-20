@@ -18,4 +18,7 @@ int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key);
 int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
                   const char *json);
 int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size);
+/* Flatten the stored statistics projection into bounded UI lines. */
+int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
+                             size_t max, size_t *out);
 #endif

@@ -292,26 +292,36 @@ int rf_session_children_at(const RFSessionModel *model, size_t unit, long offset
   return SQLITE_OK;
 }
 
-int rf_session_cancellable(const RFRequest *request)
+int rf_session_cancellable_status(const char *status, int cancel)
 {
-  if (!request || request->cancel) return 0;
+  if (!status || !status[0] || cancel) return 0;
   static const char *const active[] = { "queued", "starting", "running",
                                         "waiting", "cancelling", "blocked",
                                         "interrupted" };
   for (size_t i = 0; i < sizeof active / sizeof active[0]; ++i) {
-    if (request->status[0] && !strcmp(request->status, active[i]))
-      return strcmp(request->status, "cancelling") != 0;
+    if (!strcmp(status, active[i]))
+      return strcmp(status, "cancelling") != 0;
   }
   return 0;
 }
 
-int rf_session_wrapup(const RFRequest *request)
+int rf_session_wrapup_status(const char *status)
 {
-  if (!request || request->cancel) return 0;
+  if (!status || !status[0]) return 0;
   static const char *const wrap[] = { "running", "waiting", "blocked",
                                       "interrupted" };
   for (size_t i = 0; i < sizeof wrap / sizeof wrap[0]; ++i) {
-    if (request->status[0] && !strcmp(request->status, wrap[i])) return 1;
+    if (!strcmp(status, wrap[i])) return 1;
   }
   return 0;
+}
+
+int rf_session_cancellable(const RFRequest *request)
+{
+  return request ? rf_session_cancellable_status(request->status, request->cancel) : 0;
+}
+
+int rf_session_wrapup(const RFRequest *request)
+{
+  return request && !request->cancel ? rf_session_wrapup_status(request->status) : 0;
 }

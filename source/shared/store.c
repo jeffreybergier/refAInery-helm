@@ -88,7 +88,7 @@ int rf_store_thread(RFStore *store, RFModule module, const char *id,
   int rc = sqlite3_prepare_v2(store->db,
     "INSERT INTO threads VALUES(?1,?2,?3,?4) "
     "ON CONFLICT(module,id) DO UPDATE SET time=excluded.time,"
-    "title=excluded.title", -1, &stmt, NULL);
+    "title=excluded.title WHERE time!=excluded.time OR title!=excluded.title", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, id);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, time);
@@ -107,7 +107,8 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
   int rc = sqlite3_prepare_v2(store->db,
     "INSERT INTO entries VALUES(?1,?2,?3,?4,?5,?6) "
     "ON CONFLICT(module,thread,id) DO UPDATE SET time=excluded.time,"
-    "author=excluded.author,body=excluded.body", -1, &stmt, NULL);
+    "author=excluded.author,body=excluded.body WHERE time!=excluded.time "
+    "OR author!=excluded.author OR body!=excluded.body", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, id);
@@ -234,7 +235,7 @@ int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor)
 int rf_store_send(RFStore *store, const RFSend *send)
 {
   if (!valid(send->operation, sizeof send->operation) || !send->operation[0] ||
-      !valid(send->thread, sizeof send->thread) || !send->thread[0] ||
+      !valid(send->thread, sizeof send->thread) || (!send->thread[0] && send->module != RF_FLOOR) ||
       !valid(send->text, sizeof send->text) || !send->text[0]) return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -256,7 +257,7 @@ int rf_store_send(RFStore *store, const RFSend *send)
 int rf_store_send_state(RFStore *store, const char *operation,
                         RFSendState previous, RFSendState next)
 {
-  if (!((previous == RF_QUEUED && next == RF_SENDING) ||
+  if (!(((previous == RF_QUEUED || previous == RF_SENDING || previous == RF_UNKNOWN) && next == RF_SENDING) ||
         (previous == RF_SENDING && next == RF_UNKNOWN) ||
         ((previous == RF_SENDING || previous == RF_UNKNOWN) &&
          (next == RF_ACCEPTED || next == RF_FAILED)))) return SQLITE_MISUSE;

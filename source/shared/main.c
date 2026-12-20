@@ -4,6 +4,11 @@
 #include "viewport.h"
 #include "store.h"
 
+#ifdef RF_NATIVE_NOC
+#include "noc_worker.h"
+#include "noc_outbox.h"
+#endif
+
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -64,6 +69,11 @@ typedef struct {
   SDL_Renderer *renderer;
   SDL_Texture *backdrop;
   RFStore store;
+#ifdef RF_NATIVE_NOC
+  RFNocWorker *noc;
+  unsigned noc_revision;
+#endif
+  int networked, fixture_write, can_queue;
   const RFTheme *theme;
   Screen screen;
   RFModule module;
@@ -278,7 +288,12 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFSend *item = &app->win_pending[rc->pending_n - (size_t)q - 1];
     rf_plate(renderer, (SDL_Rect){ 43 + dx, y + 5, 300, height - 10 },
              theme, RF_STATE_NORMAL);
-    label(app, "YOU / LOCAL OUTBOX", 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
+    const char *state = "YOU / LOCAL OUTBOX";
+    if (app->networked) {
+      static const char *const states[] = { "QUEUED", "SENDING", "OUTCOME UNKNOWN", "ACCEPTED", "REJECTED" };
+      if ((unsigned)item->status < sizeof states / sizeof states[0]) state = states[item->status];
+    }
+    label(app, state, 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
     label(app, item->text, 61 + dx, y + 34, 263, 15, 2, 0, theme->ink);
   }
 }
@@ -435,12 +450,13 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     rf_list_draw(v->lv, &model, app->renderer, theme, HEAD,
                  WIDTH, area_height(app), dx, anim, exitp);
   }
-  if (v->screen == DETAIL) {
+  if (v->screen == DETAIL && (!app->networked || (live && app->can_queue))) {
     int y = app->height - FOOT;
     SDL_Rect box = composer_box(app);
     box.x += dx;
     rf_plate(app->renderer, box, theme, state_for(app, ELEM_COMPOSER));
-    const char *prompt = v->module == RF_MESS ? "Write a message" : "Write a reply";
+    const char *prompt = v->module == RF_MESS ? "Write a message" :
+      app->networked && !app->thread[0] ? "Write a goal" : "Write a reply";
     if (live && app->composition[0]) prompt = app->composition;
     else if (live && app->draft[0]) prompt = app->draft;
     label(app, prompt, 27 + dx, y + 33, 214, 14, 1, 0, theme->ink);
@@ -470,6 +486,8 @@ static void draw(App *app)
   app->next_frame = 0;
   rf_fill(app->renderer, (SDL_Rect){ 0, 0, WIDTH, app->height }, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, NULL);
+  int y = app->height - FOOT;
+  rf_fill(app->renderer, (SDL_Rect){ 0, y, WIDTH, FOOT }, theme->dark);
   if (app->slide > 0) {
     /* Push/pop: both screens move with a gentle ease. */
     double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
@@ -489,11 +507,11 @@ static void draw(App *app)
     rf_list_bar(&app->lv, &model, app->renderer, theme, HEAD,
                 WIDTH, area_height(app));
   }
-  int y = app->height - FOOT;
-  rf_fill(app->renderer, (SDL_Rect){ 0, y, WIDTH, FOOT }, theme->dark);
-  const char *status = app->notice ? app->notice :
-    "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+  const char *status = app->notice ? app->notice : app->networked ?
+    "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
+  if (app->fixture_write && app->screen == LIST && app->module == RF_FLOOR)
+    badge(app, (SDL_Rect){ 17, y + 25, 125, 34 }, "New goal", RF_STATE_NORMAL);
   if (app->sparkle) sparkle_frame(app);
   if (app->slide > 0 || app->enter_t < ENTER_MAX) app->next_frame = 1;
   app->dirty = app->next_frame;
@@ -501,13 +519,16 @@ static void draw(App *app)
 
 static int compose_ready(const App *app)
 {
-  return app->screen == DETAIL &&
+  return app->screen == DETAIL && (!app->networked || app->can_queue) &&
     app->draft[strspn(app->draft, " \t\r\n")] != '\0' && !app->composition[0];
 }
 
 static void open_list(App *app)
 {
   long count = 0;
+#ifdef RF_NATIVE_NOC
+  rf_noc_worker_select(app->noc, app->module, "");
+#endif
   if (rf_store_thread_count(&app->store, app->module, &count) == SQLITE_OK)
     app->count = count;
   else {
@@ -520,8 +541,11 @@ static void open_list(App *app)
   app->dirty = 1;
 }
 
-static void open_detail(App *app)
+static void refresh_detail(App *app)
 {
+#ifdef RF_NATIVE_NOC
+  app->can_queue = app->fixture_write && rf_noc_can_queue(&app->store, app->module, app->thread);
+#endif
   long count = 0;
   if (rf_store_entry_count(&app->store, app->module, app->thread, &count) == SQLITE_OK)
     app->count = count;
@@ -535,14 +559,19 @@ static void open_detail(App *app)
   app->pending_n = n;
   app->win_first = -1;
   app->win_n = 0;
-  {
-    RowCtx rc = { app, app->screen, app->module, app->count,
-                  app->pending_n, 0 };
-    RFListModel model = make_model(&rc);
-    rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
-  }
-  SDL_SetWindowTitle(app->window, app->title);
   app->dirty = 1;
+}
+
+static void open_detail(App *app)
+{
+#ifdef RF_NATIVE_NOC
+  rf_noc_worker_select(app->noc, app->module, app->thread);
+#endif
+  refresh_detail(app);
+  RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+  RFListModel model = make_model(&rc);
+  rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
+  SDL_SetWindowTitle(app->window, app->title);
 }
 
 static void ghost_clear(Ghost *g)
@@ -611,7 +640,7 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->screen == DETAIL) {
-    if (inside(composer_box(app), x, y)) {
+    if ((!app->networked || app->can_queue) && inside(composer_box(app), x, y)) {
       SDL_Window *window = SDL_GetKeyboardFocus();
       if (window) {
         int w = 0;
@@ -632,7 +661,13 @@ static void click(App *app, int x, int y)
                      "preview-%08x%08x%08x%08x", nonce[0], nonce[1], nonce[2], nonce[3]);
       (void)snprintf(send.thread, sizeof send.thread, "%s", app->thread);
       (void)snprintf(send.text, sizeof send.text, "%s", app->draft);
-      if (rf_store_send(&app->store, &send) == SQLITE_OK) {
+      int queued;
+#ifdef RF_NATIVE_NOC
+      if (app->networked) queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
+      else
+#endif
+        queued = rf_store_send(&app->store, &send) == SQLITE_OK;
+      if (queued) {
         size_t n = 0;
         (void)rf_store_outbox(&app->store, app->module, app->thread,
                               app->win_pending, OUTBOX_MAX, &n);
@@ -644,6 +679,14 @@ static void click(App *app, int x, int y)
       }
       app->dirty = 1;
     }
+    return;
+  }
+  if (app->fixture_write && app->module == RF_FLOOR &&
+      inside((SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, x, y)) {
+    app->thread[0] = '\0';
+    snprintf(app->title, sizeof app->title, "New FLOOR goal");
+    go(app, DETAIL, 1);
+    open_detail(app);
     return;
   }
   if (app->count > 0 && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
@@ -843,6 +886,24 @@ static int advance(App *app, int snapshot_chat)
   while (SDL_PollEvent(&event)) {
     if (!input(app, app->window, &event)) return -1;
   }
+#ifdef RF_NATIVE_NOC
+  unsigned revision = rf_noc_worker_revision(app->noc);
+  if (revision != app->noc_revision) {
+    app->noc_revision = revision;
+    if (app->screen == LIST) open_list(app);
+    if (app->screen == DETAIL) {
+      RowCtx previous = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+      RFListModel old = make_model(&previous);
+      int at_bottom = app->lv.pos >= rf_list_max(&app->lv, &old, area_height(app)) - 2;
+      refresh_detail(app);
+      if (at_bottom && !app->down) {
+        RowCtx next = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+        RFListModel model = make_model(&next);
+        rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
+      }
+    }
+  }
+#endif
   if (app->slide > 0) {
     if (--app->slide == 0) ghost_clear(&app->ghost);
     ++app->enter_t;
@@ -985,8 +1046,16 @@ int main(int argc, char **argv)
   if (!strcmp(path, ":memory:")) {
     pref = SDL_GetPrefPath("refAInery", "FoundryPreview");
     if (!pref) goto cleanup;
-    int length = snprintf(local_path, sizeof local_path, "%sfixture.sqlite", pref);
-    if (length < 0 || (size_t)length >= sizeof local_path) goto cleanup;
+#ifdef RF_NATIVE_NOC
+    if (!app) goto cleanup;
+    int mode = rf_noc_worker_config(&app->noc, pref, local_path, sizeof local_path);
+    if (mode < 0) { SDL_SetError("Invalid native NOC profile"); goto cleanup; }
+    app->networked = mode;
+#endif
+    if (!app || !app->networked) {
+      int length = snprintf(local_path, sizeof local_path, "%sfixture.sqlite", pref);
+      if (length < 0 || (size_t)length >= sizeof local_path) goto cleanup;
+    }
     path = local_path;
   }
 #endif
@@ -995,7 +1064,14 @@ int main(int argc, char **argv)
   app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
   if (rf_store_open(&app->store, path) != SQLITE_OK) goto cleanup;
-  (void)seed(&app->store);
+#ifdef RF_NATIVE_NOC
+  if (app->noc) {
+    if (!rf_noc_outbox_init(&app->store)) goto cleanup;
+    app->fixture_write = rf_noc_worker_writable(app->noc);
+    if (!rf_noc_worker_start(app->noc)) app->notice = "NOC worker unavailable";
+  }
+#endif
+  if (!app->networked) (void)seed(&app->store);
   app->theme = &rf_foundry;
   /* Snapshot runs must converge on a still frame, so no ambient animation. */
   app->sparkle = !snapshot && !snapshot_chat;
@@ -1031,6 +1107,9 @@ cleanup:
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {
     ghost_clear(&app->ghost);
+#ifdef RF_NATIVE_NOC
+    rf_noc_worker_close(app->noc);
+#endif
     rf_store_close(&app->store);
     destroy_texture(app->backdrop);
     for (size_t i = 0; i < CACHE; ++i) destroy_texture(app->cache[i].texture);

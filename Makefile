@@ -14,6 +14,10 @@ CFLAGS += -std=c11 $(WARNINGS)
 GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
   source/shared/viewport.c source/shared/store.c source/shared/listview.c
 HEADERS = $(wildcard source/shared/*.h)
+NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c
+NOC_HEADERS = $(wildcard source/native/*.h)
+NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
+NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 
 .PHONY: all test analyze demo clean
 all: build/refainery-preview
@@ -34,7 +38,14 @@ build/listview-test: source/tests/listview_test.c source/shared/listview.c sourc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) source/tests/listview_test.c source/shared/listview.c \
 	  source/shared/theme.c source/shared/viewport.c $(LDFLAGS) $(SDL_LIBS) -o $@
 
-test: all build/store-test build/viewport-test build/listview-test
+build/noc-probe: source/tests/noc_transport_test.c source/native/noc_transport.c $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) -o $@
+
+build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -o $@
+
+test: all build/store-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test
+	build/noc-probe
 	build/store-test
 	build/viewport-test
 	build/listview-test
@@ -45,8 +56,8 @@ demo: all
 	build/refainery-preview
 
 analyze: | build
-	@set -e; for source in $(GUI) $(wildcard source/tests/*.c); do \
-		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
+	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c $(wildcard source/tests/*.c); do \
+		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
 
 clean:

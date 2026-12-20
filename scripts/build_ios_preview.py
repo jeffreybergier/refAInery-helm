@@ -162,12 +162,17 @@ def build():
     archive = OUT / 'libSDL2.a'
     archive.unlink(missing_ok=True)
     run(TOOLS / 'ar', 'rcs', archive, *vendor)
-    flags = [*external, '-I', str(ROOT / 'source' / 'shared'),
-             '-std=c11', '-Wextra', '-Wpedantic']
+    flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
+             '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
+    native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox')]
+    libraries = [CORE / 'lib' / name for name in
+                 ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
+    network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
     app = []
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'store', 'viewport', 'listview', 'theme')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
+    sources.extend([*native, ROOT / 'source/native/noc_worker.c'])
     for source in sources:
         run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
             source, '-o', objects / (source.stem + '.plist'))
@@ -182,10 +187,18 @@ def build():
         (bundle / image).write_bytes(launch_image(width, height))
     frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
                   'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
-    run(*base, '-o', binary, *app, archive, CORE / 'lib/libsqlite3.a',
-        '-lobjc', '-lm', '-lz',
+    shutil.copyfile(CORE / 'lib/cacert.pem', bundle / 'cacert.pem')
+    run(*base, '-o', binary, *app, archive, *libraries,
+        '-lobjc', '-lm', *network_frameworks,
         *(arg for framework in frameworks for arg in ('-framework', framework)))
     run('ldid', '-S', binary)
+    # Standalone guest smoke test; intentionally not included in the IPA.
+    for name, source in (('noc-probe', 'noc_transport_test.c'), ('noc-sync-test', 'noc_sync_test.c')):
+        probe = OUT / name
+        run(*base, *flags, *native, ROOT / 'source/shared/store.c',
+            ROOT / 'source/tests' / source, '-o', probe, *libraries,
+            *network_frameworks, '-framework', 'CoreFoundation')
+        run('ldid', '-S', probe)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': 'test.refainery.foundry',
         'CFBundleDisplayName': 'refAInery Lab', 'CFBundleName': NAME,

@@ -1,0 +1,174 @@
+#include "noc_outbox.h"
+
+#include <cJSON.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+int rf_noc_outbox_init(RFStore *db)
+{
+  return sqlite3_exec(db->db,
+    "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
+    "enabled INTEGER,PRIMARY KEY(module,id));"
+    "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
+    "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
+    "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
+    "older INTEGER NOT NULL);", 
+    NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static sqlite3_stmt *target(RFStore *db, RFModule module, const char *thread)
+{
+  sqlite3_stmt *q = NULL;
+  if (sqlite3_prepare_v2(db->db, "SELECT provider,account FROM noc_targets "
+      "WHERE module=?1 AND id=?2 AND enabled=1", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_int(q, 1, module) == SQLITE_OK &&
+      sqlite3_bind_text(q, 2, thread, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_step(q) == SQLITE_ROW) return q;
+  sqlite3_finalize(q);
+  return NULL;
+}
+
+int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
+{
+  sqlite3_stmt *q = target(db, module, thread);
+  int ok = q != NULL || (module == RF_FLOOR && !*thread);
+  sqlite3_finalize(q);
+  return ok;
+}
+
+int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text)
+{
+  if (!*text || !text[strspn(text, " \t\r\n")] || strlen(text) > 3000 ||
+      strlen(thread) >= RF_ID_SIZE || rf_store_begin(db) != SQLITE_OK) return 0;
+  RFSend send = { .module = module, .created = (int64_t)time(NULL) };
+  unsigned char uuid[16];
+  sqlite3_randomness(sizeof uuid, uuid);
+  uuid[6] = (uuid[6] & 15) | 0x40;
+  uuid[8] = (uuid[8] & 63) | 0x80;
+  int pos = snprintf(send.operation, sizeof send.operation, "%013lld-", (long long)send.created * 1000);
+  for (size_t i = 0; i < sizeof uuid; ++i) {
+    if (i == 4 || i == 6 || i == 8 || i == 10) send.operation[pos++] = '-';
+    pos += snprintf(send.operation + pos, 3, "%02x", uuid[i]);
+  }
+  snprintf(send.thread, sizeof send.thread, "%s", thread);
+  snprintf(send.text, sizeof send.text, "%s", text);
+  sqlite3_stmt *t = target(db, module, thread), *q = NULL;
+  int ok = (t || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
+    sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
+                      -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_bind_text(q, 1, send.operation, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(q, 2, t ? (const char *)sqlite3_column_text(t, 0) : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(q, 3, t ? (const char *)sqlite3_column_text(t, 1) : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_step(q) == SQLITE_DONE;
+  sqlite3_finalize(t);
+  sqlite3_finalize(q);
+  if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
+  (void)rf_store_rollback(db);
+  return 0;
+}
+
+static char *payload(sqlite3_stmt *q, RFModule module)
+{
+  const char *saved = (const char *)sqlite3_column_text(q, 7);
+  if (saved) {
+    size_t n = strlen(saved) + 1;
+    char *copy = cJSON_malloc(n);
+    if (copy) memcpy(copy, saved, n);
+    return copy;
+  }
+  const char *id = (const char *)sqlite3_column_text(q, 2);
+  const char *text = (const char *)sqlite3_column_text(q, 3);
+  cJSON *value = cJSON_CreateObject();
+  int ok = value && cJSON_AddStringToObject(value, "operationId", (const char *)sqlite3_column_text(q, 0));
+  if (ok && module == RF_MESS) ok = cJSON_AddStringToObject(value, "id", id) &&
+    cJSON_AddStringToObject(value, "text", text) &&
+    cJSON_AddStringToObject(value, "provider", (const char *)sqlite3_column_text(q, 5)) &&
+    cJSON_AddStringToObject(value, "account", (const char *)sqlite3_column_text(q, 6));
+  if (ok && module == RF_FLOOR) ok = cJSON_AddStringToObject(value, *id ? "message" : "goal", text) != NULL;
+  char *out = ok ? cJSON_PrintUnformatted(value) : NULL;
+  cJSON_Delete(value);
+  return out;
+}
+
+static int record(RFStore *db, const char *op, const char *wire, const char *receipt,
+                  RFSendState previous, RFSendState next)
+{
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
+  sqlite3_stmt *q = NULL;
+  int ok = sqlite3_prepare_v2(db->db, "UPDATE noc_intents SET payload=COALESCE(payload,?2),"
+    "receipt=COALESCE(?3,receipt),checked=?4 WHERE operation=?1", -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_bind_text(q, 1, op, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(q, 2, wire, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(q, 3, receipt, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_int64(q, 4, (sqlite3_int64)time(NULL)) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
+  sqlite3_finalize(q);
+  ok = ok && rf_store_send_state(db, op, previous, next) == SQLITE_OK;
+  if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
+  (void)rf_store_rollback(db);
+  return 0;
+}
+
+int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
+{
+  if (strncmp(noc->origin, "https://127.0.0.1:", 18)) return 0;
+  sqlite3_stmt *q = NULL;
+  char op[RF_OPERATION_SIZE], id[RF_ID_SIZE];
+  RFModule module = 0;
+  RFSendState state = RF_QUEUED;
+  char *wire = NULL;
+  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload "
+      "FROM outbox o JOIN noc_intents n USING(operation) WHERE state IN(0,1,2) AND checked<?1 "
+      "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
+    snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
+    snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
+    module = (RFModule)sqlite3_column_int(q, 1);
+    state = (RFSendState)sqlite3_column_int(q, 4);
+    wire = payload(q, module);
+  }
+  sqlite3_finalize(q);
+  if (!wire) return 0;
+  // The exact immutable JSON and sending state are committed before any POST.
+  if (!record(db, op, wire, NULL, state, RF_SENDING)) { cJSON_free(wire); return 0; }
+  RFResponse r = {0};
+  char path[RF_ID_SIZE + 64];
+  int send = 1, ok = 0;
+  if (module == RF_MESS && state != RF_QUEUED) {
+    snprintf(path, sizeof path, "/api/mess/send-status?operationId=%s", op);
+    ok = rf_noc_request(noc, path, NULL, &r);
+    send = ok && r.status == 404;
+    if (send) rf_noc_response_free(&r);
+  }
+  if (send) {
+    if (module == RF_MESS) snprintf(path, sizeof path, "/api/mess/send");
+    else if (*id) snprintf(path, sizeof path, "/api/pi-sessions/%s/reply", id);
+    else snprintf(path, sizeof path, "/api/requests");
+    ok = rf_noc_request(noc, path, wire, &r);
+  }
+  RFSendState next = RF_UNKNOWN;
+  const char *receipt = NULL;
+  cJSON *value = NULL;
+  if (ok && r.data && !memchr(r.data, 0, r.length) &&
+      r.status == (module == RF_MESS ? 200 : 202)) {
+    value = cJSON_ParseWithOpts(r.data, NULL, 1);
+    const char *status = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "status"));
+    if (module == RF_MESS) {
+      const char *operation = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "operationId"));
+      const char *room = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "id"));
+      if (operation && room && !strcmp(operation, op) && !strcmp(room, id) && status) {
+        if (!strcmp(status, "matrix-accepted")) next = RF_ACCEPTED;
+        else if (!strcmp(status, "failed")) next = RF_FAILED;
+        if (next != RF_UNKNOWN || !strcmp(status, "unknown") || !strcmp(status, "pending")) receipt = r.data;
+      }
+    } else if ((*id && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value, "replyAccepted"))) ||
+               (!*id && status && !strcmp(status, "queued"))) {
+      next = RF_ACCEPTED; receipt = r.data;
+    }
+  } else if (ok && send && (r.status == 400 || r.status == 409)) next = RF_FAILED;
+  int committed = record(db, op, NULL, receipt, RF_SENDING, next);
+  cJSON_Delete(value);
+  rf_noc_response_free(&r);
+  cJSON_free(wire);
+  return committed;
+}

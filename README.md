@@ -2,11 +2,11 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**This build is deliberately synthetic.** It makes no network calls, does not sign into NOC from iOS, and does not send commands to a real provider. “Queue” writes a local outbox entry before it appears. It does not claim delivery. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
+**The default preview is synthetic.** Without an explicit native profile it makes no network calls, and “Queue” writes only a local preview entry. The ARMv7 IPA also has an opt-in NOC mode. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
-On a Linux development system with Clang, SDL2, SQLite and PangoCairo development headers:
+On Linux with Clang and the SDL2, SQLite, PangoCairo, libcurl and cJSON development headers:
 
 ```sh
 make -j4 test analyze
@@ -33,9 +33,22 @@ sh scripts/analyze_wasm_preview.sh
 
 WASM links the same SQLite source version as the pinned Altivec image. To serve the preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Do not expose the trusted-local listener. The browser needs the cross-origin isolation headers NOC supplies to launch the SQLite worker.
 
+## Native NOC on the disposable VM
+
+Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
+
+For fixture testing, start `scripts/noc_fixture.mjs` as shown in `scripts/test_noc_fixture.sh`: Node runs the real NOC HTTPS handler with synthetic backends on host loopback. Forward only that port to the guest via SSH reverse forwarding and add the fixture CA as `fixture-ca.pem` alongside the profile. Only profiles using `https://127.0.0.1:<port>` and that explicit test CA can write. The host-only trusted-local NOC port 8000 is not used. To test deployed HTTPS, use a separate read-only profile and dedicated VM PAT, with the public NOC origin and built-in CA bundle; the fixture must never forward to deployment.
+
+```sh
+make -j4 test analyze
+bash scripts/test_noc_fixture.sh   # requires sibling NOC and MESS checkouts
+```
+
+The Compose iOS build also produces standalone ARMv7 `noc-probe` and `noc-sync-test` binaries outside the IPA. Copy them and the public fixture certificate to the guest. Both read the PAT on standard input: `noc-probe ORIGIN CA`, or `noc-sync-test ORIGIN CA DB MODE` with `online`, `resume`, `reset`, `offline`, `send`, `reconcile`, or `floor-write`. Use only fixture modes for write tests. The fixture slow-ACK switch delays the response after the MESS ledger records its effect.
+
 ## Still to do before real use
 
-- Authenticated transports (AltivecCore libcurl on iOS; Fetch in WASM), per-account persistent cache on the web, authoritative FLOOR sync and MESS history, and real send/status reconciliation. The outbox tests prove local durability only.
+- Keychain-backed provisioning and account lifecycle UI; authenticated Fetch and persistent cache on the web; MESS live invalidation and richer projections. Deployed profiles currently remain read-only.
 - Full-length, variable-height transcript rows and mobile IME coverage beyond the preview. Current rows show bounded excerpts.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 

@@ -101,6 +101,7 @@ int main(void)
   q.unread = 1;
   assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
   assert(model.count == 1 && !strcmp(model.units[0].key, "request-a"));
+  assert(!strcmp(model.units[0].session_key, "k1"));
 
   /* Updated ordering is independent per direction. */
   q = base_query();

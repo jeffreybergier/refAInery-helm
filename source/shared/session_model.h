@@ -24,6 +24,7 @@ typedef struct {
   char status[RF_SMALL_SIZE];
   char agent[RF_SMALL_SIZE];
   char goal[RF_TITLE_SIZE];
+  char session_key[RF_ID_SIZE];
   int managed;
   int cancel;
   int unread;

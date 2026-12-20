@@ -180,6 +180,8 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     it->unit.managed = it->unit.managed || managed;
     if (it->session_ix < 0 || sessions[it->session_ix].modified < s->modified)
       it->session_ix = (int)i;
+    if (it->session_ix == (int)i)
+      (void)snprintf(it->unit.session_key, sizeof it->unit.session_key, "%s", s->key);
     if (managed) {
       if (!it->unit.status[0] && s->m_status[0])
         (void)snprintf(it->unit.status, sizeof it->unit.status, "%s", s->m_status);

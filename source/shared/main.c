@@ -1,4 +1,5 @@
 #include "listview.h"
+#include "session_model.h"
 #include "text.h"
 #include "theme.h"
 #include "viewport.h"
@@ -33,6 +34,8 @@
 #define WIN_ROWS 96
 #define WIN_OVER 24
 #define OUTBOX_MAX 8
+#define CTRL_H 34
+#define SRCH_H 30
 
 /* Fixed-size window over SQLite rows. The row count comes from COUNT(*) and
  * only the visible cells are fetched, UITableView-style; the texture cache
@@ -98,6 +101,10 @@ typedef struct {
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   char composition[SDL_TEXTEDITINGEVENT_TEXT_SIZE];
+  RFSessionQuery q;
+  RFSessionModel smodel;
+  int search_on;
+  char search[RF_SMALL_SIZE];
   const char *notice;
   Ghost ghost;
   int slide, dir;
@@ -165,8 +172,35 @@ static int inside(SDL_Rect r, int x, int y)
   return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
+static void fmt_age(char *out, size_t size, int64_t t)
+{
+  int64_t now = (int64_t)time(NULL), d = t > 0 ? now - t : -1;
+  if (d < 0) (void)snprintf(out, size, "--");
+  else if (d < 60) (void)snprintf(out, size, "%llds ago", (long long)d);
+  else if (d < 3600) (void)snprintf(out, size, "%lldm ago", (long long)(d / 60));
+  else if (d < 86400) (void)snprintf(out, size, "%lldh ago", (long long)(d / 3600));
+  else (void)snprintf(out, size, "%lldd ago", (long long)(d / 86400));
+}
+
 static int row_height(const App *app) { return app->screen == LIST ? 60 : 86; }
 static int area_height(const App *app) { return app->height - HEAD - FOOT; }
+
+/* NOC-connected FLOOR lists render the session run model instead of raw
+ * threads; the control strip and search field shift the list window down. */
+static int sessions_mode(const App *app)
+{
+  return app->screen == LIST && app->networked && app->module == RF_FLOOR;
+}
+static int list_top(const App *app)
+{
+  return HEAD + (sessions_mode(app) ? CTRL_H + (app->search_on ? SRCH_H : 0) : 0);
+}
+static int list_height(const App *app)
+{
+  return area_height(app) - (list_top(app) - HEAD);
+}
+static SDL_Rect chip_box(int i) { return (SDL_Rect){ 16 + i * 82, HEAD + 2, 78, 30 }; }
+static SDL_Rect search_box(void) { return (SDL_Rect){ 16, HEAD + CTRL_H + 2, 328, SRCH_H - 4 }; }
 
 static size_t total_rows(const App *app)
 {
@@ -188,7 +222,8 @@ static SDL_Rect queue_box(const App *app)
 
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
-  ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_ROWS = 64
+  ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
+  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -212,6 +247,7 @@ typedef struct {
 static long row_count(void *ctx)
 {
   const RowCtx *rc = ctx;
+  if (sessions_mode(rc->app)) return (long)rc->app->smodel.count;
   return rc->screen == DETAIL ? rc->count + (long)rc->pending_n : rc->count;
 }
 
@@ -227,7 +263,7 @@ static void ensure_rows(void *ctx, int first, int last)
 {
   RowCtx *rc = ctx;
   App *app = rc->app;
-  if (rc->frozen || rc->screen == HOME) return;
+  if (rc->frozen || rc->screen == HOME || sessions_mode(app)) return;
   long d_first = rc->screen == LIST ? (long)first
                                     : rc->count - (long)last;
   if (d_first < 0) d_first = 0;
@@ -265,6 +301,20 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   RowCtx *rc = ctx;
   App *app = rc->app;
   int height = rc->screen == LIST ? 60 : 86;
+  if (rc->screen == LIST && sessions_mode(app)) {
+    if (row >= (long)app->smodel.count) return;
+    const RFUnit *u = &app->smodel.units[row];
+    rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, 328, height - 9 },
+             theme, row_state(ctx, row));
+    if (u->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 12, 6, 6 }, theme->signal);
+    char age[32];
+    fmt_age(age, sizeof age, u->updated);
+    label(app, u->title, 36 + dx, y + 10, 196, 16, 1, 1, theme->ink);
+    label(app, u->status[0] ? u->status : "idle", 240 + dx, y + 12, 96, 12, 1, 1, theme->signal);
+    label(app, u->agent[0] ? u->agent : "adhoc", 36 + dx, y + 34, 180, 12, 1, 0, theme->dim);
+    label(app, age, 240 + dx, y + 34, 96, 12, 1, 0, theme->dim);
+    return;
+  }
   if (rc->screen == LIST) {
     long idx = (long)row - app->win_first;
     if (idx < 0 || idx >= app->win_n) return;
@@ -326,11 +376,17 @@ static int hit(App *app, int x, int y)
     if (inside(queue_box(app), x, y)) return ELEM_QUEUE;
     return ELEM_NONE;
   }
-  if (app->count > 0 && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
+  if (sessions_mode(app)) {
+    for (int i = 0; i < 4; ++i)
+      if (inside(chip_box(i), x, y)) return ELEM_SCOPE + i;
+    if (app->search_on && inside(search_box(), x, y)) return ELEM_FIND;
+  }
+  if (app->count > 0 && y >= list_top(app) && y < list_top(app) + list_height(app) &&
+      x >= 16 && x < 344) {
     RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
     RFListModel model = make_model(&rc);
-    int i = rf_list_row_at(&app->lv, &model, HEAD, y,
-                           area_height(app));
+    int i = rf_list_row_at(&app->lv, &model, list_top(app), y,
+                           list_height(app));
     if (i >= 0) return ELEM_ROWS + i;
   }
   return ELEM_NONE;
@@ -347,12 +403,15 @@ static int box_for(const App *app, int id, SDL_Rect *out)
     case ELEM_FLOOR: *out = card_box(1); return 1;
     default: break;
   }
+  if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
+    *out = chip_box(id - ELEM_SCOPE); return 1;
+  }
   if (id >= ELEM_ROWS && app->screen == LIST && app->count > 0) {
     int i = id - ELEM_ROWS;
     if (i >= 0 && (long)i < app->count) {
-      int s = rf_scroll_clamp((int)app->lv.pos, area_height(app),
+      int s = rf_scroll_clamp((int)app->lv.pos, list_height(app),
                               row_height(app), total_rows(app));
-      *out = (SDL_Rect){ 16, HEAD + i * row_height(app) - s + 4,
+      *out = (SDL_Rect){ 16, list_top(app) + i * row_height(app) - s + 4,
                          328, row_height(app) - 9 };
       return 1;
     }
@@ -445,10 +504,30 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   label(app, "< Back", 27 + dx, 26, 56, 13, 1, 1, theme->ink);
   if (v->screen == DETAIL) label(app, v->title ? v->title : "", 16 + dx, 77, 140, 14, 1, 1, theme->ink);
   {
+    int top = v->screen == LIST ? list_top(app) : HEAD;
+    int high = v->screen == LIST ? list_height(app) : area_height(app);
     RowCtx rc = { app, v->screen, v->module, v->count, v->pending_n, !live };
     RFListModel model = make_model(&rc);
-    rf_list_draw(v->lv, &model, app->renderer, theme, HEAD,
-                 WIDTH, area_height(app), dx, anim, exitp);
+    rf_list_draw(v->lv, &model, app->renderer, theme, top,
+                 WIDTH, high, dx, anim, exitp);
+  }
+  if (live && sessions_mode(app)) {
+    static const char *const scopes[] = { "RUNS", "PI" };
+    static const char *const sorts[] = { "SUBMIT", "UPDATED" };
+    badge(app, chip_box(0), scopes[app->q.scope == RF_SCOPE_MANAGED ? 0 : 1],
+          state_for(app, ELEM_SCOPE));
+    badge(app, chip_box(1), sorts[app->q.sort == RF_SORT_SUBMITTED ? 0 : 1],
+          state_for(app, ELEM_SORT));
+    badge(app, chip_box(2), app->q.unread ? "UNREAD" : "ALL",
+          state_for(app, ELEM_UNREAD));
+    badge(app, chip_box(3), app->search_on ? "CLOSE" : "FIND",
+          state_for(app, ELEM_FIND));
+    if (app->search_on) {
+      rf_plate(app->renderer, search_box(), theme, RF_STATE_NORMAL);
+      label(app, app->search[0] ? app->search : "Search sessions",
+            search_box().x + 12, search_box().y + 8, 300, 13, 1, 0,
+            app->search[0] ? theme->ink : theme->dim);
+    }
   }
   if (v->screen == DETAIL && (!app->networked || (live && app->can_queue))) {
     int y = app->height - FOOT;
@@ -504,8 +583,8 @@ static void draw(App *app)
     RowCtx rc = { app, app->screen, app->module, app->count,
                   app->pending_n, 0 };
     RFListModel model = make_model(&rc);
-    rf_list_bar(&app->lv, &model, app->renderer, theme, HEAD,
-                WIDTH, area_height(app));
+    rf_list_bar(&app->lv, &model, app->renderer, theme, list_top(app),
+                WIDTH, list_height(app));
   }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
@@ -523,13 +602,36 @@ static int compose_ready(const App *app)
     app->draft[strspn(app->draft, " \t\r\n")] != '\0' && !app->composition[0];
 }
 
+/* Bounded pools for the session model rebuild; the model lives in App and
+ * is only rebuilt when the NOC revision or a query control changes. */
+static RFSession sess_pool[RF_MODEL_UNITS];
+static RFRequest req_pool[64];
+
+static void sessions_rebuild(App *app)
+{
+  size_t ns = 0, nr = 0;
+  (void)rf_store_sessions_all(&app->store, sess_pool, RF_MODEL_UNITS, &ns);
+  (void)rf_store_requests_all(&app->store, req_pool, 64, &nr);
+  app->q.search = app->search;
+  int rc = rf_session_build(sess_pool, ns, req_pool, nr, &app->q, &app->smodel);
+  if (rc == SQLITE_OK) app->count = (long)app->smodel.count;
+  else {
+    app->count = 0;
+    app->notice = "Session projection too large";
+  }
+  app->win_first = -1;
+  app->win_n = 0;
+}
+
 static void open_list(App *app)
 {
   long count = 0;
 #ifdef RF_NATIVE_NOC
   rf_noc_worker_select(app->noc, app->module, "");
 #endif
-  if (rf_store_thread_count(&app->store, app->module, &count) == SQLITE_OK)
+  if (sessions_mode(app)) {
+    sessions_rebuild(app);
+  } else if (rf_store_thread_count(&app->store, app->module, &count) == SQLITE_OK)
     app->count = count;
   else {
     app->count = 0;
@@ -681,6 +783,25 @@ static void click(App *app, int x, int y)
     }
     return;
   }
+  if (sessions_mode(app)) {
+    for (int i = 0; i < 4; ++i) {
+      if (!inside(chip_box(i), x, y)) continue;
+      if (i == 0) app->q.scope = app->q.scope == RF_SCOPE_MANAGED ?
+        RF_SCOPE_PI : RF_SCOPE_MANAGED;
+      else if (i == 1) app->q.sort = app->q.sort == RF_SORT_SUBMITTED ?
+        RF_SORT_UPDATED : RF_SORT_SUBMITTED;
+      else if (i == 2) app->q.unread = !app->q.unread;
+      else {
+        app->search_on = !app->search_on;
+        if (app->search_on) SDL_StartTextInput();
+        else SDL_StopTextInput();
+      }
+      sessions_rebuild(app);
+      app->dirty = 1;
+      return;
+    }
+    if (app->search_on && inside(search_box(), x, y)) return;
+  }
   if (app->fixture_write && app->module == RF_FLOOR &&
       inside((SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, x, y)) {
     app->thread[0] = '\0';
@@ -689,12 +810,23 @@ static void click(App *app, int x, int y)
     open_detail(app);
     return;
   }
-  if (app->count > 0 && y >= HEAD && y < app->height - FOOT && x >= 16 && x < 344) {
+  if (app->count > 0 && y >= list_top(app) &&
+      y < list_top(app) + list_height(app) && x >= 16 && x < 344) {
     RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
     RFListModel model = make_model(&rc);
-    int i = rf_list_row_at(&app->lv, &model, HEAD, y,
-                           area_height(app));
+    int i = rf_list_row_at(&app->lv, &model, list_top(app), y,
+                           list_height(app));
     if (i < 0) return;
+    if (sessions_mode(app)) {
+      if (i < 0 || (size_t)i >= app->smodel.count) return;
+      const RFUnit *u = &app->smodel.units[i];
+      (void)snprintf(app->thread, sizeof app->thread, "%s",
+                     u->session_key[0] ? u->session_key : u->key);
+      (void)snprintf(app->title, sizeof app->title, "%s", u->title);
+      go(app, DETAIL, 1);
+      open_detail(app);
+      return;
+    }
     long idx = (long)i - app->win_first;
     if (idx < 0 || idx >= app->win_n) return;
     const RFThread *row = &app->win_threads[idx];
@@ -833,11 +965,21 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         RowCtx rc = { app, app->screen, app->module, app->count,
                       app->pending_n, 0 };
         RFListModel model = make_model(&rc);
-        rf_list_scroll_to(&app->lv, &model, area_height(app),
+        rf_list_scroll_to(&app->lv, &model, list_height(app),
                           app->lv.pos - (double)event->wheel.y * 48);
       }
       break;
     case SDL_TEXTINPUT:
+      if (sessions_mode(app) && app->search_on) {
+        size_t length = strlen(app->search);
+        size_t extra = strlen(event->text.text);
+        if (length + extra < RF_SMALL_SIZE) {
+          memcpy(app->search + length, event->text.text, extra + 1);
+          sessions_rebuild(app);
+          app->dirty = 1;
+        }
+        break;
+      }
       if (app->writing && app->screen == DETAIL) {
         size_t length = strlen(app->draft);
         size_t extra = strlen(event->text.text);
@@ -859,7 +1001,17 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       else if (app->screen == HOME && event->key.keysym.sym == SDLK_1) click(app, 40, 235);
       else if (app->screen == HOME && event->key.keysym.sym == SDLK_2) click(app, 40, 356);
       else if (event->key.keysym.sym == SDLK_RETURN && app->screen == LIST)
-        click(app, 40, HEAD + 12);
+        click(app, 40, list_top(app) + 12);
+      else if (event->key.keysym.sym == SDLK_BACKSPACE &&
+               sessions_mode(app) && app->search_on) {
+        size_t n = strlen(app->search);
+        if (n && !app->composition[0]) {
+          while (--n > 0 && ((unsigned char)app->search[n] & 0xc0) == 0x80) {}
+          app->search[n] = '\0';
+          sessions_rebuild(app);
+          app->dirty = 1;
+        }
+      }
       else if (event->key.keysym.sym == SDLK_RETURN && compose_ready(app)) {
         /* Queue via the same path as the button. */
         SDL_Rect queue = queue_box(app);
@@ -913,7 +1065,7 @@ static int advance(App *app, int snapshot_chat)
     app->dirty = 1;
   }
   if (snapshot_chat && app->screen == LIST && app->count > 0)
-    click(app, 40, HEAD + 20);
+    click(app, 40, list_top(app) + 20);
   unsigned now = SDL_GetTicks();
   double dt = (now - app->tick_last) / 1000.0;
   app->tick_last = now;

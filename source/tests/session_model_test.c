@@ -1,0 +1,126 @@
+#include "session_model.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void set_session(RFSession *s, const char *key, const char *title,
+                        int64_t modified, const char *run, int root,
+                        const char *kind, const char *status, int unread,
+                        const char *cwd, const char *prompt)
+{
+  memset(s, 0, sizeof *s);
+  (void)snprintf(s->key, sizeof s->key, "%s", key);
+  (void)snprintf(s->title, sizeof s->title, "%s", title);
+  s->modified = modified;
+  (void)snprintf(s->m_run, sizeof s->m_run, "%s", run ? run : "");
+  (void)snprintf(s->m_kind, sizeof s->m_kind, "%s", kind ? kind : "");
+  (void)snprintf(s->m_status, sizeof s->m_status, "%s", status ? status : "");
+  s->is_root = root;
+  s->unread = unread;
+  (void)snprintf(s->cwd, sizeof s->cwd, "%s", cwd ? cwd : "");
+  (void)snprintf(s->prompt, sizeof s->prompt, "%s", prompt ? prompt : "");
+}
+
+static void set_request(RFRequest *r, const char *id, const char *status,
+                        const char *received, const char *goal, int cancel)
+{
+  memset(r, 0, sizeof *r);
+  (void)snprintf(r->id, sizeof r->id, "%s", id);
+  (void)snprintf(r->status, sizeof r->status, "%s", status);
+  (void)snprintf(r->received, sizeof r->received, "%s", received);
+  (void)snprintf(r->goal, sizeof r->goal, "%s", goal);
+  (void)snprintf(r->root, sizeof r->root, "agent-001");
+  r->cancel = cancel;
+}
+
+static RFSession sessions[8];
+static RFRequest requests[4];
+
+static RFSessionQuery base_query(void)
+{
+  RFSessionQuery q = { .scope = RF_SCOPE_MANAGED, .sort = RF_SORT_SUBMITTED };
+  return q;
+}
+
+int main(void)
+{
+  set_session(&sessions[0], "k1", "Kiln rebuild", 100, "request-a", 1,
+              "managed", "running", 1, "/var/kiln", NULL);
+  set_session(&sessions[1], "k2", "Child check", 90, "request-a", 0,
+              "managed", "queued", 0, NULL, NULL);
+  set_session(&sessions[2], "k3", "Other work", 95, "request-a", 0,
+              "managed", "queued", 1, NULL, NULL);
+  set_session(&sessions[3], "k4", "Ad-hoc prompt", 80, NULL, 1, NULL, NULL,
+              0, NULL, "hello");
+  set_request(&requests[0], "request-a", "running",
+              "2026-12-20T00:00:00Z", "Rebuild the kiln", 0);
+
+  RFSessionModel model;
+  RFSessionQuery q = base_query();
+  assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
+  assert(model.count == 1);
+  assert(!strcmp(model.units[0].key, "request-a"));
+  assert(!strcmp(model.units[0].title, "Rebuild the kiln"));
+  assert(!strcmp(model.units[0].status, "running"));
+  assert(model.units[0].managed && model.units[0].unread);
+  assert(model.units[0].has_session && model.units[0].has_request);
+
+  RFUnitChild children[8];
+  size_t n = 0;
+  assert(rf_session_children_at(&model, 0, 0, children, 8, &n) == SQLITE_OK);
+  assert(n == 2 && !strcmp(children[0].key, "k2") && !strcmp(children[1].key, "k3"));
+  assert(rf_session_children_at(&model, 0, 1, children, 1, &n) == SQLITE_OK);
+  assert(n == 1 && !strcmp(children[0].key, "k3"));
+  assert(rf_session_children_at(&model, 5, 0, children, 8, &n) == SQLITE_RANGE);
+
+  /* Scope pi drops managed units and shows the ad-hoc session. */
+  q.scope = RF_SCOPE_PI;
+  assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
+  assert(model.count == 1 && !strcmp(model.units[0].key, "k4"));
+  assert(!strcmp(model.units[0].title, "Ad-hoc prompt"));
+
+  /* Search matches child titles and the goal. */
+  q = base_query();
+  q.search = "other";
+  assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
+  assert(model.count == 1);
+  q.search = "kiln";
+  assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
+  assert(model.count == 1);
+  q.search = "zzz";
+  assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
+  assert(model.count == 0);
+
+  /* Unread filter keeps only the unit with unread sessions. */
+  set_session(&sessions[4], "k5", "Settled run", 110, "request-b", 1,
+              "managed", "settled", 0, NULL, NULL);
+  set_request(&requests[1], "request-b", "settled",
+              "2026-12-21T00:00:00Z", "Settled job", 0);
+  q = base_query();
+  q.unread = 1;
+  assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
+  assert(model.count == 1 && !strcmp(model.units[0].key, "request-a"));
+
+  /* Updated ordering is independent per direction. */
+  q = base_query();
+  q.sort = RF_SORT_UPDATED;
+  assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
+  assert(model.count == 2 && !strcmp(model.units[0].key, "request-b"));
+  q.sort = RF_SORT_UPDATED_ASC;
+  assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
+  assert(!strcmp(model.units[0].key, "request-a"));
+
+  /* Action gates. */
+  assert(rf_session_cancellable(&requests[0]));
+  requests[0].cancel = 1;
+  assert(!rf_session_cancellable(&requests[0]) && !rf_session_wrapup(&requests[0]));
+  requests[0].cancel = 0;
+  (void)snprintf(requests[0].status, sizeof requests[0].status, "cancelling");
+  assert(!rf_session_cancellable(&requests[0]) && !rf_session_wrapup(&requests[0]));
+  (void)snprintf(requests[0].status, sizeof requests[0].status, "running");
+  assert(rf_session_wrapup(&requests[0]) && rf_session_cancellable(&requests[0]));
+
+  puts("session-model: grouping, scope, search, unread, sort and gates passed");
+  return 0;
+}

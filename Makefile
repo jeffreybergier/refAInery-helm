@@ -12,7 +12,8 @@ CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isource/shared
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
 GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
-  source/shared/viewport.c source/shared/store.c source/shared/listview.c
+  source/shared/viewport.c source/shared/store.c source/shared/listview.c \
+  source/shared/session_model.c
 HEADERS = $(wildcard source/shared/*.h)
 NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c
 NOC_HEADERS = $(wildcard source/native/*.h)
@@ -41,12 +42,18 @@ build/listview-test: source/tests/listview_test.c source/shared/listview.c sourc
 build/noc-probe: source/tests/noc_transport_test.c source/native/noc_transport.c $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) -o $@
 
+build/session-model-test: source/tests/session_model_test.c source/shared/session_model.c \
+  source/shared/session_model.h source/shared/store.h source/shared/store.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/session_model_test.c \
+	  source/shared/session_model.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
+
 build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -o $@
 
-test: all build/store-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test
+test: all build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test
 	build/noc-probe
 	build/store-test
+	build/session-model-test
 	build/viewport-test
 	build/listview-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp

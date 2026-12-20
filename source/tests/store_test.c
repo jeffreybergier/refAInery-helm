@@ -111,6 +111,78 @@ static void test_outbox(RFStore *store)
   assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].text, "Ready 🔧"));
 }
 
+static void test_sessions(RFStore *store)
+{
+  RFSession a = { 0 }, b = { 0 }, rows[4];
+  size_t n = 0;
+  (void)snprintf(a.key, sizeof a.key, "s1");
+  (void)snprintf(a.title, sizeof a.title, "Kiln rebuild 🔧");
+  a.modified = 9;
+  a.unread = 1;
+  (void)snprintf(a.cwd, sizeof a.cwd, "/var/kiln");
+  (void)snprintf(a.goal, sizeof a.goal, "Rebuild the kiln");
+  (void)snprintf(a.m_status, sizeof a.m_status, "running");
+  (void)snprintf(a.m_kind, sizeof a.m_kind, "managed");
+  (void)snprintf(a.m_run, sizeof a.m_run, "request-abc");
+  (void)snprintf(a.m_agent, sizeof a.m_agent, "agent-001");
+  a.is_root = 1;
+  (void)snprintf(a.j_status, sizeof a.j_status, "running");
+  (void)snprintf(a.d_first, sizeof a.d_first, "2026-12-20T00:00:00Z");
+  OK(rf_store_session(store, &a));
+  (void)snprintf(b.key, sizeof b.key, "s2");
+  (void)snprintf(b.title, sizeof b.title, "Child check");
+  b.modified = 8;
+  (void)snprintf(b.m_run, sizeof b.m_run, "request-abc");
+  b.depth = 1;
+  OK(rf_store_session(store, &b));
+  OK(rf_store_sessions_all(store, rows, 4, &n));
+  assert(n == 2 && !strcmp(rows[0].key, "s1") && rows[0].unread == 1);
+  assert(!strcmp(rows[0].title, "Kiln rebuild 🔧") && rows[0].is_root == 1);
+  assert(!strcmp(rows[0].m_status, "running") && !strcmp(rows[1].m_run, "request-abc"));
+  assert(rows[1].depth == 1 && !rows[1].unread);
+  assert(rf_store_sessions_all(store, rows, 1, &n) == SQLITE_OK && n == 1);
+  a.modified = 10;
+  OK(rf_store_session(store, &a));
+  OK(rf_store_sessions_all(store, rows, 4, &n));
+  assert(n == 2 && rows[0].modified == 10);
+  OK(rf_store_session_drop(store, "s2"));
+  OK(rf_store_sessions_all(store, rows, 4, &n));
+  assert(n == 1 && !strcmp(rows[0].key, "s1"));
+  RFRequest r = { 0 };
+  (void)snprintf(r.id, sizeof r.id, "request-abc");
+  (void)snprintf(r.status, sizeof r.status, "running");
+  (void)snprintf(r.received, sizeof r.received, "2026-12-20T00:00:00Z");
+  (void)snprintf(r.run, sizeof r.run, "request-abc");
+  (void)snprintf(r.goal, sizeof r.goal, "Rebuild the kiln");
+  OK(rf_store_request(store, &r));
+  RFRequest got[2];
+  OK(rf_store_requests_all(store, got, 2, &n));
+  assert(n == 1 && !strcmp(got[0].id, "request-abc") && !strcmp(got[0].goal, "Rebuild the kiln"));
+  r.cancel = 1;
+  OK(rf_store_request(store, &r));
+  OK(rf_store_requests_all(store, got, 2, &n));
+  assert(n == 1 && got[0].cancel == 1);
+}
+
+static void test_rich_meta(RFStore *store)
+{
+  RFEntry entries[2];
+  RFThread threads[2];
+  size_t n = 0;
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "new", 1, 0, "$root",
+                         "image", "cat.png", 1));
+  OK(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 2, &n));
+  assert(n == 2 && entries[0].edited == 1 && entries[0].media_available == 1);
+  assert(!strcmp(entries[0].thread_root, "$root") && !strcmp(entries[0].media_kind, "image"));
+  assert(!strcmp(entries[0].media_name, "cat.png") && !entries[1].edited);
+  assert(!entries[1].media_kind[0] && !entries[1].thread_root[0]);
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", 1));
+  OK(rf_store_threads_at(store, RF_MESS, 0, threads, 2, &n));
+  assert(n == 2 && threads[0].unread == 1);
+  assert(!strcmp(threads[0].provider, "matrix") && !strcmp(threads[0].kind, "group"));
+  assert(!threads[1].unread && !threads[1].provider[0]);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -120,6 +192,8 @@ int main(void)
   RFStore store;
   OK(rf_store_open(&store, path));
   test_windows(&store);
+  test_sessions(&store);
+  test_rich_meta(&store);
   test_cursor(&store);
   test_outbox(&store);
   rf_store_close(&store);
@@ -128,8 +202,11 @@ int main(void)
   size_t n;
   OK(rf_store_outbox(&store, RF_MESS, "b", rows, 2, &n));
   assert(n == 1 && rows[0].status == RF_UNKNOWN);
+  RFSession survived[2];
+  OK(rf_store_sessions_all(&store, survived, 2, &n));
+  assert(n == 1 && !strcmp(survived[0].key, "s1"));
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: counts, deep virtualized windows, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, sessions, rich meta, rollback and restart passed");
   return 0;
 }

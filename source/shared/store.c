@@ -1043,10 +1043,15 @@ int rf_store_send(RFStore *store, const RFSend *send)
 int rf_store_send_state(RFStore *store, const char *operation,
                         RFSendState previous, RFSendState next)
 {
+  /* The retry edge FAILED -> UNKNOWN re-queues the same durable operation
+   * (operationId and payload stay untouched) so the dispatcher runs the
+   * SPEC status lookup before any re-dispatch; it never creates a second
+   * operation. Everything else keeps the original dispatch graph. */
   if (!(((previous == RF_QUEUED || previous == RF_SENDING || previous == RF_UNKNOWN) && next == RF_SENDING) ||
         (previous == RF_SENDING && next == RF_UNKNOWN) ||
         ((previous == RF_SENDING || previous == RF_UNKNOWN) &&
-         (next == RF_ACCEPTED || next == RF_FAILED)))) return SQLITE_MISUSE;
+         (next == RF_ACCEPTED || next == RF_FAILED)) ||
+        (previous == RF_FAILED && next == RF_UNKNOWN))) return SQLITE_MISUSE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
     "UPDATE outbox SET state=?1 WHERE operation=?2 AND state=?3", -1,
@@ -1086,6 +1091,31 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
       else memcpy(row->thread, thread, len + 1);
     }
     if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+/* Bounded outbox projection for list markers: the most urgent unreconciled
+ * state among recent rows for one thread. Accepted rows never surface a
+ * marker; the window bound keeps the read index-local and O(window). */
+int rf_store_thread_send_state(RFStore *store, RFModule module,
+                               const char *thread, int64_t since,
+                               int *urgent, RFSendState *state)
+{
+  *urgent = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread)
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT state FROM outbox WHERE module=?1 AND thread=?2 "
+    "AND state<>3 AND created>=?3 ORDER BY state DESC LIMIT 1",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, since);
+  if (rc == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW) {
+    *state = (RFSendState)sqlite3_column_int(stmt, 0);
+    *urgent = 1;
   }
   return finish(stmt, rc);
 }

@@ -76,6 +76,15 @@ function solidPng([r, g, b], size = 8) {
 }
 // ---- end receive-r proof fixture extension ----
 
+// --- BEGIN fixture reactions (synthetic, distinct ids, no production data) ---
+// Shape mirrors NOC mess.relations kind 'reactions': { id, sender, key }.
+// These attach to the fixture message '$helm-test' via the event param.
+const reactionItems = [
+  { id: '$helm-react-alpha', sender: '@alice:fixture.test', key: '👍' },
+  { id: '$helm-react-beta', sender: '@bob:fixture.test', key: '👍' },
+  { id: '$helm-react-gamma', sender: '@carol:fixture.test', key: '🎉' },
+];
+// --- END fixture reactions ---
 let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
@@ -154,6 +163,11 @@ const hub = {
         ] },
       // ---- end receive-r proof messages ----
     ], next: null } };
+    if (method === 'mess.relations') {
+      if (input.kind === 'reactions' && input.id === room && input.event === '$helm-test' && !input.from)
+        return { result: { items: reactionItems, next: null } };
+      return { result: { items: [], next: null } };
+    }
     if (method === 'mess.media') {
       // ---- receive-r proof: media routing ----
       // Unauthorized media references are refused outright so the client's

@@ -1,6 +1,19 @@
 #include "noc_outbox.h"
+#include "parts.h"
 #include <stdio.h>
 #include <string.h>
+
+static struct { char text[128]; int emoji_avail; } parts_seen;
+
+static int collect_text(const RFPart *part, void *ctx)
+{
+  (void)ctx;
+  if (part->kind == 't' &&
+      strlen(parts_seen.text) + part->len < sizeof parts_seen.text)
+    memcpy(parts_seen.text + strlen(parts_seen.text), part->data, part->len);
+  if (part->kind == 'e' && part->avail) parts_seen.emoji_avail = 1;
+  return 0;
+}
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "check failed: %s\n", #test); return 1; } } while (0)
 
@@ -22,6 +35,16 @@ int main(int argc, char **argv)
     CHECK(rf_noc_mess(&noc, &store));
     CHECK(rf_noc_history(&noc, &store, RF_FLOOR, session));
     CHECK(rf_noc_history(&noc, &store, RF_MESS, room));
+    RFEntry entry;
+    size_t n = 0;
+    CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, &entry, 1, &n) == SQLITE_OK && n == 1);
+    CHECK(!strcmp(entry.id, "$helm-test"));
+    CHECK(!strcmp(entry.reply_to, "$helm-root"));
+    parts_seen.text[0] = 0;
+    parts_seen.emoji_avail = 0;
+    CHECK(rf_parts_walk(entry.parts, collect_text, NULL) == 0);
+    CHECK(!strcmp(parts_seen.text, "A cached MESS message"));
+    CHECK(parts_seen.emoji_avail);
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];

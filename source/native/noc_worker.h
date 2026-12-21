@@ -14,5 +14,14 @@ int rf_noc_worker_busy(const RFNocWorker *worker);
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+/* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
+ * visible window (part < 0 is the whole-message attachment); the worker
+ * fetches and decodes off-thread; the render loop reaps ready RGBA slots
+ * and frees them after uploading. Duplicates and overflow are dropped. */
+int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
+                                const char *event, int part);
+int rf_noc_worker_media_take(RFNocWorker *worker, char *thread, char *event,
+                             int *part, unsigned char **rgba, int *width,
+                             int *height);
 void rf_noc_worker_close(RFNocWorker *worker);
 #endif

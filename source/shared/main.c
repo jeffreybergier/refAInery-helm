@@ -4,6 +4,7 @@
 #include <mach-o/dyld.h>
 #endif
 #include "listview.h"
+#include "parts.h"
 #include "session_model.h"
 #include "text.h"
 #include "theme.h"
@@ -31,6 +32,8 @@
 #define HEAD 110
 #define FOOT 68
 #define CACHE 72
+#define MEDIA_CACHE 24
+#define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
@@ -123,6 +126,12 @@ typedef struct {
   int slide, dir;
   unsigned enter_t;
   Ink cache[CACHE];
+  /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
+  SDL_Texture *media_tex[MEDIA_CACHE];
+  char media_key[MEDIA_CACHE][MEDIA_KEY_SIZE];
+  int media_w[MEDIA_CACHE], media_h[MEDIA_CACHE];
+  unsigned media_tick[MEDIA_CACHE];
+  unsigned media_clock;
 } App;
 
 static const char *module_name(RFModule module)
@@ -134,6 +143,108 @@ static void destroy_texture(SDL_Texture *texture)
 {
   if (texture) SDL_DestroyTexture(texture);
 }
+
+#ifdef RF_NATIVE_NOC
+/* Artwork keys join thread, event and part with 0x1F; Matrix ids can never
+ * contain that byte, so prefix matching stays unambiguous. */
+static void media_key_of(char *out, size_t cap, const char *thread,
+                         const char *event, int part)
+{
+  (void)snprintf(out, cap, "%s\x1f%s\x1f%d", thread, event, part);
+}
+
+static int media_cache_find(const App *app, const char *key)
+{
+  for (int i = 0; i < MEDIA_CACHE; ++i)
+    if (app->media_tex[i] && !strcmp(app->media_key[i], key)) return i;
+  return -1;
+}
+
+static void media_cache_put(App *app, const char *key, unsigned char *rgba,
+                            int w, int h)
+{
+  int slot = 0;
+  for (int i = 1; i < MEDIA_CACHE; ++i)
+    if (!app->media_tex[i] || app->media_tick[i] < app->media_tick[slot]) slot = i;
+  destroy_texture(app->media_tex[slot]);
+  SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
+                                       SDL_TEXTUREACCESS_STATIC, w, h);
+  if (!tex) { free(rgba); return; }
+  SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4);
+  free(rgba);
+  app->media_tex[slot] = tex;
+  (void)snprintf(app->media_key[slot], sizeof app->media_key[0], "%s", key);
+  app->media_w[slot] = w;
+  app->media_h[slot] = h;
+  app->media_tick[slot] = ++app->media_clock;
+}
+#endif
+
+typedef struct { char *buf; size_t cap; size_t used; } BodyOut;
+
+/* Render-loop-safe part projection: text and unavailable emoji become text;
+ * available emoji skip the text because they draw as artwork thumbnails. */
+static int body_part(const RFPart *p, void *ctx)
+{
+  BodyOut *out = ctx;
+  if (p->kind == 'e' && p->avail) return 0;
+  if (out->used + p->len + 1 > out->cap) return 1;
+  memcpy(out->buf + out->used, p->data, p->len);
+  out->used += p->len;
+  out->buf[out->used] = 0;
+  return 0;
+}
+
+#ifdef RF_NATIVE_NOC
+typedef struct { App *app; const RFEntry *item; int index; } PfCtx;
+
+static int pf_part(const RFPart *p, void *ctx)
+{
+  PfCtx *pc = ctx;
+  if (p->kind == 'e' && p->avail) {
+    char key[MEDIA_KEY_SIZE];
+    media_key_of(key, sizeof key, pc->app->thread, pc->item->id, pc->index);
+    if (media_cache_find(pc->app, key) < 0)
+      rf_noc_worker_media_request(pc->app->noc, pc->app->thread, pc->item->id,
+                                  pc->index);
+  }
+  pc->index++;
+  return 0;
+}
+
+/* Prefetch artwork for the visible window only; the worker owns fetching and
+ * decoding so the render loop stays free of network I/O. */
+static void prefetch_entries(App *app)
+{
+  if (!app->networked || !app->noc) return;
+  for (int i = 0; i < app->win_n; ++i) {
+    const RFEntry *item = &app->win_entries[i];
+    if (!item->id[0]) continue;
+    PfCtx pc = { app, item, 0 };
+    if (item->parts[0]) (void)rf_parts_walk(item->parts, pf_part, &pc);
+    if (item->media_available) {
+      char key[MEDIA_KEY_SIZE];
+      media_key_of(key, sizeof key, app->thread, item->id, -1);
+      if (media_cache_find(app, key) < 0)
+        rf_noc_worker_media_request(app->noc, app->thread, item->id, -1);
+    }
+  }
+}
+
+static void reap_media(App *app)
+{
+  if (!app->networked || !app->noc) return;
+  char thread[RF_ID_SIZE], event[512], key[MEDIA_KEY_SIZE];
+  int part, w, h;
+  unsigned char *rgba = NULL;
+  while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
+                                  &w, &h)) {
+    media_key_of(key, sizeof key, thread, event, part);
+    if (media_cache_find(app, key) >= 0) free(rgba);
+    else media_cache_put(app, key, rgba, w, h);
+  }
+}
+#endif
 
 static void label(App *app, const char *text, int x, int y, int width,
                   int size, int lines, int bold, SDL_Color color)
@@ -298,6 +409,9 @@ static void ensure_rows(void *ctx, int first, int last)
     app->win_first = want;
     app->win_n = (int)got;
     app->dirty = 1;
+#ifdef RF_NATIVE_NOC
+    if (rc->screen != LIST && rc->module == RF_MESS) prefetch_entries(app);
+#endif
   } else {
     app->notice = "Local database error";
   }
@@ -348,7 +462,13 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const char *text = item->text;
     if (item->redacted) text = "[Message redacted]";
     else {
-      size_t used = snprintf(body, sizeof body, "%s", text);
+      size_t used;
+      if (item->parts[0]) {
+        BodyOut out = { body, sizeof body, 0 };
+        body[0] = 0;
+        (void)rf_parts_walk(item->parts, body_part, &out);
+        used = out.used;
+      } else used = (size_t)snprintf(body, sizeof body, "%s", text);
       if (item->edited && used + 9 < sizeof body)
         (void)snprintf(body + used, sizeof body - used, " · edited");
       if (item->media_kind[0] && used + 9 < sizeof body)
@@ -357,6 +477,8 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       if (item->media_kind[0] && !item->media_available &&
           used + 14 < sizeof body)
         (void)snprintf(body + used, sizeof body - used, " (unavailable)");
+      if (item->reply_to[0] && used + 8 < sizeof body)
+        (void)snprintf(body + used, sizeof body - used, " · reply");
       if (item->thread_root[0])
         (void)snprintf(body, sizeof body, "↳ %s", text);
       text = body;
@@ -364,6 +486,33 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
     label(app, text, 32 + dx, y + 31, 293, 15, 2, 0,
           item->redacted ? theme->dim : theme->ink);
+    {
+      size_t idlen = strlen(item->id);
+      int matches = 0, drawn = 0, tx = 32 + dx;
+      for (int i = 0; i < MEDIA_CACHE; ++i)
+        if (app->media_tex[i] && !strncmp(app->media_key[i], item->id, idlen) &&
+            app->media_key[i][idlen] == '\x1f')
+          ++matches;
+      for (int i = 0; i < MEDIA_CACHE && drawn < 6; ++i) {
+        if (!app->media_tex[i]) continue;
+        if (strncmp(app->media_key[i], item->id, idlen) ||
+            app->media_key[i][idlen] != '\x1f')
+          continue;
+        int th = 20;
+        int tw = app->media_w[i] * th / (app->media_h[i] ? app->media_h[i] : 1);
+        if (tw < 8) tw = 8;
+        if (tw > 96) tw = 96;
+        SDL_Rect dst = { tx, y + 61, tw, th };
+        SDL_RenderCopy(renderer, app->media_tex[i], NULL, &dst);
+        tx += tw + 6;
+        ++drawn;
+      }
+      if (matches > drawn) {
+        char more[16];
+        (void)snprintf(more, sizeof more, "+%d", matches - drawn);
+        label(app, more, tx, y + 63, 40, 12, 1, 0, theme->dim);
+      }
+    }
   } else {
     long q = (long)row - rc->count;
     if (q < 0 || (size_t)q >= rc->pending_n) return;
@@ -1517,6 +1666,9 @@ int main(int argc, char **argv)
   status = 0;
   for (;;) {
     int drew = advance(app, snapshot_chat);
+#ifdef RF_NATIVE_NOC
+    reap_media(app);
+#endif
     if (drew < 0) break;
     if (drew) {
       draw(app);
@@ -1543,6 +1695,7 @@ cleanup:
     rf_store_close(&app->store);
     destroy_texture(app->backdrop);
     for (size_t i = 0; i < CACHE; ++i) destroy_texture(app->cache[i].texture);
+    for (int i = 0; i < MEDIA_CACHE; ++i) destroy_texture(app->media_tex[i]);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     free(app);
   }

@@ -1,5 +1,7 @@
 #include "noc_sync.h"
 
+#include "parts.h"
+
 #include <cJSON.h>
 #include <math.h>
 #include <stdio.h>
@@ -356,17 +358,35 @@ static int save_history(RFStore *db, RFModule module, const char *thread,
     }
     if (module == RF_MESS && ok) {
       const cJSON *media = get(item, "media");
+      const cJSON *parts = get(item, "parts");
       int edited = cJSON_IsTrue(get(item, "edited"));
       int redacted = cJSON_IsTrue(get(item, "redacted"));
       const char *thread_root = str(item, "threadRoot");
-      int rich = edited || redacted || thread_root || media;
+      const char *reply_to = str(item, "replyTo");
+      int rich = edited || redacted || thread_root || media || parts || reply_to;
       if (rich) {
         char kind[RF_SMALL_SIZE] = "", name[RF_TITLE_SIZE] = "";
         (void)utf8_copy(kind, sizeof kind, media ? str(media, "kind") : NULL);
         (void)utf8_copy(name, sizeof name, media ? str(media, "name") : NULL);
+        /* Encode parts once here so the render loop never parses JSON. */
+        char flat[RF_TEXT_SIZE];
+        RFPartsOut parts_out;
+        rf_parts_init(&parts_out, flat, sizeof flat);
+        if (cJSON_IsArray(parts)) {
+          const cJSON *part;
+          cJSON_ArrayForEach(part, parts) {
+            const char *ptext = str(part, "text");
+            const char *emoji = str(part, "emoji");
+            if (ptext) (void)rf_parts_add_text(&parts_out, ptext);
+            else if (emoji)
+              (void)rf_parts_add_emoji(&parts_out, emoji,
+                                       cJSON_IsTrue(get(part, "available")));
+          }
+        }
         ok = rf_store_entry_meta(db, module, thread, id, edited, redacted,
                                  thread_root ? thread_root : "", kind, name,
-                                 media && cJSON_IsTrue(get(media, "available"))) == SQLITE_OK;
+                                 media && cJSON_IsTrue(get(media, "available")),
+                                 flat, reply_to ? reply_to : "") == SQLITE_OK;
       }
     }
   }

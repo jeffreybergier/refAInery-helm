@@ -1,5 +1,7 @@
 #include "noc_worker.h"
 #include "noc_outbox.h"
+#include "noc_media.h"
+#include "noc_transport.h"
 
 #include <SDL.h>
 #include <errno.h>
@@ -22,6 +24,14 @@ struct RFNocWorker {
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   char a_kind[16], a_path[512], a_body[2048], outcome[96];
   int a_pending, a_running;
+  /* Bounded artwork rings: UI enqueues visible-window keys, the worker
+   * fetches and decodes, the render loop reaps ready RGBA buffers. */
+  struct { char thread[RF_ID_SIZE]; char event[512]; int part; } m_req[16];
+  struct {
+    char thread[RF_ID_SIZE]; char event[512]; int part;
+    unsigned char *rgba; int w, h;
+  } m_ready[4];
+  int m_req_n, m_ready_n;
 };
 
 static int append(char *out, size_t size, const char *prefix, const char *name)
@@ -88,6 +98,20 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
   return 1;
 }
 
+static void url_encode(char *out, size_t cap, const char *in)
+{
+  size_t o = 0;
+  for (const char *p = in; *p && o + 3 < cap; ++p) {
+    unsigned char c = (unsigned char)*p;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
+      out[o++] = (char)c;
+    else
+      o += (size_t)snprintf(out + o, cap - o, "%%%02X", c);
+  }
+  out[o] = 0;
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -139,6 +163,55 @@ static int work(void *opaque)
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
+    }
+    /* One artwork fetch per iteration: the UI prefetched the visible window,
+     * the worker downloads and decodes off-thread, the render loop reaps. */
+    SDL_LockMutex(w->lock);
+    int fetch = w->m_req_n > 0 &&
+                w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0]);
+    char req_thread[RF_ID_SIZE], req_event[512];
+    int req_part = 0;
+    if (fetch) {
+      memcpy(req_thread, w->m_req[0].thread, sizeof req_thread);
+      memcpy(req_event, w->m_req[0].event, sizeof req_event);
+      req_part = w->m_req[0].part;
+      for (int i = 1; i < w->m_req_n; ++i) w->m_req[i - 1] = w->m_req[i];
+      w->m_req_n--;
+    }
+    SDL_UnlockMutex(w->lock);
+    if (fetch) {
+      char path[1600];
+      size_t n = (size_t)snprintf(path, sizeof path, "/api/mess/media?id=");
+      url_encode(path + n, sizeof path - n, req_thread);
+      n = strlen(path);
+      n += (size_t)snprintf(path + n, sizeof path - n, "&event=");
+      url_encode(path + n, sizeof path - n, req_event);
+      if (req_part >= 0) (void)snprintf(path + n, sizeof path - n, "&part=%d", req_part);
+      RFResponse response = { 0 };
+      if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
+          response.data) {
+        unsigned char *rgba = NULL;
+        int rw = 0, rh = 0;
+        if (rf_media_decode((const unsigned char *)response.data, response.length,
+                            8 * 1024 * 1024, &rgba, &rw, &rh)) {
+          SDL_LockMutex(w->lock);
+          if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
+            snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
+                     "%s", req_thread);
+            snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
+                     "%s", req_event);
+            w->m_ready[w->m_ready_n].part = req_part;
+            w->m_ready[w->m_ready_n].rgba = rgba;
+            w->m_ready[w->m_ready_n].w = rw;
+            w->m_ready[w->m_ready_n].h = rh;
+            w->m_ready_n++;
+            rgba = NULL;
+          }
+          SDL_UnlockMutex(w->lock);
+        }
+        free(rgba);
+      }
+      rf_noc_response_free(&response);
     }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
@@ -218,6 +291,51 @@ unsigned rf_noc_worker_revision(RFNocWorker *w)
   return w ? (unsigned)SDL_AtomicGet(&w->revision) : 0;
 }
 
+int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
+                                const char *event, int part)
+{
+  if (!w || !thread || !*thread || !event || !*event ||
+      strlen(thread) >= RF_ID_SIZE || strlen(event) >= 512) return 0;
+  int rc = 0;
+  SDL_LockMutex(w->lock);
+  for (int i = 0; i < w->m_req_n && !rc; ++i)
+    if (!strcmp(w->m_req[i].thread, thread) && !strcmp(w->m_req[i].event, event) &&
+        w->m_req[i].part == part) rc = 1;
+  for (int i = 0; i < w->m_ready_n && !rc; ++i)
+    if (!strcmp(w->m_ready[i].thread, thread) && !strcmp(w->m_ready[i].event, event) &&
+        w->m_ready[i].part == part) rc = 1;
+  if (!rc && w->m_req_n < (int)(sizeof w->m_req / sizeof w->m_req[0])) {
+    snprintf(w->m_req[w->m_req_n].thread, sizeof w->m_req[0].thread, "%s", thread);
+    snprintf(w->m_req[w->m_req_n].event, sizeof w->m_req[0].event, "%s", event);
+    w->m_req[w->m_req_n].part = part;
+    w->m_req_n++;
+    rc = 1;
+  }
+  SDL_UnlockMutex(w->lock);
+  return rc;
+}
+
+int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
+                             int *part, unsigned char **rgba, int *width,
+                             int *height)
+{
+  if (!w) return 0;
+  SDL_LockMutex(w->lock);
+  int rc = w->m_ready_n > 0;
+  if (rc) {
+    if (thread) snprintf(thread, RF_ID_SIZE, "%s", w->m_ready[0].thread);
+    if (event) snprintf(event, 512, "%s", w->m_ready[0].event);
+    if (part) *part = w->m_ready[0].part;
+    if (rgba) *rgba = w->m_ready[0].rgba;
+    if (width) *width = w->m_ready[0].w;
+    if (height) *height = w->m_ready[0].h;
+    for (int i = 1; i < w->m_ready_n; ++i) w->m_ready[i - 1] = w->m_ready[i];
+    w->m_ready_n--;
+  }
+  SDL_UnlockMutex(w->lock);
+  return rc;
+}
+
 void rf_noc_worker_close(RFNocWorker *w)
 {
   if (!w) return;
@@ -226,6 +344,7 @@ void rf_noc_worker_close(RFNocWorker *w)
     SDL_WaitThread(w->thread, NULL);
     curl_global_cleanup();
   }
+  for (int i = 0; i < w->m_ready_n; ++i) free(w->m_ready[i].rgba);
   SDL_DestroyMutex(w->lock);
   OPENSSL_cleanse(w, sizeof *w);
   free(w);

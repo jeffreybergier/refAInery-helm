@@ -11,7 +11,7 @@
 #define ENTRY_COLUMNS \
   "SELECT e.time,e.id,e.author,e.body,m.edited,m.redacted,m.thread_root,"
 #define ENTRY_COLUMNS2 \
-  "m.media_kind,m.media_name,m.media_available FROM entries e"
+  "m.media_kind,m.media_name,m.media_available,m.parts,m.reply_to FROM entries e"
 #define ENTRY_COLUMNS3 \
   " LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread " \
   "AND m.id=e.id WHERE e.module=?1 AND e.thread=?2"
@@ -40,6 +40,7 @@ static const char *const schema =
   "edited INTEGER NOT NULL DEFAULT 0,redacted INTEGER NOT NULL DEFAULT 0,"
   "thread_root TEXT NOT NULL DEFAULT '',media_kind TEXT NOT NULL DEFAULT '',"
   "media_name TEXT NOT NULL DEFAULT '',media_available INTEGER NOT NULL DEFAULT 0,"
+  "parts TEXT NOT NULL DEFAULT '',reply_to TEXT NOT NULL DEFAULT '',"
   "PRIMARY KEY(module,thread,id));"
   "CREATE TABLE IF NOT EXISTS sessions("
   "key TEXT PRIMARY KEY,title TEXT NOT NULL,modified INTEGER NOT NULL,"
@@ -130,11 +131,17 @@ static int migrate(RFStore *store)
     { "media_name", "TEXT NOT NULL DEFAULT ''" },
     { "media_available", "INTEGER NOT NULL DEFAULT 0" },
   };
+  static const char *const meta_cols[][2] = {
+    { "parts", "TEXT NOT NULL DEFAULT ''" },
+    { "reply_to", "TEXT NOT NULL DEFAULT ''" },
+  };
   int rc = SQLITE_OK;
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof thread_cols / sizeof thread_cols[0]; ++i)
     rc = add_column(store, "threads", thread_cols[i][0], thread_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof entry_cols / sizeof entry_cols[0]; ++i)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
+  for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
+    rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
   return rc;
 }
 
@@ -413,20 +420,24 @@ int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
 int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
                         const char *id, int edited, int redacted,
                         const char *thread_root, const char *media_kind,
-                        const char *media_name, int media_available)
+                        const char *media_name, int media_available,
+                        const char *parts, const char *reply_to)
 {
   if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
       !*id || !valid(thread_root, RF_ID_SIZE) ||
-      !valid(media_kind, RF_SMALL_SIZE) || !valid(media_name, RF_TITLE_SIZE))
+      !valid(media_kind, RF_SMALL_SIZE) || !valid(media_name, RF_TITLE_SIZE) ||
+      !valid(parts, RF_TEXT_SIZE) || !valid(reply_to, RF_ID_SIZE))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
     "INSERT INTO entry_meta(module,thread,id,edited,redacted,thread_root,"
-    "media_kind,media_name,media_available) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) "
+    "media_kind,media_name,media_available,parts,reply_to) "
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) "
     "ON CONFLICT(module,thread,id) DO UPDATE SET edited=excluded.edited,"
     "redacted=excluded.redacted,thread_root=excluded.thread_root,"
     "media_kind=excluded.media_kind,media_name=excluded.media_name,"
-    "media_available=excluded.media_available", -1, &stmt, NULL);
+    "media_available=excluded.media_available,parts=excluded.parts,"
+    "reply_to=excluded.reply_to", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, id);
@@ -436,6 +447,8 @@ int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 7, media_kind);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 8, media_name);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 9, media_available);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 10, parts);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 11, reply_to);
   return write_and_finish(stmt, rc);
 }
 
@@ -507,6 +520,8 @@ int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 7, row->media_kind, sizeof row->media_kind);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 8, row->media_name, sizeof row->media_name);
     if (rc == SQLITE_OK) row->media_available = sqlite3_column_int(stmt, 9);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 10, row->parts, sizeof row->parts);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 11, row->reply_to, sizeof row->reply_to);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);

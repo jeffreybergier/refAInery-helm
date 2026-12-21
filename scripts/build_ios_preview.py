@@ -164,7 +164,7 @@ def build():
     run(TOOLS / 'ar', 'rcs', archive, *vendor)
     flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
              '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
-    native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox')]
+    native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox', 'noc_media')]
     libraries = [CORE / 'lib' / name for name in
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']

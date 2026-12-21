@@ -1,3 +1,4 @@
+#include "parts.h"
 #include "store.h"
 
 #include <assert.h>
@@ -169,12 +170,19 @@ static void test_rich_meta(RFStore *store)
   RFEntry entries[2];
   RFThread threads[2];
   size_t n = 0;
+  char flat[RF_TEXT_SIZE];
+  RFPartsOut out;
+  rf_parts_init(&out, flat, sizeof flat);
+  OK(rf_parts_add_text(&out, "hello "));
+  OK(rf_parts_add_emoji(&out, "x", 1));
   OK(rf_store_entry_meta(store, RF_MESS, "b", "new", 1, 0, "$root",
-                         "image", "cat.png", 1));
+                         "image", "cat.png", 1, flat, "$reply"));
   OK(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 2, &n));
   assert(n == 2 && entries[0].edited == 1 && entries[0].media_available == 1);
   assert(!strcmp(entries[0].thread_root, "$root") && !strcmp(entries[0].media_kind, "image"));
   assert(!strcmp(entries[0].media_name, "cat.png") && !entries[1].edited);
+  assert(!strcmp(entries[0].parts, flat) && !strcmp(entries[0].reply_to, "$reply"));
+  assert(entries[0].parts[0] && !entries[1].reply_to[0]);
   assert(!entries[1].media_kind[0] && !entries[1].thread_root[0]);
   OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", 1));
   OK(rf_store_threads_at(store, RF_MESS, 0, threads, 2, &n));

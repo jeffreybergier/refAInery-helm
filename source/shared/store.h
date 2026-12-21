@@ -36,6 +36,9 @@ typedef struct {
   char media_kind[RF_SMALL_SIZE];
   char media_name[RF_TITLE_SIZE];
   int media_available;
+  /* Flat-encoded message parts and reply target; see parts.h. */
+  char parts[RF_TEXT_SIZE];
+  char reply_to[RF_ID_SIZE];
 } RFEntry;
 /* FLOOR session projection row (NOC sessions feed object). */
 typedef struct {
@@ -117,7 +120,8 @@ int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
 int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
                         const char *id, int edited, int redacted,
                         const char *thread_root, const char *media_kind,
-                        const char *media_name, int media_available);
+                        const char *media_name, int media_available,
+                        const char *parts, const char *reply_to);
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread);
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out);

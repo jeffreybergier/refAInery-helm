@@ -50,12 +50,20 @@ build/session-model-test: source/tests/session_model_test.c source/shared/sessio
 build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -o $@
 
-test: all build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test
+build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/parts_test.c $(LDFLAGS) -o $@
+
+build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
+
+test: all build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
 	build/viewport-test
 	build/listview-test
+	build/parts-test
+	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

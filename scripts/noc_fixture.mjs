@@ -15,6 +15,8 @@ const { listenForWeb } = await load('web.js');
 const pats = createPatStore(() => [token]);
 await pats.refresh();
 const session = '1'.repeat(64), room = '!helm:fixture.test';
+// 4x4 opaque PNG so artwork pipelines have something real to decode.
+const stickerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC';
 let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
@@ -62,8 +64,14 @@ const hub = {
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
     ], next: null } };
     if (method === 'mess.history' && input.id === room) return { result: { messages: [
-      { id: '$helm-test', sender: 'Fixture sender', text: 'A cached MESS message', timestamp: 600 },
+      { id: '$helm-test', sender: 'Fixture sender', timestamp: 600,
+        text: 'A cached MESS message',
+        parts: [{ text: 'A cached ' }, { emoji: '🎉', available: true },
+          { text: 'MESS message' }],
+        replyTo: '$helm-root' },
     ], next: null } };
+    if (method === 'mess.media') return { result: {
+      data: stickerPng, mime: 'image/png', kind: 'sticker', name: 'fixture sticker' } };
     try {
       if (method === 'mess.send') {
         const result = await outbox.send(input);

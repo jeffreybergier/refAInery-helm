@@ -141,7 +141,35 @@ int main(int argc, char **argv)
     /* FLOOR sessions have no reactions. */
     CHECK(rf_store_reaction_count(&store, RF_FLOOR, session, "$helm-test", &rcount) == SQLITE_OK);
     CHECK(rcount == 0);
-    puts("MESS reactions committed with history");
+    /* Thread replies are fetched on the worker and committed with the
+     * history; the fixture serves them across two relation pages, so this
+     * also proves the bounded page-following. */
+    long tcount = 0;
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-root", &tcount) == SQLITE_OK);
+    CHECK(tcount == 2);
+    RFEntry replies[4];
+    size_t tn = 0;
+    CHECK(rf_store_thread_replies_at(&store, RF_MESS, room, "$helm-root", 0, replies, 4, &tn) == SQLITE_OK);
+    CHECK(tn == 2);
+    /* Newest first: the second page's reply, then the first page's. */
+    CHECK(!strcmp(replies[0].id, "$helm-reply-two"));
+    CHECK(replies[0].key.time == 520);
+    CHECK(!strcmp(replies[0].author, "Fixture replier"));
+    CHECK(!strcmp(replies[0].text, "Second thread reply under the root"));
+    CHECK(!strcmp(replies[1].id, "$helm-reply-one"));
+    CHECK(replies[1].key.time == 510);
+    CHECK(!strcmp(replies[1].text, "First thread reply under the root"));
+    /* Replies live in their own table and never leak into entries. */
+    RFEntry leaked;
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, "$helm-reply-one", &found, &leaked) == SQLITE_OK && !found);
+    /* Other roots, unknown roots and FLOOR stay empty. */
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-test", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-missing", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    CHECK(rf_store_thread_reply_count(&store, RF_FLOOR, session, "$helm-root", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    puts("MESS reactions and thread replies committed with history");
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];

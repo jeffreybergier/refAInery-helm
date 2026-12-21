@@ -377,10 +377,13 @@ static int fetch_message_reactions(const RFNoc *noc, const char *thread,
       ++*pending_n; ++added;
     }
     const char *next = str(value, "next");
+    /* Copy the cursor while the JSON tree is still alive: reading it after
+     * cJSON_Delete is a use-after-free. */
+    int more = next && *next && strcmp(next, cursor) &&
+      strlen(next) < sizeof cursor;
+    if (more) memcpy(cursor, next, strlen(next) + 1);
     cJSON_Delete(value);
-    if (!next || !*next || !strcmp(next, cursor) || strlen(next) >= sizeof cursor)
-      break;
-    memcpy(cursor, next, strlen(next) + 1);
+    if (!more) break;
   }
   return fetched;
 }

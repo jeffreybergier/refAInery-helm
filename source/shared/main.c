@@ -477,6 +477,22 @@ static int reactions_summary(RFStore *store, RFModule module,
   return (int)used;
 }
 
+/* UI labels for the durable outbox states. SPEC: preserve the canonical
+ * receipt states and never let a local pending imply delivery; UNKNOWN is
+ * the uncertain outcome the worker resolves with a status lookup before
+ * any re-dispatch, and FAILED is the only state a tap can retry. */
+static const char *outbox_label(RFSendState status)
+{
+  switch (status) {
+    case RF_QUEUED: return "QUEUED";
+    case RF_SENDING: return "SENDING";
+    case RF_UNKNOWN: return "OUTCOME UNKNOWN";
+    case RF_ACCEPTED: return "SENT";
+    case RF_FAILED: return "FAILED";
+  }
+  return "QUEUED";
+}
+
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
 {
@@ -506,6 +522,21 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
              theme, row_state(ctx, row));
     label(app, item->title, 33 + dx, y + 18, 265, 17, 1, 1, theme->ink);
     label(app, ">", 310 + dx, y + 18, 20, 15, 1, 1, theme->brass);
+    /* MESS only: a small outbox marker projected from committed SQLite
+     * state (one bounded index-local read per visible row, the same
+     * pattern as the reaction summaries). Accepted sends never mark. */
+    if (app->networked && app->module == RF_MESS) {
+      int urgent = 0;
+      RFSendState mark = RF_QUEUED;
+      if (rf_store_thread_send_state(&app->store, app->module, item->id,
+                                     (int64_t)time(NULL) - 86400,
+                                     &urgent, &mark) == SQLITE_OK && urgent) {
+        char text[48];
+        (void)snprintf(text, sizeof text, "OUTBOX · %s", outbox_label(mark));
+        label(app, text, 33 + dx, y + 40, 265, 12, 1, 0,
+              mark == RF_FAILED ? theme->brass : theme->dim);
+      }
+    }
   } else if ((long)row < rc->count) {
     long d = rc->count - 1 - (long)row;
     long idx = d - app->win_first;
@@ -585,11 +616,15 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     rf_plate(renderer, (SDL_Rect){ 43 + dx, y + 5, 300, height - 10 },
              theme, RF_STATE_NORMAL);
     const char *state = "YOU / LOCAL OUTBOX";
-    if (app->networked) {
-      static const char *const states[] = { "QUEUED", "SENDING", "OUTCOME UNKNOWN", "ACCEPTED", "REJECTED" };
-      if ((unsigned)item->status < sizeof states / sizeof states[0]) state = states[item->status];
-    }
-    label(app, state, 61 + dx, y + 11, 249, 13, 1, 1, theme->signal);
+    if (app->networked) state = outbox_label(item->status);
+    label(app, state, 61 + dx, y + 11, 200, 13, 1, 1,
+          app->networked && item->status == RF_FAILED ? theme->brass
+                                                      : theme->signal);
+    /* Retry affordance: FAILED is the one state a tap can act on; the tap
+     * re-queues the same durable operation for the worker's status lookup
+     * before any re-dispatch (see click()). */
+    if (app->networked && item->status == RF_FAILED)
+      label(app, "RETRY ›", 281 + dx, y + 11, 57, 13, 1, 1, theme->brass);
     label(app, item->text, 61 + dx, y + 34, 263, 15, 2, 0, theme->ink);
   }
 }
@@ -1303,7 +1338,35 @@ static void click(App *app, int x, int y)
     RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
     RFListModel model = make_model(&rc);
     int i = rf_list_row_at(&app->lv, &model, list_top(app), y, list_height(app));
-    if (i >= 0) reply_tap(app, i);
+    if (i >= 0) {
+      /* Retry affordance on a FAILED outbox entry: the tap only flips the
+       * guarded store transition FAILED -> UNKNOWN on the same persisted
+       * row. The worker's existing dispatch machinery then runs the SPEC
+       * status lookup and re-dispatches the SAME operationId and payload
+       * only if the lookup says it never landed; the UI thread performs no
+       * network I/O and never creates a second operation. */
+      if (app->networked && (long)i >= app->count) {
+        long q = (long)i - app->count;
+        if (q >= 0 && (size_t)q < app->pending_n) {
+          const RFSend *item = &app->win_pending[app->pending_n - (size_t)q - 1];
+          if (item->status == RF_FAILED) {
+            if (rf_store_send_state(&app->store, item->operation,
+                                    RF_FAILED, RF_UNKNOWN) == SQLITE_OK) {
+              size_t n = 0;
+              (void)rf_store_outbox(&app->store, app->module, app->thread,
+                                    app->win_pending, OUTBOX_MAX, &n);
+              app->pending_n = n;
+              app->notice = "Retry queued; status lookup first";
+            } else {
+              app->notice = "Could not retry send";
+            }
+            app->dirty = 1;
+          }
+          return;
+        }
+      }
+      reply_tap(app, i);
+    }
     return;
   }
   if (sessions_mode(app)) {

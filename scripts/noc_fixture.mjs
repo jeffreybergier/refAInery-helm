@@ -93,9 +93,27 @@ let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
 const { openOutbox } = await import(pathToFileURL(resolve(noc, '../refAInery-mess/source/outbox.mjs')));
+// --- BEGIN send-status fixture (slice 8): a definitely-rejected send and
+// status-lookup tracing so the retry-reuses-operation contract is observable.
+// Texts with the '!fail ' prefix make the synthetic provider reject with
+// definitelyRejected, so the ledger settles the operation as 'failed';
+// every send-status lookup is logged for the fixture script's counts.
+const failPrefix = '!fail ';
+// --- END send-status fixture ---
 const outbox = openOutbox(resolve(dirname(keyFile), 'mess-fixture.sqlite'), {
   session: 'helm-test', user: '@fixture:fixture.test', getTarget: id => id === room ? { id } : null,
-  dispatch: async () => { console.log('Fixture MESS effect'); return '$helm-outbox'; },
+  dispatch: async (target, text) => {
+    // --- send-status fixture: the rejected-send case ---
+    if (typeof text === 'string' && text.startsWith(failPrefix)) {
+      console.log('Fixture MESS reject');
+      const error = new Error('Synthetic provider rejection.');
+      error.definitelyRejected = true;
+      throw error;
+    }
+    // --- end send-status fixture ---
+    console.log('Fixture MESS effect');
+    return '$helm-outbox';
+  },
 });
 const floorOperations = new Map();
 function floorMutation(method, input) {
@@ -204,10 +222,16 @@ const hub = {
       if (method === 'mess.send') {
         const result = await outbox.send(input);
         // The effect and receipt survive even when the client times out waiting for the ACK.
-        if (process.env.HELM_FIXTURE_SLOW_ACK === '1') await delay(9500);
+        // The definitely-rejected case returns a canonical failed receipt, so it
+        // must not be delayed past the client's 8 s timeout (send-status fixture).
+        const rejected = typeof input.text === 'string' && input.text.startsWith(failPrefix);
+        if (process.env.HELM_FIXTURE_SLOW_ACK === '1' && !rejected) await delay(9500);
         return { result };
       }
-      if (method === 'mess.sendStatus') return { result: outbox.status(input.operationId) };
+      if (method === 'mess.sendStatus') {
+        console.log('Fixture status lookup');
+        return { result: outbox.status(input.operationId) };
+      }
     } catch (error) { return { status: error.status ?? 503 }; }
     return { status: 404 };
   },

@@ -43,6 +43,16 @@ sleep 2
 sync reconcile
 [[ $(grep -c '^Fixture MESS effect$' "$work/server.log") == 1 ]]
 sync floor-write
+# --- send-status slice: a failed send stays failed across a retry lookup,
+# and the retry never produces a second dispatch (reject count stays 1).
+sync fail
+sleep 2
+before=$(grep -c '^Fixture status lookup' "$work/server.log" || true)
+sync failretry
+after=$(grep -c '^Fixture status lookup' "$work/server.log" || true)
+[[ $after -gt $before ]]
+[[ $(grep -c '^Fixture MESS reject$' "$work/server.log") == 1 ]]
+# --- end send-status slice ---
 stop
 sync offline
 start

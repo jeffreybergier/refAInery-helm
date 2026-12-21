@@ -161,8 +161,24 @@ int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out);
 int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor);
 int rf_store_send(RFStore *store, const RFSend *send);
+/* Guarded state transition. The allowed graph is the dispatch contract:
+ * QUEUED/SENDING/UNKNOWN -> SENDING (dispatch attempt), SENDING -> UNKNOWN
+ * (interrupted outcome), SENDING/UNKNOWN -> ACCEPTED/FAILED (receipt), and
+ * FAILED -> UNKNOWN (explicit retry re-queues the SAME durable operation
+ * for the worker's status lookup before any re-dispatch; the operationId
+ * and payload are never rewritten). Anything else is SQLITE_MISUSE, and a
+ * transition whose `previous` does not match the stored state is
+ * SQLITE_NOTFOUND. */
 int rf_store_send_state(RFStore *store, const char *operation,
                         RFSendState previous, RFSendState next);
+/* Bounded outbox projection for one thread, for small list markers: the
+ * most urgent unreconciled send state (FAILED > UNKNOWN > SENDING >
+ * QUEUED) among rows created at or after the epoch bound `since`, or
+ * *urgent = 0 when there are none. Index-local range read on the outbox
+ * page index with LIMIT 1; accepted rows never surface a marker. */
+int rf_store_thread_send_state(RFStore *store, RFModule module,
+                               const char *thread, int64_t since,
+                               int *urgent, RFSendState *state);
 int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
                     RFSend *rows, size_t limit, size_t *count);
 /* Reply inspector lookup: one committed entry by primary key

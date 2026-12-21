@@ -167,6 +167,48 @@ int main(int argc, char **argv)
     CHECK(rows[0].status == (sending ? RF_UNKNOWN : RF_ACCEPTED));
     puts(sending ? "Interrupted send persisted as unknown" : "Original MESS operation reconciled");
   }
+  if (!strcmp(argv[4], "fail")) {
+    /* Send-status slice: a send the synthetic provider definitely rejects
+     * must settle in RF_FAILED with the receipt preserved, and the failed
+     * operation must remain a single durable row. */
+    CHECK(rf_noc_queue(&store, RF_MESS, room, "!fail helm"));
+    CHECK(rf_noc_dispatch(&noc, &store));
+    RFSend rows[8];
+    size_t n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    int failed = 0;
+    for (size_t i = 0; i < n; ++i)
+      if (rows[i].status == RF_FAILED && !strcmp(rows[i].text, "!fail helm")) ++failed;
+    CHECK(failed == 1);
+    puts("Rejected send settled as failed");
+  } else if (!strcmp(argv[4], "failretry")) {
+    /* Retry contract: the tap-level retry only flips the guarded store
+     * transition FAILED -> UNKNOWN on the SAME persisted row; the existing
+     * dispatch machinery then runs the SPEC status lookup and re-dispatches
+     * the same operationId and payload only if the lookup says it never
+     * landed. The fixture ledger still knows the failed operation, so the
+     * lookup answers "failed" and the row stays failed — no second send. */
+    RFSend rows[8];
+    size_t n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    char op[RF_OPERATION_SIZE] = "";
+    for (size_t i = 0; i < n; ++i)
+      if (rows[i].status == RF_FAILED && !strcmp(rows[i].text, "!fail helm"))
+        (void)snprintf(op, sizeof op, "%s", rows[i].operation);
+    CHECK(op[0]);
+    CHECK(rf_store_send_state(&store, op, RF_FAILED, RF_UNKNOWN) == SQLITE_OK);
+    /* Retrying an already re-queued operation is NOTFOUND, not a duplicate. */
+    CHECK(rf_store_send_state(&store, op, RF_FAILED, RF_UNKNOWN) == SQLITE_NOTFOUND);
+    CHECK(rf_noc_dispatch(&noc, &store));
+    n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    int kept = 0;
+    for (size_t i = 0; i < n; ++i)
+      if (!strcmp(rows[i].operation, op))
+        kept = rows[i].status == RF_FAILED;
+    CHECK(kept); /* lookup said failed; the operation stayed, not duplicated */
+    puts("Retry reused the failed operation after a status lookup");
+  }
   if (!strcmp(argv[4], "floor-write")) {
     const char *targets[] = { session, "" };
     for (size_t i = 0; i < 2; ++i) {

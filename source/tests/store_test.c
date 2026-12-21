@@ -110,6 +110,50 @@ static void test_outbox(RFStore *store)
   assert(rf_store_send_state(store, "op1", RF_UNKNOWN, RF_QUEUED) == SQLITE_MISUSE);
   OK(rf_store_outbox(store, RF_MESS, "b", rows, 2, &n));
   assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].text, "Ready 🔧"));
+  /* Retry contract: FAILED -> UNKNOWN is the only retry edge; it re-queues
+   * the SAME persisted row (operation and body are never rewritten) so the
+   * dispatcher runs the status lookup before any re-dispatch. A second
+   * retry of an already re-queued row is NOTFOUND, never a duplicate. */
+  OK(rf_store_send_state(store, "op1", RF_UNKNOWN, RF_FAILED));
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_QUEUED) == SQLITE_MISUSE);
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_SENDING) == SQLITE_MISUSE);
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_ACCEPTED) == SQLITE_MISUSE);
+  OK(rf_store_send_state(store, "op1", RF_FAILED, RF_UNKNOWN));
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_UNKNOWN) == SQLITE_NOTFOUND);
+  OK(rf_store_outbox(store, RF_MESS, "b", rows, 2, &n));
+  assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].operation, "op1") &&
+         !strcmp(rows[0].text, "Ready 🔧"));
+  /* Bounded list-marker projection on a separate thread: most urgent
+   * unreconciled state wins; accepted-only threads carry no marker and
+   * the window bound excludes older rows. */
+  RFSend second = { .module = RF_MESS, .created = 1000, .operation = "op2",
+                    .thread = "c", .text = "Other thread" };
+  RFSend third = { .module = RF_MESS, .created = 999, .operation = "op3",
+                   .thread = "d", .text = "Uncertain twin" };
+  RFSend fourth = { .module = RF_MESS, .created = 1001, .operation = "op4",
+                    .thread = "d", .text = "Failed twin" };
+  OK(rf_store_send(store, &second));
+  OK(rf_store_send(store, &third));
+  OK(rf_store_send(store, &fourth));
+  OK(rf_store_send_state(store, "op2", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op2", RF_SENDING, RF_ACCEPTED));
+  OK(rf_store_send_state(store, "op3", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op3", RF_SENDING, RF_UNKNOWN));
+  OK(rf_store_send_state(store, "op4", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op4", RF_SENDING, RF_FAILED));
+  int urgent = 1;
+  RFSendState state = RF_QUEUED;
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 0, &urgent, &state));
+  assert(urgent && state == RF_FAILED); /* FAILED outranks the UNKNOWN row */
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 1000, &urgent, &state));
+  assert(urgent && state == RF_FAILED); /* the 999 row leaves the window */
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 1002, &urgent, &state));
+  assert(!urgent);
+  OK(rf_store_thread_send_state(store, RF_MESS, "c", 0, &urgent, &state));
+  assert(!urgent); /* accepted-only thread carries no marker */
+  OK(rf_store_thread_send_state(store, RF_MESS, "nope", 0, &urgent, &state));
+  assert(!urgent);
+  assert(rf_store_thread_send_state(store, RF_MESS, "", 0, &urgent, &state) == SQLITE_RANGE);
 }
 
 static void test_sessions(RFStore *store)

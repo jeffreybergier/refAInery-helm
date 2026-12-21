@@ -112,6 +112,27 @@ static void url_encode(char *out, size_t cap, const char *in)
   out[o] = 0;
 }
 
+/* Assemble the worker's artwork fetch path. Each encoded segment must
+ * advance the cursor: appending &part= at a stale offset after the event
+ * would clobber the event id and NOC would refuse the request with 400.
+ * Returns the path length, or 0 when the buffer is too small; the output
+ * stays NUL-terminated either way. */
+size_t rf_media_request_path(char *out, size_t cap, const char *thread,
+                             const char *event, int part)
+{
+  size_t n = (size_t)snprintf(out, cap, "/api/mess/media?id=");
+  if (n >= cap) return 0;
+  url_encode(out + n, cap - n, thread);
+  n = strlen(out);
+  n += (size_t)snprintf(out + n, cap - n, "&event=");
+  if (n >= cap) return 0;
+  url_encode(out + n, cap - n, event);
+  n = strlen(out);
+  if (part >= 0 && n + 16 < cap)
+    n += (size_t)snprintf(out + n, cap - n, "&part=%d", part);
+  return n;
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -181,37 +202,34 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     if (fetch) {
       char path[1600];
-      size_t n = (size_t)snprintf(path, sizeof path, "/api/mess/media?id=");
-      url_encode(path + n, sizeof path - n, req_thread);
-      n = strlen(path);
-      n += (size_t)snprintf(path + n, sizeof path - n, "&event=");
-      url_encode(path + n, sizeof path - n, req_event);
-      if (req_part >= 0) (void)snprintf(path + n, sizeof path - n, "&part=%d", req_part);
-      RFResponse response = { 0 };
-      if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
-          response.data) {
-        unsigned char *rgba = NULL;
-        int rw = 0, rh = 0;
-        if (rf_media_decode((const unsigned char *)response.data, response.length,
-                            8 * 1024 * 1024, &rgba, &rw, &rh)) {
-          SDL_LockMutex(w->lock);
-          if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
-            snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
-                     "%s", req_thread);
-            snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
-                     "%s", req_event);
-            w->m_ready[w->m_ready_n].part = req_part;
-            w->m_ready[w->m_ready_n].rgba = rgba;
-            w->m_ready[w->m_ready_n].w = rw;
-            w->m_ready[w->m_ready_n].h = rh;
-            w->m_ready_n++;
-            rgba = NULL;
+      if (rf_media_request_path(path, sizeof path, req_thread, req_event,
+                                req_part)) {
+        RFResponse response = { 0 };
+        if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
+            response.data) {
+          unsigned char *rgba = NULL;
+          int rw = 0, rh = 0;
+          if (rf_media_decode((const unsigned char *)response.data, response.length,
+                              8 * 1024 * 1024, &rgba, &rw, &rh)) {
+            SDL_LockMutex(w->lock);
+            if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
+              snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
+                       "%s", req_thread);
+              snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
+                       "%s", req_event);
+              w->m_ready[w->m_ready_n].part = req_part;
+              w->m_ready[w->m_ready_n].rgba = rgba;
+              w->m_ready[w->m_ready_n].w = rw;
+              w->m_ready[w->m_ready_n].h = rh;
+              w->m_ready_n++;
+              rgba = NULL;
+            }
+            SDL_UnlockMutex(w->lock);
           }
-          SDL_UnlockMutex(w->lock);
+          free(rgba);
         }
-        free(rgba);
+        rf_noc_response_free(&response);
       }
-      rf_noc_response_free(&response);
     }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);

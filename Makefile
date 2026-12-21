@@ -56,7 +56,11 @@ build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
 build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
-test: all build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test
+build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c \
+  $(NOC_CORE) source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(SDL_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
+
+test: all build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -64,6 +68,7 @@ test: all build/store-test build/session-model-test build/viewport-test build/li
 	build/listview-test
 	build/parts-test
 	build/noc-media-test
+	build/noc-worker-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

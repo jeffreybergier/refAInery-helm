@@ -73,6 +73,27 @@ int main(void)
   got.n = 0;
   assert(rf_parts_walk(flat, stopper, &got) == 1);
 
+  /* Artwork cache keys join thread, event and part with 0x1F and match on
+   * the (thread, event) prefix; the separator keeps matching unambiguous. */
+  char key[64];
+  assert(rf_media_key_of(key, sizeof key, "!room:fixture", "$event-1", 3) == 0);
+  assert(!strcmp(key, "!room:fixture\x1f" "$event-1\x1f" "3"));
+  assert(rf_media_key_match(key, "!room:fixture", "$event-1"));
+  /* The standalone-media key (part -1) matches the same pair. */
+  assert(rf_media_key_of(key, sizeof key, "!room:fixture", "$event-1", -1) == 0);
+  assert(rf_media_key_match(key, "!room:fixture", "$event-1"));
+  /* A different thread or event never matches. */
+  assert(!rf_media_key_match(key, "!other:fixture", "$event-1"));
+  assert(!rf_media_key_match(key, "!room:fixture", "$event-2"));
+  /* Prefix ids do not cross-match: the separator terminates each field. */
+  assert(!rf_media_key_match(key, "!room:fixture", "$event-11"));
+  assert(!rf_media_key_match(key, "!room:fixture", "$event"));
+  assert(!rf_media_key_match(key, "!room:fixtur", "$event-1"));
+  assert(!rf_media_key_match(key, "!room:fixturex", "$event-1"));
+  /* Truncated output is refused. */
+  char tiny_key[8];
+  assert(rf_media_key_of(tiny_key, sizeof tiny_key, "!room", "$event", 1) == -1);
+
   puts("parts encode/decode checks passed");
   return 0;
 }

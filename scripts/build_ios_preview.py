@@ -173,9 +173,18 @@ def build():
                for name in ('main', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
     sources.extend([*native, ROOT / 'source/native/noc_worker.c'])
+    # noc_media.c embeds the vendored stb_image. Like every other source it
+    # is compiled with warnings as errors, but it is not analyzer-gated,
+    # matching the host Makefile (noc_media.c is outside its analyze list)
+    # and the WASM build (which does not build it). Upstream stb discards
+    # values read for their side effects and routes realloc through an
+    # overridable hook, which the analyzer reports as dead stores; the
+    # vendored file stays untouched.
+    skip_analyze = {ROOT / 'source' / 'native' / 'noc_media.c'}
     for source in sources:
-        run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
-            source, '-o', objects / (source.stem + '.plist'))
+        if source not in skip_analyze:
+            run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
+                source, '-o', objects / (source.stem + '.plist'))
         app.append(compile_source(source, flags))
     payload = OUT / 'Payload'
     bundle = payload / (NAME + '.app')

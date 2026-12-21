@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { deflateSync } from 'node:zlib';
 
 const [noc, keyFile, certFile, portValue] = process.argv.slice(2);
 const port = Number(portValue);
@@ -17,6 +18,64 @@ await pats.refresh();
 const session = '1'.repeat(64), room = '!helm:fixture.test';
 // 4x4 opaque PNG so artwork pipelines have something real to decode.
 const stickerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC';
+
+// ---- receive-r proof fixture extension (additive; self-contained) ----
+// Two distinct event ids, both clearly delimited below so this block merges
+// cleanly with other fixture work:
+//   $helm-denied  media the fixture refuses with 403; the client must
+//                 degrade to text instead of staging artwork.
+//   $helm-multi   several parts with several inline emoji; the emoji at
+//                 part indices 1, 3 and 7 are served as distinct solid
+//                 colours so thumbnails are individually identifiable.
+const deniedEvent = '$helm-denied';
+const multiEvent = '$helm-multi';
+const multiColors = {
+  1: [196, 48, 43],   // red
+  3: [43, 108, 196],  // blue
+  7: [56, 160, 76],   // green
+};
+// Minimal dependency-free solid-colour PNG (node:zlib only) for the cases
+// above; stb_image decodes 8-bit truecolor.
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; ++n) {
+    let c = n;
+    for (let k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+function solidPng([r, g, b], size = 8) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8; // bit depth
+  header[9] = 2; // truecolor RGB
+  const pixel = Buffer.from([r, g, b]);
+  const row = Buffer.concat(
+    [Buffer.from([0]), Buffer.concat(Array(size).fill(pixel))]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(Buffer.concat(Array(size).fill(row)))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+}
+// ---- end receive-r proof fixture extension ----
+
 let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
@@ -69,9 +128,42 @@ const hub = {
         parts: [{ text: 'A cached ' }, { emoji: '🎉', available: true },
           { text: 'MESS message' }],
         replyTo: '$helm-root' },
+      // ---- receive-r proof: denied-media case ----
+      // The emoji and the standalone media reference look available, but the
+      // fixture refuses both below; the client must degrade to text.
+      { id: deniedEvent, sender: 'Fixture sender', timestamp: 610,
+        text: 'Refused attachment',
+        parts: [{ text: 'Refused attachment' }, { emoji: '🚫', available: true }],
+        media: { kind: 'image', name: 'refused.png', available: true } },
+      // ---- receive-r proof: multi-part / multi-emoji case ----
+      // Emoji live at part indices 1, 3 and 7 (available, served as artwork)
+      // and index 5 (unavailable, must fall back to inline text).
+      { id: multiEvent, sender: 'Fixture sender', timestamp: 620,
+        text: 'Shift check cool ❤break done',
+        parts: [
+          { text: 'Shift ' }, { emoji: '🎉', available: true },
+          { text: 'check ' }, { emoji: '🔧', available: true },
+          { text: 'cool ' }, { emoji: '❤', available: false },
+          { text: 'break ' }, { emoji: '☕', available: true },
+          { text: 'done' },
+        ] },
+      // ---- end receive-r proof messages ----
     ], next: null } };
-    if (method === 'mess.media') return { result: {
-      data: stickerPng, mime: 'image/png', kind: 'sticker', name: 'fixture sticker' } };
+    if (method === 'mess.media') {
+      // ---- receive-r proof: media routing ----
+      // Unauthorized media references are refused outright so the client's
+      // graceful-degradation path is exercised on every run.
+      if (input.event === deniedEvent) return { status: 403 };
+      if (input.event === multiEvent) {
+        const color = multiColors[input.part];
+        if (!color) return { status: 404 };
+        return { result: { data: solidPng(color), mime: 'image/png',
+          kind: 'image', name: 'fixture emoji' } };
+      }
+      // ---- end receive-r proof: media routing ----
+      return { result: {
+        data: stickerPng, mime: 'image/png', kind: 'sticker', name: 'fixture sticker' } };
+    }
     try {
       if (method === 'mess.send') {
         const result = await outbox.send(input);

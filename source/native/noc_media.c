@@ -1,5 +1,9 @@
 #include "noc_media.h"
 
+/* The ARMv7/iOS 5 target has no thread-local storage, and decoding always
+ * runs on the single NOC worker thread, so stb's per-thread globals are
+ * surplus; with this define stb falls back to plain process-global flags. */
+#define STBI_NO_THREAD_LOCALS
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 

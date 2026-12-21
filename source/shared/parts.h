@@ -14,6 +14,7 @@
  * that does not fit is skipped by the encoder rather than truncating. */
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct { char kind; unsigned len; const char *data; int avail; } RFPart;
@@ -76,6 +77,27 @@ static inline int rf_parts_add_emoji(RFPartsOut *out, const char *s, int avail)
 }
 
 typedef int (*rf_part_visit)(const RFPart *part, void *ctx);
+
+/* Artwork cache key layout: thread \x1F event \x1F part index, where part
+ * -1 is the message's own standalone media. Matrix ids never contain \x1F,
+ * so matching on the (thread, event) prefix stays unambiguous. 0 on
+ * success, -1 when the key does not fit. */
+static inline int rf_media_key_of(char *out, size_t cap, const char *thread,
+                                  const char *event, int part)
+{
+  int n = snprintf(out, cap, "%s\x1f%s\x1f%d", thread, event, part);
+  return n > 0 && (size_t)n < cap ? 0 : -1;
+}
+
+/* Match a cached artwork key against the (thread, event) pair a row
+ * renders; the part suffix is irrelevant to the match. */
+static inline int rf_media_key_match(const char *key, const char *thread,
+                                     const char *event)
+{
+  size_t tlen = strlen(thread), elen = strlen(event);
+  return !strncmp(key, thread, tlen) && key[tlen] == '\x1f' &&
+    !strncmp(key + tlen + 1, event, elen) && key[tlen + 1 + elen] == '\x1f';
+}
 
 /* Walk an encoded stream; 0 on success, -1 on malformed input. Visit may
  * return nonzero to stop the walk early. */

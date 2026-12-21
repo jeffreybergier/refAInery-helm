@@ -23,5 +23,9 @@ int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
 int rf_noc_worker_media_take(RFNocWorker *worker, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
                              int *height);
+/* Build the worker's artwork fetch path for one enqueued request; part < 0
+ * omits the part index. Returns the path length, or 0 on truncation. */
+size_t rf_media_request_path(char *out, size_t cap, const char *thread,
+                             const char *event, int part);
 void rf_noc_worker_close(RFNocWorker *worker);
 #endif

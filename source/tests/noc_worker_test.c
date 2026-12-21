@@ -38,6 +38,27 @@ int main(void)
                                1) == 0);
   assert(strlen(path) <= 39);
 
+  /* LINE pack previews ride the same entry point under the "pack:" event
+   * prefix: the path targets the pack-media route with room, pack and asset
+   * all encoded, and the part index is irrelevant (never appended). */
+  assert(rf_media_request_path(path, sizeof path, "!helm:fixture.test",
+                               "pack:sticker-42/sticker_heart", 0) > 0);
+  assert(!strcmp(path, "/api/mess/line-packs/media?id=%21helm%3Afixture.test"
+                          "&pack=sticker-42&asset=sticker_heart"));
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:emoji-1/a", -1) > 0);
+  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=emoji-1&asset=a"));
+  /* Reserved characters in pack and asset ids are percent-encoded. */
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:p/x y", 0) > 0);
+  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=p&asset=x%20y"));
+  /* Malformed pack events fail like truncation and never reach the wire. */
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:", 0) == 0);
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:/a", 0) == 0);
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:p/", 0) == 0);
+  assert(rf_media_request_path(path, sizeof path, "t", "pack:p", 0) == 0);
+  /* Truncated pack output reports failure and stays NUL-terminated. */
+  assert(rf_media_request_path(path, 24, "t", "pack:p/a", 0) == 0);
+  assert(strlen(path) <= 23);
+
   puts("noc-worker-test ok");
   return 0;
 }

@@ -1,6 +1,8 @@
 #include "noc_outbox.h"
+#include "noc_media.h"
 #include "parts.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct { char text[128]; int emoji_avail; } parts_seen;
@@ -282,6 +284,16 @@ int main(int argc, char **argv)
     CHECK(rf_noc_request(&noc, path, NULL, &media));
     CHECK(media.status == 200 && media.length > 8 &&
       !memcmp(media.data, "\x89PNG\r\n\x1a\n", 8));
+    /* The fetch is the picker preview's first leg: the same bounded decode
+     * the NOC worker runs turns the fetched bytes into an RGBA buffer the
+     * render loop reaps into the picker's texture cache (the fixture's
+     * solid-colour preview is 8x8). */
+    unsigned char *rgba = NULL;
+    int mw = 0, mh = 0;
+    CHECK(rf_media_decode((const unsigned char *)media.data, media.length,
+                          8 * 1024 * 1024, &rgba, &mw, &mh));
+    CHECK(mw == 8 && mh == 8 && rgba);
+    free(rgba);
     rf_noc_response_free(&media);
     /* Gating: an import POST without the mess-packs request header is refused
      * with 403 even though the two-key body is well-formed. */

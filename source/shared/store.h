@@ -131,5 +131,10 @@ int rf_store_send_state(RFStore *store, const char *operation,
                         RFSendState previous, RFSendState next);
 int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
                     RFSend *rows, size_t limit, size_t *count);
+/* Reply inspector lookup: one committed entry by primary key
+ * (module,thread,id). *found is set to 0 when the row is absent, e.g. a
+ * reply target whose history page is not cached yet. */
+int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
+                       const char *id, int *found, RFEntry *out);
 
 #endif

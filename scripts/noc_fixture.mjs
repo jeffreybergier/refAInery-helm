@@ -64,6 +64,11 @@ const hub = {
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
     ], next: null } };
     if (method === 'mess.history' && input.id === room) return { result: { messages: [
+      // --- reply-inspector fixture: root quoted by the reply thread below ---
+      { id: '$helm-root', sender: 'Fixture root', timestamp: 500,
+        text: 'The quoted root message',
+        parts: [{ text: 'The quoted root message' }] },
+      // --- end reply-inspector fixture ---
       { id: '$helm-test', sender: 'Fixture sender', timestamp: 600,
         text: 'A cached MESS message',
         parts: [{ text: 'A cached ' }, { emoji: '🎉', available: true },

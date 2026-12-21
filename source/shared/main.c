@@ -121,6 +121,10 @@ typedef struct {
   char stats_lines[14][128];
   size_t stats_n;
   int stats_open;
+  /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
+  int reply_open;
+  char reply_author[RF_TITLE_SIZE];
+  char reply_body[RF_TEXT_SIZE];
   const char *notice;
   Ghost ghost;
   int slide, dir;
@@ -343,12 +347,14 @@ static SDL_Rect composer_box(const App *app)
 { return (SDL_Rect){ 15, app->height - FOOT + 25, 241, 35 }; }
 static SDL_Rect queue_box(const App *app)
 { return (SDL_Rect){ 264, app->height - FOOT + 25, 83, 35 }; }
+static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
+static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
 
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64,
-  ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030
+  ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -642,6 +648,10 @@ static int hit(App *app, int x, int y)
       return ELEM_STATCLOSE;
     return ELEM_NONE;
   }
+  if (app->reply_open) {
+    if (inside(reply_close_box(), x, y)) return ELEM_REPLYCLOSE;
+    return ELEM_NONE;
+  }
   if (app->screen == HOME) {
     if (inside(finish_box(app), x, y)) return ELEM_FINISH;
     for (int i = 0; i < 2; ++i)
@@ -893,6 +903,13 @@ static void draw(App *app)
     badge(app, (SDL_Rect){ 140, app->height - 92, 80, 30 }, "CLOSE",
           state_for(app, ELEM_STATCLOSE));
   }
+  if (app->reply_open && app->screen == DETAIL) {
+    rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);
+    label(app, "QUOTED MESSAGE", 28, 86, 300, 18, 1, 1, theme->brass);
+    label(app, app->reply_author, 28, 116, 304, 13, 1, 1, theme->signal);
+    label(app, app->reply_body, 28, 142, 304, 14, 6, 0, theme->ink);
+    badge(app, reply_close_box(), "CLOSE", state_for(app, ELEM_REPLYCLOSE));
+  }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
@@ -1016,10 +1033,56 @@ static void go(App *app, Screen next, int dir)
   app->writing = 0;
   app->draft[0] = '\0';
   app->composition[0] = '\0';
+  app->reply_open = 0;
   app->screen = next;
   app->dir = dir;
   app->slide = SLIDE_FRAMES;
   app->enter_t = 0;
+  app->dirty = 1;
+}
+
+/* Reply inspector: project the quoted root body the same way a row body is
+ * projected — the committed flat part stream decodes linearly, no JSON. */
+static void reply_project(const RFEntry *item, char *out, size_t cap)
+{
+  char body[RF_TEXT_SIZE];
+  if (item->redacted) {
+    (void)snprintf(out, cap, "[Message redacted]");
+    return;
+  }
+  if (item->parts[0]) {
+    BodyOut bo = { body, sizeof body, 0 };
+    body[0] = 0;
+    (void)rf_parts_walk(item->parts, body_part, &bo);
+  } else {
+    (void)snprintf(body, sizeof body, "%s", item->text);
+  }
+  (void)snprintf(out, cap, "%s", body);
+}
+
+/* A tap on a detail row carrying the "· reply" marker resolves the quoted
+ * root from committed state only — one index-local primary-key read — and
+ * reveals it in an overlay. Nothing here touches the network. */
+static void reply_tap(App *app, long row)
+{
+  long d = app->count - 1 - row;
+  long idx = d - app->win_first;
+  if (idx < 0 || idx >= app->win_n) return;
+  const RFEntry *item = &app->win_entries[idx];
+  if (!item->reply_to[0]) return;
+  int found = 0;
+  RFEntry root;
+  if (rf_store_entry_get(&app->store, app->module, app->thread,
+                         item->reply_to, &found, &root) != SQLITE_OK) {
+    app->notice = "Local database error";
+  } else if (!found) {
+    app->notice = "Original message unavailable";
+  } else {
+    (void)snprintf(app->reply_author, sizeof app->reply_author, "%s",
+                   root.author);
+    reply_project(&root, app->reply_body, sizeof app->reply_body);
+    app->reply_open = 1;
+  }
   app->dirty = 1;
 }
 
@@ -1028,6 +1091,13 @@ static void click(App *app, int x, int y)
   if (app->stats_open) {
     if (inside((SDL_Rect){ 140, app->height - 92, 80, 30 }, x, y)) {
       app->stats_open = 0;
+      app->dirty = 1;
+    }
+    return;
+  }
+  if (app->reply_open) {
+    if (inside(reply_close_box(), x, y)) {
+      app->reply_open = 0;
       app->dirty = 1;
     }
     return;
@@ -1142,6 +1212,12 @@ static void click(App *app, int x, int y)
       }
       app->dirty = 1;
     }
+    /* Tapping a "· reply" row opens the reply inspector; other detail
+     * rows keep the previous no-op. */
+    RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+    RFListModel model = make_model(&rc);
+    int i = rf_list_row_at(&app->lv, &model, list_top(app), y, list_height(app));
+    if (i >= 0) reply_tap(app, i);
     return;
   }
   if (sessions_mode(app)) {

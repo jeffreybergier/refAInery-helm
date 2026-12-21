@@ -191,6 +191,36 @@ static void test_rich_meta(RFStore *store)
   assert(!threads[1].unread && !threads[1].provider[0]);
 }
 
+/* Reply inspector: the root-message projection/lookup path. */
+static void test_reply_lookup(RFStore *store)
+{
+  RFEntry row;
+  int found = -1;
+  OK(rf_store_begin(store));
+  OK(rf_store_entry(store, RF_MESS, "b", "root-1", 5, "Ada",
+                    "The quoted root 🔧"));
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "root-1", 0, 0, "", "", "", 0,
+                         "", ""));
+  OK(rf_store_entry(store, RF_MESS, "b", "reply-1", 6, "Sparks", "A reply"));
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "reply-1", 0, 0, "", "", "", 0,
+                         "", "root-1"));
+  OK(rf_store_commit(store));
+  OK(rf_store_entry_get(store, RF_MESS, "b", "reply-1", &found, &row));
+  assert(found && !strcmp(row.id, "reply-1") && row.key.time == 6);
+  assert(!strcmp(row.author, "Sparks") && !strcmp(row.reply_to, "root-1"));
+  OK(rf_store_entry_get(store, RF_MESS, "b", "root-1", &found, &row));
+  assert(found && !strcmp(row.text, "The quoted root 🔧"));
+  assert(!strcmp(row.author, "Ada") && !row.reply_to[0]);
+  /* Absent target, other thread, and malformed ids all report cleanly. */
+  OK(rf_store_entry_get(store, RF_MESS, "b", "missing", &found, &row));
+  assert(!found);
+  OK(rf_store_entry_get(store, RF_MESS, "a", "root-1", &found, &row));
+  assert(!found);
+  assert(rf_store_entry_get(store, RF_MESS, "b", "", &found, &row) == SQLITE_RANGE);
+  assert(rf_store_entry_get(store, RF_MESS, "", "root-1", &found, &row) == SQLITE_RANGE);
+  assert(rf_store_entry_get(store, RF_MESS, NULL, "root-1", &found, &row) == SQLITE_RANGE);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -202,6 +232,7 @@ int main(void)
   test_windows(&store);
   test_sessions(&store);
   test_rich_meta(&store);
+  test_reply_lookup(&store);
   test_cursor(&store);
   test_outbox(&store);
   rf_store_close(&store);
@@ -215,6 +246,6 @@ int main(void)
   assert(n == 1 && !strcmp(survived[0].key, "s1"));
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: counts, deep virtualized windows, sessions, rich meta, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, sessions, rich meta, reply lookup, rollback and restart passed");
   return 0;
 }

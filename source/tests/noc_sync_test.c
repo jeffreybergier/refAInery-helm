@@ -114,6 +114,16 @@ int main(int argc, char **argv)
     CHECK(rf_noc_request(&noc, path, NULL, &media));
     CHECK(media.status == 404);
     rf_noc_response_free(&media);
+    /* Reply inspector: the quoted root resolves from committed state. */
+    int found = 0;
+    RFEntry root;
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, entries[2].reply_to,
+                             &found, &root) == SQLITE_OK);
+    CHECK(found && !strcmp(root.id, "$helm-root"));
+    CHECK(!strcmp(root.author, "Fixture root"));
+    CHECK(!strcmp(root.text, "The quoted root message"));
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, "$helm-missing",
+                             &found, &root) == SQLITE_OK && !found);
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];
@@ -153,7 +163,7 @@ int main(int argc, char **argv)
   long count;
   CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 1);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);
-  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 3);
+  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 4);
   CHECK(rf_store_entry_count(&store, RF_FLOOR, session, &count) == SQLITE_OK && count == 1);
   rf_store_close(&store);
   curl_global_cleanup();

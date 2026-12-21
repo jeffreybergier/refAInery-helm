@@ -621,3 +621,38 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
   }
   return finish(stmt, rc);
 }
+
+/* Reply inspector: resolve a reply_to target. The lookup is the entries
+ * primary key with the id added, so it stays a single index-local read on
+ * committed state; the UI thread only ever does this on a tap. */
+int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
+                       const char *id, int *found, RFEntry *out)
+{
+  *found = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
+      !*id)
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3 " AND e.id=?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, id);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    RFEntry *row = out;
+    rc = key(stmt, &row->key, row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
+    if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 7, row->media_kind, sizeof row->media_kind);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 8, row->media_name, sizeof row->media_name);
+    if (rc == SQLITE_OK) row->media_available = sqlite3_column_int(stmt, 9);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 10, row->parts, sizeof row->parts);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 11, row->reply_to, sizeof row->reply_to);
+    if (rc == SQLITE_OK) *found = 1;
+  }
+  return finish(stmt, rc);
+}

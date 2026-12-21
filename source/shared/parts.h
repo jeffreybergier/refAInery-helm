@@ -474,4 +474,60 @@ static inline int rf_artwork_json(char *out, size_t cap, const char *flat)
   return j.bad ? -1 : 0;
 }
 
+/* ---- Inline-emoji placeholder resolution (rich compose) ------------------
+ * The composer inserts a "[LINE emoji N]" placeholder for each inline emoji
+ * and records the pack/asset it stands for; the placeholders are resolved into
+ * the send payload at queue time, exactly like the NOC web composer's
+ * parseDraft. tokens[i] is the choice for placeholder N = i+1. */
+typedef struct { const char *pack; const char *asset; } RFArtChoice;
+
+/* Match a "[LINE emoji <n>]" placeholder at p; return its byte length, or 0
+ * when p does not start one. n is stored in *number (always >= 1). */
+static inline size_t rf_art_token_match(const char *p, unsigned *number)
+{
+  static const char prefix[] = "[LINE emoji ";
+  const size_t plen = sizeof prefix - 1;
+  if (strncmp(p, prefix, plen) != 0) return 0;
+  const char *q = p + plen;
+  unsigned n = 0;
+  int digits = 0;
+  while (*q >= '0' && *q <= '9') {
+    if (n > 1000000u) return 0;
+    n = n * 10u + (unsigned)(*q - '0');
+    ++q; ++digits;
+  }
+  if (!digits || *q != ']' || n < 1) return 0;
+  *number = n;
+  return (size_t)(q + 1 - p);
+}
+
+/* Resolve a draft into the exact text and inline-emoji artwork to send. Each
+ * recognized placeholder whose number is within token_n is removed from the
+ * text and appended to `out` (already initialised via rf_artwork_init) with
+ * its offset in the remaining stripped text, in UTF-16 code units. A
+ * placeholder with no recorded choice is kept as literal text. `text` is
+ * NUL-terminated and never overflows text_cap. */
+static inline void rf_compose_resolve(const char *draft, const RFArtChoice *tokens,
+                                      size_t token_n, char *text, size_t text_cap,
+                                      RFArtworkOut *out)
+{
+  if (!text_cap) return;
+  size_t used = 0;
+  const char *p = draft ? draft : "";
+  while (*p && used + 1 < text_cap) {
+    unsigned number = 0;
+    size_t tok = rf_art_token_match(p, &number);
+    if (tok && number >= 1 && number <= (unsigned)token_n) {
+      size_t u16 = rf_utf16_len(text, used);
+      unsigned at = u16 == (size_t)-1 ? 0u : (unsigned)u16;
+      (void)rf_artwork_add_emoji(out, tokens[number - 1].pack,
+                                 tokens[number - 1].asset, at);
+      p += tok;
+    } else {
+      text[used++] = *p++;
+    }
+  }
+  text[used] = '\0';
+}
+
 #endif

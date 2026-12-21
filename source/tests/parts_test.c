@@ -240,6 +240,100 @@ int main(void)
     assert(rf_artwork_json(tiny_js, sizeof tiny_js, s) == -1);
   }
 
+  /* ---- Inline-emoji placeholder matching (rich compose) ---- */
+  {
+    unsigned number = 0;
+    assert(rf_art_token_match("[LINE emoji 1] x", &number) == 14);
+    assert(number == 1);
+    assert(rf_art_token_match("[LINE emoji 42]", &number) == 15);
+    assert(number == 42);
+    assert(rf_art_token_match("[LINE emoji ]", &number) == 0);  /* no digits */
+    assert(rf_art_token_match("[LINE emoji 1", &number) == 0);  /* no close */
+    assert(rf_art_token_match("LINE emoji 1]", &number) == 0);  /* no prefix */
+    assert(rf_art_token_match("[LINE emoji 0]", &number) == 0); /* n < 1 */
+    assert(rf_art_token_match("[line emoji 1]", &number) == 0); /* case */
+    assert(rf_art_token_match("[LINE emoji 12x]", &number) == 0);
+  }
+
+  /* One emoji with text around it: the placeholder is stripped, the literal
+   * text is kept, and the offset is the UTF-16 length of the stripped text so
+   * far. The result must satisfy the send-contract validator. */
+  {
+    char text[64], art[128];
+    RFArtChoice choices[1] = { { "emoji-helm", "grin" } };
+    RFArtworkOut ao;
+    rf_artwork_init(&ao, art, sizeof art);
+    rf_compose_resolve("Hi [LINE emoji 1]!", choices, 1, text, sizeof text, &ao);
+    assert(!strcmp(text, "Hi !"));
+    ArtWalkStore walk = { 0 };
+    assert(rf_artwork_walk(art, art_walk, &walk) == 0);
+    assert(walk.n == 1);
+    assert(walk.parts[0].kind == 'i' && walk.parts[0].has_at);
+    assert(walk.parts[0].at == 3);
+    assert(walk.parts[0].plen == strlen("emoji-helm") &&
+           !memcmp(walk.parts[0].pack, "emoji-helm", walk.parts[0].plen));
+    assert(walk.parts[0].alen == strlen("grin") &&
+           !memcmp(walk.parts[0].asset, "grin", walk.parts[0].alen));
+    assert(rf_artwork_validate(art, text, strlen(text)) == 0);
+  }
+
+  /* A placeholder with no recorded choice is kept as literal text and yields
+   * no artwork. */
+  {
+    char text[64], art[128];
+    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtworkOut ao;
+    rf_artwork_init(&ao, art, sizeof art);
+    rf_compose_resolve("A[LINE emoji 9]B", choices, 1, text, sizeof text, &ao);
+    assert(!strcmp(text, "A[LINE emoji 9]B"));
+    assert(!art[0]);
+  }
+
+  /* Two emoji keep non-decreasing offsets in the stripped text, and the whole
+   * selection validates. */
+  {
+    char text[64], art[256];
+    RFArtChoice choices[2] = { { "emoji-1", "a" }, { "emoji-2", "b" } };
+    RFArtworkOut ao;
+    rf_artwork_init(&ao, art, sizeof art);
+    rf_compose_resolve("x [LINE emoji 1] y [LINE emoji 2] z", choices, 2,
+                       text, sizeof text, &ao);
+    assert(!strcmp(text, "x  y  z"));
+    ArtWalkStore walk = { 0 };
+    assert(rf_artwork_walk(art, art_walk, &walk) == 0);
+    assert(walk.n == 2);
+    assert(walk.parts[0].kind == 'i' && walk.parts[0].at == 2);
+    assert(walk.parts[1].kind == 'i' && walk.parts[1].at == 5);
+    assert(rf_artwork_validate(art, text, strlen(text)) == 0);
+  }
+
+  /* A non-BMP character before a placeholder counts as two UTF-16 code units,
+   * not four bytes. */
+  {
+    char text[64], art[128];
+    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtworkOut ao;
+    rf_artwork_init(&ao, art, sizeof art);
+    rf_compose_resolve("\xf0\x9f\x8e\x89[LINE emoji 1]", choices, 1, text,
+                       sizeof text, &ao);
+    ArtWalkStore walk = { 0 };
+    assert(rf_artwork_walk(art, art_walk, &walk) == 0);
+    assert(walk.n == 1);
+    assert(walk.parts[0].at == 2);
+    assert(rf_artwork_validate(art, text, strlen(text)) == 0);
+  }
+
+  /* A draft with no placeholders resolves to itself and no artwork. */
+  {
+    char text[64], art[128];
+    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtworkOut ao;
+    rf_artwork_init(&ao, art, sizeof art);
+    rf_compose_resolve("plain text", choices, 1, text, sizeof text, &ao);
+    assert(!strcmp(text, "plain text"));
+    assert(!art[0]);
+  }
+
   puts("parts encode/decode checks passed");
   return 0;
 }

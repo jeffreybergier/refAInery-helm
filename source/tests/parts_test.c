@@ -211,6 +211,35 @@ int main(void)
   assert(rf_utf16_boundary("\xf0\x9f\x8e\x89x", 5, 2)); /* after the pair */
   assert(!rf_utf16_boundary("\xf0\x9f\x8e\x89x", 5, 1)); /* inside the pair */
 
+  /* rf_artwork_json builds the wire array; ids need no escaping. */
+  {
+    char js[512];
+    char s[128];
+    RFArtworkOut vo;
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_sticker(&vo, "sticker-12345", "sticker_a") == 0);
+    assert(rf_artwork_json(js, sizeof js, s) == 0);
+    assert(!strcmp(js, "[{\"pack\":\"sticker-12345\",\"asset\":\"sticker_a\"}]"));
+
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 0) == 0);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e2", 3) == 0);
+    assert(rf_artwork_json(js, sizeof js, s) == 0);
+    assert(!strcmp(js,
+      "[{\"pack\":\"emoji-x1\",\"asset\":\"e1\",\"at\":0},"
+      "{\"pack\":\"emoji-x1\",\"asset\":\"e2\",\"at\":3}]"));
+
+    /* An empty stream yields an empty array; a malformed one is refused. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_json(js, sizeof js, s) == 0 && !strcmp(js, "[]"));
+    assert(rf_artwork_json(js, sizeof js, "\x1f") == -1);
+    /* A too-small buffer is refused. */
+    char tiny_js[8];
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_sticker(&vo, "sticker-12345", "sticker_a") == 0);
+    assert(rf_artwork_json(tiny_js, sizeof tiny_js, s) == -1);
+  }
+
   puts("parts encode/decode checks passed");
   return 0;
 }

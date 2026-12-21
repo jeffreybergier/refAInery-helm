@@ -9,6 +9,9 @@
 #define RF_SMALL_SIZE 65
 #define RF_TITLE_SIZE 513
 #define RF_TEXT_SIZE 3073
+/* Largest flat-encoded compose artwork selection (see parts.h): 16 entries of
+ * pack(<=70) + asset(<=128) + offset, plus the NUL. */
+#define RF_ART_SIZE 3328
 #define RF_CURSOR_SIZE 1025
 #define RF_OPERATION_SIZE 129
 #define RF_PAGE_MAX 64
@@ -91,6 +94,10 @@ typedef struct {
   char operation[RF_OPERATION_SIZE];
   char thread[RF_ID_SIZE];
   char text[RF_TEXT_SIZE];
+  /* Wire JSON artwork array built by parts.h rf_artwork_json (pack/asset ids
+   * are JSON-safe), empty for a plain send. A MESS send with artwork may carry
+   * empty text (a standalone sticker). */
+  char artwork[RF_ART_SIZE];
 } RFSend;
 
 /* Own this connection from one worker. Inputs are borrowed through return.

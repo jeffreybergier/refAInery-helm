@@ -109,6 +109,9 @@ typedef struct {
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   char composition[SDL_TEXTEDITINGEVENT_TEXT_SIZE];
+  /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
+   * pack picker; empty for a plain send. Validated and cleared on queue. */
+  char artwork[RF_ART_SIZE];
   RFSessionQuery q;
   RFSessionModel smodel;
   int search_on;
@@ -1282,7 +1285,8 @@ static void click(App *app, int x, int y)
           app->composition[0] = '\0';
         }
       } else if (app->networked)
-        queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
+        queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft,
+                              app->artwork);
       else
 #endif
         queued = rf_store_send(&app->store, &send) == SQLITE_OK;
@@ -1293,6 +1297,7 @@ static void click(App *app, int x, int y)
         app->pending_n = n;
         app->draft[0] = '\0';
         app->composition[0] = '\0';
+        app->artwork[0] = '\0';
       } else {
         app->notice = "Could not queue locally";
       }

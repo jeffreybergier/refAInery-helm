@@ -159,7 +159,7 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "send") || !strcmp(argv[4], "reconcile")) {
     int sending = !strcmp(argv[4], "send");
     const char *text = " Exact synthetic text ☕\n ";
-    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text));
+    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text, NULL));
     CHECK(rf_noc_dispatch(&noc, &store));
     RFSend rows[2]; size_t n = 0;
     CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 2, &n) == SQLITE_OK && n == 1);
@@ -170,7 +170,7 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "floor-write")) {
     const char *targets[] = { session, "" };
     for (size_t i = 0; i < 2; ++i) {
-      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text"));
+      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text", NULL));
       CHECK(rf_noc_dispatch(&noc, &store));
       RFSend row; size_t n = 0;
       CHECK(rf_store_outbox(&store, RF_FLOOR, targets[i], &row, 1, &n) == SQLITE_OK && n == 1);

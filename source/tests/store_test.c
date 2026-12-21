@@ -112,6 +112,36 @@ static void test_outbox(RFStore *store)
   assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].text, "Ready 🔧"));
 }
 
+/* Rich-send persistence: a standalone sticker queues with empty text, the wire
+ * JSON array is stored beside it and reads back verbatim, and a blank send
+ * (no text, no artwork) is still refused. */
+static void test_outbox_artwork(RFStore *store)
+{
+  char flat[256], art[RF_ART_SIZE];
+  RFArtworkOut ao;
+  rf_artwork_init(&ao, flat, sizeof flat);
+  assert(rf_artwork_add_sticker(&ao, "sticker-42", "sticker_heart") == 0);
+  assert(rf_artwork_json(art, sizeof art, flat) == 0);
+  assert(!strcmp(art, "[{\"pack\":\"sticker-42\",\"asset\":\"sticker_heart\"}]"));
+
+  RFSend send = { .module = RF_MESS, .created = 1000, .operation = "art1",
+                  .thread = "art", .text = "" };
+  (void)snprintf(send.artwork, sizeof send.artwork, "%s", art);
+  OK(rf_store_send(store, &send));
+  /* Re-queueing the identical operation is an idempotent no-op. */
+  OK(rf_store_send(store, &send));
+
+  RFSend blank = { .module = RF_MESS, .created = 1001, .operation = "art2",
+                   .thread = "art", .text = "" };   /* artwork stays empty */
+  assert(rf_store_send(store, &blank) == SQLITE_RANGE);
+
+  RFSend rows[2];
+  size_t n;
+  OK(rf_store_outbox(store, RF_MESS, "art", rows, 2, &n));
+  assert(n == 1 && rows[0].status == RF_QUEUED);
+  assert(!strcmp(rows[0].text, "") && !strcmp(rows[0].artwork, art));
+}
+
 static void test_sessions(RFStore *store)
 {
   RFSession a = { 0 }, b = { 0 }, rows[4];
@@ -365,6 +395,7 @@ int main(void)
   test_reactions(&store);
   test_cursor(&store);
   test_outbox(&store);
+  test_outbox_artwork(&store);
   test_service_filter(&store);
   rf_store_close(&store);
   OK(rf_store_open(&store, path));

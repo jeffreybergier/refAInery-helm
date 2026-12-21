@@ -423,4 +423,55 @@ static inline int rf_artwork_validate(const char *flat, const char *text,
   return 0;
 }
 
+typedef struct { char *out; size_t cap; size_t used; int bad; } RFArtJson;
+
+static int rf_art_json_append(RFArtJson *j, const char *s)
+{
+  size_t n = strlen(s);
+  if (j->bad || j->used + n + 1 > j->cap) { j->bad = 1; return 1; }
+  memcpy(j->out + j->used, s, n + 1);
+  j->used += n;
+  return 0;
+}
+
+static int rf_art_json_one(const RFArtworkPart *part, void *ctx)
+{
+  RFArtJson *j = ctx;
+  if (j->bad) return 1;
+  if (j->used > 1 && rf_art_json_append(j, ",") != 0) return 1;
+  /* Pack and asset ids are drawn from a JSON-safe charset (letters, digits,
+   * '-', '_'), so they need no escaping. A sticker omits the offset. */
+  char head[320];
+  int n = snprintf(head, sizeof head, "{\"pack\":\"%.*s\",\"asset\":\"%.*s\"",
+                   (int)part->plen, part->pack, (int)part->alen, part->asset);
+  if (n < 0 || (size_t)n >= sizeof head || rf_art_json_append(j, head) != 0) {
+    j->bad = 1;
+    return 1;
+  }
+  if (part->kind == 'i') {
+    char at[32];
+    n = snprintf(at, sizeof at, ",\"at\":%u", part->at);
+    if (n < 0 || (size_t)n >= sizeof at || rf_art_json_append(j, at) != 0) {
+      j->bad = 1;
+      return 1;
+    }
+  }
+  return rf_art_json_append(j, "}");
+}
+
+/* Build the /api/mess/send `artwork` JSON array from an encoded selection.
+ * An empty stream yields "[]". Returns 0 on success, -1 when the stream is
+ * malformed or the output would not fit (the buffer is left unspecified). */
+static inline int rf_artwork_json(char *out, size_t cap, const char *flat)
+{
+  if (!out || cap == 0) return -1;
+  out[0] = 0;
+  if (!flat) return -1;
+  RFArtJson j = { out, cap, 0, 0 };
+  if (rf_art_json_append(&j, "[") != 0) return -1;
+  if (rf_artwork_walk(flat, rf_art_json_one, &j) != 0) return -1;
+  if (rf_art_json_append(&j, "]") != 0) return -1;
+  return j.bad ? -1 : 0;
+}
+
 #endif

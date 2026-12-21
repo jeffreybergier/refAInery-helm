@@ -29,8 +29,13 @@ chmod 600 '$prefs/noc.profile'
 # The prefs directory was just created by root; re-chown the whole container
 # so the mobile-owned app can create its sandboxed SQLite store inside it.
 chown -R mobile:mobile "$C"
-# iOS 6 has no pkill; kill any stale instance via ps/awk.
-kill -9 $(ps aux | grep RefAIneryPreview | grep -v grep | awk '{print $2}') 2>/dev/null || true
+# iOS 6 has no pkill and no awk. The kill pipeline must run on the guest, so
+# its command substitution is escaped for the remote shell (unescaped, the
+# host expanded it and the guest received an empty kill). tr and cut are
+# POSIX and always present; the guest's ps aux keeps USER left-justified, so
+# after squeezing space runs the PID is always field 2 (ps ax right-aligns
+# the PID, so its field position is not stable there).
+kill -9 \$(ps aux | grep RefAIneryPreview | grep -v grep | tr -s ' ' | cut -d' ' -f2) 2>/dev/null || true
 sleep 1
 uiopen refainery-foundry-preview://"
 echo "deployed $C"

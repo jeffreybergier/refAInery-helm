@@ -145,14 +145,8 @@ static void destroy_texture(SDL_Texture *texture)
 }
 
 #ifdef RF_NATIVE_NOC
-/* Artwork keys join thread, event and part with 0x1F; Matrix ids can never
- * contain that byte, so prefix matching stays unambiguous. */
-static void media_key_of(char *out, size_t cap, const char *thread,
-                         const char *event, int part)
-{
-  (void)snprintf(out, cap, "%s\x1f%s\x1f%d", thread, event, part);
-}
-
+/* Artwork keys are built and matched with the parts.h media-key helpers so
+ * the layout stays defined in one place. */
 static int media_cache_find(const App *app, const char *key)
 {
   for (int i = 0; i < MEDIA_CACHE; ++i)
@@ -203,7 +197,7 @@ static int pf_part(const RFPart *p, void *ctx)
   PfCtx *pc = ctx;
   if (p->kind == 'e' && p->avail) {
     char key[MEDIA_KEY_SIZE];
-    media_key_of(key, sizeof key, pc->app->thread, pc->item->id, pc->index);
+    (void)rf_media_key_of(key, sizeof key, pc->app->thread, pc->item->id, pc->index);
     if (media_cache_find(pc->app, key) < 0)
       rf_noc_worker_media_request(pc->app->noc, pc->app->thread, pc->item->id,
                                   pc->index);
@@ -224,7 +218,7 @@ static void prefetch_entries(App *app)
     if (item->parts[0]) (void)rf_parts_walk(item->parts, pf_part, &pc);
     if (item->media_available) {
       char key[MEDIA_KEY_SIZE];
-      media_key_of(key, sizeof key, app->thread, item->id, -1);
+      (void)rf_media_key_of(key, sizeof key, app->thread, item->id, -1);
       if (media_cache_find(app, key) < 0)
         rf_noc_worker_media_request(app->noc, app->thread, item->id, -1);
     }
@@ -239,7 +233,7 @@ static void reap_media(App *app)
   unsigned char *rgba = NULL;
   while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
                                   &w, &h)) {
-    media_key_of(key, sizeof key, thread, event, part);
+    (void)rf_media_key_of(key, sizeof key, thread, event, part);
     if (media_cache_find(app, key) >= 0) free(rgba);
     else media_cache_put(app, key, rgba, w, h);
   }
@@ -487,16 +481,16 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     label(app, text, 32 + dx, y + 31, 293, 15, 2, 0,
           item->redacted ? theme->dim : theme->ink);
     {
-      size_t idlen = strlen(item->id);
+      /* Thumbnails match the cached keys for this thread and entry; the
+       * key layout lives in parts.h. */
       int matches = 0, drawn = 0, tx = 32 + dx;
       for (int i = 0; i < MEDIA_CACHE; ++i)
-        if (app->media_tex[i] && !strncmp(app->media_key[i], item->id, idlen) &&
-            app->media_key[i][idlen] == '\x1f')
+        if (app->media_tex[i] &&
+            rf_media_key_match(app->media_key[i], app->thread, item->id))
           ++matches;
       for (int i = 0; i < MEDIA_CACHE && drawn < 6; ++i) {
-        if (!app->media_tex[i]) continue;
-        if (strncmp(app->media_key[i], item->id, idlen) ||
-            app->media_key[i][idlen] != '\x1f')
+        if (!app->media_tex[i] ||
+            !rf_media_key_match(app->media_key[i], app->thread, item->id))
           continue;
         int th = 20;
         int tw = app->media_w[i] * th / (app->media_h[i] ? app->media_h[i] : 1);

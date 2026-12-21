@@ -47,8 +47,8 @@ build/session-model-test: source/tests/session_model_test.c source/shared/sessio
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/session_model_test.c \
 	  source/shared/session_model.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
 
-build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -o $@
+build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/parts_test.c $(LDFLAGS) -o $@

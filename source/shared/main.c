@@ -33,6 +33,9 @@
 #define FOOT 68
 #define CACHE 72
 #define MEDIA_CACHE 24
+/* Bounded LINE pack preview cache; covers the picker's visible rows on
+ * every realistic screen height and stays fixed regardless of catalog size. */
+#define PICKER_MEDIA_CACHE 24
 #define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
 #define FADE_FRAMES 7
@@ -167,6 +170,14 @@ typedef struct {
   int media_w[MEDIA_CACHE], media_h[MEDIA_CACHE];
   unsigned media_tick[MEDIA_CACHE];
   unsigned media_clock;
+  /* Bounded LINE pack preview cache, keyed per (room, pack, asset) through
+   * the same worker rings; kept in its own slots so picker browsing can
+   * never evict conversation thumbnails and vice versa. */
+  SDL_Texture *picker_tex[PICKER_MEDIA_CACHE];
+  char picker_key[PICKER_MEDIA_CACHE][MEDIA_KEY_SIZE];
+  int picker_w[PICKER_MEDIA_CACHE], picker_h[PICKER_MEDIA_CACHE];
+  unsigned picker_tick[PICKER_MEDIA_CACHE];
+  unsigned picker_clock;
 } App;
 
 static const char *module_name(RFModule module)
@@ -206,6 +217,38 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
   app->media_w[slot] = w;
   app->media_h[slot] = h;
   app->media_tick[slot] = ++app->media_clock;
+}
+
+/* LINE pack preview cache: the same bounded LRU shape as the message
+ * artwork cache, in its own slots. Keys are rf_media_key_of(room,
+ * "pack:<pack>/<asset>", 0); lookups are exact matches, so the picker never
+ * reads a message artwork slot and the message renderer never reads a
+ * picker slot. */
+static int picker_cache_find(const App *app, const char *key)
+{
+  for (int i = 0; i < PICKER_MEDIA_CACHE; ++i)
+    if (app->picker_tex[i] && !strcmp(app->picker_key[i], key)) return i;
+  return -1;
+}
+
+static void picker_cache_put(App *app, const char *key, unsigned char *rgba,
+                             int w, int h)
+{
+  int slot = 0;
+  for (int i = 1; i < PICKER_MEDIA_CACHE; ++i)
+    if (!app->picker_tex[i] ||
+        app->picker_tick[i] < app->picker_tick[slot]) slot = i;
+  destroy_texture(app->picker_tex[slot]);
+  SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
+                                       SDL_TEXTUREACCESS_STATIC, w, h);
+  if (!tex) { free(rgba); return; }
+  SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4);
+  free(rgba);
+  app->picker_tex[slot] = tex;
+  (void)snprintf(app->picker_key[slot], sizeof app->picker_key[0], "%s", key);
+  app->picker_w[slot] = w;
+  app->picker_h[slot] = h;
+  app->picker_tick[slot] = ++app->picker_clock;
 }
 #endif
 
@@ -268,6 +311,17 @@ static void reap_media(App *app)
   unsigned char *rgba = NULL;
   while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
                                   &w, &h)) {
+    /* Pack previews route to the picker's own bounded cache; message
+     * artwork keeps its existing reap path untouched. */
+    if (rf_pack_media_event_is(event)) {
+      (void)rf_media_key_of(key, sizeof key, thread, event, part);
+      if (picker_cache_find(app, key) >= 0) free(rgba);
+      else {
+        picker_cache_put(app, key, rgba, w, h);
+        app->dirty = 1; /* redraw the picker row with the fresh thumbnail */
+      }
+      continue;
+    }
     (void)rf_media_key_of(key, sizeof key, thread, event, part);
     if (media_cache_find(app, key) >= 0) free(rgba);
     else media_cache_put(app, key, rgba, w, h);
@@ -824,6 +878,36 @@ static void tool_action(App *app, int tool) { (void)app; (void)tool; }
  * asset, resolved into text + artwork offsets at queue time exactly like the
  * NOC web composer. The two selections are mutually exclusive. */
 
+/* Prefetch pack-media previews for the visible asset rows only, mirroring
+ * the SPEC prefetch contract for message artwork: duplicates and overflow
+ * are dropped by the worker's bounded rings rather than queued, and rows
+ * past the cache bound simply stay name-only. Runs whenever the picker
+ * refreshes from committed state, so previews start as soon as the asset
+ * list lands (and again after a re-fetch). */
+static void picker_prefetch(App *app)
+{
+#ifdef RF_NATIVE_NOC
+  if (!app->networked || !app->noc || app->picker_view != 2) return;
+  int cap = picker_row_cap(app);
+  if (cap > PICKER_MEDIA_CACHE) cap = PICKER_MEDIA_CACHE;
+  size_t n = app->picker_assets_n < (size_t)cap
+    ? app->picker_assets_n : (size_t)cap;
+  for (size_t i = 0; i < n; ++i) {
+    char event[RF_PACK_MEDIA_EVENT_SIZE], key[MEDIA_KEY_SIZE];
+    if (rf_pack_media_event_of(event, sizeof event, app->picker_pack,
+                               app->picker_assets[i].id) != 0)
+      continue;
+    (void)rf_media_key_of(key, sizeof key, app->thread, event, 0);
+    if (picker_cache_find(app, key) < 0)
+      (void)rf_noc_worker_pack_media_request(app->noc, app->thread,
+                                             app->picker_pack,
+                                             app->picker_assets[i].id);
+  }
+#else
+  (void)app;
+#endif
+}
+
 static void picker_refresh(App *app)
 {
   if (!app->picker_view) return;
@@ -844,6 +928,7 @@ static void picker_refresh(App *app)
                                   app->picker_assets, RF_PAGE_MAX, &an);
     app->picker_assets_n = an;
   }
+  picker_prefetch(app);
 }
 
 /* Whether the currently selected pack is already imported; unknown packs are
@@ -1345,10 +1430,40 @@ static void draw(App *app)
       if (!n)
         label(app, app->picker_asset_total ? "Loading assets…" : "No assets",
               28, PICKER_TOP, 304, 14, 1, 0, theme->dim);
-      for (size_t i = 0; i < n; ++i)
-        label(app, app->picker_assets[i].name, 32,
-              PICKER_TOP + (int)i * PICKER_ROW_H + 11, 296, 14, 1, 0,
-              theme->ink);
+      for (size_t i = 0; i < n; ++i) {
+        int ty = PICKER_TOP + (int)i * PICKER_ROW_H;
+        int thumb = -1;
+        char event[RF_PACK_MEDIA_EVENT_SIZE];
+        /* Only ready-state textures render: the key is the same one the
+         * worker reap stored (parts.h media-key layout, pack event). */
+        if (rf_pack_media_event_of(event, sizeof event, app->picker_pack,
+                                   app->picker_assets[i].id) == 0) {
+          char key[MEDIA_KEY_SIZE];
+          (void)rf_media_key_of(key, sizeof key, app->thread, event, 0);
+          for (int c = 0; c < PICKER_MEDIA_CACHE; ++c)
+            if (app->picker_tex[c] && !strcmp(app->picker_key[c], key)) {
+              thumb = c;
+              break;
+            }
+        }
+        if (thumb >= 0) {
+          /* 32px slot, aspect-fit, vertically centered in the row. */
+          int tw = app->picker_w[thumb] * 32 /
+                   (app->picker_h[thumb] ? app->picker_h[thumb] : 1);
+          int th = 32;
+          if (tw > 32) {
+            tw = 32;
+            th = app->picker_h[thumb] * 32 /
+                 (app->picker_w[thumb] ? app->picker_w[thumb] : 1);
+          }
+          if (tw < 8) tw = 8;
+          if (th < 8) th = 8;
+          SDL_Rect dst = { 32, ty + 4 + (32 - th) / 2, tw, th };
+          SDL_RenderCopy(app->renderer, app->picker_tex[thumb], NULL, &dst);
+        }
+        label(app, app->picker_assets[i].name, thumb >= 0 ? 72 : 32, ty + 11,
+              thumb >= 0 ? 256 : 296, 14, 1, 0, theme->ink);
+      }
       if (app->picker_asset_total > (long)n) {
         char more[48];
         (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
@@ -2423,6 +2538,8 @@ cleanup:
     destroy_texture(app->backdrop);
     for (size_t i = 0; i < CACHE; ++i) destroy_texture(app->cache[i].texture);
     for (int i = 0; i < MEDIA_CACHE; ++i) destroy_texture(app->media_tex[i]);
+    for (int i = 0; i < PICKER_MEDIA_CACHE; ++i)
+      destroy_texture(app->picker_tex[i]);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     free(app);
   }

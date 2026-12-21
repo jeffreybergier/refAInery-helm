@@ -334,6 +334,54 @@ int main(void)
     assert(!art[0]);
   }
 
+  /* LINE pack preview keys: encode, detect and parse. The event rides the
+   * worker media rings as (room, event, 0); message events never match the
+   * "pack:" prefix, so the two request kinds cannot collide. */
+  {
+    char event[RF_PACK_MEDIA_EVENT_SIZE];
+    size_t plen;
+    const char *asset;
+    assert(rf_pack_media_event_of(event, sizeof event, "sticker-42",
+                                  "sticker_heart") == 0);
+    assert(!strcmp(event, "pack:sticker-42/sticker_heart"));
+    assert(rf_pack_media_event_is(event));
+    assert(!rf_pack_media_event_is("$helm-multi"));
+    assert(!rf_pack_media_event_is("pack"));
+    assert(!rf_pack_media_event_is(NULL));
+    /* Parse bounds the pack by length (it is not NUL-terminated inside the
+     * event) and hands back the NUL-terminated asset tail. */
+    assert(rf_pack_media_event_parse(event, &plen, &asset) == 0);
+    assert(plen == 10 && !memcmp(event + 5, "sticker-42", plen));
+    assert(!strcmp(asset, "sticker_heart"));
+    /* Empty ids and oversized events are refused. */
+    assert(rf_pack_media_event_of(event, sizeof event, "", "a") == -1);
+    assert(rf_pack_media_event_of(event, sizeof event, "p", "") == -1);
+    assert(rf_pack_media_event_of(event, 8, "sticker-42", "sticker_heart") == -1);
+    assert(rf_pack_media_event_of(NULL, 0, "p", "a") == -1);
+    /* Malformed events never parse. */
+    assert(rf_pack_media_event_parse("pack:", &plen, &asset) == -1);
+    assert(rf_pack_media_event_parse("pack:/a", &plen, &asset) == -1);
+    assert(rf_pack_media_event_parse("pack:p/", &plen, &asset) == -1);
+    assert(rf_pack_media_event_parse("pack:p", &plen, &asset) == -1);
+    assert(rf_pack_media_event_parse("$helm-x", &plen, &asset) == -1);
+    assert(rf_pack_media_event_parse(NULL, &plen, &asset) == -1);
+    /* Worst-case ids (store.h: RF_PACK_ID_SIZE 80 / RF_ASSET_ID_SIZE 136,
+     * NUL included) still fit the ring's 512-byte event field. */
+    {
+      char big_pack[80], big_asset[136];
+      memset(big_pack, 'p', sizeof big_pack - 1);
+      big_pack[sizeof big_pack - 1] = 0;
+      memset(big_asset, 'a', sizeof big_asset - 1);
+      big_asset[sizeof big_asset - 1] = 0;
+      assert(rf_pack_media_event_of(event, sizeof event, big_pack,
+                                    big_asset) == 0);
+      assert(strlen(event) < 512);
+      assert(rf_pack_media_event_parse(event, &plen, &asset) == 0);
+      assert(plen == sizeof big_pack - 1);
+      assert(!memcmp(event + 5, big_pack, plen) && !strcmp(asset, big_asset));
+    }
+  }
+
   puts("parts encode/decode checks passed");
   return 0;
 }

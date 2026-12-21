@@ -99,6 +99,53 @@ static inline int rf_media_key_match(const char *key, const char *thread,
     !strncmp(key + tlen + 1, event, elen) && key[tlen + 1 + elen] == '\x1f';
 }
 
+/* LINE pack preview keys. The compose picker previews one asset of one pack
+ * through the same bounded media rings as message artwork: a request rides
+ * as (thread = room, event = "pack:<pack>/<asset>", part = 0). Pack ids are
+ * "sticker-<digits>" / "emoji-<alnum>" and asset ids are [A-Za-z0-9_-], so
+ * neither id contains the separator and the pair is unambiguous; message
+ * events are Matrix ids and never start with "pack:", so the two request
+ * kinds never collide. The worker's rf_media_request_path gates this prefix
+ * to build the /api/mess/line-packs media fetch. Worst-case event length:
+ * 5 (prefix) + 79 (RF_PACK_ID_SIZE-1) + 1 + 135 (RF_ASSET_ID_SIZE-1) + 1
+ * (NUL) = 221, inside the 512-byte ring event field. */
+#define RF_PACK_MEDIA_PREFIX "pack:"
+#define RF_PACK_MEDIA_EVENT_SIZE 224
+
+/* Build a pack preview event; 0 on success, -1 when an id is empty or the
+ * event does not fit. */
+static inline int rf_pack_media_event_of(char *out, size_t cap,
+                                         const char *pack, const char *asset)
+{
+  if (!pack || !*pack || !asset || !*asset) return -1;
+  int n = snprintf(out, cap, RF_PACK_MEDIA_PREFIX "%s/%s", pack, asset);
+  return n > 0 && (size_t)n < cap ? 0 : -1;
+}
+
+static inline int rf_pack_media_event_is(const char *event)
+{
+  return event && !strncmp(event, RF_PACK_MEDIA_PREFIX,
+                           sizeof RF_PACK_MEDIA_PREFIX - 1);
+}
+
+/* Split a pack preview event into its pack length and asset pointer; 0 on
+ * success, -1 when the event is not a well-formed pack preview key. The pack
+ * id lives inside `event` between the prefix and the first '/', so it is NOT
+ * NUL-terminated and *plen bounds it; the asset id runs to the end of
+ * `event` and is NUL-terminated. Neither id contains '/' (both charsets
+ * exclude it), so the first '/' is unambiguously the separator. */
+static inline int rf_pack_media_event_parse(const char *event, size_t *plen,
+                                            const char **asset)
+{
+  if (!rf_pack_media_event_is(event)) return -1;
+  const char *sep = strchr(event, '/');
+  if (!sep || sep == event + sizeof RF_PACK_MEDIA_PREFIX - 1 || !sep[1])
+    return -1;
+  *plen = (size_t)(sep - (event + sizeof RF_PACK_MEDIA_PREFIX - 1));
+  *asset = sep + 1;
+  return 0;
+}
+
 /* Walk an encoded stream; 0 on success, -1 on malformed input. Visit may
  * return nonzero to stop the walk early. */
 static inline int rf_parts_walk(const char *flat, rf_part_visit visit, void *ctx)

@@ -15,6 +15,37 @@ static int collect_text(const RFPart *part, void *ctx)
   return 0;
 }
 
+/* Mirror of the render-loop projection: text and unavailable emoji become
+ * inline text; available emoji are recorded by part index for artwork. */
+typedef struct {
+  char text[160];
+  size_t used;
+  int index, total;
+  int emoji_at[8];
+  unsigned char emoji_avail[8];
+  int emoji_n;
+} PartsSeen;
+
+static int collect_parts(const RFPart *part, void *ctx)
+{
+  PartsSeen *seen = ctx;
+  if (part->kind == 't' || (part->kind == 'e' && !part->avail)) {
+    if (seen->used + part->len < sizeof seen->text) {
+      memcpy(seen->text + seen->used, part->data, part->len);
+      seen->used += part->len;
+      seen->text[seen->used] = 0;
+    }
+  }
+  if (part->kind == 'e' && seen->emoji_n < 8) {
+    seen->emoji_at[seen->emoji_n] = seen->index;
+    seen->emoji_avail[seen->emoji_n] = (unsigned char)part->avail;
+    seen->emoji_n++;
+  }
+  seen->index++;
+  seen->total++;
+  return 0;
+}
+
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "check failed: %s\n", #test); return 1; } } while (0)
 
 int main(int argc, char **argv)
@@ -35,16 +66,54 @@ int main(int argc, char **argv)
     CHECK(rf_noc_mess(&noc, &store));
     CHECK(rf_noc_history(&noc, &store, RF_FLOOR, session));
     CHECK(rf_noc_history(&noc, &store, RF_MESS, room));
-    RFEntry entry;
+    RFEntry entries[3];
     size_t n = 0;
-    CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, &entry, 1, &n) == SQLITE_OK && n == 1);
-    CHECK(!strcmp(entry.id, "$helm-test"));
-    CHECK(!strcmp(entry.reply_to, "$helm-root"));
+    CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, entries, 3, &n) == SQLITE_OK && n == 3);
+    /* Newest first: multi-part, denied media, then the original message. */
+    CHECK(!strcmp(entries[0].id, "$helm-multi"));
+    CHECK(!strcmp(entries[1].id, "$helm-denied"));
+    CHECK(!strcmp(entries[2].id, "$helm-test"));
+    CHECK(!strcmp(entries[2].reply_to, "$helm-root"));
     parts_seen.text[0] = 0;
     parts_seen.emoji_avail = 0;
-    CHECK(rf_parts_walk(entry.parts, collect_text, NULL) == 0);
+    CHECK(rf_parts_walk(entries[2].parts, collect_text, NULL) == 0);
     CHECK(!strcmp(parts_seen.text, "A cached MESS message"));
     CHECK(parts_seen.emoji_avail);
+    /* The denied message keeps text and its media marker; the fixture
+     * refuses its media reference, so no artwork is ever staged. */
+    CHECK(entries[1].media_available);
+    CHECK(!strcmp(entries[1].media_kind, "image"));
+    CHECK(!strcmp(entries[1].media_name, "refused.png"));
+    CHECK(!entries[0].media_available && !entries[0].media_kind[0]);
+    /* Multi-part projection: emoji at parts 1, 3 and 7 are available
+     * artwork; the part-5 emoji is unavailable and falls back to text. */
+    PartsSeen multi = { 0 };
+    CHECK(rf_parts_walk(entries[0].parts, collect_parts, &multi) == 0);
+    CHECK(multi.total == 9);
+    CHECK(multi.emoji_n == 4);
+    CHECK(multi.emoji_at[0] == 1 && multi.emoji_avail[0] == 1);
+    CHECK(multi.emoji_at[1] == 3 && multi.emoji_avail[1] == 1);
+    CHECK(multi.emoji_at[2] == 5 && multi.emoji_avail[2] == 0);
+    CHECK(multi.emoji_at[3] == 7 && multi.emoji_avail[3] == 1);
+    CHECK(!strcmp(multi.text, "Shift check cool \xe2\x9d\xa4" "break done"));
+    /* Media routing: the unauthorized reference is refused with 403, the
+     * multi-emoji parts serve decodable PNGs, unknown parts are 404. */
+    static const char *const room_query = "id=%21helm%3Afixture.test";
+    RFResponse media = { 0 };
+    char path[256];
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-denied", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 403);
+    rf_noc_response_free(&media);
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-multi&part=1", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 200 && media.length > 8 &&
+      !memcmp(media.data, "\x89PNG\r\n\x1a\n", 8));
+    rf_noc_response_free(&media);
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-multi&part=5", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 404);
+    rf_noc_response_free(&media);
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];
@@ -84,7 +153,7 @@ int main(int argc, char **argv)
   long count;
   CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 1);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);
-  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 1);
+  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 3);
   CHECK(rf_store_entry_count(&store, RF_FLOOR, session, &count) == SQLITE_OK && count == 1);
   rf_store_close(&store);
   curl_global_cleanup();

@@ -60,6 +60,8 @@ static const char *const schema =
   "j_cancel INTEGER NOT NULL DEFAULT 0,received TEXT NOT NULL DEFAULT '',"
   "run TEXT NOT NULL DEFAULT '',goal TEXT NOT NULL DEFAULT '',"
   "root TEXT NOT NULL DEFAULT '',priority TEXT NOT NULL DEFAULT '');"
+  "CREATE TABLE IF NOT EXISTS prefs("
+  "key TEXT PRIMARY KEY,value TEXT NOT NULL);"
   "COMMIT;";
 
 static int exec(RFStore *store, const char *sql)
@@ -142,6 +144,11 @@ static int migrate(RFStore *store)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
     rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
+  /* The provider-filtered conversation window gets its own index; the
+   * provider column only exists after the migration above. */
+  if (rc == SQLITE_OK)
+    rc = exec(store, "CREATE INDEX IF NOT EXISTS threads_service "
+                     "ON threads(module,provider,time DESC,id DESC)");
   return rc;
 }
 
@@ -482,6 +489,43 @@ int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
                     module, thread, count);
 }
 
+int rf_store_thread_count_service(RFStore *store, RFModule module,
+                                  const char *provider, long *count)
+{
+  if (!provider || !*provider)
+    return rf_store_thread_count(store, module, count);
+  return count_rows(store,
+                    "SELECT COUNT(*) FROM threads WHERE module=?1 AND provider=?2",
+                    module, provider, count);
+}
+
+int rf_store_pref_set(RFStore *store, const char *key, const char *value)
+{
+  if (!valid(key, RF_SMALL_SIZE) || !*key || !valid(value, RF_TITLE_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO prefs(key,value) VALUES(?1,?2) "
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+    "WHERE value!=excluded.value", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, key);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, value);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap)
+{
+  out[0] = '\0';
+  if (!valid(key, RF_SMALL_SIZE) || !*key || cap == 0) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT value FROM prefs WHERE key=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, key);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
+  return finish(stmt, rc);
+}
+
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
                         RFThread *rows, size_t limit, size_t *count)
 {
@@ -489,6 +533,29 @@ int rf_store_threads_at(RFStore *store, RFModule module, long offset,
   *count = 0;
   int rc = window(store, THREAD_COLUMNS " ORDER BY time DESC,id DESC"
                   " LIMIT ?4 OFFSET ?3", module, NULL, offset, limit, &stmt);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    RFThread *row = &rows[*count];
+    rc = key(stmt, &row->key, row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->title, sizeof row->title);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->provider, sizeof row->provider);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->kind, sizeof row->kind);
+    if (rc == SQLITE_OK) row->unread = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_threads_at_service(RFStore *store, RFModule module,
+                                const char *provider, long offset,
+                                RFThread *rows, size_t limit, size_t *count)
+{
+  if (!provider || !*provider)
+    return rf_store_threads_at(store, module, offset, rows, limit, count);
+  sqlite3_stmt *stmt = NULL;
+  *count = 0;
+  int rc = window(store, THREAD_COLUMNS " AND provider=?2"
+                  " ORDER BY time DESC,id DESC"
+                  " LIMIT ?4 OFFSET ?3", module, provider, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFThread *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);

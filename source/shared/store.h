@@ -107,6 +107,19 @@ int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
                          long *count);
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
                         RFThread *rows, size_t limit, size_t *count);
+/* Provider (service) filtered conversation windows. A NULL or empty
+ * provider means no filter. Counts stay immediate and windows keep the
+ * bounded OFFSET/LIMIT shape with the same time DESC, id DESC tie
+ * breakers, so the list view can filter from committed state only. */
+int rf_store_thread_count_service(RFStore *store, RFModule module,
+                                  const char *provider, long *count);
+int rf_store_threads_at_service(RFStore *store, RFModule module,
+                                const char *provider, long offset,
+                                RFThread *rows, size_t limit, size_t *count);
+/* Additive user preferences (key/value), durable across restarts. Keys are
+ * short names such as "mess.service"; a missing key reads back empty. */
+int rf_store_pref_set(RFStore *store, const char *key, const char *value);
+int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap);
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit,
                         size_t *count);

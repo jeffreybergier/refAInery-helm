@@ -40,6 +40,14 @@ typedef struct {
   char parts[RF_TEXT_SIZE];
   char reply_to[RF_ID_SIZE];
 } RFEntry;
+/* One MESS reaction on a message (NOC mess.relations, kind 'reactions').
+ * The worker fetches these off-thread and stages them with history; views
+ * read them back from committed SQLite state only. */
+typedef struct {
+  char id[RF_ID_SIZE];        /* reaction (annotation) event id */
+  char sender[RF_TITLE_SIZE]; /* Matrix user who reacted */
+  char key[RF_SMALL_SIZE];    /* emoji / annotation key */
+} RFReaction;
 /* FLOOR session projection row (NOC sessions feed object). */
 typedef struct {
   char key[RF_ID_SIZE];
@@ -110,6 +118,19 @@ int rf_store_threads_at(RFStore *store, RFModule module, long offset,
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit,
                         size_t *count);
+/* Reactions are keyed per message; the worker upserts them inside the history
+ * transaction and clears an entry's reactions before re-staging so removals
+ * propagate. Reads are index-local window fetches for the render loop. */
+int rf_store_reaction(RFStore *store, RFModule module, const char *thread,
+                      const char *entry, const char *id, const char *sender,
+                      const char *key);
+int rf_store_reactions_clear(RFStore *store, RFModule module,
+                             const char *thread, const char *entry);
+int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
+                          const char *entry, RFReaction *rows, size_t limit,
+                          size_t *count);
+int rf_store_reaction_count(RFStore *store, RFModule module,
+                            const char *thread, const char *entry, long *count);
 int rf_store_session(RFStore *store, const RFSession *session);
 int rf_store_session_drop(RFStore *store, const char *key);
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,

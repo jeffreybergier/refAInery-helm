@@ -191,6 +191,51 @@ static void test_rich_meta(RFStore *store)
   assert(!threads[1].unread && !threads[1].provider[0]);
 }
 
+static void test_reactions(RFStore *store)
+{
+  RFReaction rows[4];
+  size_t n = 0;
+  long count = 0;
+  /* Stage reactions for one message inside a single transaction. */
+  OK(rf_store_begin(store));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r1", "@alice:fixture.test", "\xf0\x9f\x91\x8d"));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r2", "@bob:fixture.test", "\xf0\x9f\x91\x8d"));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r3", "@carol:fixture.test", "\xe2\x9d\xa4"));
+  OK(rf_store_commit(store));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 3);
+  assert(!strcmp(rows[0].id, "$r1") && !strcmp(rows[0].sender, "@alice:fixture.test"));
+  assert(!strcmp(rows[0].key, "\xf0\x9f\x91\x8d") && !strcmp(rows[2].id, "$r3"));
+  /* Upsert: the same reaction id updated in place, not duplicated. */
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r1", "@alice:fixture.test", "\xf0\x9f\x8e\x89"));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 3 && !strcmp(rows[0].key, "\xf0\x9f\x8e\x89"));
+  /* Other messages and threads are untouched. */
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$other", &count));
+  assert(count == 0);
+  OK(rf_store_reaction_count(store, RF_FLOOR, "b", "$msg", &count));
+  assert(count == 0);
+  /* A rollback drops uncommitted reactions. */
+  OK(rf_store_begin(store));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r9", "@dave:fixture.test", "\xe2\x9c\xa8"));
+  OK(rf_store_rollback(store));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  /* Clearing removes every reaction for that message only. */
+  OK(rf_store_reactions_clear(store, RF_MESS, "b", "$msg"));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 0);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 0);
+  /* Bad inputs are rejected before touching the database. */
+  assert(rf_store_reaction(store, RF_MESS, "b", "$msg", "", "@x:f", "\xf0\x9f\x91\x8d") == SQLITE_RANGE);
+  assert(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 0, &n) == SQLITE_RANGE);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -202,6 +247,7 @@ int main(void)
   test_windows(&store);
   test_sessions(&store);
   test_rich_meta(&store);
+  test_reactions(&store);
   test_cursor(&store);
   test_outbox(&store);
   rf_store_close(&store);
@@ -215,6 +261,6 @@ int main(void)
   assert(n == 1 && !strcmp(survived[0].key, "s1"));
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: counts, deep virtualized windows, sessions, rich meta, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, sessions, rich meta, reactions, rollback and restart passed");
   return 0;
 }

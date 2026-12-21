@@ -422,6 +422,40 @@ static RFState row_state(void *ctx, int row)
   return state_for(((RowCtx *)ctx)->app, ELEM_ROWS + row);
 }
 
+/* Reactions summary for one message, built only from committed SQLite state.
+ * The render loop never fetches, decodes or parses reactions; this is a small
+ * index-local read. Reaction keys are grouped and rendered as key×count.
+ * The bound matches the worker's per-message reaction budget. */
+#define REACTION_SUMMARY_MAX 16
+
+static int reactions_summary(RFStore *store, RFModule module,
+                             const char *thread, const char *entry,
+                             char *out, size_t cap)
+{
+  RFReaction rows[REACTION_SUMMARY_MAX];
+  size_t n = 0, used = 0;
+  out[0] = 0;
+  if (rf_store_reactions_at(store, module, thread, entry, rows,
+                            REACTION_SUMMARY_MAX, &n) != SQLITE_OK)
+    return 0;
+  for (size_t i = 0; i < n; ++i) {
+    int seen = 0, count = 0;
+    for (size_t j = 0; j < n; ++j) {
+      if (strcmp(rows[j].key, rows[i].key)) continue;
+      ++count;
+      if (j < i) seen = 1;
+    }
+    if (seen) continue;
+    int wrote = count > 1
+      ? snprintf(out + used, cap - used, "%s%s×%d",
+                 used ? " " : "", rows[i].key, count)
+      : snprintf(out + used, cap - used, "%s%s", used ? " " : "", rows[i].key);
+    if (wrote < 0 || (size_t)wrote >= cap - used) break;
+    used += (size_t)wrote;
+  }
+  return (int)used;
+}
+
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
 {
@@ -481,6 +515,16 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
         (void)snprintf(body + used, sizeof body - used, " · reply");
       if (item->thread_root[0])
         (void)snprintf(body, sizeof body, "↳ %s", text);
+      /* Append committed reactions (MESS only): a bounded, index-local SQLite
+       * read, so the render loop still performs no reaction fetch or parse. */
+      if (app->module == RF_MESS) {
+        char summary[256];
+        size_t len = strlen(body);
+        if (reactions_summary(&app->store, app->module, app->thread, item->id,
+                              summary, sizeof summary) &&
+            len + strlen(summary) + 2 < sizeof body)
+          (void)snprintf(body + len, sizeof body - len, " %s", summary);
+      }
       text = body;
     }
     label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);

@@ -45,6 +45,24 @@ int main(int argc, char **argv)
     CHECK(rf_parts_walk(entry.parts, collect_text, NULL) == 0);
     CHECK(!strcmp(parts_seen.text, "A cached MESS message"));
     CHECK(parts_seen.emoji_avail);
+    /* Reactions are fetched on the worker and committed with the history. */
+    RFReaction reactions[8];
+    size_t rn = 0;
+    long rcount = 0;
+    CHECK(rf_store_reaction_count(&store, RF_MESS, room, "$helm-test", &rcount) == SQLITE_OK);
+    CHECK(rcount == 3);
+    CHECK(rf_store_reactions_at(&store, RF_MESS, room, "$helm-test", reactions, 8, &rn) == SQLITE_OK);
+    CHECK(rn == 3);
+    CHECK(!strcmp(reactions[0].id, "$helm-react-alpha"));
+    CHECK(!strcmp(reactions[0].sender, "@alice:fixture.test"));
+    CHECK(!strcmp(reactions[0].key, "\xf0\x9f\x91\x8d")); /* thumbs up */
+    CHECK(!strcmp(reactions[1].id, "$helm-react-beta"));
+    CHECK(!strcmp(reactions[2].id, "$helm-react-gamma"));
+    CHECK(!strcmp(reactions[2].key, "\xf0\x9f\x8e\x89")); /* party popper */
+    /* FLOOR sessions have no reactions. */
+    CHECK(rf_store_reaction_count(&store, RF_FLOOR, session, "$helm-test", &rcount) == SQLITE_OK);
+    CHECK(rcount == 0);
+    puts("MESS reactions committed with history");
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];

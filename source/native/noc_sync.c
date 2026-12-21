@@ -318,11 +318,103 @@ static int transcript_set(RFStore *db, const char *id, const char *cursor, long 
   return ok;
 }
 
-static int save_history(RFStore *db, RFModule module, const char *thread,
-                        const cJSON *document, int replace, long long older)
+/* MESS reactions, fetched on the worker and staged with the history page.
+ * Every bound is fixed so neither the worker loop nor the committed
+ * projection can grow without limit; the render loop reads reactions back
+ * from SQLite only and never fetches or parses them itself. */
+#define REACTION_CAP 96       /* reaction rows staged per history page */
+#define REACTION_MSG_CAP 32   /* messages per page probed for reactions */
+#define REACTION_ITEM_CAP 16  /* reactions kept per message */
+#define REACTION_PAGE_CAP 3   /* relation pages followed per message */
+
+typedef struct {
+  char entry[RF_ID_SIZE];
+  char id[RF_ID_SIZE];
+  char sender[RF_TITLE_SIZE];
+  char key[RF_SMALL_SIZE];
+} RFPending;
+
+/* Fetch the reactions for one message event into pending. Returns 1 when at
+ * least one relations page was retrieved, so an empty result legitimately
+ * clears stale rows; returns 0 on a transport/parse failure and the caller
+ * then leaves that message's committed reactions untouched. Worker thread. */
+static int fetch_message_reactions(const RFNoc *noc, const char *thread,
+                                   const char *event, RFPending *pending,
+                                   size_t *pending_n, size_t cap)
+{
+  char target[3 * RF_ID_SIZE], enc[3 * RF_ID_SIZE];
+  char cursor[RF_CURSOR_SIZE] = "", encoded[3 * RF_CURSOR_SIZE];
+  size_t added = 0;
+  int fetched = 0;
+  if (!encode(target, sizeof target, thread) || !encode(enc, sizeof enc, event))
+    return 0;
+  for (int page = 0; page < REACTION_PAGE_CAP && added < REACTION_ITEM_CAP &&
+       *pending_n < cap; ++page) {
+    char path[4096];
+    if (!encode(encoded, sizeof encoded, cursor)) return fetched;
+    int n = snprintf(path, sizeof path,
+                     "/api/mess/relations?id=%s&event=%s&kind=reactions",
+                     target, enc);
+    if (n < 0 || (size_t)n >= sizeof path) return fetched;
+    if (*cursor) {
+      n += (int)snprintf(path + n, sizeof path - (size_t)n, "&from=%s", encoded);
+      if (n < 0 || (size_t)n >= sizeof path) return fetched;
+    }
+    cJSON *value = json_get(noc, path);
+    const cJSON *items = get(value, "items");
+    if (!cJSON_IsArray(items)) { cJSON_Delete(value); break; }
+    fetched = 1;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, items) {
+      if (added >= REACTION_ITEM_CAP || *pending_n >= cap) break;
+      const char *rid = str(item, "id"), *key = str(item, "key");
+      if (!rid || !*rid || !key || !*key) continue;
+      RFPending *slot = &pending[*pending_n];
+      if (!utf8_copy(slot->entry, sizeof slot->entry, event) ||
+          !utf8_copy(slot->id, sizeof slot->id, rid) ||
+          !utf8_copy(slot->key, sizeof slot->key, key)) continue;
+      (void)utf8_copy(slot->sender, sizeof slot->sender, str(item, "sender"));
+      ++*pending_n; ++added;
+    }
+    const char *next = str(value, "next");
+    cJSON_Delete(value);
+    if (!next || !*next || !strcmp(next, cursor) || strlen(next) >= sizeof cursor)
+      break;
+    memcpy(cursor, next, strlen(next) + 1);
+  }
+  return fetched;
+}
+
+static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
+                        const char *thread, const cJSON *document,
+                        int replace, long long older)
 {
   const cJSON *rows = get(document, module == RF_FLOOR ? "entries" : "messages");
-  if (!cJSON_IsArray(rows) || rf_store_begin(db) != SQLITE_OK) return 0;
+  if (!cJSON_IsArray(rows)) return 0;
+  /* Fetch MESS reactions on the worker before opening the staging
+   * transaction, mirroring how parts and reply targets are prepared ahead of
+   * the commit. A failed relations fetch leaves that message's committed
+   * reactions untouched instead of failing the whole history page. */
+  RFPending *pending = NULL;
+  size_t pending_n = 0;
+  const char *fetched_ids[REACTION_MSG_CAP];
+  size_t fetched_n = 0;
+  if (module == RF_MESS) {
+    pending = calloc(REACTION_CAP, sizeof *pending);
+    if (!pending) return 0;
+    const cJSON *msg;
+    int probed = 0;
+    cJSON_ArrayForEach(msg, rows) {
+      if (probed >= REACTION_MSG_CAP || pending_n >= REACTION_CAP) break;
+      const char *id = str(msg, "id");
+      if (!id || id[0] != '$') continue;
+      ++probed;
+      if (fetch_message_reactions(noc, thread, id, pending, &pending_n,
+                                  REACTION_CAP) && fetched_n < REACTION_MSG_CAP)
+        fetched_ids[fetched_n++] = id;
+    }
+  }
+  if (rf_store_begin(db) != SQLITE_OK) { free(pending); return 0; }
   int ok = !replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread);
   if (module == RF_FLOOR) ok = ok && save_target(db, module, thread, NULL, NULL,
                                                  cJSON_IsTrue(get(document, "canReply")));
@@ -390,8 +482,19 @@ static int save_history(RFStore *db, RFModule module, const char *thread,
       }
     }
   }
+  /* Stage the reactions fetched above in the same commit as the history rows,
+   * clearing each message's previous reactions first so removals propagate. */
+  if (module == RF_MESS) {
+    for (size_t i = 0; ok && i < fetched_n; ++i)
+      ok = rf_store_reactions_clear(db, RF_MESS, thread, fetched_ids[i]) == SQLITE_OK;
+    for (size_t i = 0; ok && i < pending_n; ++i)
+      ok = rf_store_reaction(db, RF_MESS, thread, pending[i].entry, pending[i].id,
+                             pending[i].sender, pending[i].key) == SQLITE_OK;
+  }
   if (module == RF_FLOOR) ok = ok && transcript_set(db, thread, str(document, "cursor"), older);
-  return finish(db, ok);
+  int result = finish(db, ok);
+  free(pending);
+  return result;
 }
 
 // @relation(RF-SW-HELM-010, scope=line, role=Implementation)
@@ -578,11 +681,11 @@ int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
       int replace = !offset && (!delta || cJSON_IsTrue(get(value, "reset")));
       int more_delta = cJSON_IsTrue(get(value, "deltaMore"));
       ok = (!older || older > offset) && (!more_delta || strcmp(next, cursor)) &&
-        save_history(db, module, id, value, replace, older);
+        save_history(db, noc, module, id, value, replace, older);
       more = older || more_delta;
     } else if (module == RF_MESS) {
       ok = (!next || (strlen(next) < sizeof cursor && strcmp(next, cursor))) &&
-        save_history(db, module, id, value, 0, 0);
+        save_history(db, noc, module, id, value, 0, 0);
       more = next && *next;
     }
     if (ok && next) memcpy(cursor, next, strlen(next) + 1);

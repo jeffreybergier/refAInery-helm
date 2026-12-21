@@ -128,6 +128,10 @@ typedef struct {
   int reply_open;
   char reply_author[RF_TITLE_SIZE];
   char reply_body[RF_TEXT_SIZE];
+  char reply_root[RF_ID_SIZE];
+  /* Thread browsing: when view_root[0] is set, DETAIL renders the committed
+   * replies under that root instead of the conversation history. */
+  char view_root[RF_ID_SIZE];
   const char *notice;
   Ghost ghost;
   int slide, dir;
@@ -358,6 +362,20 @@ static SDL_Rect queue_box(const App *app)
 { return (SDL_Rect){ 264, app->height - FOOT + 25, 83, 35 }; }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
+static SDL_Rect reply_thread_box(void) { return (SDL_Rect){ 216, 306, 124, 30 }; }
+
+/* Committed reply count under the quoted root; drives the reply inspector's
+ * "REPLIES n" affordance. A small immediate COUNT(*) on the thread_replies
+ * key prefix — the render loop never fetches thread relations itself. */
+static long reply_thread_count(App *app)
+{
+  long count = 0;
+  if (!app->reply_root[0] ||
+      rf_store_thread_reply_count(&app->store, app->module, app->thread,
+                                  app->reply_root, &count) != SQLITE_OK)
+    return 0;
+  return count;
+}
 
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
@@ -366,7 +384,10 @@ typedef enum {
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* Service chips follow the reply-inspector close button; the service-filter
    * slice originally claimed 1031, renumbered here to keep both sets. */
-  ELEM_SERVICE0 = 1032
+  ELEM_SERVICE0 = 1032,
+  /* Thread-browsing entry point in the reply inspector; 1036 is the first
+   * id free after the four service chips. */
+  ELEM_THREADOPEN = 1036
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -424,8 +445,12 @@ static void ensure_rows(void *ctx, int first, int last)
                                   app->win_threads, (size_t)need, &got) :
       rf_store_threads_at(&app->store, rc->module, want,
                           app->win_threads, (size_t)need, &got)) :
-    rf_store_entries_at(&app->store, rc->module, app->thread, want,
-                        app->win_entries, (size_t)need, &got);
+    app->view_root[0] ?
+      rf_store_thread_replies_at(&app->store, rc->module, app->thread,
+                                 app->view_root, want, app->win_entries,
+                                 (size_t)need, &got) :
+      rf_store_entries_at(&app->store, rc->module, app->thread, want,
+                          app->win_entries, (size_t)need, &got);
   if (rc2 == SQLITE_OK) {
     app->win_first = want;
     app->win_n = (int)got;
@@ -537,8 +562,9 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       if (item->thread_root[0])
         (void)snprintf(body, sizeof body, "↳ %s", text);
       /* Append committed reactions (MESS only): a bounded, index-local SQLite
-       * read, so the render loop still performs no reaction fetch or parse. */
-      if (app->module == RF_MESS) {
+       * read, so the render loop still performs no reaction fetch or parse.
+       * Thread-browsing rows carry no reactions and skip the read. */
+      if (app->module == RF_MESS && !app->view_root[0]) {
         char summary[256];
         size_t len = strlen(body);
         if (reactions_summary(&app->store, app->module, app->thread, item->id,
@@ -709,6 +735,8 @@ static int hit(App *app, int x, int y)
   }
   if (app->reply_open) {
     if (inside(reply_close_box(), x, y)) return ELEM_REPLYCLOSE;
+    if (reply_thread_count(app) > 0 && inside(reply_thread_box(), x, y))
+      return ELEM_THREADOPEN;
     return ELEM_NONE;
   }
   if (app->screen == HOME) {
@@ -754,6 +782,9 @@ static int box_for(const App *app, int id, SDL_Rect *out)
     case ELEM_FINISH: *out = finish_box(app); return 1;
     case ELEM_MESS: *out = card_box(0); return 1;
     case ELEM_FLOOR: *out = card_box(1); return 1;
+    case ELEM_THREADOPEN:
+      if (app->reply_open) { *out = reply_thread_box(); return 1; }
+      break;
     default: break;
   }
   if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
@@ -910,7 +941,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
             app->search[0] ? theme->ink : theme->dim);
     }
   }
-  if (v->screen == DETAIL &&
+  if (v->screen == DETAIL && !app->view_root[0] &&
       (!app->networked || (live && app->can_queue) ||
        (live && tools_visible(app)))) {
     int y = app->height - FOOT;
@@ -986,6 +1017,15 @@ static void draw(App *app)
     label(app, app->reply_author, 28, 116, 304, 13, 1, 1, theme->signal);
     label(app, app->reply_body, 28, 142, 304, 14, 6, 0, theme->ink);
     badge(app, reply_close_box(), "CLOSE", state_for(app, ELEM_REPLYCLOSE));
+    /* Thread-browsing entry point: offered only when the quoted root has
+     * committed thread replies (bounded, immediate count from SQLite). */
+    long replies = reply_thread_count(app);
+    if (replies > 0) {
+      char affordance[32];
+      (void)snprintf(affordance, sizeof affordance, "REPLIES %ld", replies);
+      badge(app, reply_thread_box(), affordance,
+            state_for(app, ELEM_THREADOPEN));
+    }
   }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
@@ -1059,15 +1099,25 @@ static void refresh_detail(App *app)
   app->can_queue = app->fixture_write && rf_noc_can_queue(&app->store, app->module, app->thread);
 #endif
   long count = 0;
-  if (rf_store_entry_count(&app->store, app->module, app->thread, &count) == SQLITE_OK)
+  /* Thread browsing counts the committed replies under view_root; the
+   * conversation keeps the entries count. Both are immediate reads. */
+  int ok = app->view_root[0] ?
+    rf_store_thread_reply_count(&app->store, app->module, app->thread,
+                                app->view_root, &count) :
+    rf_store_entry_count(&app->store, app->module, app->thread, &count);
+  if (ok == SQLITE_OK)
     app->count = count;
   else {
     app->count = 0;
     app->notice = "Local database error";
   }
   size_t n = 0;
-  if (rf_store_outbox(&app->store, app->module, app->thread,
-                      app->win_pending, OUTBOX_MAX, &n) != SQLITE_OK) n = 0;
+  if (app->view_root[0]) {
+    n = 0; /* Thread browsing shows replies only; the outbox stays hidden. */
+  } else if (rf_store_outbox(&app->store, app->module, app->thread,
+                             app->win_pending, OUTBOX_MAX, &n) != SQLITE_OK) {
+    n = 0;
+  }
   app->pending_n = n;
   app->win_first = -1;
   app->win_n = 0;
@@ -1084,6 +1134,21 @@ static void open_detail(App *app)
   RFListModel model = make_model(&rc);
   rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
   SDL_SetWindowTitle(app->window, app->title);
+}
+
+/* Thread browsing: swap the detail list to the committed replies under the
+ * root revealed by the reply inspector. The count and the window are small
+ * index-local reads of committed SQLite state; the render loop never
+ * fetches, parses or decodes thread relations itself. */
+static void open_thread(App *app)
+{
+  (void)snprintf(app->view_root, sizeof app->view_root, "%s", app->reply_root);
+  app->reply_open = 0;
+  refresh_detail(app);
+  RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
+  RFListModel model = make_model(&rc);
+  rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
+  app->dirty = 1;
 }
 
 static void ghost_clear(Ghost *g)
@@ -1120,6 +1185,7 @@ static void go(App *app, Screen next, int dir)
   app->draft[0] = '\0';
   app->composition[0] = '\0';
   app->reply_open = 0;
+  app->view_root[0] = '\0';
   app->screen = next;
   app->dir = dir;
   app->slide = SLIDE_FRAMES;
@@ -1166,6 +1232,8 @@ static void reply_tap(App *app, long row)
   } else {
     (void)snprintf(app->reply_author, sizeof app->reply_author, "%s",
                    root.author);
+    (void)snprintf(app->reply_root, sizeof app->reply_root, "%s",
+                   item->reply_to);
     reply_project(&root, app->reply_body, sizeof app->reply_body);
     app->reply_open = 1;
   }
@@ -1185,6 +1253,9 @@ static void click(App *app, int x, int y)
     if (inside(reply_close_box(), x, y)) {
       app->reply_open = 0;
       app->dirty = 1;
+    } else if (reply_thread_count(app) > 0 &&
+               inside(reply_thread_box(), x, y)) {
+      open_thread(app);
     }
     return;
   }
@@ -1209,6 +1280,16 @@ static void click(App *app, int x, int y)
   if (inside(back_box(), x, y)) {
     Screen last = app->screen;
     if (last == DETAIL) SDL_StopTextInput();
+    if (last == DETAIL && app->view_root[0]) {
+      /* Leave thread browsing for the conversation history. */
+      app->view_root[0] = '\0';
+      refresh_detail(app);
+      RowCtx rc = { app, app->screen, app->module, app->count,
+                    app->pending_n, 0 };
+      RFListModel model = make_model(&rc);
+      rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
+      return;
+    }
     go(app, last == LIST ? HOME : LIST, -1);
     if (app->screen == LIST) open_list(app);
     else SDL_SetWindowTitle(app->window, "refAInery / Foundry");

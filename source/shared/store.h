@@ -144,6 +144,23 @@ int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
                           size_t *count);
 int rf_store_reaction_count(RFStore *store, RFModule module,
                             const char *thread, const char *entry, long *count);
+/* Thread replies (NOC mess.relations, kind 'thread'): the replies under one
+ * root message. Keyed per (module,thread,root) with the reply event id, so
+ * counts and windows stay index-local; the worker upserts them inside the
+ * history transaction and clears a root's replies before re-staging so
+ * removals propagate. Window rows reuse RFEntry (key/author/text only). */
+int rf_store_thread_reply(RFStore *store, RFModule module, const char *thread,
+                          const char *root, const char *id, int64_t time,
+                          const char *author, const char *body);
+int rf_store_thread_replies_clear(RFStore *store, RFModule module,
+                                  const char *thread, const char *root);
+int rf_store_thread_replies_at(RFStore *store, RFModule module,
+                               const char *thread, const char *root,
+                               long offset, RFEntry *rows, size_t limit,
+                               size_t *count);
+int rf_store_thread_reply_count(RFStore *store, RFModule module,
+                                const char *thread, const char *root,
+                                long *count);
 int rf_store_session(RFStore *store, const RFSession *session);
 int rf_store_session_drop(RFStore *store, const char *key);
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,

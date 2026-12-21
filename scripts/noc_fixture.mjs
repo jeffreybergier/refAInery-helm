@@ -89,6 +89,21 @@ const reactionItems = [
   { id: '$helm-react-gamma', sender: '@carol:fixture.test', key: '🎉' },
 ];
 // --- END fixture reactions ---
+
+// --- BEGIN fixture thread replies (synthetic, distinct ids, no production data) ---
+// Shape mirrors NOC mess.relations kind 'thread': projected message objects
+// ({ id, sender, timestamp, text }) — the same projection the history feed
+// uses — under the fixture root '$helm-root'. Served across two pages so
+// the worker's bounded page-following is exercised; stateless, keyed only
+// on the incoming cursor.
+const threadItems = [
+  { id: '$helm-reply-one', sender: 'Fixture replier', timestamp: 510,
+    text: 'First thread reply under the root' },
+  { id: '$helm-reply-two', sender: 'Fixture replier', timestamp: 520,
+    text: 'Second thread reply under the root' },
+];
+const threadPageTwo = 'thread-page-2';
+// --- END fixture thread replies ---
 let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
@@ -183,6 +198,14 @@ const hub = {
     if (method === 'mess.relations') {
       if (input.kind === 'reactions' && input.id === room && input.event === '$helm-test' && !input.from)
         return { result: { items: reactionItems, next: null } };
+      // --- BEGIN fixture thread replies: route (two stateless pages) ---
+      if (input.kind === 'thread' && input.id === room && input.event === '$helm-root') {
+        if (!input.from)
+          return { result: { items: [threadItems[0]], next: threadPageTwo } };
+        if (input.from === threadPageTwo)
+          return { result: { items: [threadItems[1]], next: null } };
+      }
+      // --- END fixture thread replies: route ---
       return { result: { items: [], next: null } };
     }
     if (method === 'mess.media') {

@@ -113,6 +113,9 @@ typedef struct {
   RFSessionModel smodel;
   int search_on;
   char search[RF_SMALL_SIZE];
+  /* MESS list provider filter; "" shows every provider. Persisted in the
+   * store prefs table so the choice survives restarts. */
+  char service[RF_SMALL_SIZE];
   int steer, arm, session_detail, session_managed, can_cancel, can_wrap;
   char request_id[RF_OPERATION_SIZE];
   char agent_id[RF_SMALL_SIZE];
@@ -313,9 +316,21 @@ static int sessions_mode(const App *app)
 {
   return app->screen == LIST && app->networked && app->module == RF_FLOOR;
 }
+/* MESS conversation service filter (NOC web parity): provider chips over
+ * the committed conversation window. The synthetic preview has no
+ * providers, so the control only appears with a NOC profile. Values are
+ * the lowercase provider ids stored in threads.provider; "" means all. */
+#define SERVICE_PREF "mess.service"
+static const char *const service_values[] = { "", "line", "imessage", "matrix" };
+static const char *const service_labels[] = { "ALL", "LINE", "iMessage", "Matrix" };
+static int service_filter_on(const App *app)
+{
+  return app->screen == LIST && app->module == RF_MESS && app->networked;
+}
 static int list_top(const App *app)
 {
-  return HEAD + (sessions_mode(app) ? CTRL_H + (app->search_on ? SRCH_H : 0) : 0);
+  return HEAD + (sessions_mode(app) ? CTRL_H + (app->search_on ? SRCH_H : 0) :
+                 service_filter_on(app) ? CTRL_H : 0);
 }
 static int list_height(const App *app)
 {
@@ -348,7 +363,10 @@ typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64,
-  ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031
+  ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
+  /* Service chips follow the reply-inspector close button; the service-filter
+   * slice originally claimed 1031, renumbered here to keep both sets. */
+  ELEM_SERVICE0 = 1032
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -401,8 +419,11 @@ static void ensure_rows(void *ctx, int first, int last)
   if (need > WIN_ROWS) need = WIN_ROWS;
   size_t got = 0;
   int rc2 = rc->screen == LIST ?
-    rf_store_threads_at(&app->store, rc->module, want,
-                        app->win_threads, (size_t)need, &got) :
+    (service_filter_on(app) && app->service[0] ?
+      rf_store_threads_at_service(&app->store, rc->module, app->service, want,
+                                  app->win_threads, (size_t)need, &got) :
+      rf_store_threads_at(&app->store, rc->module, want,
+                          app->win_threads, (size_t)need, &got)) :
     rf_store_entries_at(&app->store, rc->module, app->thread, want,
                         app->win_entries, (size_t)need, &got);
   if (rc2 == SQLITE_OK) {
@@ -709,6 +730,10 @@ static int hit(App *app, int x, int y)
       if (inside(chip_box(i), x, y)) return ELEM_SCOPE + i;
     if (app->search_on && inside(search_box(), x, y)) return ELEM_FIND;
   }
+  if (service_filter_on(app)) {
+    for (int i = 0; i < 4; ++i)
+      if (inside(chip_box(i), x, y)) return ELEM_SERVICE0 + i;
+  }
   if (app->count > 0 && y >= list_top(app) && y < list_top(app) + list_height(app) &&
       x >= 16 && x < 344) {
     RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
@@ -733,6 +758,9 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   }
   if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
     *out = chip_box(id - ELEM_SCOPE); return 1;
+  }
+  if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + 4 && service_filter_on(app)) {
+    *out = chip_box(id - ELEM_SERVICE0); return 1;
   }
   if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5 && tools_visible(app)) {
     *out = tool_box(id - ELEM_TOOL0); return 1;
@@ -852,6 +880,17 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     RFListModel model = make_model(&rc);
     rf_list_draw(v->lv, &model, app->renderer, theme, top,
                  WIDTH, high, dx, anim, exitp);
+  }
+  if (live && service_filter_on(app)) {
+    for (int i = 0; i < 4; ++i) {
+      RFState state = state_for(app, ELEM_SERVICE0 + i);
+      if (!strcmp(app->service, service_values[i])) state = RF_STATE_PRESSED;
+      /* "iMessage" needs the extra room a 12 px label gives in the chip. */
+      SDL_Rect box = chip_box(i);
+      rf_plate(app->renderer, box, theme, state);
+      label(app, service_labels[i], box.x + 10, box.y + 9, box.w - 18, 12, 1, 1,
+            theme->brass);
+    }
   }
   if (live && sessions_mode(app)) {
     static const char *const scopes[] = { "RUNS", "PI" };
@@ -993,11 +1032,20 @@ static void open_list(App *app)
 #endif
   if (sessions_mode(app)) {
     sessions_rebuild(app);
-  } else if (rf_store_thread_count(&app->store, app->module, &count) == SQLITE_OK)
-    app->count = count;
-  else {
-    app->count = 0;
-    app->notice = "Local database error";
+  } else {
+    if (service_filter_on(app)) {
+      char pref[RF_SMALL_SIZE] = "";
+      if (rf_store_pref_get(&app->store, SERVICE_PREF, pref, sizeof pref) == SQLITE_OK)
+        (void)snprintf(app->service, sizeof app->service, "%s", pref);
+    }
+    if (rf_store_thread_count_service(&app->store, app->module,
+                                      app->service[0] ? app->service : NULL,
+                                      &count) == SQLITE_OK)
+      app->count = count;
+    else {
+      app->count = 0;
+      app->notice = "Local database error";
+    }
   }
   app->win_first = -1;
   app->win_n = 0;
@@ -1285,6 +1333,15 @@ static void click(App *app, int x, int y)
     go(app, DETAIL, 1);
     open_detail(app);
     return;
+  }
+  if (service_filter_on(app)) {
+    for (int i = 0; i < 4; ++i) {
+      if (!inside(chip_box(i), x, y)) continue;
+      (void)snprintf(app->service, sizeof app->service, "%s", service_values[i]);
+      (void)rf_store_pref_set(&app->store, SERVICE_PREF, app->service);
+      open_list(app);
+      return;
+    }
   }
   if (app->count > 0 && y >= list_top(app) &&
       y < list_top(app) + list_height(app) && x >= 16 && x < 344) {

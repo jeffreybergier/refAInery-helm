@@ -267,6 +267,89 @@ static void test_reactions(RFStore *store)
   assert(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 0, &n) == SQLITE_RANGE);
 }
 
+/* Service filter: provider-tagged threads, bounded per-provider windows and
+ * the persisted preference. Runs after test_rich_meta, which leaves "b"
+ * provider-tagged matrix; the reply/reaction tests above add no threads. */
+static void test_service_filter(RFStore *store)
+{
+  RFThread rows[4];
+  size_t n = 0;
+  long count = 0;
+  char pref[RF_SMALL_SIZE];
+  /* Enough provider-tagged threads that the planner must walk the
+   * provider index instead of scanning and sorting the whole list. */
+  OK(rf_store_begin(store));
+  for (int i = 0; i < 2000; i++) {
+    char id[24], title[32];
+    (void)snprintf(id, sizeof id, "svc-line-%04d", i);
+    (void)snprintf(title, sizeof title, "Line %04d", i);
+    OK(rf_store_thread(store, RF_MESS, id, 1000 + i, title));
+    OK(rf_store_thread_meta(store, RF_MESS, id, "line", "chat", i % 7 == 0));
+  }
+  OK(rf_store_thread(store, RF_MESS, "svc-matrix-1", 5000, "Matrix one"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-matrix-1", "matrix", "group", 0));
+  OK(rf_store_thread(store, RF_MESS, "svc-matrix-2", 5000, "Matrix two"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-matrix-2", "matrix", "conversation", 1));
+  OK(rf_store_thread(store, RF_MESS, "svc-imessage-1", 5000, "iMessage one"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-imessage-1", "imessage", "chat", 0));
+  OK(rf_store_commit(store));
+  OK(rf_store_thread_count_service(store, RF_MESS, "line", &count));
+  assert(count == 2000);
+  /* "b" already carries provider matrix from test_rich_meta. */
+  OK(rf_store_thread_count_service(store, RF_MESS, "matrix", &count));
+  assert(count == 3);
+  OK(rf_store_thread_count_service(store, RF_MESS, "imessage", &count));
+  assert(count == 1);
+  OK(rf_store_thread_count_service(store, RF_MESS, "sms", &count));
+  assert(count == 0);
+  OK(rf_store_thread_count_service(store, RF_FLOOR, "line", &count));
+  assert(count == 0);
+  /* Empty and NULL providers mean no filter. */
+  OK(rf_store_thread_count_service(store, RF_MESS, NULL, &count));
+  assert(count == 2006);
+  OK(rf_store_thread_count_service(store, RF_MESS, "", &count));
+  assert(count == 2006);
+  /* Bounded windows per provider keep the time DESC, id DESC tie breakers. */
+  OK(rf_store_threads_at_service(store, RF_MESS, "matrix", 0, rows, 2, &n));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-matrix-2") && rows[0].unread == 1);
+  assert(!strcmp(rows[1].id, "svc-matrix-1") && !strcmp(rows[1].provider, "matrix"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "imessage", 0, rows, 2, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "svc-imessage-1"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 0, rows, 2, &n));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-line-1999"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 1999, rows, 2, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "svc-line-0000"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 2000, rows, 2, &n));
+  assert(n == 0);
+  assert(rf_store_threads_at_service(store, RF_MESS, "line", 0, rows, 0, &n) == SQLITE_RANGE);
+  assert(rf_store_threads_at_service(store, RF_MESS, "line", -1, rows, 2, &n) == SQLITE_RANGE);
+  /* Unfiltered call through the service API matches the plain window. */
+  OK(rf_store_threads_at_service(store, RF_MESS, NULL, 0, rows, 3, &n));
+  assert(n == 3 && !strcmp(rows[0].id, "svc-matrix-2"));
+  Plan plan = { 0, 0, 0 };
+  OK(sqlite3_trace_v2(store->db, SQLITE_TRACE_PROFILE, measure_page, &plan));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 1998, rows, 2, &n));
+  OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-line-0001") &&
+         !strcmp(rows[1].id, "svc-line-0000"));
+  /* Deep filtered windows stay index-local: no table scan, no sort. */
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  /* Preferences persist selections; missing keys read back empty. */
+  OK(rf_store_pref_set(store, "mess.service", "line"));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, "line"));
+  OK(rf_store_pref_set(store, "mess.service", ""));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, ""));
+  OK(rf_store_pref_set(store, "mess.service", "matrix"));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, "matrix"));
+  OK(rf_store_pref_get(store, "mess.missing", pref, sizeof pref));
+  assert(!strcmp(pref, ""));
+  assert(rf_store_pref_set(store, "", "x") == SQLITE_RANGE);
+  assert(rf_store_pref_get(store, "", pref, sizeof pref) == SQLITE_RANGE);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -282,6 +365,7 @@ int main(void)
   test_reactions(&store);
   test_cursor(&store);
   test_outbox(&store);
+  test_service_filter(&store);
   rf_store_close(&store);
   OK(rf_store_open(&store, path));
   RFSend rows[2];
@@ -291,8 +375,15 @@ int main(void)
   RFSession survived[2];
   OK(rf_store_sessions_all(&store, survived, 2, &n));
   assert(n == 1 && !strcmp(survived[0].key, "s1"));
+  char service[RF_SMALL_SIZE];
+  OK(rf_store_pref_get(&store, "mess.service", service, sizeof service));
+  assert(!strcmp(service, "matrix"));
+  long count = 0;
+  OK(rf_store_thread_count_service(&store, RF_MESS, "matrix", &count));
+  assert(count == 3);
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: counts, deep virtualized windows, sessions, rich meta, reply lookup, reactions, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, sessions, rich meta, reply "
+       "lookup, reactions, service filter, prefs, rollback and restart passed");
   return 0;
 }

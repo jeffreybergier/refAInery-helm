@@ -16,6 +16,10 @@ const { listenForWeb } = await load('web.js');
 const pats = createPatStore(() => [token]);
 await pats.refresh();
 const session = '1'.repeat(64), room = '!helm:fixture.test';
+// --- service-filter fixture: extra provider rooms (additive, distinct ids) ---
+const lineRoom = '!helm-line:fixture.test';
+const imessageRoom = '!helm-imessage:fixture.test';
+// --- end service-filter fixture ---
 // 4x4 opaque PNG so artwork pipelines have something real to decode.
 const stickerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC';
 
@@ -130,7 +134,20 @@ const hub = {
     if (module !== 'mess') return { status: 404 };
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
+      // --- service-filter fixture: conversations spanning LINE and iMessage ---
+      { id: lineRoom, title: 'Fixture LINE', provider: 'line', account: 'fixture',
+        sendText: true, timestamp: 800 },
+      { id: imessageRoom, title: 'Fixture iMessage', provider: 'imessage',
+        account: 'fixture', sendText: true, timestamp: 700 },
+      // --- end service-filter fixture ---
     ], next: null } };
+    // --- service-filter fixture: histories for the extra provider rooms ---
+    if (method === 'mess.history' && (input.id === lineRoom || input.id === imessageRoom))
+      return { result: { messages: [
+        { id: '$helm-svc', sender: 'Fixture sender', timestamp: 610,
+          text: 'A cached message for the service filter' },
+      ], next: null } };
+    // --- end service-filter fixture ---
     if (method === 'mess.history' && input.id === room) return { result: { messages: [
       // --- reply-inspector fixture: root quoted by the reply thread below ---
       { id: '$helm-root', sender: 'Fixture root', timestamp: 500,

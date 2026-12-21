@@ -179,10 +179,33 @@ int main(int argc, char **argv)
     puts("FLOOR reply and goal receipts persisted");
   }
   long count;
-  CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 1);
+  CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 3);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);
   CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 4);
   CHECK(rf_store_entry_count(&store, RF_FLOOR, session, &count) == SQLITE_OK && count == 1);
+  // --- service-filter fixture: provider-filtered windows over committed state ---
+  {
+    const char *svc_ids[] = { "!helm-line:fixture.test", "!helm-imessage:fixture.test", room };
+    const char *svc_providers[] = { "line", "imessage", "matrix" };
+    RFThread row;
+    size_t n = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      CHECK(rf_store_thread_count_service(&store, RF_MESS, svc_providers[i], &count) == SQLITE_OK);
+      CHECK(count == 1);
+      CHECK(rf_store_threads_at_service(&store, RF_MESS, svc_providers[i], 0,
+                                        &row, 1, &n) == SQLITE_OK && n == 1);
+      CHECK(!strcmp(row.id, svc_ids[i]));
+      CHECK(!strcmp(row.provider, svc_providers[i]));
+    }
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, NULL, &count) == SQLITE_OK && count == 3);
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, "", &count) == SQLITE_OK && count == 3);
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, "sms", &count) == SQLITE_OK && count == 0);
+    CHECK(rf_store_threads_at_service(&store, RF_MESS, "line", 0, &row, 4,
+                                      &n) == SQLITE_OK && n == 1);
+    CHECK(rf_store_threads_at_service(&store, RF_MESS, "line", 1, &row, 4,
+                                      &n) == SQLITE_OK && n == 0);
+  }
+  // --- end service-filter fixture ---
   rf_store_close(&store);
   curl_global_cleanup();
   puts("FLOOR/MESS projection checks passed");

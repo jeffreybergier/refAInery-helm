@@ -64,6 +64,13 @@ static const char *const schema =
   "module INTEGER NOT NULL,thread TEXT NOT NULL,entry TEXT NOT NULL,"
   "id TEXT NOT NULL,sender TEXT NOT NULL DEFAULT '',"
   "rkey TEXT NOT NULL DEFAULT '',PRIMARY KEY(module,thread,entry,id));"
+  "CREATE TABLE IF NOT EXISTS noc_packs("
+  "room TEXT NOT NULL,pack TEXT NOT NULL,kind TEXT NOT NULL DEFAULT '',"
+  "name TEXT NOT NULL DEFAULT '',imported INTEGER NOT NULL DEFAULT 0,"
+  "PRIMARY KEY(room,pack));"
+  "CREATE TABLE IF NOT EXISTS noc_pack_assets("
+  "room TEXT NOT NULL,pack TEXT NOT NULL,asset TEXT NOT NULL,"
+  "name TEXT NOT NULL DEFAULT '',PRIMARY KEY(room,pack,asset));"
   "CREATE TABLE IF NOT EXISTS prefs("
   "key TEXT PRIMARY KEY,value TEXT NOT NULL);"
   "COMMIT;";
@@ -546,6 +553,151 @@ int rf_store_reaction_count(RFStore *store, RFModule module, const char *thread,
   if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
   if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
   return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+/* ---- LINE pack catalog staging + bounded reads (see store.h) ---- */
+
+int rf_store_pack(RFStore *store, const char *room, const RFPack *pack)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room || !pack ||
+      !valid(pack->id, sizeof pack->id) || !*pack->id ||
+      !valid(pack->kind, sizeof pack->kind) || !pack->kind[0] ||
+      !valid(pack->name, sizeof pack->name))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO noc_packs(room,pack,kind,name,imported) VALUES(?1,?2,?3,?4,?5) "
+    "ON CONFLICT(room,pack) DO UPDATE SET kind=excluded.kind,name=excluded.name,"
+    "imported=excluded.imported WHERE kind!=excluded.kind OR name!=excluded.name "
+    "OR imported!=excluded.imported", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack->id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, pack->kind);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, pack->name);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, pack->imported);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_packs_clear(RFStore *store, const char *room)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM noc_packs WHERE room=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_count(RFStore *store, const char *room, long *count)
+{
+  *count = 0;
+  if (!valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM noc_packs WHERE room=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_packs_at(RFStore *store, const char *room, long offset,
+                      RFPack *rows, size_t limit, size_t *count)
+{
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0 ||
+      !valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT pack,kind,name,imported FROM noc_packs WHERE room=?1 "
+    "ORDER BY name,pack LIMIT ?2 OFFSET ?3", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, (int)limit);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, offset);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFPack *row = &rows[*count];
+    rc = copy_column(stmt, 0, row->id, sizeof row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->kind, sizeof row->kind);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->name, sizeof row->name);
+    if (rc == SQLITE_OK) { row->imported = sqlite3_column_int(stmt, 3); ++*count; }
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_pack_asset(RFStore *store, const char *room, const char *pack,
+                        const RFPackAsset *asset)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack || !asset ||
+      !valid(asset->id, sizeof asset->id) || !*asset->id ||
+      !valid(asset->name, sizeof asset->name))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO noc_pack_assets(room,pack,asset,name) VALUES(?1,?2,?3,?4) "
+    "ON CONFLICT(room,pack,asset) DO UPDATE SET name=excluded.name "
+    "WHERE name!=excluded.name", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, asset->id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, asset->name);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_assets_clear(RFStore *store, const char *room, const char *pack)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM noc_pack_assets WHERE room=?1 AND pack=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_asset_count(RFStore *store, const char *room, const char *pack,
+                              long *count)
+{
+  *count = 0;
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM noc_pack_assets WHERE room=?1 AND pack=?2",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_pack_assets_at(RFStore *store, const char *room, const char *pack,
+                            long offset, RFPackAsset *rows, size_t limit,
+                            size_t *count)
+{
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0 ||
+      !valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT asset,name FROM noc_pack_assets WHERE room=?1 AND pack=?2 "
+    "ORDER BY name,asset LIMIT ?3 OFFSET ?4", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, (int)limit);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 4, offset);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFPackAsset *row = &rows[*count];
+    rc = copy_column(stmt, 0, row->id, sizeof row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->name, sizeof row->name);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
 }
 
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,

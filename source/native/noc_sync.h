@@ -17,6 +17,19 @@ int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key);
  * (2xx accepted, 502/504 outcome unknown, else rejected). */
 int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
                   const char *json);
+/* LINE pack catalog and assets for one room. Worker-only: these fetch the
+ * NOC mess.packs routes and stage the result into SQLite (store.h) so the
+ * compose picker reads committed state only. Ids are validated against the
+ * send-contract charsets (parts.h) before anything is bound. */
+int rf_noc_packs(const RFNoc *noc, RFStore *db, const char *room);
+int rf_noc_pack_assets(const RFNoc *noc, RFStore *db, const char *room,
+                       const char *pack);
+/* Import a pack the user already owns, privately, through the gated POST the
+ * NOC web layer enforces (same-origin + x-refainery-request: mess-packs +
+ * exactly two JSON keys). A completed import refreshes the room catalog. Maps
+ * HTTP status with the same outcome rules as rf_noc_action. */
+int rf_noc_import_pack(const RFNoc *noc, RFStore *db, const char *room,
+                       const char *pack);
 int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size);
 /* Flatten the stored statistics projection into bounded UI lines. */
 int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],

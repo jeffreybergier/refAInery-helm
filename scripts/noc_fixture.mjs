@@ -89,6 +89,30 @@ const reactionItems = [
   { id: '$helm-react-gamma', sender: '@carol:fixture.test', key: '🎉' },
 ];
 // --- END fixture reactions ---
+
+// --- BEGIN fixture LINE packs (synthetic, distinct ids, no production data) ---
+// Shape mirrors NOC mess.packs: list -> { packs:[{id,kind,name,imported}],
+// available }, assets -> { assets:[{id,name}] }, media -> { data,mime,kind,
+// name }, import -> { imported:true }. Pack ids follow the send-contract
+// charset (sticker-<digits> / emoji-<alnum>); asset ids are [A-Za-z0-9_-].
+// Distinct solid colours make each asset's preview individually identifiable.
+const fixturePacks = [
+  { id: 'sticker-42', kind: 'sticker', name: 'Fixture Hearts' },
+  { id: 'emoji-helmtest', kind: 'emoji', name: 'Fixture Emoji' },
+];
+const fixturePackAssets = {
+  'sticker-42': [
+    { id: 'sticker_heart', name: 'Heart', color: [196, 48, 43] },
+    { id: 'sticker-star', name: 'Star', color: [232, 186, 44] },
+  ],
+  'emoji-helmtest': [
+    { id: 'emoji_grin', name: 'Grin', color: [56, 160, 76] },
+  ],
+};
+// Packs the fixture account already owns; importing adds to this set so the
+// refreshed list reports the new imported flag.
+const fixtureImported = new Set(['emoji-helmtest']);
+// --- END fixture LINE packs ---
 let revision = 1;
 const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
 process.on('SIGHUP', () => { ++revision; });
@@ -200,6 +224,38 @@ const hub = {
       return { result: {
         data: stickerPng, mime: 'image/png', kind: 'sticker', name: 'fixture sticker' } };
     }
+    // --- BEGIN fixture LINE packs handler (mirrors NOC mess.packs) ---
+    if (method === 'mess.packs') {
+      const action = input.action, targetRoom = input.id, pack = input.pack,
+            asset = input.asset;
+      if (![room, lineRoom, imessageRoom].includes(targetRoom)) return { status: 400 };
+      if (action === 'list') {
+        return { result: {
+          packs: fixturePacks.map((row) => ({ id: row.id, kind: row.kind,
+            name: row.name, imported: fixtureImported.has(row.id) })),
+          available: true,
+        } };
+      }
+      if (action === 'assets') {
+        const rows = fixturePackAssets[pack];
+        if (!rows) return { status: 404 };
+        return { result: { assets: rows.map((row) => ({ id: row.id, name: row.name })) } };
+      }
+      if (action === 'media') {
+        const rows = fixturePackAssets[pack];
+        const hit = rows && rows.find((row) => row.id === asset);
+        if (!hit) return { status: 404 };
+        return { result: { data: solidPng(hit.color), mime: 'image/png',
+          kind: 'sticker', name: `fixture ${asset}` } };
+      }
+      if (action === 'import') {
+        if (!fixturePacks.some((row) => row.id === pack)) return { status: 404 };
+        fixtureImported.add(pack);
+        return { result: { imported: true } };
+      }
+      return { status: 400 };
+    }
+    // --- END fixture LINE packs handler ---
     try {
       if (method === 'mess.send') {
         const result = await outbox.send(input);

@@ -555,6 +555,122 @@ int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
   return outcome;
 }
 
+/* ---- LINE pack catalog / assets / import (compose rich) ----
+ * The picker reads packs and assets from committed SQLite state only; these
+ * functions fetch and stage that state on the worker thread, mirroring how
+ * history and reactions are prepared ahead of the commit. Pack and asset ids
+ * are validated against the same charsets the NOC send contract enforces
+ * (parts.h) before anything is bound, so a malformed catalog can never reach
+ * the store or the flat artwork codec. */
+
+static int save_packs(RFStore *db, const char *room, const cJSON *document)
+{
+  const cJSON *rows = get(document, "packs");
+  if (!cJSON_IsArray(rows)) return 0;
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
+  int ok = rf_store_packs_clear(db, room) == SQLITE_OK;
+  const cJSON *item;
+  cJSON_ArrayForEach(item, rows) {
+    const char *id = str(item, "id"), *kind = str(item, "kind"),
+               *name = str(item, "name");
+    if (!ok || !id || !rf_art_pack_ok(id, (unsigned)strlen(id)) || !kind ||
+        !name) { ok = 0; break; }
+    RFPack pack;
+    memset(&pack, 0, sizeof pack);
+    (void)snprintf(pack.id, sizeof pack.id, "%s", id);
+    (void)snprintf(pack.kind, sizeof pack.kind, "%s", kind);
+    (void)snprintf(pack.name, sizeof pack.name, "%s", name);
+    pack.imported = cJSON_IsTrue(get(item, "imported"));
+    if (rf_store_pack(db, room, &pack) != SQLITE_OK) { ok = 0; break; }
+  }
+  return finish(db, ok);
+}
+
+int rf_noc_packs(const RFNoc *noc, RFStore *db, const char *room)
+{
+  char target[3 * RF_ID_SIZE], path[4096];
+  if (!room || !*room || !encode(target, sizeof target, room)) return 0;
+  int n = snprintf(path, sizeof path, "/api/mess/line-packs?id=%s", target);
+  if (n < 0 || (size_t)n >= sizeof path) return 0;
+  cJSON *value = json_get(noc, path);
+  int ok = value && save_packs(db, room, value);
+  cJSON_Delete(value);
+  return ok;
+}
+
+static int save_pack_assets(RFStore *db, const char *room, const char *pack,
+                            const cJSON *document)
+{
+  const cJSON *rows = get(document, "assets");
+  if (!cJSON_IsArray(rows)) return 0;
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
+  int ok = rf_store_pack_assets_clear(db, room, pack) == SQLITE_OK;
+  const cJSON *item;
+  cJSON_ArrayForEach(item, rows) {
+    const char *id = str(item, "id"), *name = str(item, "name");
+    if (!ok || !id || !rf_art_asset_ok(id, (unsigned)strlen(id)) || !name) {
+      ok = 0; break;
+    }
+    RFPackAsset asset;
+    memset(&asset, 0, sizeof asset);
+    (void)snprintf(asset.id, sizeof asset.id, "%s", id);
+    (void)snprintf(asset.name, sizeof asset.name, "%s", name);
+    if (rf_store_pack_asset(db, room, pack, &asset) != SQLITE_OK) { ok = 0; break; }
+  }
+  return finish(db, ok);
+}
+
+int rf_noc_pack_assets(const RFNoc *noc, RFStore *db, const char *room,
+                       const char *pack)
+{
+  char target[3 * RF_ID_SIZE], encoded[3 * RF_ID_SIZE], path[4096];
+  if (!room || !*room || !pack || !rf_art_pack_ok(pack, (unsigned)strlen(pack)) ||
+      !encode(target, sizeof target, room) ||
+      !encode(encoded, sizeof encoded, pack))
+    return 0;
+  int n = snprintf(path, sizeof path, "/api/mess/line-packs?id=%s&pack=%s",
+                   target, encoded);
+  if (n < 0 || (size_t)n >= sizeof path) return 0;
+  cJSON *value = json_get(noc, path);
+  int ok = value && save_pack_assets(db, room, pack, value);
+  cJSON_Delete(value);
+  return ok;
+}
+
+int rf_noc_import_pack(const RFNoc *noc, RFStore *db, const char *room,
+                       const char *pack)
+{
+  if (!room || !*room || !pack || !rf_art_pack_ok(pack, (unsigned)strlen(pack)))
+    return RF_ACTION_FAILED;
+  /* The NOC import route requires exactly two JSON keys and the mess-packs
+   * request header; build the body with cJSON so a room id needing escapes
+   * stays valid JSON, then POST through the gated transport (same Origin and
+   * Content-Type headers the send route uses). */
+  cJSON *body = cJSON_CreateObject();
+  if (!body) return RF_ACTION_FAILED;
+  cJSON_AddStringToObject(body, "id", room);
+  cJSON_AddStringToObject(body, "pack", pack);
+  char *wire = cJSON_PrintUnformatted(body);
+  cJSON_Delete(body);
+  if (!wire) return RF_ACTION_FAILED;
+  RFResponse r = { 0 };
+  int outcome;
+  if (!rf_noc_request_kind(noc, "/api/mess/line-packs", "mess-packs", wire, &r)) {
+    rf_noc_response_free(&r);
+    free(wire);
+    return RF_ACTION_FAILED;
+  }
+  free(wire);
+  if (r.status >= 200 && r.status < 300) outcome = RF_ACTION_ACCEPTED;
+  else if (r.status == 502 || r.status == 504) outcome = RF_ACTION_UNKNOWN;
+  else outcome = RF_ACTION_REJECTED;
+  rf_noc_response_free(&r);
+  /* A completed import changes the catalog's imported flags; refresh so the
+   * picker reflects the new state from committed data. */
+  if (outcome == RF_ACTION_ACCEPTED) (void)rf_noc_packs(noc, db, room);
+  return outcome;
+}
+
 static double metric_value(const cJSON *usage, const char *name)
 {
   if (!usage) return -1.0;

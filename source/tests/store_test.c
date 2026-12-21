@@ -300,6 +300,62 @@ static void test_reactions(RFStore *store)
 /* Service filter: provider-tagged threads, bounded per-provider windows and
  * the persisted preference. Runs after test_rich_meta, which leaves "b"
  * provider-tagged matrix; the reply/reaction tests above add no threads. */
+static void test_packs(RFStore *store)
+{
+  RFPack packs[4];
+  RFPackAsset assets[4];
+  size_t n;
+  long count;
+  const char *room = "!helm:fixture.test";
+  RFPack p1 = { .id = "sticker-42", .kind = "sticker", .name = "Hearts" };
+  RFPack p2 = { .id = "emoji-abc123", .kind = "emoji", .name = "Animals", .imported = 1 };
+  OK(rf_store_pack(store, room, &p1));
+  OK(rf_store_pack(store, room, &p2));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 2);
+  OK(rf_store_packs_at(store, room, 0, packs, 4, &n));
+  assert(n == 2);
+  /* Ordered by name then id: "Animals" precedes "Hearts". */
+  assert(!strcmp(packs[0].id, "emoji-abc123") && packs[0].imported == 1);
+  assert(!strcmp(packs[1].id, "sticker-42") && packs[1].imported == 0);
+  /* Bounded window: limit and offset are honoured. */
+  OK(rf_store_packs_at(store, room, 1, packs, 1, &n));
+  assert(n == 1 && !strcmp(packs[0].id, "sticker-42"));
+  assert(rf_store_packs_at(store, room, 0, packs, 0, &n) == SQLITE_RANGE);
+  /* Idempotent upsert flips the imported flag in place, no duplicate row. */
+  p1.imported = 1;
+  OK(rf_store_pack(store, room, &p1));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 2);
+  /* Each room owns a separate catalog. */
+  OK(rf_store_pack_count(store, "!other:fixture.test", &count));
+  assert(count == 0);
+  OK(rf_store_packs_clear(store, room));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 0);
+  /* Assets are staged and read per (room, pack). */
+  RFPackAsset a1 = { .id = "sticker_heart", .name = "Heart" };
+  RFPackAsset a2 = { .id = "sticker-star", .name = "Star" };
+  OK(rf_store_pack_asset(store, room, "sticker-42", &a1));
+  OK(rf_store_pack_asset(store, room, "sticker-42", &a2));
+  OK(rf_store_pack_asset_count(store, room, "sticker-42", &count));
+  assert(count == 2);
+  OK(rf_store_pack_assets_at(store, room, "sticker-42", 0, assets, 4, &n));
+  assert(n == 2 && !strcmp(assets[0].id, "sticker_heart"));
+  assert(!strcmp(assets[1].id, "sticker-star"));
+  OK(rf_store_pack_asset_count(store, room, "emoji-abc123", &count));
+  assert(count == 0);
+  /* Empty ids and empty rooms are rejected. */
+  RFPack bad = { .id = "", .kind = "sticker", .name = "x" };
+  assert(rf_store_pack(store, room, &bad) == SQLITE_RANGE);
+  RFPackAsset bada = { .id = "", .name = "x" };
+  assert(rf_store_pack_asset(store, room, "sticker-42", &bada) == SQLITE_RANGE);
+  assert(rf_store_pack_count(store, "", &count) == SQLITE_RANGE);
+  OK(rf_store_pack_assets_clear(store, room, "sticker-42"));
+  OK(rf_store_pack_asset_count(store, room, "sticker-42", &count));
+  assert(count == 0);
+}
+
 static void test_service_filter(RFStore *store)
 {
   RFThread rows[4];
@@ -393,6 +449,7 @@ int main(void)
   test_rich_meta(&store);
   test_reply_lookup(&store);
   test_reactions(&store);
+  test_packs(&store);
   test_cursor(&store);
   test_outbox(&store);
   test_outbox_artwork(&store);
@@ -415,6 +472,6 @@ int main(void)
   rf_store_close(&store);
   assert(unlink(path) == 0);
   puts("store: counts, deep virtualized windows, sessions, rich meta, reply "
-       "lookup, reactions, service filter, prefs, rollback and restart passed");
+       "lookup, reactions, packs, service filter, prefs, rollback and restart passed");
   return 0;
 }

@@ -537,6 +537,58 @@ static void test_service_filter(RFStore *store)
   assert(rf_store_pref_get(store, "", pref, sizeof pref) == SQLITE_RANGE);
 }
 
+/* Per-chat drafts: local composer state keyed by (module,thread). Covers
+ * set/get/clear, per-conversation isolation, the empty-thread new-goal
+ * bucket, the RF_TEXT_SIZE bound and malformed inputs. Restart persistence
+ * is verified in main() after the reopen, following the prefs pattern. */
+static void test_drafts(RFStore *store)
+{
+  char text[RF_TEXT_SIZE];
+  static char big[RF_TEXT_SIZE];
+  /* A missing draft reads back empty. */
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!text[0]);
+  /* Set, overwrite and read back, mixed script included. */
+  OK(rf_store_draft_set(store, RF_MESS, "b", "Half-written reply \xf0\x9f\x94\xa7"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!strcmp(text, "Half-written reply \xf0\x9f\x94\xa7"));
+  OK(rf_store_draft_set(store, RF_MESS, "b", "Revised draft"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!strcmp(text, "Revised draft"));
+  /* Per-conversation isolation: other threads and modules stay untouched. */
+  OK(rf_store_draft_set(store, RF_MESS, "a", "Other thread"));
+  OK(rf_store_draft_set(store, RF_FLOOR, "b", "Other module"));
+  OK(rf_store_draft_get(store, RF_MESS, "c", text, sizeof text));
+  assert(!text[0]);
+  OK(rf_store_draft_get(store, RF_FLOOR, "a", text, sizeof text));
+  assert(!text[0]);
+  /* The empty-thread composer (new goal) has its own bucket. */
+  OK(rf_store_draft_set(store, RF_FLOOR, "", "New goal draft"));
+  OK(rf_store_draft_get(store, RF_FLOOR, "", text, sizeof text));
+  assert(!strcmp(text, "New goal draft"));
+  /* Full-length drafts round-trip; one byte over the bound is rejected. */
+  memset(big, 'x', RF_TEXT_SIZE - 1);
+  OK(rf_store_draft_set(store, RF_MESS, "big", big));
+  OK(rf_store_draft_get(store, RF_MESS, "big", text, sizeof text));
+  assert(!strcmp(text, big) && strlen(text) == RF_TEXT_SIZE - 1);
+  big[RF_TEXT_SIZE - 1] = 'y';
+  assert(rf_store_draft_set(store, RF_MESS, "big", big) == SQLITE_RANGE);
+  big[RF_TEXT_SIZE - 1] = '\0';
+  /* Clear removes one conversation's draft only, and is idempotent. */
+  OK(rf_store_draft_clear(store, RF_MESS, "b"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!text[0]);
+  OK(rf_store_draft_get(store, RF_MESS, "a", text, sizeof text));
+  assert(!strcmp(text, "Other thread"));
+  OK(rf_store_draft_clear(store, RF_MESS, "b"));
+  /* Malformed inputs are rejected before touching the database. */
+  assert(rf_store_draft_set(store, RF_MESS, NULL, "x") == SQLITE_RANGE);
+  assert(rf_store_draft_set(store, RF_MESS, "b", NULL) == SQLITE_RANGE);
+  assert(rf_store_draft_get(store, RF_MESS, NULL, text, sizeof text) == SQLITE_RANGE);
+  assert(rf_store_draft_get(store, RF_MESS, "b", text, 0) == SQLITE_RANGE);
+  assert(rf_store_draft_clear(store, RF_MESS, NULL) == SQLITE_RANGE);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -556,6 +608,7 @@ int main(void)
   test_outbox(&store);
   test_outbox_artwork(&store);
   test_service_filter(&store);
+  test_drafts(&store);
   rf_store_close(&store);
   OK(rf_store_open(&store, path));
   RFSend rows[2];
@@ -568,6 +621,17 @@ int main(void)
   char service[RF_SMALL_SIZE];
   OK(rf_store_pref_get(&store, "mess.service", service, sizeof service));
   assert(!strcmp(service, "matrix"));
+  /* Drafts survive the restart exactly as committed; cleared drafts stay
+   * cleared and the empty-thread bucket persists too. */
+  char draft[RF_TEXT_SIZE];
+  OK(rf_store_draft_get(&store, RF_MESS, "a", draft, sizeof draft));
+  assert(!strcmp(draft, "Other thread"));
+  OK(rf_store_draft_get(&store, RF_FLOOR, "", draft, sizeof draft));
+  assert(!strcmp(draft, "New goal draft"));
+  OK(rf_store_draft_get(&store, RF_MESS, "b", draft, sizeof draft));
+  assert(!draft[0]);
+  OK(rf_store_draft_get(&store, RF_MESS, "big", draft, sizeof draft));
+  assert(strlen(draft) == RF_TEXT_SIZE - 1);
   long count = 0;
   OK(rf_store_thread_count_service(&store, RF_MESS, "matrix", &count));
   assert(count == 3);
@@ -579,7 +643,7 @@ int main(void)
   rf_store_close(&store);
   assert(unlink(path) == 0);
   puts("store: counts, deep virtualized windows, sessions, rich meta, reply "
-       "lookup, reactions, thread replies, packs, service filter, prefs, "
-       "rollback and restart passed");
+       "lookup, reactions, thread replies, packs, drafts, service filter, "
+       "prefs, rollback and restart passed");
   return 0;
 }

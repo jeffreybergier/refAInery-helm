@@ -154,6 +154,17 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
  * short names such as "mess.service"; a missing key reads back empty. */
 int rf_store_pref_set(RFStore *store, const char *key, const char *value);
 int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap);
+/* Per-conversation compose drafts: local client state keyed by
+ * (module,thread), persisted so drafts survive restarts. An empty thread is
+ * a valid key (the new-goal composer has no conversation yet). Text is
+ * bounded by RF_TEXT_SIZE, matching the compose buffer; a missing draft
+ * reads back empty. The composer reads exactly one row when it opens, so
+ * navigation and scrolling stay index-local. */
+int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
+                       const char *text);
+int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,
+                       char *out, size_t cap);
+int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread);
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit,
                         size_t *count);

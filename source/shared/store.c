@@ -66,6 +66,9 @@ static const char *const schema =
   "rkey TEXT NOT NULL DEFAULT '',PRIMARY KEY(module,thread,entry,id));"
   "CREATE TABLE IF NOT EXISTS prefs("
   "key TEXT PRIMARY KEY,value TEXT NOT NULL);"
+  "CREATE TABLE IF NOT EXISTS drafts("
+  "module INTEGER NOT NULL,thread TEXT NOT NULL,body TEXT NOT NULL,"
+  "PRIMARY KEY(module,thread));"
   "COMMIT;";
 
 static int exec(RFStore *store, const char *sql)
@@ -610,6 +613,54 @@ int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap)
   if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
   if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
   return finish(stmt, rc);
+}
+
+/* Per-conversation compose drafts. Local client state only: the key is the
+ * (module,thread) primary key, so set/get/clear are single index-local
+ * reads or writes and never touch the projection tables. An empty thread
+ * is a valid bucket (the new-goal composer); text is bounded by
+ * RF_TEXT_SIZE, the compose buffer size. */
+int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
+                       const char *text)
+{
+  if (!valid(thread, RF_ID_SIZE) || !valid(text, RF_TEXT_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO drafts(module,thread,body) VALUES(?1,?2,?3) "
+    "ON CONFLICT(module,thread) DO UPDATE SET body=excluded.body "
+    "WHERE body!=excluded.body", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, text);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,
+                       char *out, size_t cap)
+{
+  if (cap == 0) return SQLITE_RANGE;
+  out[0] = '\0';
+  if (!valid(thread, RF_ID_SIZE)) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT body FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
+  return finish(stmt, rc);
+}
+
+int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread)
+{
+  if (!valid(thread, RF_ID_SIZE)) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  return write_and_finish(stmt, rc);
 }
 
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,

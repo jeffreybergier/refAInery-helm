@@ -1074,11 +1074,35 @@ static void refresh_detail(App *app)
   app->dirty = 1;
 }
 
+/* Per-chat drafts: the composer buffer is the only in-memory draft state;
+ * the store keeps it per (module,thread) so drafts survive navigation and
+ * restarts. go() clears the buffer on every transition, so the load happens
+ * here, right after the destination conversation has been selected. */
+static void draft_load(App *app)
+{
+  app->draft[0] = '\0';
+  (void)rf_store_draft_get(&app->store, app->module, app->thread,
+                           app->draft, sizeof app->draft);
+}
+
+/* Persist the current draft whenever the composer closes or the conversation
+ * changes: navigation back, backgrounding and quit all funnel through here.
+ * An empty buffer clears the row so a stale draft never reappears. */
+static void draft_flush(App *app)
+{
+  if (app->screen != DETAIL) return;
+  if (app->draft[0])
+    (void)rf_store_draft_set(&app->store, app->module, app->thread, app->draft);
+  else
+    (void)rf_store_draft_clear(&app->store, app->module, app->thread);
+}
+
 static void open_detail(App *app)
 {
 #ifdef RF_NATIVE_NOC
   rf_noc_worker_select(app->noc, app->module, app->thread);
 #endif
+  draft_load(app);
   refresh_detail(app);
   RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
   RFListModel model = make_model(&rc);
@@ -1208,7 +1232,7 @@ static void click(App *app, int x, int y)
   }
   if (inside(back_box(), x, y)) {
     Screen last = app->screen;
-    if (last == DETAIL) SDL_StopTextInput();
+    if (last == DETAIL) { SDL_StopTextInput(); draft_flush(app); }
     go(app, last == LIST ? HOME : LIST, -1);
     if (app->screen == LIST) open_list(app);
     else SDL_SetWindowTitle(app->window, "refAInery / Foundry");
@@ -1280,6 +1304,9 @@ static void click(App *app, int x, int y)
           app->pending_n = n;
           app->draft[0] = '\0';
           app->composition[0] = '\0';
+          /* Send handoff: the durable outbox owns the text now, so the
+           * conversation's draft is cleared with it. */
+          (void)rf_store_draft_clear(&app->store, app->module, app->thread);
         }
       } else if (app->networked)
         queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
@@ -1293,6 +1320,9 @@ static void click(App *app, int x, int y)
         app->pending_n = n;
         app->draft[0] = '\0';
         app->composition[0] = '\0';
+        /* Send handoff: the durable outbox owns the text now, so the
+         * conversation's draft is cleared with it. */
+        (void)rf_store_draft_clear(&app->store, app->module, app->thread);
       } else {
         app->notice = "Could not queue locally";
       }
@@ -1470,7 +1500,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   switch (event->type) {
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
-    case SDL_APP_WILLENTERBACKGROUND: app->background = 1; break;
+    case SDL_APP_WILLENTERBACKGROUND: app->background = 1; draft_flush(app); break;
     case SDL_APP_DIDENTERFOREGROUND: app->background = 0; app->dirty = 1; break;
     case SDL_WINDOWEVENT:
       if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) layout(app, window);
@@ -1860,6 +1890,9 @@ cleanup:
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {
     ghost_clear(&app->ghost);
+    /* Quit is a composer close too: persist any open draft before the
+     * store goes away. No-op outside DETAIL. */
+    draft_flush(app);
 #ifdef RF_NATIVE_NOC
     rf_noc_worker_close(app->noc);
 #endif

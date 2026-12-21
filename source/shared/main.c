@@ -109,6 +109,30 @@ typedef struct {
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   char composition[SDL_TEXTEDITINGEVENT_TEXT_SIZE];
+  /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
+   * pack picker; empty for a plain send. Validated and cleared on queue. */
+  char artwork[RF_ART_SIZE];
+  /* LINE pack picker overlay over the MESS composer. picker_view: 0 closed,
+   * 1 = the room's pack catalog, 2 = the assets of picker_pack. Rows are read
+   * from committed SQLite only (bounded windows); the NOC worker fetches and
+   * stages the catalog off-thread. emoji_tokens maps each [LINE emoji N]
+   * placeholder inserted into the draft to its pack/asset; the placeholders
+   * are resolved into text + artwork offsets at queue time, mirroring the NOC
+   * web composer. A selected sticker takes precedence (it is sent alone). */
+  int picker_view;
+  char picker_pack[RF_PACK_ID_SIZE];
+  char picker_kind[RF_SMALL_SIZE];
+  RFPack picker_packs[RF_PAGE_MAX];
+  size_t picker_packs_n;
+  long picker_pack_total;
+  RFPackAsset picker_assets[RF_PAGE_MAX];
+  size_t picker_assets_n;
+  long picker_asset_total;
+  struct {
+    char pack[RF_PACK_ID_SIZE];
+    char asset[RF_ASSET_ID_SIZE];
+  } emoji_tokens[RF_ARTWORK_MAX];
+  size_t emoji_n;
   RFSessionQuery q;
   RFSessionModel smodel;
   int search_on;
@@ -358,6 +382,31 @@ static SDL_Rect queue_box(const App *app)
 { return (SDL_Rect){ 264, app->height - FOOT + 25, 83, 35 }; }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
+/* LINE pack picker overlay geometry. The open button sits in the footer band
+ * to the right of the status line so the composer box itself is untouched;
+ * rows are a bounded window read from committed state, never fetched here. */
+#define PICKER_ROW_H 44
+#define PICKER_TOP 104
+static SDL_Rect picker_open_box(const App *app)
+{ return (SDL_Rect){ 272, app->height - 63, 72, 22 }; }
+static SDL_Rect picker_plate(const App *app)
+{ return (SDL_Rect){ 12, 60, 336, app->height - 120 }; }
+static SDL_Rect picker_row_box(int i)
+{ return (SDL_Rect){ 24, PICKER_TOP + i * PICKER_ROW_H, 312, 40 }; }
+static int picker_button_row(const App *app) { return app->height - 100; }
+static SDL_Rect picker_close_box(const App *app)
+{ return (SDL_Rect){ 140, picker_button_row(app), 80, 30 }; }
+static SDL_Rect picker_import_box(const App *app)
+{ return (SDL_Rect){ 24, picker_button_row(app), 100, 30 }; }
+static SDL_Rect picker_back_box(const App *app)
+{ return (SDL_Rect){ 236, picker_button_row(app), 100, 30 }; }
+static int picker_row_cap(const App *app)
+{
+  int cap = (picker_button_row(app) - PICKER_TOP - 8) / PICKER_ROW_H;
+  if (cap < 1) cap = 1;
+  if (cap > RF_PAGE_MAX) cap = RF_PAGE_MAX;
+  return cap;
+}
 
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
@@ -366,7 +415,13 @@ typedef enum {
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* Service chips follow the reply-inspector close button; the service-filter
    * slice originally claimed 1031, renumbered here to keep both sets. */
-  ELEM_SERVICE0 = 1032
+  ELEM_SERVICE0 = 1032,
+  /* LINE pack picker: open button, overlay close, gated import, and back-to-
+   * catalog. Pack/asset rows are hit-tested by geometry, not per-row ids.
+   * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
+   * it clears the selection instead of opening the picker. */
+  ELEM_PICKER = 1036, ELEM_PICKERCLOSE = 1037, ELEM_PICKERIMPORT = 1038,
+  ELEM_PICKERBACK = 1039, ELEM_PICKERCLEAR = 1040
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -697,7 +752,165 @@ static void tool_action(App *app, int tool)
 static void tool_action(App *app, int tool) { (void)app; (void)tool; }
 #endif
 
+/* ---- LINE pack picker (compose rich) -------------------------------------
+ * The overlay never touches the network or parses JSON on the render thread:
+ * the NOC worker fetches the room's pack catalog and each pack's assets
+ * off-thread (noc_sync.c) and stages them in SQLite, and this code reads only
+ * committed rows in bounded windows. Selecting a sticker replaces the
+ * composition (it is sent alone, with empty text); selecting an inline emoji
+ * appends a [LINE emoji N] placeholder to the draft and records its pack and
+ * asset, resolved into text + artwork offsets at queue time exactly like the
+ * NOC web composer. The two selections are mutually exclusive. */
 
+static void picker_refresh(App *app)
+{
+  if (!app->picker_view) return;
+  size_t n = 0;
+  /* Always refresh the catalog so the selected pack's imported flag stays
+   * current after a gated import re-fetches it worker-side. */
+  app->picker_pack_total = 0;
+  (void)rf_store_pack_count(&app->store, app->thread, &app->picker_pack_total);
+  (void)rf_store_packs_at(&app->store, app->thread, 0, app->picker_packs,
+                          RF_PAGE_MAX, &n);
+  app->picker_packs_n = n;
+  if (app->picker_view == 2 && app->picker_pack[0]) {
+    size_t an = 0;
+    app->picker_asset_total = 0;
+    (void)rf_store_pack_asset_count(&app->store, app->thread, app->picker_pack,
+                                    &app->picker_asset_total);
+    (void)rf_store_pack_assets_at(&app->store, app->thread, app->picker_pack, 0,
+                                  app->picker_assets, RF_PAGE_MAX, &an);
+    app->picker_assets_n = an;
+  }
+}
+
+/* Whether the currently selected pack is already imported; unknown packs are
+ * treated as imported so the import affordance never shows for them. */
+static int picker_pack_imported(const App *app)
+{
+  for (size_t i = 0; i < app->picker_packs_n; ++i)
+    if (!strcmp(app->picker_packs[i].id, app->picker_pack))
+      return app->picker_packs[i].imported;
+  return 1;
+}
+
+static void picker_fetch(App *app, const char *kind, const char *room,
+                         const char *pack)
+{
+#ifdef RF_NATIVE_NOC
+  if (!app->networked || !app->noc) return;
+  if (rf_noc_worker_busy(app->noc)) { app->notice = "Action in flight"; return; }
+  if (!rf_noc_worker_action(app->noc, kind, room, pack))
+    app->notice = "Could not queue action";
+#else
+  (void)app; (void)kind; (void)room; (void)pack;
+#endif
+}
+
+static void picker_open(App *app)
+{
+  app->picker_view = 1;
+  app->picker_pack[0] = '\0';
+  app->picker_kind[0] = '\0';
+  picker_refresh(app);                         /* committed rows first */
+  picker_fetch(app, "packs", app->thread, NULL); /* then refresh fresh */
+  app->dirty = 1;
+}
+
+static void picker_close(App *app)
+{
+  app->picker_view = 0;
+  app->dirty = 1;
+}
+
+static void picker_select_pack(App *app, size_t index)
+{
+  if (app->picker_view != 1 || index >= app->picker_packs_n) return;
+  (void)snprintf(app->picker_pack, sizeof app->picker_pack, "%s",
+                 app->picker_packs[index].id);
+  (void)snprintf(app->picker_kind, sizeof app->picker_kind, "%s",
+                 app->picker_packs[index].kind);
+  app->picker_view = 2;
+  picker_refresh(app);
+  picker_fetch(app, "pack-assets", app->thread, app->picker_pack);
+  app->dirty = 1;
+}
+
+/* Attach the highlighted asset, then close the overlay so the composer shows
+ * the result. A sticker replaces the composition and is sent alone; an inline
+ * emoji is appended as a placeholder. */
+static void picker_attach(App *app, size_t index)
+{
+  if (app->picker_view != 2 || index >= app->picker_assets_n) return;
+  const RFPackAsset *asset = &app->picker_assets[index];
+  if (!strcmp(app->picker_kind, "sticker")) {
+    RFArtworkOut out;
+    rf_artwork_init(&out, app->artwork, sizeof app->artwork);
+    if (rf_artwork_add_sticker(&out, app->picker_pack, asset->id) != 0) {
+      app->notice = "Sticker selection failed";
+      return;
+    }
+    app->draft[0] = '\0';
+    app->composition[0] = '\0';
+    app->emoji_n = 0;            /* a sticker is sent alone */
+    app->notice = "Sticker attached";
+  } else {
+    if (app->emoji_n >= RF_ARTWORK_MAX) {
+      app->notice = "At most 16 custom emoji";
+      return;
+    }
+    app->artwork[0] = '\0';      /* switch from sticker to inline emoji */
+    size_t used = strlen(app->draft);
+    const char *sep = used && app->draft[used - 1] != ' ' ? " " : "";
+    char token[32];
+    int tn = snprintf(token, sizeof token, "%s[LINE emoji %zu]", sep,
+                      app->emoji_n + 1);
+    if (tn < 0 || used + (size_t)tn + 1 > sizeof app->draft) {
+      app->notice = "Draft full";
+      return;
+    }
+    memcpy(app->draft + used, token, (size_t)tn + 1);
+    (void)snprintf(app->emoji_tokens[app->emoji_n].pack,
+                   sizeof app->emoji_tokens[app->emoji_n].pack, "%s",
+                   app->picker_pack);
+    (void)snprintf(app->emoji_tokens[app->emoji_n].asset,
+                   sizeof app->emoji_tokens[app->emoji_n].asset, "%s",
+                   asset->id);
+    app->emoji_n++;
+    app->notice = "Emoji attached";
+  }
+  picker_close(app);
+}
+
+#ifdef RF_NATIVE_NOC
+/* Resolve the draft into the exact text and flat artwork to queue. A selected
+ * sticker is sent alone with empty text; otherwise the [LINE emoji N]
+ * placeholders are resolved by rf_compose_resolve (parts.h), mirroring the NOC
+ * web composer's parseDraft. artwork is empty for a plain send. */
+static void rf_compose_send(const App *app, char *text, size_t text_cap,
+                            char *artwork, size_t artwork_cap)
+{
+  if (!text_cap) return;
+  artwork[0] = '\0';
+  if (app->artwork[0]) {                 /* sticker: sent alone */
+    text[0] = '\0';
+    (void)snprintf(artwork, artwork_cap, "%s", app->artwork);
+    return;
+  }
+  if (!app->emoji_n) {                   /* plain send */
+    (void)snprintf(text, text_cap, "%s", app->draft);
+    return;
+  }
+  RFArtChoice choices[RF_ARTWORK_MAX];
+  for (size_t i = 0; i < app->emoji_n; ++i) {
+    choices[i].pack = app->emoji_tokens[i].pack;
+    choices[i].asset = app->emoji_tokens[i].asset;
+  }
+  RFArtworkOut out;
+  rf_artwork_init(&out, artwork, artwork_cap);
+  rf_compose_resolve(app->draft, choices, app->emoji_n, text, text_cap, &out);
+}
+#endif
 
 /* Interactive element under a point; mirrors the hit order of click(). */
 static int hit(App *app, int x, int y)
@@ -711,6 +924,27 @@ static int hit(App *app, int x, int y)
     if (inside(reply_close_box(), x, y)) return ELEM_REPLYCLOSE;
     return ELEM_NONE;
   }
+  if (app->picker_view) {
+    /* The picker is a modal over the composer: swallow every other hit. */
+    if (inside(picker_close_box(app), x, y)) return ELEM_PICKERCLOSE;
+    if (app->picker_view == 2) {
+      if (inside(picker_back_box(app), x, y)) return ELEM_PICKERBACK;
+      if (!picker_pack_imported(app) && inside(picker_import_box(app), x, y))
+        return ELEM_PICKERIMPORT;
+      int cap = picker_row_cap(app);
+      size_t n = app->picker_assets_n < (size_t)cap
+        ? app->picker_assets_n : (size_t)cap;
+      for (int i = 0; i < (int)n; ++i)
+        if (inside(picker_row_box(i), x, y)) return ELEM_ROWS + i;
+    } else {
+      int cap = picker_row_cap(app);
+      size_t n = app->picker_packs_n < (size_t)cap
+        ? app->picker_packs_n : (size_t)cap;
+      for (int i = 0; i < (int)n; ++i)
+        if (inside(picker_row_box(i), x, y)) return ELEM_ROWS + i;
+    }
+    return ELEM_NONE;
+  }
   if (app->screen == HOME) {
     if (inside(finish_box(app), x, y)) return ELEM_FINISH;
     for (int i = 0; i < 2; ++i)
@@ -721,6 +955,9 @@ static int hit(App *app, int x, int y)
   if (app->screen == DETAIL) {
     int tool = tools_hit(app, x, y);
     if (tool != ELEM_NONE) return tool;
+    if (app->networked && app->module == RF_MESS &&
+        inside(picker_open_box(app), x, y))
+      return app->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER;
     if (inside(composer_box(app), x, y)) return ELEM_COMPOSER;
     if (inside(queue_box(app), x, y)) return ELEM_QUEUE;
     return ELEM_NONE;
@@ -754,6 +991,11 @@ static int box_for(const App *app, int id, SDL_Rect *out)
     case ELEM_FINISH: *out = finish_box(app); return 1;
     case ELEM_MESS: *out = card_box(0); return 1;
     case ELEM_FLOOR: *out = card_box(1); return 1;
+    case ELEM_PICKER: *out = picker_open_box(app); return 1;
+    case ELEM_PICKERCLEAR: *out = picker_open_box(app); return 1;
+    case ELEM_PICKERCLOSE: *out = picker_close_box(app); return 1;
+    case ELEM_PICKERIMPORT: *out = picker_import_box(app); return 1;
+    case ELEM_PICKERBACK: *out = picker_back_box(app); return 1;
     default: break;
   }
   if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
@@ -764,6 +1006,9 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   }
   if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5 && tools_visible(app)) {
     *out = tool_box(id - ELEM_TOOL0); return 1;
+  }
+  if (app->picker_view && id >= ELEM_ROWS && id < ELEM_ROWS + RF_PAGE_MAX) {
+    *out = picker_row_box(id - ELEM_ROWS); return 1;
   }
   if (id >= ELEM_ROWS && app->screen == LIST && app->count > 0) {
     int i = id - ELEM_ROWS;
@@ -922,6 +1167,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
       app->steer ? "Steer instruction" :
       app->session_managed ? "Write a reply" : "Write a follow-up";
     if (live && app->composition[0]) prompt = app->composition;
+    else if (live && app->artwork[0]) prompt = "Sticker attached";
     else if (live && app->draft[0]) prompt = app->draft;
     label(app, prompt, 27 + dx, y + 33, 214, 14, 1, 0, theme->ink);
     SDL_Rect queue = queue_box(app);
@@ -987,9 +1233,74 @@ static void draw(App *app)
     label(app, app->reply_body, 28, 142, 304, 14, 6, 0, theme->ink);
     badge(app, reply_close_box(), "CLOSE", state_for(app, ELEM_REPLYCLOSE));
   }
+  if (app->picker_view) {
+    rf_plate(app->renderer, picker_plate(app), theme, RF_STATE_NORMAL);
+    int cap = picker_row_cap(app);
+    if (app->picker_view == 1) {
+      label(app, "LINE PACKS", 28, 76, 300, 18, 1, 1, theme->brass);
+      size_t n = app->picker_packs_n < (size_t)cap
+        ? app->picker_packs_n : (size_t)cap;
+      if (!n)
+        label(app, app->picker_pack_total ? "Loading packs…"
+                                          : "No packs available",
+              28, PICKER_TOP, 304, 14, 1, 0, theme->dim);
+      for (size_t i = 0; i < n; ++i) {
+        const RFPack *pack = &app->picker_packs[i];
+        char line[RF_TITLE_SIZE + 32];
+        (void)snprintf(line, sizeof line, "%s%s", pack->name,
+                       pack->imported ? "" : "  · not imported");
+        label(app, line, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 3, 296, 14,
+              1, 0, theme->ink);
+        label(app, pack->kind, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 21,
+              296, 11, 1, 0, theme->dim);
+      }
+      if (app->picker_pack_total > (long)n) {
+        char more[48];
+        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
+                       app->picker_pack_total);
+        label(app, more, 28, picker_button_row(app) - 18, 300, 11, 1, 0,
+              theme->dim);
+      }
+    } else {
+      label(app, app->picker_kind[0] ? app->picker_kind : "ASSETS", 28, 76,
+            300, 18, 1, 1, theme->brass);
+      size_t n = app->picker_assets_n < (size_t)cap
+        ? app->picker_assets_n : (size_t)cap;
+      if (!n)
+        label(app, app->picker_asset_total ? "Loading assets…" : "No assets",
+              28, PICKER_TOP, 304, 14, 1, 0, theme->dim);
+      for (size_t i = 0; i < n; ++i)
+        label(app, app->picker_assets[i].name, 32,
+              PICKER_TOP + (int)i * PICKER_ROW_H + 11, 296, 14, 1, 0,
+              theme->ink);
+      if (app->picker_asset_total > (long)n) {
+        char more[48];
+        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
+                       app->picker_asset_total);
+        label(app, more, 28, picker_button_row(app) - 18, 300, 11, 1, 0,
+              theme->dim);
+      }
+      if (!picker_pack_imported(app))
+        badge(app, picker_import_box(app), "IMPORT",
+              state_for(app, ELEM_PICKERIMPORT));
+      badge(app, picker_back_box(app), "BACK", state_for(app, ELEM_PICKERBACK));
+    }
+    badge(app, picker_close_box(app), "CLOSE", state_for(app, ELEM_PICKERCLOSE));
+  }
   const char *status = app->notice ? app->notice : app->networked ?
     "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
+  if (app->networked && app->module == RF_MESS && app->screen == DETAIL &&
+      !app->picker_view) {
+    /* While a sticker is attached the button clears it; otherwise it opens
+     * the pack picker. */
+    if (app->artwork[0])
+      badge(app, picker_open_box(app), "CLEAR",
+            state_for(app, ELEM_PICKERCLEAR));
+    else
+      badge(app, picker_open_box(app), "PACKS",
+            state_for(app, ELEM_PICKER));
+  }
   if (app->fixture_write && app->screen == LIST && app->module == RF_FLOOR)
     badge(app, (SDL_Rect){ 17, y + 25, 125, 34 }, "New goal", RF_STATE_NORMAL);
   if (app->sparkle) sparkle_frame(app);
@@ -999,8 +1310,13 @@ static void draw(App *app)
 
 static int compose_ready(const App *app)
 {
+  /* Ready when there is sendable content: non-whitespace draft text, a
+   * selected sticker (sent alone with an empty draft), or inline-emoji
+   * placeholders. The IME composition must be settled. */
   return app->screen == DETAIL && (!app->networked || app->can_queue) &&
-    app->draft[strspn(app->draft, " \t\r\n")] != '\0' && !app->composition[0];
+    !app->composition[0] &&
+    (app->artwork[0] || app->emoji_n ||
+     app->draft[strspn(app->draft, " \t\r\n")] != '\0');
 }
 
 /* Bounded pools for the session model rebuild; the model lives in App and
@@ -1188,6 +1504,34 @@ static void click(App *app, int x, int y)
     }
     return;
   }
+  if (app->picker_view) {
+    if (inside(picker_close_box(app), x, y)) { picker_close(app); return; }
+    if (app->picker_view == 2) {
+      if (inside(picker_back_box(app), x, y)) {
+        app->picker_view = 1;
+        picker_refresh(app);
+        app->dirty = 1;
+        return;
+      }
+      if (!picker_pack_imported(app) && inside(picker_import_box(app), x, y)) {
+        picker_fetch(app, "import-pack", app->thread, app->picker_pack);
+        app->dirty = 1;
+        return;
+      }
+      int cap = picker_row_cap(app);
+      size_t n = app->picker_assets_n < (size_t)cap
+        ? app->picker_assets_n : (size_t)cap;
+      for (int i = 0; i < (int)n; ++i)
+        if (inside(picker_row_box(i), x, y)) { picker_attach(app, (size_t)i); return; }
+    } else {
+      int cap = picker_row_cap(app);
+      size_t n = app->picker_packs_n < (size_t)cap
+        ? app->picker_packs_n : (size_t)cap;
+      for (int i = 0; i < (int)n; ++i)
+        if (inside(picker_row_box(i), x, y)) { picker_select_pack(app, (size_t)i); return; }
+    }
+    return;
+  }
   if (app->screen == HOME) {
     if (inside(finish_box(app), x, y)) {
       app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
@@ -1218,6 +1562,17 @@ static void click(App *app, int x, int y)
     int tool = tools_hit(app, x, y);
     if (tool != ELEM_NONE) {
       tool_action(app, tool - ELEM_TOOL0);
+      return;
+    }
+    if (app->networked && app->module == RF_MESS &&
+        inside(picker_open_box(app), x, y)) {
+      if (app->artwork[0]) {        /* the button clears the sticker first */
+        app->artwork[0] = '\0';
+        app->notice = "Sticker cleared";
+      } else {
+        picker_open(app);
+      }
+      app->dirty = 1;
       return;
     }
     if ((!app->networked || app->can_queue || tools_visible(app)) &&
@@ -1281,9 +1636,13 @@ static void click(App *app, int x, int y)
           app->draft[0] = '\0';
           app->composition[0] = '\0';
         }
-      } else if (app->networked)
-        queued = rf_noc_queue(&app->store, app->module, app->thread, app->draft);
-      else
+      } else if (app->networked) {
+        char text[RF_TEXT_SIZE];
+        char artwork[RF_ART_SIZE];
+        rf_compose_send(app, text, sizeof text, artwork, sizeof artwork);
+        queued = rf_noc_queue(&app->store, app->module, app->thread, text,
+                              artwork[0] ? artwork : NULL);
+      } else
 #endif
         queued = rf_store_send(&app->store, &send) == SQLITE_OK;
       if (queued) {
@@ -1293,6 +1652,8 @@ static void click(App *app, int x, int y)
         app->pending_n = n;
         app->draft[0] = '\0';
         app->composition[0] = '\0';
+        app->artwork[0] = '\0';
+        app->emoji_n = 0;
       } else {
         app->notice = "Could not queue locally";
       }
@@ -1594,6 +1955,20 @@ static int advance(App *app, int snapshot_chat)
         app->stats_open = 1;
       else
         app->notice = "Statistics unavailable";
+    } else if (!strcmp(app->outcome_buf, "PACKS UPDATED") ||
+               !strcmp(app->outcome_buf, "PACK ASSETS UPDATED")) {
+      /* Catalog/assets staged off-thread; the revision handler below refreshes
+       * the open picker from committed state. */
+    } else if (!strcmp(app->outcome_buf, "PACKS FAILED") ||
+               !strcmp(app->outcome_buf, "PACK ASSETS FAILED")) {
+      app->notice = "Packs unavailable";
+    } else if (app->picker_view && !strcmp(app->outcome_buf, "ACTION ACCEPTED")) {
+      app->notice = "Pack imported";
+    } else if (app->picker_view && !strcmp(app->outcome_buf, "ACTION REJECTED")) {
+      app->notice = "Import not permitted";
+    } else if (app->picker_view &&
+               !strcmp(app->outcome_buf, "ACTION OUTCOME UNKNOWN")) {
+      app->notice = "Import outcome unknown";
     } else {
       app->notice = app->outcome_buf;
     }
@@ -1614,6 +1989,9 @@ static int advance(App *app, int snapshot_chat)
         rf_list_scroll_to(&app->lv, &model, area_height(app), INT_MAX);
       }
     }
+    /* Pack catalog/asset staging and the import re-fetch all bump the
+     * revision; refresh the open picker from committed state here. */
+    if (app->picker_view) picker_refresh(app);
   }
 #endif
   if (app->slide > 0) {

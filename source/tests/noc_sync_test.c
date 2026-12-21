@@ -159,7 +159,7 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "send") || !strcmp(argv[4], "reconcile")) {
     int sending = !strcmp(argv[4], "send");
     const char *text = " Exact synthetic text ☕\n ";
-    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text));
+    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text, NULL));
     CHECK(rf_noc_dispatch(&noc, &store));
     RFSend rows[2]; size_t n = 0;
     CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 2, &n) == SQLITE_OK && n == 1);
@@ -170,7 +170,7 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "floor-write")) {
     const char *targets[] = { session, "" };
     for (size_t i = 0; i < 2; ++i) {
-      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text"));
+      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text", NULL));
       CHECK(rf_noc_dispatch(&noc, &store));
       RFSend row; size_t n = 0;
       CHECK(rf_store_outbox(&store, RF_FLOOR, targets[i], &row, 1, &n) == SQLITE_OK && n == 1);
@@ -178,6 +178,64 @@ int main(int argc, char **argv)
     }
     puts("FLOOR reply and goal receipts persisted");
   }
+  // --- compose rich: LINE pack catalog / assets / gated import ---
+  if (!strcmp(argv[4], "packs")) {
+    /* The catalog and a pack's assets are fetched and staged on the worker;
+     * the picker would read them back from committed state only. */
+    long pack_count = 0;
+    RFPack packs[4];
+    size_t pn = 0;
+    CHECK(rf_noc_packs(&noc, &store, room));
+    CHECK(rf_store_pack_count(&store, room, &pack_count) == SQLITE_OK);
+    CHECK(pack_count == 2);
+    CHECK(rf_store_packs_at(&store, room, 0, packs, 4, &pn) == SQLITE_OK && pn == 2);
+    /* Ordered by name: "Fixture Emoji" precedes "Fixture Hearts". The emoji
+     * pack ships imported; the sticker pack does not yet. */
+    CHECK(!strcmp(packs[0].id, "emoji-helmtest") && packs[0].imported == 1);
+    CHECK(!strcmp(packs[1].id, "sticker-42") && packs[1].imported == 0);
+    RFPackAsset assets[4];
+    size_t an = 0;
+    long asset_count = 0;
+    CHECK(rf_noc_pack_assets(&noc, &store, room, "sticker-42"));
+    CHECK(rf_store_pack_asset_count(&store, room, "sticker-42", &asset_count) == SQLITE_OK);
+    CHECK(asset_count == 2);
+    CHECK(rf_store_pack_assets_at(&store, room, "sticker-42", 0, assets, 4, &an) ==
+          SQLITE_OK && an == 2);
+    CHECK(!strcmp(assets[0].id, "sticker_heart") && !strcmp(assets[0].name, "Heart"));
+    CHECK(!strcmp(assets[1].id, "sticker-star") && !strcmp(assets[1].name, "Star"));
+    /* Pack media serves decodable PNGs through the worker-side pipeline. */
+    RFResponse media = { 0 };
+    char path[512];
+    static const char *const pack_query =
+      "id=%21helm%3Afixture.test&pack=sticker-42&asset=sticker_heart";
+    (void)snprintf(path, sizeof path, "/api/mess/line-packs/media?%s", pack_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 200 && media.length > 8 &&
+      !memcmp(media.data, "\x89PNG\r\n\x1a\n", 8));
+    rf_noc_response_free(&media);
+    /* Gating: an import POST without the mess-packs request header is refused
+     * with 403 even though the two-key body is well-formed. */
+    RFResponse denied = { 0 };
+    CHECK(rf_noc_request(&noc, "/api/mess/line-packs",
+                         "{\"id\":\"!helm:fixture.test\",\"pack\":\"sticker-42\"}",
+                         &denied));
+    CHECK(denied.status == 403);
+    rf_noc_response_free(&denied);
+    /* Importing an owned pack privately succeeds and refreshes the catalog's
+     * imported flags, so the sticker pack now reads back imported. */
+    CHECK(rf_noc_import_pack(&noc, &store, room, "sticker-42") == RF_ACTION_ACCEPTED);
+    RFPack refreshed[4];
+    size_t rn = 0;
+    CHECK(rf_store_packs_at(&store, room, 0, refreshed, 4, &rn) == SQLITE_OK && rn == 2);
+    int heart_imported = 0;
+    for (size_t i = 0; i < rn; ++i)
+      if (!strcmp(refreshed[i].id, "sticker-42")) heart_imported = refreshed[i].imported;
+    CHECK(heart_imported == 1);
+    /* An unknown pack id fails client-side validation before any request. */
+    CHECK(rf_noc_import_pack(&noc, &store, room, "not-a-pack") == RF_ACTION_FAILED);
+    puts("LINE pack catalog, assets, media and gated import committed");
+  }
+  // --- end compose rich ---
   long count;
   CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 3);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);

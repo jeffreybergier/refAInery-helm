@@ -36,6 +36,7 @@ probe
 [[ $(printf 'rfn_%064d\n' 0 | build/noc-probe "$origin" "$work/cert.pem" || :) == 'transport=1 status=401' ]]
 [[ $(build/noc-probe "https://localhost:$port" "$work/cert.pem" < "$work/pat" || :) == 'transport=0 status=0' ]]
 sync online
+sync packs
 kill -HUP "$server"
 sync resume
 sync send

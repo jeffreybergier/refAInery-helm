@@ -166,15 +166,31 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     if (pending) {
       char result[96];
+      static const char *const names[] = {
+        "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
+        "ACTION REJECTED"
+      };
       if (!strcmp(kind, "statistics")) {
         int ok = rf_noc_statistics(&noc, &db, path);
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+      } else if (!strcmp(kind, "packs")) {
+        /* path carries the room; stage the catalog off-thread. */
+        int ok = rf_noc_packs(&noc, &db, path);
+        (void)snprintf(result, sizeof result, "%s",
+                       ok ? "PACKS UPDATED" : "PACKS FAILED");
+      } else if (!strcmp(kind, "pack-assets")) {
+        /* path carries the room, body the pack id; stage its assets. */
+        int ok = rf_noc_pack_assets(&noc, &db, path, body);
+        (void)snprintf(result, sizeof result, "%s",
+                       ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
+      } else if (!strcmp(kind, "import-pack")) {
+        /* path carries the room, body the pack id; gated private import. */
+        int outcome = rf_noc_import_pack(&noc, &db, path, body);
+        (void)snprintf(result, sizeof result, "%s",
+                       (unsigned)outcome < sizeof names / sizeof names[0]
+                         ? names[outcome] : "ACTION FAILED");
       } else {
-        static const char *const names[] = {
-          "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
-          "ACTION REJECTED"
-        };
         int outcome = rf_noc_action(&noc, kind, path, body[0] ? body : NULL);
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
@@ -234,7 +250,11 @@ static int work(void *opaque)
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
       SDL_LockMutex(w->lock);
-      int changed = module != w->module || strcmp(selected, w->selected);
+      /* Wake early when the UI queues an action (packs, import) or an artwork
+       * fetch so the picker and previews stay responsive instead of waiting
+       * out the full inter-sync pause. */
+      int changed = module != w->module || strcmp(selected, w->selected) ||
+                    w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
       if (changed) break;
     }

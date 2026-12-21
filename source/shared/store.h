@@ -9,6 +9,13 @@
 #define RF_SMALL_SIZE 65
 #define RF_TITLE_SIZE 513
 #define RF_TEXT_SIZE 3073
+/* Largest flat-encoded compose artwork selection (see parts.h): 16 entries of
+ * pack(<=70) + asset(<=128) + offset, plus the NUL. */
+#define RF_ART_SIZE 3328
+/* LINE pack ids are "sticker-<1..20 digits>" or "emoji-<1..64 alnum>"; asset
+ * ids are [A-Za-z0-9_-]{1,128}. Sizes include the NUL. */
+#define RF_PACK_ID_SIZE 80
+#define RF_ASSET_ID_SIZE 136
 #define RF_CURSOR_SIZE 1025
 #define RF_OPERATION_SIZE 129
 #define RF_PAGE_MAX 64
@@ -48,6 +55,21 @@ typedef struct {
   char sender[RF_TITLE_SIZE]; /* Matrix user who reacted */
   char key[RF_SMALL_SIZE];    /* emoji / annotation key */
 } RFReaction;
+/* One LINE sticker/emoji pack in a MESS room's catalog (NOC mess.packs,
+ * action 'list'). The worker fetches these off-thread and stages them; the
+ * compose picker reads them back from committed SQLite state only. */
+typedef struct {
+  char id[RF_PACK_ID_SIZE];   /* pack id, e.g. "sticker-42" or "emoji-abc" */
+  char kind[RF_SMALL_SIZE];   /* "sticker" or "emoji" */
+  char name[RF_TITLE_SIZE];   /* human-readable pack name */
+  int imported;               /* 1 once the pack is provisioned for the user */
+} RFPack;
+/* One asset (a single sticker or emoji) within a pack (NOC mess.packs,
+ * action 'assets'). */
+typedef struct {
+  char id[RF_ASSET_ID_SIZE];  /* asset id, [A-Za-z0-9_-]{1,128} */
+  char name[RF_TITLE_SIZE];   /* human-readable asset name */
+} RFPackAsset;
 /* FLOOR session projection row (NOC sessions feed object). */
 typedef struct {
   char key[RF_ID_SIZE];
@@ -91,6 +113,10 @@ typedef struct {
   char operation[RF_OPERATION_SIZE];
   char thread[RF_ID_SIZE];
   char text[RF_TEXT_SIZE];
+  /* Wire JSON artwork array built by parts.h rf_artwork_json (pack/asset ids
+   * are JSON-safe), empty for a plain send. A MESS send with artwork may carry
+   * empty text (a standalone sticker). */
+  char artwork[RF_ART_SIZE];
 } RFSend;
 
 /* Own this connection from one worker. Inputs are borrowed through return.
@@ -144,6 +170,24 @@ int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
                           size_t *count);
 int rf_store_reaction_count(RFStore *store, RFModule module,
                             const char *thread, const char *entry, long *count);
+/* LINE pack catalogs and assets are staged per room by the NOC worker (never
+ * on the render thread) and read back as bounded OFFSET/LIMIT windows. The
+ * worker clears a room's (or a pack's) rows before re-staging inside one
+ * transaction so removals propagate, mirroring the reactions pattern. */
+int rf_store_pack(RFStore *store, const char *room, const RFPack *pack);
+int rf_store_packs_clear(RFStore *store, const char *room);
+int rf_store_pack_count(RFStore *store, const char *room, long *count);
+int rf_store_packs_at(RFStore *store, const char *room, long offset,
+                      RFPack *rows, size_t limit, size_t *count);
+int rf_store_pack_asset(RFStore *store, const char *room, const char *pack,
+                        const RFPackAsset *asset);
+int rf_store_pack_assets_clear(RFStore *store, const char *room,
+                               const char *pack);
+int rf_store_pack_asset_count(RFStore *store, const char *room,
+                              const char *pack, long *count);
+int rf_store_pack_assets_at(RFStore *store, const char *room, const char *pack,
+                            long offset, RFPackAsset *rows, size_t limit,
+                            size_t *count);
 int rf_store_session(RFStore *store, const RFSession *session);
 int rf_store_session_drop(RFStore *store, const char *key);
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,

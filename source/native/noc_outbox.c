@@ -1,5 +1,6 @@
 #include "noc_outbox.h"
 
+#include "parts.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,10 +38,26 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
   return ok;
 }
 
-int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text)
+int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text,
+                 const char *artwork)
 {
-  if (!*text || !text[strspn(text, " \t\r\n")] || strlen(text) > 3000 ||
-      strlen(thread) >= RF_ID_SIZE || rf_store_begin(db) != SQLITE_OK) return 0;
+  if (!text) text = "";
+  int rich = artwork && *artwork;
+  if (strlen(text) > 3000 || strlen(thread) >= RF_ID_SIZE) return 0;
+  if (module == RF_MESS) {
+    if (rich) {
+      /* The selection must be a valid, self-consistent artwork array for the
+       * exact text: a sticker alone with empty text, or inline emoji whose
+       * UTF-16 offsets land on character boundaries within it (wire cap 16).
+       * Validation happens before anything is committed, so a rejected rich
+       * send never becomes an outbox entry. */
+      if (rf_artwork_validate(artwork, text, strlen(text)) != 0) return 0;
+    } else if (!*text || !text[strspn(text, " \t\r\n")]) {
+      return 0;   /* a plain send needs non-blank text */
+    }
+  } else if (rich || !*text || !text[strspn(text, " \t\r\n")]) {
+    return 0;     /* FLOOR runs carry text only; artwork is a MESS concept */
+  }
   RFSend send = { .module = module, .created = (int64_t)time(NULL) };
   unsigned char uuid[16];
   sqlite3_randomness(sizeof uuid, uuid);
@@ -53,6 +70,10 @@ int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *t
   }
   snprintf(send.thread, sizeof send.thread, "%s", thread);
   snprintf(send.text, sizeof send.text, "%s", text);
+  /* Persist the wire JSON array (ASCII-safe) beside the exact text; the render
+   * loop never sees this, and dispatch replays the committed bytes. */
+  if (rich && rf_artwork_json(send.artwork, sizeof send.artwork, artwork) != 0) return 0;
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *t = target(db, module, thread), *q = NULL;
   int ok = (t || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
@@ -85,6 +106,20 @@ static char *payload(sqlite3_stmt *q, RFModule module)
     cJSON_AddStringToObject(value, "text", text) &&
     cJSON_AddStringToObject(value, "provider", (const char *)sqlite3_column_text(q, 5)) &&
     cJSON_AddStringToObject(value, "account", (const char *)sqlite3_column_text(q, 6));
+  /* Rich send: attach the persisted artwork array. The stored value is the exact
+   * wire JSON (ASCII-safe ids), so a parse failure here means corruption and
+   * must fail the send rather than silently change its type. */
+  if (ok && module == RF_MESS) {
+    const char *art = (const char *)sqlite3_column_text(q, 8);
+    if (art && *art) {
+      cJSON *arr = cJSON_Parse(art);
+      if (arr == NULL || !cJSON_IsArray(arr) ||
+          !cJSON_AddItemToObject(value, "artwork", arr)) {
+        cJSON_Delete(arr);
+        ok = 0;
+      }
+    }
+  }
   if (ok && module == RF_FLOOR) ok = cJSON_AddStringToObject(value, *id ? "message" : "goal", text) != NULL;
   char *out = ok ? cJSON_PrintUnformatted(value) : NULL;
   cJSON_Delete(value);
@@ -117,7 +152,7 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   RFModule module = 0;
   RFSendState state = RF_QUEUED;
   char *wire = NULL;
-  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload "
+  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,o.artwork "
       "FROM outbox o JOIN noc_intents n USING(operation) WHERE state IN(0,1,2) AND checked<?1 "
       "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {

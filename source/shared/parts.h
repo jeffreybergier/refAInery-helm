@@ -130,4 +130,297 @@ static inline int rf_parts_walk(const char *flat, rf_part_visit visit, void *ctx
   return 0;
 }
 
+/* ------------------------------------------------------------------------
+ * Compose artwork selection (the NOC `artwork` send array), flat-encoded.
+ *
+ * The composer encodes the attached standalone sticker / inline custom emoji
+ * once, and the sync worker decodes it when it builds the /api/mess/send
+ * payload, so the render loop never parses JSON. The stream is NUL-free and
+ * uses the same length-prefixed vlq scheme as the parts stream above (values
+ * are stored as value+1 so no encoded byte is ever zero):
+ *
+ *   per entry:
+ *     's' | 'i'                       's' standalone sticker, 'i' inline emoji
+ *     <vlq plen+1> <plen pack bytes>  pack id ("sticker-.." / "emoji-..")
+ *     <vlq alen+1> <alen asset bytes> asset id
+ *     [<vlq at+1>]                    inline emoji only: the UTF-16 code-unit
+ *                                     offset of the insertion point in text
+ *
+ * An empty stream means "no artwork". As with rf_parts_add, an entry that
+ * does not fit is skipped rather than truncated, and adding past the 16-entry
+ * wire cap is refused. The encoder does not interpret pack/asset ids; rule
+ * enforcement (sticker alone with empty text, emoji offsets in range) lives
+ * in rf_artwork_validate, which mirrors the NOC send contract.
+ * ---------------------------------------------------------------------- */
+
+#define RF_ARTWORK_MAX 16
+
+typedef struct { char *buf; size_t cap; size_t used; unsigned count; } RFArtworkOut;
+
+typedef struct {
+  char kind;                       /* 's' sticker, 'i' inline emoji */
+  unsigned plen; const char *pack;
+  unsigned alen; const char *asset;
+  int has_at; unsigned at;         /* inline emoji offset (UTF-16 units) */
+} RFArtworkPart;
+
+typedef int (*rf_artwork_visit)(const RFArtworkPart *part, void *ctx);
+
+static inline void rf_artwork_init(RFArtworkOut *out, char *buf, size_t cap)
+{
+  out->buf = buf; out->cap = cap; out->used = 0; out->count = 0;
+  if (cap) buf[0] = 0;
+}
+
+/* Read one vlq; returns the advanced pointer, or NULL when malformed. */
+static inline const char *rf_art_vlq(const char *p, const char *end, size_t *out)
+{
+  size_t value = 0;
+  for (int shift = 0;; shift += 7) {
+    if (p >= end) return NULL;
+    unsigned char byte = (unsigned char)*p++;
+    value |= (size_t)(byte & 0x7F) << shift;
+    if (!(byte & 0x80)) { *out = value; return p; }
+    if (shift >= 63) return NULL;
+  }
+}
+
+/* Append one artwork entry; 0 on success, -1 when the kind is unknown, the
+ * ids are empty/oversized, the 16-entry cap is reached, or it does not fit.
+ * `at` is only read for kind 'i' and is stored as the UTF-16 code-unit
+ * offset of the insertion point. */
+static inline int rf_artwork_add(RFArtworkOut *out, char kind,
+                                 const char *pack, size_t plen,
+                                 const char *asset, size_t alen, unsigned at)
+{
+  if ((kind != 's' && kind != 'i') || !pack || !asset ||
+      !plen || plen > 0xFFFF || !alen || alen > 0xFFFF ||
+      out->count >= RF_ARTWORK_MAX)
+    return -1;
+  size_t pv = rf_vlq_size(plen + 1), av = rf_vlq_size(alen + 1);
+  size_t tv = kind == 'i' ? rf_vlq_size((size_t)at + 1) : 0;
+  /* kind + vlq(plen) + pack + vlq(alen) + asset + [vlq(at)] */
+  size_t need = 1 + pv + plen + av + alen + tv;
+  if (!out->cap || out->used + need + 1 > out->cap) return -1;
+  char *p = out->buf + out->used;
+  size_t rest = out->cap - out->used;
+  p[0] = kind;
+  size_t wrote = rf_vlq_put(p + 1, rest - 1, plen + 1);
+  if (!wrote || wrote != pv) return -1;
+  memcpy(p + 1 + pv, pack, plen);
+  p += 1 + pv + plen; rest -= 1 + pv + plen;
+  wrote = rf_vlq_put(p, rest, alen + 1);
+  if (!wrote || wrote != av) return -1;
+  memcpy(p + av, asset, alen);
+  p += av + alen; rest -= av + alen;
+  if (kind == 'i') {
+    wrote = rf_vlq_put(p, rest, (size_t)at + 1);
+    if (!wrote || wrote != tv) return -1;
+  }
+  out->used += need;
+  out->buf[out->used] = 0;
+  out->count++;
+  return 0;
+}
+
+static inline int rf_artwork_add_sticker(RFArtworkOut *out, const char *pack,
+                                         const char *asset)
+{
+  return rf_artwork_add(out, 's', pack, strlen(pack), asset, strlen(asset), 0);
+}
+
+static inline int rf_artwork_add_emoji(RFArtworkOut *out, const char *pack,
+                                       const char *asset, unsigned at)
+{
+  return rf_artwork_add(out, 'i', pack, strlen(pack), asset, strlen(asset), at);
+}
+
+/* Walk an encoded selection; 0 on success, -1 on malformed input or when it
+ * holds more than the 16-entry cap. Visit may return nonzero to stop early. */
+static inline int rf_artwork_walk(const char *flat, rf_artwork_visit visit,
+                                  void *ctx)
+{
+  if (!flat) return -1;
+  const char *end = flat + strlen(flat);
+  const char *p = flat;
+  unsigned count = 0;
+  while (p < end) {
+    if (count >= RF_ARTWORK_MAX) return -1;
+    char kind = *p++;
+    if ((kind != 's' && kind != 'i') || p >= end) return -1;
+    size_t value;
+    const char *q = rf_art_vlq(p, end, &value);
+    if (!q || value == 0 || value - 1 > 0xFFFF) return -1;
+    size_t plen = value - 1;
+    if ((size_t)(end - q) < plen) return -1;
+    const char *pack = q; q += plen;
+    q = rf_art_vlq(q, end, &value);
+    if (!q || value == 0 || value - 1 > 0xFFFF) return -1;
+    size_t alen = value - 1;
+    if ((size_t)(end - q) < alen) return -1;
+    const char *asset = q; q += alen;
+    unsigned at = 0;
+    int has_at = 0;
+    if (kind == 'i') {
+      q = rf_art_vlq(q, end, &value);
+      if (!q || value == 0) return -1;
+      at = (unsigned)(value - 1); has_at = 1;
+    }
+    RFArtworkPart part = { kind, (unsigned)plen, pack, (unsigned)alen, asset,
+                           has_at, at };
+    int rc = visit(&part, ctx);
+    if (rc) return rc;
+    p = q;
+    ++count;
+  }
+  return 0;
+}
+
+/* Count UTF-16 code units in a UTF-8 string (a 4-byte sequence is a surrogate
+ * pair and counts as two). Returns (size_t)-1 on malformed UTF-8. */
+static inline size_t rf_utf16_len(const char *s, size_t len)
+{
+  size_t units = 0;
+  for (size_t i = 0; i < len;) {
+    unsigned char c = (unsigned char)s[i];
+    size_t adv, add;
+    if (c < 0x80) { adv = 1; add = 1; }
+    else if ((c & 0xE0) == 0xC0) { adv = 2; add = 1; }
+    else if ((c & 0xF0) == 0xE0) { adv = 3; add = 1; }
+    else if ((c & 0xF8) == 0xF0) { adv = 4; add = 2; }
+    else return (size_t)-1;
+    if (i + adv > len) return (size_t)-1;
+    for (size_t k = 1; k < adv; ++k)
+      if (((unsigned char)s[i + k] & 0xC0) != 0x80) return (size_t)-1;
+    /* Reject overlong forms, surrogates and out-of-range code points. */
+    if (adv >= 2) {
+      unsigned cp;
+      if (adv == 2) cp = (unsigned)(c & 0x1Fu) << 6 | (unsigned)(s[i + 1] & 0x3F);
+      else if (adv == 3)
+        cp = (unsigned)(c & 0x0Fu) << 12 | (unsigned)(s[i + 1] & 0x3F) << 6 |
+             (unsigned)(s[i + 2] & 0x3F);
+      else cp = (unsigned)(c & 0x07u) << 18 | (unsigned)(s[i + 1] & 0x3F) << 12 |
+                (unsigned)(s[i + 2] & 0x3F) << 6 | (unsigned)(s[i + 3] & 0x3F);
+      size_t min = adv == 2 ? 0x80 : adv == 3 ? 0x800 : 0x10000;
+      size_t max = adv == 2 ? 0x7FF : adv == 3 ? 0xFFFF : 0x10FFFF;
+      if (cp < min || cp > max || (cp >= 0xD800 && cp <= 0xDFFF)) return (size_t)-1;
+    }
+    i += adv; units += add;
+  }
+  return units;
+}
+
+/* 1 when a UTF-16 offset lands on a UTF-8 character boundary within the text
+ * (or equals its total UTF-16 length), else 0. Malformed UTF-8 returns 0. */
+static inline int rf_utf16_boundary(const char *s, size_t len, size_t offset)
+{
+  size_t units = 0;
+  for (size_t i = 0; i < len;) {
+    if (units == offset) return 1;
+    unsigned char c = (unsigned char)s[i];
+    size_t adv, add;
+    if (c < 0x80) { adv = 1; add = 1; }
+    else if ((c & 0xE0) == 0xC0) { adv = 2; add = 1; }
+    else if ((c & 0xF0) == 0xE0) { adv = 3; add = 1; }
+    else if ((c & 0xF8) == 0xF0) { adv = 4; add = 2; }
+    else return 0;
+    if (i + adv > len) return 0;
+    for (size_t k = 1; k < adv; ++k)
+      if (((unsigned char)s[i + k] & 0xC0) != 0x80) return 0;
+    i += adv; units += add;
+  }
+  return units == offset;
+}
+
+/* Validate an encoded selection against the /api/mess/send artwork contract:
+ * 1..16 entries; ids drawn from the NOC charset; a sticker pack is sent alone
+ * with empty text and no offset; inline emoji carry non-decreasing UTF-16
+ * offsets that land on character boundaries within the text. `text`/`text_len`
+ * is the exact outgoing draft. Returns 0 on success, -1 otherwise. */
+static inline int rf_art_pack_ok(const char *pack, unsigned plen)
+{
+  /* sticker-<1..20 digits> | emoji-<1..64 alnum> */
+  if (plen >= 8 && plen <= 28 && !memcmp(pack, "sticker-", 8)) {
+    unsigned n = plen - 8;
+    if (n < 1 || n > 20) return 0;
+    for (unsigned i = 8; i < plen; ++i)
+      if (pack[i] < '0' || pack[i] > '9') return 0;
+    return 1;
+  }
+  if (plen > 6 && plen <= 70 && !memcmp(pack, "emoji-", 6)) {
+    unsigned n = plen - 6;
+    if (n < 1 || n > 64) return 0;
+    for (unsigned i = 6; i < plen; ++i)
+      if (!((pack[i] >= 'a' && pack[i] <= 'z') ||
+            (pack[i] >= 'A' && pack[i] <= 'Z') ||
+            (pack[i] >= '0' && pack[i] <= '9'))) return 0;
+    return 1;
+  }
+  return 0;
+}
+
+static inline int rf_art_asset_ok(const char *asset, unsigned alen)
+{
+  /* [A-Za-z0-9_-]{1..128} */
+  if (alen < 1 || alen > 128) return 0;
+  for (unsigned i = 0; i < alen; ++i)
+    if (!((asset[i] >= 'a' && asset[i] <= 'z') ||
+          (asset[i] >= 'A' && asset[i] <= 'Z') ||
+          (asset[i] >= '0' && asset[i] <= '9') ||
+          asset[i] == '-' || asset[i] == '_')) return 0;
+  return 1;
+}
+
+static inline int rf_art_is_sticker(const RFArtworkPart *part)
+{
+  return part->plen >= 8 && !memcmp(part->pack, "sticker-", 8);
+}
+
+typedef struct { RFArtworkPart parts[RF_ARTWORK_MAX]; unsigned n; } RFArtCollect;
+
+static int rf_art_collect(const RFArtworkPart *part, void *ctx)
+{
+  RFArtCollect *c = ctx;
+  if (c->n >= RF_ARTWORK_MAX) return 1;
+  c->parts[c->n++] = *part;
+  return 0;
+}
+
+/* Validate an encoded selection against the /api/mess/send artwork contract,
+ * mirroring the NOC validateArtwork rules: 1..16 entries; ids drawn from the
+ * NOC charset; a sticker pack is sent alone with empty text and no offset;
+ * inline emoji carry non-decreasing UTF-16 offsets that land on character
+ * boundaries of a well-formed text. `text`/`text_len` is the exact outgoing
+ * draft. Returns 0 on success, -1 otherwise. */
+static inline int rf_artwork_validate(const char *flat, const char *text,
+                                      size_t text_len)
+{
+  if (!flat || !*flat) return -1;              /* empty = no artwork */
+  RFArtCollect got = { { 0 }, 0 };
+  if (rf_artwork_walk(flat, rf_art_collect, &got) != 0) return -1;
+  unsigned n = got.n;
+  if (n < 1 || n > RF_ARTWORK_MAX) return -1;
+  for (unsigned i = 0; i < n; ++i)
+    if (!rf_art_pack_ok(got.parts[i].pack, got.parts[i].plen) ||
+        !rf_art_asset_ok(got.parts[i].asset, got.parts[i].alen)) return -1;
+  if (rf_art_is_sticker(&got.parts[0])) {
+    /* A sticker is sent alone: one entry, empty text, no offset. */
+    if (n != 1 || text_len != 0 || got.parts[0].has_at) return -1;
+    return 0;
+  }
+  /* Inline emoji: the whole text must be well-formed and every offset must
+   * land on a character boundary, non-decreasing, within the text. */
+  if (rf_utf16_len(text ? text : "", text_len) == (size_t)-1) return -1;
+  unsigned previous = 0;
+  for (unsigned i = 0; i < n; ++i) {
+    if (rf_art_is_sticker(&got.parts[i])) return -1;  /* no mixing */
+    if (!got.parts[i].has_at) return -1;
+    if (got.parts[i].at < previous) return -1;
+    if (!rf_utf16_boundary(text ? text : "", text_len, got.parts[i].at))
+      return -1;
+    previous = got.parts[i].at;
+  }
+  return 0;
+}
+
 #endif

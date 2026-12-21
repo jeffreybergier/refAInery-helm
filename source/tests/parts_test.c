@@ -25,6 +25,17 @@ static int stopper(const RFPart *part, void *ctx)
   return 1;
 }
 
+typedef struct { RFArtworkPart parts[20]; unsigned n; } ArtWalkStore;
+
+static int art_walk(const RFArtworkPart *part, void *ctx)
+{
+  ArtWalkStore *store = ctx;
+  if (store->n < sizeof store->parts / sizeof store->parts[0])
+    store->parts[store->n] = *part;
+  store->n++;
+  return 0;
+}
+
 int main(void)
 {
   char flat[256];
@@ -93,6 +104,112 @@ int main(void)
   /* Truncated output is refused. */
   char tiny_key[8];
   assert(rf_media_key_of(tiny_key, sizeof tiny_key, "!room", "$event", 1) == -1);
+
+  /* ---- compose artwork selection (the NOC `artwork` send array) ---- */
+  char art[512];
+  RFArtworkOut ao;
+  rf_artwork_init(&ao, art, sizeof art);
+  assert(!art[0] && ao.count == 0);
+  assert(rf_artwork_add_sticker(&ao, "sticker-12345", "sticker_a") == 0);
+  assert(rf_artwork_add_emoji(&ao, "emoji-AbC123", "emoji_party", 4) == 0);
+  assert(rf_artwork_add_emoji(&ao, "emoji-AbC123", "emoji_cake", 9) == 0);
+  assert(ao.count == 3);
+
+  ArtWalkStore ag = { { 0 }, 0 };
+  assert(rf_artwork_walk(art, art_walk, &ag) == 0);
+  assert(ag.n == 3);
+  assert(ag.parts[0].kind == 's' && ag.parts[0].plen == 13 &&
+         !memcmp(ag.parts[0].pack, "sticker-12345", 13) &&
+         ag.parts[0].alen == 9 && !memcmp(ag.parts[0].asset, "sticker_a", 9) &&
+         !ag.parts[0].has_at);
+  assert(ag.parts[1].kind == 'i' && ag.parts[1].has_at && ag.parts[1].at == 4 &&
+         !memcmp(ag.parts[1].pack, "emoji-AbC123", 12));
+  assert(ag.parts[2].has_at && ag.parts[2].at == 9);
+
+  /* An empty stream walks clean and validates as "no artwork". */
+  rf_artwork_init(&ao, art, sizeof art);
+  ag.n = 0;
+  assert(rf_artwork_walk(art, art_walk, &ag) == 0 && ag.n == 0);
+  assert(rf_artwork_validate(art, "", 0) == -1);
+
+  /* Overflow past the 16-entry cap is refused and leaves the stream intact. */
+  rf_artwork_init(&ao, art, sizeof art);
+  for (unsigned i = 0; i < RF_ARTWORK_MAX; ++i) {
+    char pack[16];
+    (void)snprintf(pack, sizeof pack, "emoji-e%u", i);
+    assert(rf_artwork_add_emoji(&ao, pack, "a", i) == 0);
+  }
+  assert(ao.count == RF_ARTWORK_MAX);
+  assert(rf_artwork_add_emoji(&ao, "emoji-z", "a", 0) == -1);
+
+  /* A buffer too small for an entry is skipped, not truncated. */
+  char tiny_art[8];
+  RFArtworkOut small_ao;
+  rf_artwork_init(&small_ao, tiny_art, sizeof tiny_art);
+  assert(rf_artwork_add_sticker(&small_ao, "sticker-1", "asset") == -1);
+  assert(small_ao.buf[small_ao.used] == 0);
+
+  /* Malformed artwork streams are rejected by the walker. */
+  static const char *const bad_art[] = {
+    "\x1f", "s", "i", "s" "\x00", "s" "\x02" "ab", "s" "\x02" "ab" "\x00",
+  };
+  for (size_t i = 0; i < sizeof bad_art / sizeof bad_art[0]; ++i) {
+    ag.n = 0;
+    assert(rf_artwork_walk(bad_art[i], art_walk, &ag) == -1);
+  }
+  assert(rf_artwork_walk(NULL, art_walk, &ag) == -1);
+
+  /* rf_artwork_validate mirrors the NOC send contract. */
+  {
+    char s[128];
+    RFArtworkOut vo;
+    /* A valid standalone sticker: one entry, empty text. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_sticker(&vo, "sticker-9", "a1") == 0);
+    assert(rf_artwork_validate(s, "", 0) == 0);
+    /* A sticker with text, or mixed with anything, is refused. */
+    assert(rf_artwork_validate(s, "hi", 2) == -1);
+    assert(rf_artwork_add_sticker(&vo, "sticker-9", "a2") == 0);
+    assert(rf_artwork_validate(s, "", 0) == -1);
+    /* Valid inline emoji with in-range, non-decreasing offsets. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 0) == 0);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e2", 3) == 0);
+    assert(rf_artwork_validate(s, "abc\u00e9", 5) == 0);
+    /* Offsets that decrease, exceed the text, or split a character fail. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 5) == 0);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e2", 4) == 0);
+    assert(rf_artwork_validate(s, "abc", 3) == -1);
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 9) == 0);
+    assert(rf_artwork_validate(s, "abc", 3) == -1);
+    /* An offset inside a surrogate pair is not a boundary; after it is. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 1) == 0);
+    assert(rf_artwork_validate(s, "\xf0\x9f\x8e\x89", 4) == -1); /* inside the pair */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_emoji(&vo, "emoji-x1", "e1", 2) == 0);
+    assert(rf_artwork_validate(s, "\xf0\x9f\x8e\x89", 4) == 0);  /* after the pair */
+    /* Bad pack or asset ids are refused. */
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_sticker(&vo, "sticker-", "a1") == 0);   /* no digits */
+    assert(rf_artwork_validate(s, "", 0) == -1);
+    rf_artwork_init(&vo, s, sizeof s);
+    assert(rf_artwork_add_sticker(&vo, "sticker-1", "bad asset!") == 0);
+    assert(rf_artwork_validate(s, "", 0) == -1);
+  }
+
+  /* UTF-16 length counts surrogate pairs as two units and rejects bad UTF-8. */
+  assert(rf_utf16_len("abc", 3) == 3);
+  assert(rf_utf16_len("\xc3\xa9", 2) == 1);            /* \u00e9 */
+  assert(rf_utf16_len("\xf0\x9f\x8e\x89", 4) == 2);    /* surrogate pair */
+  assert(rf_utf16_len("\xff", 1) == (size_t)-1);
+  assert(rf_utf16_len("\xc3", 1) == (size_t)-1);       /* truncated */
+  assert(rf_utf16_boundary("abc", 3, 0) && rf_utf16_boundary("abc", 3, 3));
+  assert(!rf_utf16_boundary("abc", 3, 4));
+  assert(rf_utf16_boundary("\xf0\x9f\x8e\x89x", 5, 2)); /* after the pair */
+  assert(!rf_utf16_boundary("\xf0\x9f\x8e\x89x", 5, 1)); /* inside the pair */
 
   puts("parts encode/decode checks passed");
   return 0;

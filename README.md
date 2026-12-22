@@ -14,7 +14,7 @@ make demo
 build/refainery-preview --preview-db build/local-fixture.sqlite
 ```
 
-The desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, virtualization and indicator live in a domain-free `listview` core driven by a small data-model vtable (count, row height, window fetch, row draw), so any list of data can reuse the same feel; `build/listview-test` exercises the core with a fake model. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
+The desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
 
 On desktop/browser, keys **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, and **Esc** goes back. On iOS the preview uses Core Text and the system keyboard via SDL. For the ARMv7 IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
@@ -39,6 +39,12 @@ Foundry draws on demand: input, data, or a short-lived animation can make a fram
 
 For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-preview`. Compare the draw/present counters in `Documents/rf-boot.log` when entering idle and just before the next redraw. Normal builds omit the frame trace.
 
+### Repeatable rendering workload
+
+`make bench` runs the seeded MESS journey with SDL's dummy video driver. For a windowed iOS 6 run, build `podman compose run --rm -e HELM_BENCHMARK=1 ios-preview`, install the IPA in the designated headful VM, and launch it **without** a NOC profile. Do not interact during the run: it opens MESS and the 12,000-row fixture conversation, jumps into older history, scrolls, returns to the list, and goes idle. The workload checks that the settled idle windows submit no frames.
+
+Export `Documents/rf-boot.log` and run `python3 scripts/summarize_benchmark.py BEFORE.log AFTER.log`. The report separates main-thread work before present, active present spacing, scripted input-to-first-present latency, window-query time, and text cache misses that require baking. Compare repeated runs with the same flags and VM configuration. These are regression measurements, not physical iPhone frame rates. Run the isolated NOC fixture separately for worker-triggered updates and artwork.
+
 ## Native NOC on the disposable VM
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
@@ -50,7 +56,7 @@ make -j4 test analyze
 bash scripts/test_noc_fixture.sh   # requires sibling NOC and MESS checkouts
 ```
 
-The Compose iOS build also produces standalone ARMv7 `noc-probe` and `noc-sync-test` binaries outside the IPA. Copy them and the public fixture certificate to the guest. Both read the PAT on standard input: `noc-probe ORIGIN CA`, or `noc-sync-test ORIGIN CA DB MODE` with `online`, `resume`, `reset`, `offline`, `send`, `reconcile`, or `floor-write`. Use only fixture modes for write tests. The fixture slow-ACK switch delays the response after the MESS ledger records its effect.
+The Compose iOS build also produces standalone ARMv7 `noc-probe` and `noc-sync-test` binaries outside the IPA. Copy them and the public fixture certificate to the guest. Both read the PAT on standard input: `noc-probe ORIGIN CA`, or `noc-sync-test ORIGIN CA DB MODE` with `online`, `resume`, `reset`, `offline`, `send`, `reconcile`, `floor-write`, or `floor-compose`. Use only fixture modes for write tests. The fixture slow-ACK switch delays the response after the MESS ledger records its effect.
 
 ## Still to do before real use
 

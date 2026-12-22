@@ -166,6 +166,8 @@ def build():
              '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
     if os.environ.get('HELM_TRACE_FRAMES') == '1':
         flags.append('-DRF_TRACE_FRAMES')
+    if os.environ.get('HELM_BENCHMARK') == '1':
+        flags.append('-DRF_BENCHMARK')
     native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox')]
     libraries = [CORE / 'lib' / name for name in
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]

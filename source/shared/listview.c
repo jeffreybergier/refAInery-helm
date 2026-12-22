@@ -173,7 +173,6 @@ void rf_list_draw(const RFListView *view, const RFListModel *model,
   SDL_Rect clip = { 0, top, width, area };
   (void)SDL_RenderSetClipRect(renderer, &clip);
   RFRange range = rf_visible((int)view->pos, area, rh, (size_t)total);
-  model->ensure(model->ctx, (int)range.first, (int)range.end);
   for (long i = (long)range.first; i < (long)range.end; ++i) {
     int y = top + (int)i * rh - (int)view->pos;
     if (anim >= 0) {

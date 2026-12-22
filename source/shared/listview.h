@@ -6,18 +6,13 @@
 #include "theme.h"
 #include "viewport.h"
 
-/* Data source for a scrollable list. All callbacks take an opaque ctx. The
- * model owns its own row cache; the core drives scroll physics, window
- * requests, row order and the indicator, so any list of data can reuse the
- * same feel. Row heights are uniform per list. */
+/* Prepared data for a scrollable list. All callbacks take an opaque ctx.
+ * The caller prepares visible rows; the list owns scroll physics, clipping,
+ * row order and the indicator. Row heights are uniform per list. */
 typedef struct {
   void *ctx;
   long (*count)(void *ctx);
   int (*row_height)(void *ctx);
-  /* Guarantee the model cache covers display rows [first, last). Models may
-   * early-return when their cache already covers the range. */
-  void (*ensure)(void *ctx, int first, int last);
-  RFState (*state_of)(void *ctx, int row);
   void (*draw_row)(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                    int row, int y, int width, int dx);
 } RFListModel;
@@ -49,7 +44,7 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
 /* Hold the indicator while `active`, fade it out when idle. Returns 1 when
  * the alpha changed. */
 int rf_list_bar_tick(RFListView *view, int active, unsigned now);
-/* Clip, fetch the visible window through the model and draw rows with the
+/* Clip and draw the prepared visible rows with the
  * staggered build-in / sink-out animations. `anim` counts frames since the
  * view started entering; `exitp` is 0..1 while the view slides out; -1
  * disables each. */

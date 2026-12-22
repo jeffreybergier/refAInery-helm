@@ -26,7 +26,9 @@ const outbox = openOutbox(resolve(dirname(keyFile), 'mess-fixture.sqlite'), {
   dispatch: async () => { console.log('Fixture MESS effect'); return '$helm-outbox'; },
 });
 const floorOperations = new Map();
+const longCompose = '"\\\n'.repeat(999) + '雪';
 function floorMutation(method, input) {
+  if (input.message?.startsWith('"') && input.message !== longCompose) return { status: 400 };
   const wire = JSON.stringify(input);
   const existing = floorOperations.get(input.operationId);
   if (existing) return existing.wire === wire ? { result: existing.result } : { status: 409 };
@@ -51,6 +53,15 @@ const hub = {
         { format: 'plain', text: 'A cached FLOOR transcript' },
       ] }], nextOffset: null, cursor: transcriptCursor, canReply: true,
       ...(query.has('after') && { reset: !unchanged, deltaMore: false }) } };
+    }
+    if (method === 'floor.steer') {
+      if (input.message !== longCompose) return { status: 400 };
+      return { result: { requestId: input.requestId, agentInstanceId: input.agentInstanceId,
+        operationId: input.operationId, kind: input.kind, steeringAccepted: true } };
+    }
+    if (method === 'floor.sessionOperation' && input.op === 'prompt' && input.key === session) {
+      console.log('Fixture prompt effect');
+      return input.prompt === longCompose ? { result: { accepted: true } } : { status: 400 };
     }
     if (method === 'floor.submit' ||
         (method === 'floor.sessionOperation' && input.op === 'reply' && input.key === session)) {

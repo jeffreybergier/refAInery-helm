@@ -81,6 +81,47 @@ int main(int argc, char **argv)
     }
     puts("FLOOR reply and goal receipts persisted");
   }
+  if (!strcmp(argv[4], "floor-compose")) {
+    char text[3001];
+    for (size_t i = 0; i < 2997; ++i) text[i] = i % 3 == 0 ? '"' : i % 3 == 1 ? '\\' : '\n';
+    memcpy(text + 2997, "雪", sizeof "雪");
+    CHECK(!rf_noc_queue_floor_action(&store, RF_NOC_STEER, session, "wrong", "agent-001", text));
+    CHECK(sqlite3_exec(store.db, "CREATE TRIGGER reject_intent BEFORE INSERT ON noc_compose_actions "
+                       "BEGIN SELECT raise(ABORT,'fixture failure'); END", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(!rf_noc_queue_floor_action(&store, RF_NOC_PROMPT, session, NULL, NULL, "Not committed"));
+    CHECK(sqlite3_exec(store.db, "DROP TRIGGER reject_intent", NULL, NULL, NULL) == SQLITE_OK);
+    const RFNocCompose kinds[] = { RF_NOC_REPLY, RF_NOC_STEER, RF_NOC_PROMPT };
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
+      CHECK(rf_noc_queue_floor_action(&store, kinds[i], session, "request-helm", "agent-001", text));
+      /* The job must survive relaunch before its first dispatch. */
+      rf_store_close(&store);
+      CHECK(rf_store_open(&store, argv[3]) == SQLITE_OK);
+      CHECK(rf_noc_dispatch(&noc, &store));
+    }
+    RFSend rows[8]; size_t n = 0, matches = 0;
+    CHECK(rf_store_outbox(&store, RF_FLOOR, session, rows, 8, &n) == SQLITE_OK);
+    for (size_t i = 0; i < n; ++i) {
+      CHECK(strcmp(rows[i].text, "Not committed"));
+      if (!strcmp(rows[i].text, text)) {
+        CHECK(rows[i].status == RF_ACCEPTED);
+        ++matches;
+      }
+    }
+    CHECK(matches == 3);
+    CHECK(rf_noc_queue_floor_action(&store, RF_NOC_PROMPT, session, NULL, NULL, "Synthetic already in flight"));
+    CHECK(sqlite3_exec(store.db, "UPDATE outbox SET state=1 WHERE body='Synthetic already in flight'",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(rf_noc_dispatch(&noc, &store));
+    CHECK(!rf_noc_dispatch(&noc, &store));
+    CHECK(rf_store_outbox(&store, RF_FLOOR, session, rows, 8, &n) == SQLITE_OK);
+    matches = 0;
+    for (size_t i = 0; i < n; ++i) if (!strcmp(rows[i].text, "Synthetic already in flight")) {
+      CHECK(rows[i].status == RF_UNKNOWN);
+      ++matches;
+    }
+    CHECK(matches == 1);
+    puts("FLOOR composer preserves 3,000 bytes, persists intents, and does not replay uncertain prompts");
+  }
   long count;
   CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 1);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);

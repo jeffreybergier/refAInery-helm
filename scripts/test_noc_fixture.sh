@@ -43,6 +43,8 @@ sleep 2
 sync reconcile
 [[ $(grep -c '^Fixture MESS effect$' "$work/server.log") == 1 ]]
 sync floor-write
+sync floor-compose
+[[ $(grep -c '^Fixture prompt effect$' "$work/server.log") == 1 ]]
 stop
 sync offline
 start

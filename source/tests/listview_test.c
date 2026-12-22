@@ -3,33 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-typedef struct {
-  long count;
-  int ensure_calls, fetches;
-  int cov_first, cov_n;
-} Fake;
-
-static long f_count(void *ctx) { return ((Fake *)ctx)->count; }
+static long f_count(void *ctx) { return *(long *)ctx; }
 static int f_rh(void *ctx) { (void)ctx; return 40; }
-
-static void f_ensure(void *ctx, int first, int last)
-{
-  Fake *f = ctx;
-  ++f->ensure_calls;
-  if (f->cov_n > 0 && f->cov_first <= first &&
-      f->cov_first + f->cov_n >= last)
-    return;
-  ++f->fetches;
-  f->cov_first = first < 0 ? 0 : first;
-  f->cov_n = last - f->cov_first > 100 ? 100 : last - f->cov_first;
-}
-
-static RFState f_state(void *ctx, int row)
-{
-  (void)ctx;
-  (void)row;
-  return RF_STATE_NORMAL;
-}
 
 static void f_draw(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                    int row, int y, int width, int dx)
@@ -50,8 +25,8 @@ static void f_draw(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
 
 int main(void)
 {
-  Fake fake = { .count = 100 };
-  RFListModel model = { &fake, f_count, f_rh, f_ensure, f_state, f_draw };
+  long count = 100;
+  RFListModel model = { &count, f_count, f_rh, f_draw };
   RFListView view;
   const int area = 400;
   const double max = 100 * 40 - area; /* 3600 */
@@ -93,14 +68,6 @@ int main(void)
   CHECK(view.fling && view.pos < 0);
   for (i = 0; i < 2000 && view.fling; ++i) rf_list_physics(&view, &model, area, 0.016);
   CHECK(!view.fling && view.pos >= 0 && view.pos <= max);
-
-  /* Ensure refetches only when the covered window no longer fits. */
-  f_ensure(&fake, 0, 10);
-  f_ensure(&fake, 0, 10);
-  f_ensure(&fake, 2, 10);
-  CHECK(fake.fetches == 1 && fake.ensure_calls == 3);
-  f_ensure(&fake, 50, 60);
-  CHECK(fake.fetches == 2);
 
   printf("listview: rubber-band, spring settle, bar fade and row mapping "
          "passed\n");

@@ -20,7 +20,7 @@ NOC_HEADERS = $(wildcard source/native/*.h)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 
-.PHONY: all test analyze demo clean
+.PHONY: all test analyze demo bench clean
 all: build/refainery-preview
 
 build:
@@ -59,12 +59,16 @@ build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(
 build/render-loop-test: source/tests/render_loop_test.c $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
 
-test: all build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test
+build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $< $(LDFLAGS) -o $@
+
+test: all build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
 	build/viewport-test
 	build/listview-test
+	build/screen-rows-test
 	build/parts-test
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
@@ -73,6 +77,13 @@ test: all build/render-loop-test build/store-test build/session-model-test build
 
 demo: all
 	build/refainery-preview
+
+build/helm-benchmark: $(GUI) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
+
+bench: build/helm-benchmark
+	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1
+	python3 scripts/summarize_benchmark.py build/bench.log
 
 analyze: | build
 	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c $(wildcard source/tests/*.c); do \

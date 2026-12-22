@@ -13,7 +13,10 @@ int rf_noc_outbox_init(RFStore *db)
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
     "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
-    "older INTEGER NOT NULL);", 
+    "older INTEGER NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS noc_compose_actions(operation TEXT PRIMARY KEY "
+    "REFERENCES noc_intents(operation) ON DELETE CASCADE,"
+    "kind TEXT NOT NULL CHECK(kind IN ('steer','prompt')),path TEXT NOT NULL);",
     NULL, NULL, NULL) == SQLITE_OK;
 }
 
@@ -37,7 +40,8 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
   return ok;
 }
 
-int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text)
+static int queue(RFStore *db, RFModule module, const char *thread, const char *text,
+                 const char *kind, const char *path)
 {
   if (!*text || !text[strspn(text, " \t\r\n")] || strlen(text) > 3000 ||
       strlen(thread) >= RF_ID_SIZE || rf_store_begin(db) != SQLITE_OK) return 0;
@@ -63,12 +67,46 @@ int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *t
     sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(t);
   sqlite3_finalize(q);
+  if (ok && kind) {
+    q = NULL;
+    ok = sqlite3_prepare_v2(db->db, "INSERT INTO noc_compose_actions VALUES(?1,?2,?3)",
+                            -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_text(q, 1, send.operation, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(q, 2, kind, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(q, 3, path, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_step(q) == SQLITE_DONE;
+    sqlite3_finalize(q);
+  }
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
   (void)rf_store_rollback(db);
   return 0;
 }
 
-static char *payload(sqlite3_stmt *q, RFModule module)
+int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text)
+{
+  return queue(db, module, thread, text, NULL, NULL);
+}
+
+int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *session,
+                             const char *request, const char *agent, const char *text)
+{
+  if (!session || strlen(session) != 64 || strspn(session, "0123456789abcdef") != 64) return 0;
+  if (action == RF_NOC_REPLY) return rf_noc_queue(db, RF_FLOOR, session, text);
+  char path[RF_ID_SIZE + 64];
+  if (action == RF_NOC_PROMPT) {
+    snprintf(path, sizeof path, "/api/pi-sessions/%s/prompt", session);
+    return queue(db, RF_FLOOR, session, text, "prompt", path);
+  }
+  if (action != RF_NOC_STEER || !request || strncmp(request, "request-", 8) ||
+      !request[8] || strlen(request) >= RF_OPERATION_SIZE ||
+      request[strspn(request, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")] ||
+      !agent || strncmp(agent, "agent-", 6) || strlen(agent) < 9 || strlen(agent) > 12 ||
+      agent[6 + strspn(agent + 6, "0123456789")]) return 0;
+  snprintf(path, sizeof path, "/api/requests/%s/agents/%s/steer", request, agent);
+  return queue(db, RF_FLOOR, session, text, "steer", path);
+}
+
+static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
 {
   const char *saved = (const char *)sqlite3_column_text(q, 7);
   if (saved) {
@@ -80,12 +118,13 @@ static char *payload(sqlite3_stmt *q, RFModule module)
   const char *id = (const char *)sqlite3_column_text(q, 2);
   const char *text = (const char *)sqlite3_column_text(q, 3);
   cJSON *value = cJSON_CreateObject();
-  int ok = value && cJSON_AddStringToObject(value, "operationId", (const char *)sqlite3_column_text(q, 0));
+  int ok = value && (prompt || cJSON_AddStringToObject(value, "operationId", (const char *)sqlite3_column_text(q, 0)));
   if (ok && module == RF_MESS) ok = cJSON_AddStringToObject(value, "id", id) &&
     cJSON_AddStringToObject(value, "text", text) &&
     cJSON_AddStringToObject(value, "provider", (const char *)sqlite3_column_text(q, 5)) &&
     cJSON_AddStringToObject(value, "account", (const char *)sqlite3_column_text(q, 6));
-  if (ok && module == RF_FLOOR) ok = cJSON_AddStringToObject(value, *id ? "message" : "goal", text) != NULL;
+  if (ok && module == RF_FLOOR)
+    ok = cJSON_AddStringToObject(value, prompt ? "prompt" : *id ? "message" : "goal", text) != NULL;
   char *out = ok ? cJSON_PrintUnformatted(value) : NULL;
   cJSON_Delete(value);
   return out;
@@ -113,26 +152,35 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
 {
   if (strncmp(noc->origin, "https://127.0.0.1:", 18)) return 0;
   sqlite3_stmt *q = NULL;
-  char op[RF_OPERATION_SIZE], id[RF_ID_SIZE];
+  char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "";
   RFModule module = 0;
   RFSendState state = RF_QUEUED;
+  int prompt = 0, steer = 0;
   char *wire = NULL;
-  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload "
-      "FROM outbox o JOIN noc_intents n USING(operation) WHERE state IN(0,1,2) AND checked<?1 "
+  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path "
+      "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
+      "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
       "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
     module = (RFModule)sqlite3_column_int(q, 1);
     state = (RFSendState)sqlite3_column_int(q, 4);
-    wire = payload(q, module);
+    const char *kind = (const char *)sqlite3_column_text(q, 8);
+    if (kind) {
+      prompt = !strcmp(kind, "prompt");
+      steer = !strcmp(kind, "steer");
+      snprintf(path, sizeof path, "%s", sqlite3_column_text(q, 9));
+    }
+    if (!prompt || state == RF_QUEUED) wire = payload(q, module, prompt);
   }
   sqlite3_finalize(q);
+  /* A prompt has no server-side replay key. After a crash or lost ACK, never repeat it. */
+  if (prompt && state == RF_SENDING) return record(db, op, NULL, NULL, state, RF_UNKNOWN);
   if (!wire) return 0;
   // The exact immutable JSON and sending state are committed before any POST.
   if (!record(db, op, wire, NULL, state, RF_SENDING)) { cJSON_free(wire); return 0; }
   RFResponse r = {0};
-  char path[RF_ID_SIZE + 64];
   int send = 1, ok = 0;
   if (module == RF_MESS && state != RF_QUEUED) {
     snprintf(path, sizeof path, "/api/mess/send-status?operationId=%s", op);
@@ -141,10 +189,13 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
     if (send) rf_noc_response_free(&r);
   }
   if (send) {
-    if (module == RF_MESS) snprintf(path, sizeof path, "/api/mess/send");
-    else if (*id) snprintf(path, sizeof path, "/api/pi-sessions/%s/reply", id);
-    else snprintf(path, sizeof path, "/api/requests");
-    ok = rf_noc_request(noc, path, wire, &r);
+    if (!*path) {
+      if (module == RF_MESS) snprintf(path, sizeof path, "/api/mess/send");
+      else if (*id) snprintf(path, sizeof path, "/api/pi-sessions/%s/reply", id);
+      else snprintf(path, sizeof path, "/api/requests");
+    }
+    ok = prompt || steer ? rf_noc_request_kind(noc, path, prompt ? "submit" : "steer", wire, &r)
+                         : rf_noc_request(noc, path, wire, &r);
   }
   RFSendState next = RF_UNKNOWN;
   const char *receipt = NULL;
@@ -161,11 +212,17 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
         else if (!strcmp(status, "failed")) next = RF_FAILED;
         if (next != RF_UNKNOWN || !strcmp(status, "unknown") || !strcmp(status, "pending")) receipt = r.data;
       }
-    } else if ((*id && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value, "replyAccepted"))) ||
-               (!*id && status && !strcmp(status, "queued"))) {
-      next = RF_ACCEPTED; receipt = r.data;
+    } else {
+      const char *operation = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "operationId"));
+      int accepted = prompt ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value, "accepted")) :
+        steer ? operation && !strcmp(operation, op) &&
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value, "steeringAccepted")) :
+        *id ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value, "replyAccepted")) :
+        status && !strcmp(status, "queued");
+      if (accepted) { next = RF_ACCEPTED; receipt = r.data; }
     }
-  } else if (ok && send && (r.status == 400 || r.status == 409)) next = RF_FAILED;
+  } else if (ok && send && (r.status == 400 || r.status == 401 || r.status == 403 || r.status == 409))
+    next = RF_FAILED;
   int committed = record(db, op, NULL, receipt, RF_SENDING, next);
   cJSON_Delete(value);
   rf_noc_response_free(&r);

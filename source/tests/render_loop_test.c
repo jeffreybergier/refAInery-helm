@@ -84,6 +84,26 @@ int main(void)
   app->dirty = 0;
   advance_effects(app, start + CANCEL_CONFIRM_MS);
   CHECK(!app->cancel_armed && app->dirty && app->frame == presents);
+
+  CHECK(rf_store_open(&app->store, ":memory:") == SQLITE_OK);
+  CHECK(sqlite3_exec(app->store.db, "CREATE TRIGGER reject_send BEFORE INSERT ON outbox "
+                     "BEGIN SELECT raise(ABORT,'fixture failure'); END", NULL, NULL, NULL) == SQLITE_OK);
+  app->screen = DETAIL;
+  app->module = RF_MESS;
+  app->writing = 1;
+  strcpy(app->thread, "fixture");
+  char text[TEXT_LIMIT + 1];
+  memset(text, '"', TEXT_LIMIT - 3);
+  memcpy(text + TEXT_LIMIT - 3, "雪", sizeof "雪");
+  strcpy(app->draft, text);
+  SDL_Rect queue = queue_box(app);
+  click(app, queue.x + 1, queue.y + 1);
+  CHECK(app->writing && !strcmp(app->draft, text) && app->pending_n == 0);
+  CHECK(sqlite3_exec(app->store.db, "DROP TRIGGER reject_send", NULL, NULL, NULL) == SQLITE_OK);
+  click(app, queue.x + 1, queue.y + 1);
+  CHECK(!app->writing && !app->draft[0] && app->pending_n == 1);
+  CHECK(!strcmp(app->win_pending[0].text, text));
+  rf_store_close(&app->store);
   SDL_DestroyRenderer(app->renderer);
   SDL_DestroyWindow(app->window);
   free(app);

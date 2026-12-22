@@ -1,7 +1,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #ifdef __APPLE__
+#include <errno.h>
 #include <mach-o/dyld.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #endif
 #include "bench.h"
 #include "listview.h"
@@ -1668,6 +1671,31 @@ static void boot(const char *fmt, ...)
 
 static void trace_stage(const char *stage) { boot("store: %s\n", stage); }
 
+#if defined(__IPHONEOS__)
+/* SDL_GetPrefPath only computes the sandbox path; SQLite cannot create the
+ * nested parents, so a fresh install would fail its first store open. */
+static void ensure_dir(const char *path)
+{
+  char buf[2048];
+  size_t n = strlen(path);
+  if (n == 0 || n >= sizeof buf) return;
+  memcpy(buf, path, n + 1);
+  int rc;
+  for (char *p = buf + 1; *p; ++p) {
+    if (*p == '/') {
+      *p = '\0';
+      (void)mkdir(buf, 0755);
+      *p = '/';
+    }
+  }
+  rc = mkdir(buf, 0755) == 0 ? 0 : errno;
+  if (rc && rc != EEXIST) {
+    boot("boot: ensure-dir failed errno=%d path=%s\n", rc, path);
+  }
+}
+
+#endif
+
 int main(int argc, char **argv)
 {
 #if defined(__APPLE__)
@@ -1677,9 +1705,24 @@ int main(int argc, char **argv)
     char *slash = strrchr(exe, '/');
     if (slash) {
       *slash = '\0';
+      /* Rootless iOS installs keep the bundle outside any Documents tree;
+       * create the parent so the breadcrumb survives both layouts. */
+      char parent[1024];
+      (void)snprintf(parent, sizeof parent, "%s/../Documents", exe);
+      (void)mkdir(parent, 0755);
       (void)snprintf(exe, sizeof exe, "%s/../Documents/rf-boot.log", exe);
       boot_log = fopen(exe, "w");
     }
+  }
+  if (!boot_log) {
+    const char *home = getenv("HOME");
+    if (home && *home) {
+      (void)snprintf(exe, sizeof exe, "%s/rf-boot.log", home);
+      boot_log = fopen(exe, "w");
+    }
+  }
+  if (!boot_log) {
+    boot_log = fopen("/tmp/rf-boot.log", "w");
   }
 #endif
   const char *path = ":memory:";
@@ -1728,16 +1771,28 @@ int main(int argc, char **argv)
       int length = snprintf(local_path, sizeof local_path, "%sfixture.sqlite", pref);
       if (length < 0 || (size_t)length >= sizeof local_path) goto cleanup;
     }
+    ensure_dir(pref);
+    if (!boot_log) {
+      /* Sandboxes deny the bundle-relative and /tmp fallbacks; the prefs
+       * directory is the one place a sandboxed boot can always write. */
+      char logpath[2048];
+      (void)snprintf(logpath, sizeof logpath, "%srf-boot.log", pref);
+      boot_log = fopen(logpath, "w");
+    }
     path = local_path;
   }
 #endif
   if (!window || !app) goto cleanup;
   app->window = window;
   app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  if (!app->renderer) boot("boot: renderer-acc err=%s\n", SDL_GetError());
   if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+  boot("boot: renderer=%p err=%s\n", (void *)app->renderer, SDL_GetError());
   boot("boot: store-open path=%s\n", path);
   rf_store_trace = trace_stage;
-  if (rf_store_open(&app->store, path) != SQLITE_OK) goto cleanup;
+  int open_rc = rf_store_open(&app->store, path);
+  boot("boot: store-open-rc=%d\n", open_rc);
+  if (open_rc != SQLITE_OK) goto cleanup;
   rf_store_trace = NULL;
   boot("boot: store-open-ok\n");
 #ifdef RF_NATIVE_NOC

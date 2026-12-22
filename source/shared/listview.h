@@ -28,7 +28,8 @@ int rf_list_drop(int t);
 /* Scroll state and indicator for one list view. */
 typedef struct {
   double pos, velocity;
-  int fling, bar;
+  int fling, bar, bar_active;
+  unsigned bar_released;
   double drag_anchor, drag_total;
   unsigned last_move;
 } RFListView;
@@ -47,7 +48,7 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
                     double dt);
 /* Hold the indicator while `active`, fade it out when idle. Returns 1 when
  * the alpha changed. */
-int rf_list_bar_tick(RFListView *view, int active);
+int rf_list_bar_tick(RFListView *view, int active, unsigned now);
 /* Clip, fetch the visible window through the model and draw rows with the
  * staggered build-in / sink-out animations. `anim` counts frames since the
  * view started entering; `exitp` is 0..1 while the view slides out; -1

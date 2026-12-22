@@ -11,7 +11,7 @@
 #define FLING_MIN 60.0
 #define BAR_W 3
 #define BAR_MIN 28
-#define BAR_FADE 16
+#define BAR_FADE_MS 270
 #define BAR_MAX 110
 #define ROW_STAGGER 1
 #define BOUNCE_FRAMES 10
@@ -149,17 +149,18 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
   return 1;
 }
 
-int rf_list_bar_tick(RFListView *view, int active)
+int rf_list_bar_tick(RFListView *view, int active, unsigned now)
 {
+  int before = view->bar;
   if (active) {
-    if (view->bar == BAR_MAX) return 0;
     view->bar = BAR_MAX;
-    return 1;
+  } else if (before) {
+    if (view->bar_active) view->bar_released = now;
+    unsigned age = now - view->bar_released;
+    view->bar = age >= BAR_FADE_MS ? 0 : BAR_MAX * (BAR_FADE_MS - age) / BAR_FADE_MS;
   }
-  if (view->bar == 0) return 0;
-  view->bar -= BAR_MAX / BAR_FADE;
-  if (view->bar < 0) view->bar = 0;
-  return 1;
+  view->bar_active = active;
+  return before != view->bar;
 }
 
 void rf_list_draw(const RFListView *view, const RFListModel *model,

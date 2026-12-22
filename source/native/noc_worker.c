@@ -19,6 +19,7 @@ struct RFNocWorker {
   SDL_mutex *lock;
   SDL_Thread *thread;
   SDL_atomic_t stop, revision;
+  Uint32 wake_event;
   RFModule module;
   int fixture;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
@@ -112,6 +113,19 @@ static void url_encode(char *out, size_t cap, const char *in)
   out[o] = 0;
 }
 
+/* Publish state first, then wake the UI. The event carries no owned data. */
+static void wake_ui(RFNocWorker *w)
+{
+  SDL_Event event = { .type = w->wake_event };
+  (void)SDL_PushEvent(&event);
+}
+
+static void publish_revision(RFNocWorker *w)
+{
+  SDL_AtomicIncRef(&w->revision);
+  wake_ui(w);
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -123,7 +137,7 @@ static int work(void *opaque)
     if (w->fixture) (void)rf_noc_dispatch(&noc, &db);
     if (!SDL_AtomicGet(&w->stop)) (void)rf_noc_floor(&noc, &db);
     if (!SDL_AtomicGet(&w->stop)) (void)rf_noc_mess(&noc, &db);
-    if (before != sqlite3_total_changes(db.db)) SDL_AtomicIncRef(&w->revision);
+    if (before != sqlite3_total_changes(db.db)) publish_revision(w);
     SDL_LockMutex(w->lock);
     RFModule module = w->module;
     char selected[RF_ID_SIZE];
@@ -131,7 +145,7 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     before = sqlite3_total_changes(db.db);
     if (!SDL_AtomicGet(&w->stop) && *selected) (void)rf_noc_history(&noc, &db, module, selected);
-    if (before != sqlite3_total_changes(db.db)) SDL_AtomicIncRef(&w->revision);
+    if (before != sqlite3_total_changes(db.db)) publish_revision(w);
     char kind[16], path[512], body[2048];
     SDL_LockMutex(w->lock);
     int pending = w->a_pending;
@@ -163,6 +177,7 @@ static int work(void *opaque)
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
+      wake_ui(w);
     }
     /* One artwork fetch per iteration: the UI prefetched the visible window,
      * the worker downloads and decodes off-thread, the render loop reaps. */
@@ -208,6 +223,7 @@ static int work(void *opaque)
             rgba = NULL;
           }
           SDL_UnlockMutex(w->lock);
+          if (!rgba) wake_ui(w);
         }
         free(rgba);
       }
@@ -227,7 +243,9 @@ static int work(void *opaque)
 
 int rf_noc_worker_start(RFNocWorker *w)
 {
-  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 0;
+  w->wake_event = SDL_RegisterEvents(1);
+  if (w->wake_event == (Uint32)-1 || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
+    return 0;
   w->thread = SDL_CreateThread(work, "NOC sync", w);
   if (!w->thread) curl_global_cleanup();
   return w->thread != NULL;

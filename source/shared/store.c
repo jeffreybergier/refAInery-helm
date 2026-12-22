@@ -437,7 +437,11 @@ int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
     "redacted=excluded.redacted,thread_root=excluded.thread_root,"
     "media_kind=excluded.media_kind,media_name=excluded.media_name,"
     "media_available=excluded.media_available,parts=excluded.parts,"
-    "reply_to=excluded.reply_to", -1, &stmt, NULL);
+    "reply_to=excluded.reply_to WHERE edited IS NOT excluded.edited OR "
+    "redacted IS NOT excluded.redacted OR thread_root IS NOT excluded.thread_root OR "
+    "media_kind IS NOT excluded.media_kind OR media_name IS NOT excluded.media_name OR "
+    "media_available IS NOT excluded.media_available OR parts IS NOT excluded.parts OR "
+    "reply_to IS NOT excluded.reply_to", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, id);
@@ -459,7 +463,8 @@ int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
       !valid(kind, RF_SMALL_SIZE)) return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "UPDATE threads SET provider=?1,kind=?2,unread=?3 WHERE module=?4 AND id=?5",
+    "UPDATE threads SET provider=?1,kind=?2,unread=?3 WHERE module=?4 AND id=?5 "
+    "AND (provider IS NOT ?1 OR kind IS NOT ?2 OR unread IS NOT ?3)",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, provider);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, kind);

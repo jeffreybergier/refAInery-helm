@@ -70,12 +70,13 @@ int main(void)
   CHECK(!view.fling && view.pos == max);
 
   /* The indicator holds while active and fades to exactly zero when idle. */
-  CHECK(rf_list_bar_tick(&view, 1) && view.bar == 110);
-  CHECK(!rf_list_bar_tick(&view, 1));
-  int frames = 0;
-  while (rf_list_bar_tick(&view, 0)) ++frames;
-  CHECK(frames > 0 && frames < 40 && view.bar == 0);
-  CHECK(!rf_list_bar_tick(&view, 0));
+  CHECK(rf_list_bar_tick(&view, 1, 10) && view.bar == 110);
+  CHECK(!rf_list_bar_tick(&view, 1, 20));
+  CHECK(!rf_list_bar_tick(&view, 0, 5000) && view.bar == 110);
+  CHECK(rf_list_bar_tick(&view, 0, 5135) && view.bar == 55);
+  CHECK(!rf_list_bar_tick(&view, 0, 5135));
+  CHECK(rf_list_bar_tick(&view, 0, 5270) && view.bar == 0);
+  CHECK(!rf_list_bar_tick(&view, 0, 10000));
 
   /* Row mapping uses the clamped position, not the stretched one. */
   view.pos = 0;

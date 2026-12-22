@@ -33,6 +33,12 @@ sh scripts/analyze_wasm_preview.sh
 
 WASM links the same SQLite source version as the pinned Altivec image. To serve the preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Do not expose the trusted-local listener. The browser needs the cross-origin isolation headers NOC supplies to launch the SQLite worker.
 
+## Frame pacing and diagnostics
+
+Foundry draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
+
+For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-preview`. Compare the draw/present counters in `Documents/rf-boot.log` when entering idle and just before the next redraw. Normal builds omit the frame trace.
+
 ## Native NOC on the disposable VM
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.

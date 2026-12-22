@@ -164,7 +164,9 @@ def build():
     run(TOOLS / 'ar', 'rcs', archive, *vendor)
     flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
              '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
-    native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox', 'noc_media')]
+    if os.environ.get('HELM_TRACE_FRAMES') == '1':
+        flags.append('-DRF_TRACE_FRAMES')
+    native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox')]
     libraries = [CORE / 'lib' / name for name in
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
@@ -172,11 +174,19 @@ def build():
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
-    sources.extend([*native, ROOT / 'source/native/noc_worker.c'])
+    sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c'])
     for source in sources:
-        run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
-            source, '-o', objects / (source.stem + '.plist'))
-        app.append(compile_source(source, flags))
+        # The ARMv7 deployment target has no TLS; Helm only uses stb_image's
+        # default decode settings and never reads its failure strings.
+        if source.name == 'noc_media.c':
+            # This unit instantiates the vendored decoder; compile it with
+            # warnings-as-errors, but don't run the analyzer over stb_image.
+            app.append(compile_source(source, [*flags, '-DSTBI_NO_THREAD_LOCALS',
+                                               '-DSTBI_NO_FAILURE_STRINGS']))
+        else:
+            run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
+                source, '-o', objects / (source.stem + '.plist'))
+            app.append(compile_source(source, flags))
     payload = OUT / 'Payload'
     bundle = payload / (NAME + '.app')
     bundle.mkdir(parents=True, exist_ok=True)

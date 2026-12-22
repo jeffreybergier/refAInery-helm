@@ -39,6 +39,8 @@
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
 #define ENTER_MAX 32
+#define CANCEL_CONFIRM_MS 5000
+#define FRAME_WAIT_MS 16
 #define WIN_ROWS 96
 #define WIN_OVER 24
 #define OUTBOX_MAX 8
@@ -93,7 +95,8 @@ typedef struct {
   int height, down, dragged, y_down, y_last;
   int pressed, hover;
   int pop_id, pop_age, fade;
-  int sparkle;
+  Uint32 pop_started, fade_started, enter_started;
+  int animate_feedback;
   RFListView lv;
   unsigned tick_last;
   int bake_budget;
@@ -113,7 +116,8 @@ typedef struct {
   RFSessionModel smodel;
   int search_on;
   char search[RF_SMALL_SIZE];
-  int steer, arm, session_detail, session_managed, can_cancel, can_wrap;
+  int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap;
+  Uint32 cancel_until;
   char request_id[RF_OPERATION_SIZE];
   char agent_id[RF_SMALL_SIZE];
   char notice_buf[96];
@@ -123,7 +127,7 @@ typedef struct {
   int stats_open;
   const char *notice;
   Ghost ghost;
-  int slide, dir;
+  int slide, dir, entering;
   unsigned enter_t;
   Ink cache[CACHE];
   /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
@@ -147,10 +151,11 @@ static void destroy_texture(SDL_Texture *texture)
 #ifdef RF_NATIVE_NOC
 /* Artwork keys join thread, event and part with 0x1F; Matrix ids can never
  * contain that byte, so prefix matching stays unambiguous. */
+#define MEDIA_PREFIX "%s\x1f%s\x1f"
 static void media_key_of(char *out, size_t cap, const char *thread,
                          const char *event, int part)
 {
-  (void)snprintf(out, cap, "%s\x1f%s\x1f%d", thread, event, part);
+  (void)snprintf(out, cap, MEDIA_PREFIX "%d", thread, event, part);
 }
 
 static int media_cache_find(const App *app, const char *key)
@@ -166,13 +171,14 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
   int slot = 0;
   for (int i = 1; i < MEDIA_CACHE; ++i)
     if (!app->media_tex[i] || app->media_tick[i] < app->media_tick[slot]) slot = i;
-  destroy_texture(app->media_tex[slot]);
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
-  if (!tex) { free(rgba); return; }
-  SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4);
+  int ok = tex && SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4) == 0;
   free(rgba);
+  if (!ok) { destroy_texture(tex); return; }
+  destroy_texture(app->media_tex[slot]);
   app->media_tex[slot] = tex;
+  app->dirty = 1;
   (void)snprintf(app->media_key[slot], sizeof app->media_key[0], "%s", key);
   app->media_w[slot] = w;
   app->media_h[slot] = h;
@@ -486,18 +492,17 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
     label(app, text, 32 + dx, y + 31, 293, 15, 2, 0,
           item->redacted ? theme->dim : theme->ink);
+#ifdef RF_NATIVE_NOC
     {
-      size_t idlen = strlen(item->id);
+      char prefix[MEDIA_KEY_SIZE];
+      (void)snprintf(prefix, sizeof prefix, MEDIA_PREFIX, app->thread, item->id);
+      size_t prefix_len = strlen(prefix);
       int matches = 0, drawn = 0, tx = 32 + dx;
-      for (int i = 0; i < MEDIA_CACHE; ++i)
-        if (app->media_tex[i] && !strncmp(app->media_key[i], item->id, idlen) &&
-            app->media_key[i][idlen] == '\x1f')
-          ++matches;
-      for (int i = 0; i < MEDIA_CACHE && drawn < 6; ++i) {
-        if (!app->media_tex[i]) continue;
-        if (strncmp(app->media_key[i], item->id, idlen) ||
-            app->media_key[i][idlen] != '\x1f')
+      for (int i = 0; i < MEDIA_CACHE; ++i) {
+        if (!app->media_tex[i] || strncmp(app->media_key[i], prefix, prefix_len))
           continue;
+        ++matches;
+        if (drawn == 6) continue;
         int th = 20;
         int tw = app->media_w[i] * th / (app->media_h[i] ? app->media_h[i] : 1);
         if (tw < 8) tw = 8;
@@ -513,6 +518,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
         label(app, more, tx, y + 63, 40, 12, 1, 0, theme->dim);
       }
     }
+#endif
   } else {
     long q = (long)row - rc->count;
     if (q < 0 || (size_t)q >= rc->pending_n) return;
@@ -597,11 +603,16 @@ static void tool_action(App *app, int tool)
         app->notice = "Cancel not available";
         return;
       }
-      if (app->arm <= (int)app->frame) {
-        app->arm = (int)app->frame + 300;
-        app->dirty = 1;
-        return;
+      {
+        Uint32 now = SDL_GetTicks();
+        if (!app->cancel_armed || SDL_TICKS_PASSED(now, app->cancel_until)) {
+          app->cancel_until = now + CANCEL_CONFIRM_MS;
+          app->cancel_armed = 1;
+          app->dirty = 1;
+          return;
+        }
       }
+      app->cancel_armed = 0;
       (void)snprintf(path, sizeof path, "/api/requests/%s/cancel", app->request_id);
       kind = "cancel";
       break;
@@ -724,19 +735,12 @@ static void home(App *app, int dx, int anim)
   }
 }
 
-/* Sparkle layer: pulsing status dot, release ripple and theme-switch veil.
- * Only runs when sparkle is on, so snapshot mode always converges. */
-static void sparkle_frame(App *app)
+/* The status dot is steady; only explicit interactions animate. */
+static void draw_feedback(App *app)
 {
-  int phase = (int)(app->frame % 90);
-  int k = phase < 45 ? phase : 90 - phase;
-  SDL_Color pulse = app->theme->signal;
-  pulse.a = (Uint8)(50 + k * 205 / 45);
-  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-  rf_fill(app->renderer, (SDL_Rect){ 339, app->height - FOOT + 8, 4, 4 }, pulse);
-  SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
-  app->next_frame = 1;
-  if (app->pop_id != ELEM_NONE && app->pop_age < POP_FRAMES) {
+  rf_fill(app->renderer, (SDL_Rect){ 339, app->height - FOOT + 8, 4, 4 },
+          app->theme->signal);
+  if (app->pop_id != ELEM_NONE) {
     SDL_Rect box = { 0, 0, 0, 0 };
     if (box_for(app, app->pop_id, &box)) {
       int grow = app->pop_age + 1;
@@ -745,8 +749,6 @@ static void sparkle_frame(App *app)
       rf_ring(app->renderer, ring, app->theme->brass,
               (Uint8)(110 * (POP_FRAMES - app->pop_age) / POP_FRAMES));
     }
-    ++app->pop_age;
-    app->next_frame = 1;
   }
   if (app->fade > 0) {
     SDL_Color veil = app->theme->soot;
@@ -754,8 +756,6 @@ static void sparkle_frame(App *app)
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
     rf_fill(app->renderer, (SDL_Rect){ 0, 0, WIDTH, app->height }, veil);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
-    --app->fade;
-    app->next_frame = 1;
   }
 }
 
@@ -792,7 +792,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
       RFState state = state_for(app, ELEM_TOOL0 + i);
       if (i == 4 && app->steer) state = RF_STATE_PRESSED;
       const char *text = labels[i];
-      if (i == 2 && app->arm > (int)app->frame) text = "CONFIRM";
+      if (i == 2 && app->cancel_armed) text = "CONFIRM";
       badge(app, (SDL_Rect){ tool_box(i).x + dx, tool_box(i).y, tool_box(i).w,
                              tool_box(i).h }, text, state);
     }
@@ -872,10 +872,9 @@ static void draw(App *app)
     draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
     View live = live_view(app);
     draw_screen(app, &live, app->dir * (WIDTH - off), (int)app->enter_t, -1.0, 1);
-    app->next_frame = 1;
   } else {
     View live = live_view(app);
-    draw_screen(app, &live, 0, (int)app->enter_t, -1.0, 1);
+    draw_screen(app, &live, 0, app->entering ? (int)app->enter_t : -1, -1.0, 1);
   }
   if (app->screen != HOME) {
     RowCtx rc = { app, app->screen, app->module, app->count,
@@ -898,8 +897,7 @@ static void draw(App *app)
   label(app, status, 17, y + 5, 320, 11, 1, 1, theme->signal);
   if (app->fixture_write && app->screen == LIST && app->module == RF_FLOOR)
     badge(app, (SDL_Rect){ 17, y + 25, 125, 34 }, "New goal", RF_STATE_NORMAL);
-  if (app->sparkle) sparkle_frame(app);
-  if (app->slide > 0 || app->enter_t < ENTER_MAX) app->next_frame = 1;
+  draw_feedback(app);
   app->dirty = app->next_frame;
 }
 
@@ -1020,6 +1018,9 @@ static void go(App *app, Screen next, int dir)
   app->dir = dir;
   app->slide = SLIDE_FRAMES;
   app->enter_t = 0;
+  app->enter_started = SDL_GetTicks();
+  app->entering = 1;
+  app->cancel_armed = 0;
   app->dirty = 1;
 }
 
@@ -1037,7 +1038,10 @@ static void click(App *app, int x, int y)
       app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
       destroy_texture(app->backdrop);
       app->backdrop = rf_backdrop(app->renderer, WIDTH, app->height, app->theme);
-      if (app->sparkle) app->fade = FADE_FRAMES;
+      if (app->animate_feedback) {
+        app->fade = FADE_FRAMES;
+        app->fade_started = SDL_GetTicks();
+      }
       app->dirty = 1;
       return;
     }
@@ -1251,9 +1255,10 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->down = 0;
     int id = hit(app, x, y);
     if (!app->dragged) {
-      if (app->sparkle && id != ELEM_NONE && id == app->pressed) {
+      if (app->animate_feedback && id != ELEM_NONE && id == app->pressed) {
         app->pop_id = id;
         app->pop_age = 0;
+        app->pop_started = SDL_GetTicks();
       }
       app->pressed = ELEM_NONE;
       app->hover = mouse ? id : ELEM_NONE;
@@ -1266,6 +1271,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
                     app->pending_n, 0 };
       RFListModel model = make_model(&rc);
       rf_list_release(&app->lv, &model, area_height(app));
+      app->tick_last = SDL_GetTicks();
       if (app->pressed != ELEM_NONE) {
         app->pressed = ELEM_NONE;
         app->dirty = 1;
@@ -1402,7 +1408,49 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   return 1;
 }
 
-/* Returns -1 on close, 0 if no frame changed, or 1 if a frame was drawn. */
+/* Retain the artwork's nominal 60 Hz phases without counting draws or pumps. */
+static unsigned phase_at(Uint32 now, Uint32 start, unsigned limit)
+{
+  Uint32 elapsed = now - start;
+  return elapsed >= (limit * 1000 + 59) / 60 ? limit : elapsed * 60 / 1000;
+}
+
+static void advance_effects(App *app, Uint32 now)
+{
+  if (app->entering) {
+    unsigned age = phase_at(now, app->enter_started, ENTER_MAX);
+    if (app->enter_t != age) app->dirty = 1;
+    app->enter_t = age;
+    if (app->slide) {
+      app->slide = age < SLIDE_FRAMES ? SLIDE_FRAMES - (int)age : 0;
+      if (!app->slide) ghost_clear(&app->ghost);
+    }
+    if (age == ENTER_MAX) app->entering = 0;
+  }
+  if (app->pop_id != ELEM_NONE) {
+    int age = (int)phase_at(now, app->pop_started, POP_FRAMES);
+    if (app->pop_age != age) app->dirty = 1;
+    app->pop_age = age;
+    if (age == POP_FRAMES) app->pop_id = ELEM_NONE;
+  }
+  if (app->fade) {
+    int fade = FADE_FRAMES - (int)phase_at(now, app->fade_started, FADE_FRAMES);
+    if (app->fade != fade) app->dirty = 1;
+    app->fade = fade;
+  }
+  if (app->cancel_armed && SDL_TICKS_PASSED(now, app->cancel_until)) {
+    app->cancel_armed = 0;
+    app->dirty = 1;
+  }
+}
+
+static int animating(const App *app)
+{
+  return app->entering || app->pop_id != ELEM_NONE || app->fade || app->lv.fling ||
+         (app->screen != HOME && app->lv.bar && !app->down);
+}
+
+/* Returns -1 on close, 0 if clean/hidden, or 1 if the caller should render. */
 static int advance(App *app, int snapshot_chat)
 {
   SDL_Event event;
@@ -1444,32 +1492,35 @@ static int advance(App *app, int snapshot_chat)
       }
     }
   }
+  if (!app->background) reap_media(app);
 #endif
-  if (app->slide > 0) {
-    if (--app->slide == 0) ghost_clear(&app->ghost);
-    ++app->enter_t;
-    app->dirty = 1;
-  } else if (app->enter_t < ENTER_MAX) {
-    ++app->enter_t;
-    app->dirty = 1;
-  }
   if (snapshot_chat && app->screen == LIST && app->count > 0)
     click(app, 40, list_top(app) + 20);
   unsigned now = SDL_GetTicks();
-  double dt = (now - app->tick_last) / 1000.0;
+  advance_effects(app, now);
+  double dt = app->lv.fling ? (now - app->tick_last) / 1000.0 : 0;
   app->tick_last = now;
   if (dt > 0.033) dt = 0.033;
-  if (dt < 0) dt = 0;
   RowCtx rc = { app, app->screen, app->module, app->count, app->pending_n, 0 };
   RFListModel model = make_model(&rc);
   if (rf_list_physics(&app->lv, &model, area_height(app), dt))
     app->dirty = 1;
   if (app->screen != HOME &&
-      rf_list_bar_tick(&app->lv, app->down || app->lv.fling))
+      rf_list_bar_tick(&app->lv, app->down || app->lv.fling, now))
     app->dirty = 1;
-  if (!app->dirty || app->background) return 0;
+  return app->dirty && !app->background;
+}
+
+static int save_frame(App *app, const char *path);
+
+/* Draw once. Snapshots read the backbuffer before SDL presents it. */
+static int render_frame(App *app, const char *snapshot)
+{
   draw(app);
-  return 1;
+  if (snapshot && !app->dirty && !animating(app))
+    return save_frame(app, snapshot) < 0 ? -1 : 1;
+  SDL_RenderPresent(app->renderer);
+  return 0;
 }
 
 #if defined(__EMSCRIPTEN__)
@@ -1477,7 +1528,7 @@ static void browser_frame(void *data)
 {
   App *app = data;
   int drew = advance(app, 0);
-  if (drew > 0) SDL_RenderPresent(app->renderer);
+  if (drew > 0) (void)render_frame(app, NULL);
   /* No pthread join on the browser main thread. The page owns this process. */
   if (drew < 0) emscripten_cancel_main_loop();
 }
@@ -1652,8 +1703,9 @@ int main(int argc, char **argv)
 #endif
   if (!app->networked) (void)seed(&app->store);
   app->theme = &rf_foundry;
-  /* Snapshot runs must converge on a still frame, so no ambient animation. */
-  app->sparkle = !snapshot && !snapshot_chat;
+  app->animate_feedback = !snapshot;
+  app->enter_started = app->tick_last = SDL_GetTicks();
+  app->entering = 1;
   layout(app, window);
   SDL_StopTextInput();
   if (snapshot_chat) click(app, 40, 235);
@@ -1661,29 +1713,58 @@ int main(int argc, char **argv)
   if (!snapshot) emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
 #endif
   Uint32 deadline = SDL_GetTicks() + 6000;
+#ifdef RF_TRACE_FRAMES
+  unsigned presents = 0;
+  Uint32 idle_since = 0;
+  int idle = 0;
+#endif
   SDL_RendererInfo info = { 0 };
   (void)SDL_GetRendererInfo(app->renderer, &info);
   status = 0;
   for (;;) {
-    int drew = advance(app, snapshot_chat);
-#ifdef RF_NATIVE_NOC
-    reap_media(app);
-#endif
-    if (drew < 0) break;
-    if (drew) {
-      draw(app);
-      if (snapshot && !app->next_frame &&
-          (!snapshot_chat || (app->count > 0 && app->screen == DETAIL))) {
-        status = save_frame(app, snapshot) < 0;
-        break;
+    Uint32 started = SDL_GetTicks();
+    int redraw = advance(app, snapshot_chat);
+    if (redraw < 0) break;
+    if (redraw) {
+#ifdef RF_TRACE_FRAMES
+      if (idle) {
+        boot("frames: resume after %u ms draws=%u presents=%u\n",
+             (unsigned)(SDL_GetTicks() - idle_since), app->frame, presents);
+        idle = 0;
       }
-      SDL_RenderPresent(app->renderer);
+#endif
+      const char *capture = !snapshot_chat || (app->count > 0 && app->screen == DETAIL)
+        ? snapshot : NULL;
+      int result = render_frame(app, capture);
+      if (result) { status = result < 0; break; }
+#ifdef RF_TRACE_FRAMES
+      ++presents;
+#endif
     }
-    if (snapshot && SDL_TICKS_PASSED(SDL_GetTicks(), deadline)) {
-      status = 1;
-      break;
+    Uint32 now = SDL_GetTicks();
+    if (snapshot && SDL_TICKS_PASSED(now, deadline)) { status = 1; break; }
+    int wait = -1;
+    if (!app->background) {
+      if (app->dirty || animating(app)) {
+        if (redraw && (info.flags & SDL_RENDERER_PRESENTVSYNC)) continue;
+        Uint32 elapsed = now - started;
+        wait = elapsed < FRAME_WAIT_MS ? FRAME_WAIT_MS - (int)elapsed : 0;
+      } else if (app->cancel_armed) {
+        wait = SDL_TICKS_PASSED(now, app->cancel_until) ? 0 : (int)(app->cancel_until - now);
+      }
     }
-    if (!drew || !(info.flags & SDL_RENDERER_PRESENTVSYNC)) SDL_Delay(12);
+    if (snapshot && (wait < 0 || (Uint32)wait > deadline - now))
+      wait = (int)(deadline - now);
+#ifdef RF_TRACE_FRAMES
+    if (wait < 0 && !idle) {
+      idle_since = now;
+      idle = 1;
+      boot("frames: idle draws=%u presents=%u\n", app->frame, presents);
+    }
+#endif
+    /* SDL owns the platform event pump, including UIKit lifecycle events. */
+    SDL_Event event;
+    if (wait && SDL_WaitEventTimeout(&event, wait) && !input(app, window, &event)) break;
   }
 cleanup:
   if (status) SDL_Log("preview: %s", SDL_GetError());

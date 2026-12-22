@@ -189,6 +189,19 @@ static void test_rich_meta(RFStore *store)
   assert(n == 2 && threads[0].unread == 1);
   assert(!strcmp(threads[0].provider, "matrix") && !strcmp(threads[0].kind, "group"));
   assert(!threads[1].unread && !threads[1].provider[0]);
+
+  /* The worker uses total_changes to decide whether to wake the UI. */
+  int revision = sqlite3_total_changes(store->db);
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", 1));
+  assert(sqlite3_total_changes(store->db) == revision);
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "new", 1, 0, "$root",
+                         "image", "cat.png", 1, flat, "$reply"));
+  assert(sqlite3_total_changes(store->db) == revision);
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "new", 1, 0, "$root",
+                         "image", "cat.png", 1, flat, "$new-reply"));
+  assert(sqlite3_total_changes(store->db) == revision + 1);
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", 0));
+  assert(sqlite3_total_changes(store->db) == revision + 2);
 }
 
 int main(void)

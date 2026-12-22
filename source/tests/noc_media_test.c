@@ -1,8 +1,10 @@
 #include "noc_media.h"
+#include "noc_media_path.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* 4x4 opaque PNG, same byte sequence the NOC fixture serves. */
 static const unsigned char png[] = {
@@ -33,6 +35,14 @@ int main(void)
                          1024 * 1024, &rgba, &w, &h) == 0 && !rgba);
   assert(rf_media_decode(NULL, 0, 1024, &rgba, &w, &h) == 0);
 
-  puts("media decode checks passed");
+  char path[128];
+  assert(rf_media_path(path, sizeof path, "!helm:fixture.test", "$helm-test", 1));
+  assert(!strcmp(path, "/api/mess/media?id=%21helm%3Afixture.test&event=%24helm-test&part=1"));
+  assert(rf_media_path(path, sizeof path, "!r", "$e", -1));
+  assert(!strcmp(path, "/api/mess/media?id=%21r&event=%24e"));
+  assert(!rf_media_path(path, 24, "!r", "$e", 1));
+  assert(!rf_media_path(path, sizeof path, "!r", "$e", 64));
+
+  puts("media decode and request path checks passed");
   return 0;
 }

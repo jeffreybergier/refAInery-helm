@@ -1,6 +1,7 @@
 #include "noc_worker.h"
 #include "noc_outbox.h"
 #include "noc_media.h"
+#include "noc_media_path.h"
 #include "noc_transport.h"
 
 #include <SDL.h>
@@ -99,20 +100,6 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
   return 1;
 }
 
-static void url_encode(char *out, size_t cap, const char *in)
-{
-  size_t o = 0;
-  for (const char *p = in; *p && o + 3 < cap; ++p) {
-    unsigned char c = (unsigned char)*p;
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
-      out[o++] = (char)c;
-    else
-      o += (size_t)snprintf(out + o, cap - o, "%%%02X", c);
-  }
-  out[o] = 0;
-}
-
 /* Publish state first, then wake the UI. The event carries no owned data. */
 static void wake_ui(RFNocWorker *w)
 {
@@ -195,15 +182,10 @@ static int work(void *opaque)
     }
     SDL_UnlockMutex(w->lock);
     if (fetch) {
-      char path[1600];
-      size_t n = (size_t)snprintf(path, sizeof path, "/api/mess/media?id=");
-      url_encode(path + n, sizeof path - n, req_thread);
-      n = strlen(path);
-      n += (size_t)snprintf(path + n, sizeof path - n, "&event=");
-      url_encode(path + n, sizeof path - n, req_event);
-      if (req_part >= 0) (void)snprintf(path + n, sizeof path - n, "&part=%d", req_part);
+      char path[3 * (sizeof req_thread + sizeof req_event) + 64];
       RFResponse response = { 0 };
-      if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
+      if (rf_media_path(path, sizeof path, req_thread, req_event, req_part) &&
+          rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
           response.data) {
         unsigned char *rgba = NULL;
         int rw = 0, rh = 0;

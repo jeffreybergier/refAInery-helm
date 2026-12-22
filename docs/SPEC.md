@@ -10,7 +10,7 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 | `client-viewport` | Themeable SDL navigation and bounded visible-row rendering | `client-store` |
 | `client-listview` | Generic virtualized list core: scroll physics, indicator and window dispatch behind a data-model vtable | `client-viewport` |
 | `client-sync` | NOC reads and mutations, worker-side artwork fetch/decode with bounded handoff rings, with status reconciliation after reconnect | `client-store` |
-| `client-native` | Altivec SDL2 + AltivecCore libcurl/SQLite; iOS 5.0 ARMv7 deployment target | `client-viewport`, `client-sync` |
+| `client-native` | Altivec SDL2 + AltivecCore libcurl/SQLite; fat iOS deployment target (ARMv7 / iOS 5.0, ARM64 / iOS 7.0) | `client-viewport`, `client-sync` |
 | `client-web` | NOC-hosted WASM, browser Fetch and persistent SQLite off the render loop | `client-viewport`, `client-sync` |
 
 ## Invariants
@@ -28,6 +28,6 @@ On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, brows
 
 ## Development increments
 
-The default build still opens a clearly labeled synthetic, local-only viewport harness. The ARMv7 IPA additionally supports opt-in native NOC sync: HTTPS with a runtime PAT, a separate SQLite projection scoped to the origin and credential, and a worker for all HTTP and JSON. Opening a cached projection does not assert current connectivity. Desktop and WASM preview builds remain synthetic.
+The default build still opens a clearly labeled synthetic, local-only viewport harness. The iOS IPA additionally supports opt-in native NOC sync: HTTPS with a runtime PAT, a separate SQLite projection scoped to the origin and credential, and a worker for all HTTP and JSON. Opening a cached projection does not assert current connectivity. Desktop and WASM preview builds remain synthetic.
 
 Native FLOOR list changes and cursors commit together from `/api/sync`; a reset retains the old cache until a replacement snapshot commits. The selected FLOOR transcript keeps its own cursor and older-page position. MESS refreshes conversation lists and selected history by polling and renders inline message parts plus artwork thumbnails through the worker-side pipeline above; live event invalidation (SSE) is not part of this increment and polling remains spec-legal. Fixture-only writes support MESS plain text and durable FLOOR composer intents (goals, replies, steering and ad-hoc prompts). Remote profiles are read-only. The outbox stores exact serialized requests before dispatch, uses MESS status lookup before retrying uncertain sends, and repeats only the same durable FLOOR operation and payload. These checks do not replace the full release acceptance criteria.

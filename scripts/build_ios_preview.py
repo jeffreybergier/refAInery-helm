@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the isolated ARMv7 preview inside the Altivec Intelligence image."""
+"""Build the fat ARMv7 + ARM64 preview inside the Altivec Intelligence image."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -19,6 +19,9 @@ SDK = Path('/osxcross/modern/SDK/iPhoneOS8.4.sdk')
 TOOLS = Path('/osxcross/modern/bin')
 CORE = Path('/altivec/libs/core/build-phone')
 NAME = 'RefAIneryPreview'
+BUNDLE_ID = 'test.refainery.foundry'
+# arm64 first exists in iOS 7.0; the ARMv7 slice keeps the iOS 5.0 floor.
+TARGETS = (('armv7', 'armv7-apple-ios5.0'), ('arm64', 'arm64-apple-ios7.0'))
 SDL_VERSION = '2.0.3'
 SDL_SHA = 'a5a69a6abf80bcce713fa873607735fe712f44276a7f048d60a61bb2f6b3c90c'
 
@@ -67,6 +70,11 @@ def prepare_sdl():
            '    UIWindow *uiwindow = ((SDL_WindowData *) window->driverdata)->uiwindow;\n\n    if (fullscreen)',
            '    if (fullscreen)')
     change(source, 'src/video/uikit/SDL_uikitviewcontroller.m', '        BOOL rotate = NO;\n', '')
+    # Keep a driver-specific render error instead of the generic one so
+    # renderer failures stay diagnosable from the app's boot log.
+    change(source, 'src/render/SDL_render.c',
+           '        if (index == n) {\n            SDL_SetError("Couldn\'t find matching render driver");\n            return NULL;\n        }',
+           '        if (index == n) {\n            if (SDL_GetError()[0] == 0) {\n                SDL_SetError("Couldn\'t find matching render driver");\n            }\n            return NULL;\n        }')
     for filename in ('SDL_uikitappdelegate.m', 'SDL_uikitviewcontroller.m'):
         path = 'src/video/uikit/' + filename
         change(source, path, '- (NSUInteger)supportedInterfaceOrientations\n',
@@ -145,50 +153,72 @@ def build():
     if not SDK.is_dir() or not (CORE / 'lib/libsqlite3.a').is_file():
         raise SystemExit('The Altivec modern iOS SDK and Core phone libraries are required.')
     sdl = prepare_sdl()
-    base = ['clang', '-target', 'armv7-apple-ios5.0', '-isysroot', str(SDK),
-            '-B' + str(TOOLS), '-O2', '-Wall', '-Werror', '-Wunguarded-availability']
     external = ['-isystem', str(sdl / 'include'), '-isystem', str(CORE / 'include')]
-    objects = OUT / 'objects'
-    objects.mkdir(exist_ok=True)
-
-    def compile_source(source, flags):
-        name = '_'.join(source.relative_to(ROOT).parts)
-        dest = objects / (name + '.o')
-        run(*base, *flags, '-c', source, '-o', dest)
-        return dest
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        vendor = list(pool.map(lambda s: compile_source(s, external), sdl_sources(sdl)))
-    archive = OUT / 'libSDL2.a'
-    archive.unlink(missing_ok=True)
-    run(TOOLS / 'ar', 'rcs', archive, *vendor)
-    flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
-             '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
-    if os.environ.get('HELM_TRACE_FRAMES') == '1':
-        flags.append('-DRF_TRACE_FRAMES')
-    if os.environ.get('HELM_BENCHMARK') == '1':
-        flags.append('-DRF_BENCHMARK')
     native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox')]
     libraries = [CORE / 'lib' / name for name in
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
-    app = []
+    frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
+                  'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
     sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c'])
-    for source in sources:
-        # The ARMv7 deployment target has no TLS; Helm only uses stb_image's
-        # default decode settings and never reads its failure strings.
-        if source.name == 'noc_media.c':
-            # This unit instantiates the vendored decoder; compile it with
-            # warnings-as-errors, but don't run the analyzer over stb_image.
-            app.append(compile_source(source, [*flags, '-DSTBI_NO_THREAD_LOCALS',
-                                               '-DSTBI_NO_FAILURE_STRINGS']))
-        else:
-            run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
-                source, '-o', objects / (source.stem + '.plist'))
-            app.append(compile_source(source, flags))
+
+    binaries = []
+    for arch, target in TARGETS:
+        base = ['clang', '-target', target, '-isysroot', str(SDK),
+                '-B' + str(TOOLS), '-O2', '-Wall', '-Werror', '-Wunguarded-availability']
+        objects = OUT / f'objects-{arch}'
+        objects.mkdir(exist_ok=True)
+
+        def compile_source(source, flags, base=base, objects=objects):
+            name = '_'.join(source.relative_to(ROOT).parts)
+            dest = objects / (name + '.o')
+            run(*base, *flags, '-c', source, '-o', dest)
+            return dest
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            vendor = list(pool.map(lambda s: compile_source(s, external), sdl_sources(sdl)))
+        archive = OUT / f'libSDL2-{arch}.a'
+        archive.unlink(missing_ok=True)
+        run(TOOLS / 'ar', 'rcs', archive, *vendor)
+        flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
+                 '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
+        if os.environ.get('HELM_TRACE_FRAMES') == '1':
+            flags.append('-DRF_TRACE_FRAMES')
+        if os.environ.get('HELM_BENCHMARK') == '1':
+            flags.append('-DRF_BENCHMARK')
+        app = []
+        for source in sources:
+            # The iOS 5 ARMv7 deployment target has no TLS; Helm only uses
+            # stb_image's default decode settings and never reads its failure
+            # strings, so keep the decoder single-threaded on both slices.
+            if source.name == 'noc_media.c':
+                # This unit instantiates the vendored decoder; compile it with
+                # warnings-as-errors, but don't run the analyzer over stb_image.
+                app.append(compile_source(source, [*flags, '-DSTBI_NO_THREAD_LOCALS',
+                                                   '-DSTBI_NO_FAILURE_STRINGS']))
+            else:
+                run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
+                    source, '-o', objects / (source.stem + '.plist'))
+                app.append(compile_source(source, flags))
+        binary = OUT / f'{NAME}-{arch}'
+        run(*base, '-o', binary, *app, archive, *libraries,
+            '-lobjc', '-lm', *network_frameworks,
+            *(arg for framework in frameworks for arg in ('-framework', framework)))
+        binaries.append(binary)
+        # Standalone guest smoke test; intentionally not included in the IPA.
+        for name, source in (('noc-probe', 'noc_transport_test.c'), ('noc-sync-test', 'noc_sync_test.c')):
+            probe = OUT / f'{name}-{arch}'
+            run(*base, *flags, *native, ROOT / 'source/shared/store.c',
+                ROOT / 'source/tests' / source, '-o', probe, *libraries,
+                *network_frameworks, '-framework', 'CoreFoundation')
+    for name in ('noc-probe', 'noc-sync-test'):
+        run(TOOLS / 'lipo', '-create', *[OUT / f'{name}-{arch}' for arch, _ in TARGETS],
+            '-output', OUT / name)
+        run('ldid', '-S', OUT / name)
+
     payload = OUT / 'Payload'
     bundle = payload / (NAME + '.app')
     bundle.mkdir(parents=True, exist_ok=True)
@@ -197,22 +227,19 @@ def build():
                                  ('Default@2x.png', 640, 960),
                                  ('Default-568h@2x.png', 640, 1136)):
         (bundle / image).write_bytes(launch_image(width, height))
-    frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
-                  'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
     shutil.copyfile(CORE / 'lib/cacert.pem', bundle / 'cacert.pem')
-    run(*base, '-o', binary, *app, archive, *libraries,
-        '-lobjc', '-lm', *network_frameworks,
-        *(arg for framework in frameworks for arg in ('-framework', framework)))
-    run('ldid', '-S', binary)
-    # Standalone guest smoke test; intentionally not included in the IPA.
-    for name, source in (('noc-probe', 'noc_transport_test.c'), ('noc-sync-test', 'noc_sync_test.c')):
-        probe = OUT / name
-        run(*base, *flags, *native, ROOT / 'source/shared/store.c',
-            ROOT / 'source/tests' / source, '-o', probe, *libraries,
-            *network_frameworks, '-framework', 'CoreFoundation')
-        run('ldid', '-S', probe)
+    run(TOOLS / 'lipo', '-create', *binaries, '-output', binary)
+    # Sign with the same container entitlements a jailed Retro-DLP carries so
+    # launchd applies the app sandbox with container access (Library/
+    # Application Support stays writable inside the sandbox).
+    entitlements = OUT / f'{NAME}.entitlements'
+    entitlements.write_bytes(plistlib.dumps({
+        'application-identifier': BUNDLE_ID,
+        'com.apple.private.security.container-required': BUNDLE_ID,
+    }))
+    run('ldid', f'-S{entitlements}', binary)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({
-        'CFBundleIdentifier': 'test.refainery.foundry',
+        'CFBundleIdentifier': BUNDLE_ID,
         'CFBundleDisplayName': 'refAInery Lab', 'CFBundleName': NAME,
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',

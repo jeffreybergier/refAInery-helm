@@ -2,7 +2,7 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**The default preview is synthetic.** Without an explicit native profile it makes no network calls, and “Queue” writes only a local preview entry. The ARMv7 IPA also has an opt-in NOC mode. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
+**The default preview is synthetic.** Without an explicit native profile it makes no network calls, and “Queue” writes only a local preview entry. The iOS IPA also has an opt-in NOC mode. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -16,7 +16,7 @@ build/refainery-preview --preview-db build/local-fixture.sqlite
 
 The desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
 
-On desktop/browser, keys **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, and **Esc** goes back. On iOS the preview uses Core Text and the system keyboard via SDL. For the ARMv7 IPA, seed the project's SDK volume once from the archives in
+On desktop/browser, keys **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, and **Esc** goes back. On iOS the preview uses Core Text and the system keyboard via SDL. For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
 ```sh
@@ -24,7 +24,7 @@ podman compose --profile tools run --rm -e ALTIVEC_SDK_ARCHIVE_DIR=/root/.altive
 podman compose run --rm ios-preview
 ```
 
-The output is `build/ios-preview/RefAIneryPreview.ipa`, targeting iOS 5.0 with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. The pinned SDL2 source gets narrow compatibility patches for the iOS build; joystick/accelerometer and Core Audio aren't built in this preview. This is not a reusable Altivec SDL2 package yet.
+The output is `build/ios-preview/RefAIneryPreview.ipa`: a fat ARMv7 (iOS 5.0) + ARM64 (iOS 7.0) binary built with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. The pinned SDL2 source gets narrow compatibility patches for the iOS build; joystick/accelerometer and Core Audio aren't built in this preview. This is not a reusable Altivec SDL2 package yet.
 
 ```sh
 podman compose run --rm wasm-preview
@@ -56,7 +56,7 @@ make -j4 test analyze
 bash scripts/test_noc_fixture.sh   # requires sibling NOC and MESS checkouts
 ```
 
-The Compose iOS build also produces standalone ARMv7 `noc-probe` and `noc-sync-test` binaries outside the IPA. Copy them and the public fixture certificate to the guest. Both read the PAT on standard input: `noc-probe ORIGIN CA`, or `noc-sync-test ORIGIN CA DB MODE` with `online`, `resume`, `reset`, `offline`, `send`, `reconcile`, `floor-write`, or `floor-compose`. Use only fixture modes for write tests. The fixture slow-ACK switch delays the response after the MESS ledger records its effect.
+The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `noc-sync-test` binaries outside the IPA. Copy them and the public fixture certificate to the guest. Both read the PAT on standard input: `noc-probe ORIGIN CA`, or `noc-sync-test ORIGIN CA DB MODE` with `online`, `resume`, `reset`, `offline`, `send`, `reconcile`, `floor-write`, or `floor-compose`. Use only fixture modes for write tests. The fixture slow-ACK switch delays the response after the MESS ledger records its effect.
 
 ## Still to do before real use
 

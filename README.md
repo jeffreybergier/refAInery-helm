@@ -39,7 +39,7 @@ cp build/wasm-preview/{index.html,boot.js,foundry.css,foundry.js,foundry.wasm,no
 systemctl --user restart refainery-noc.service
 ```
 
-Open `/helm` on the normal PAT-protected NOC origin over HTTPS or loopback. HELM uses the shared SDL UI and reads live FLOOR data without writes. The PAT-free listener does not serve it. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
+On the NOC host, open `http://127.0.0.1:8000/helm` without signing in. On the normal PAT-protected NOC origin, open `/helm` and sign in as usual. Both serve the same SDL UI and read live FLOOR data without writes. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
 
 For automated regression testing only, the smoke test supplies its own test NOC and opens and closes a `pw` tab without using a deployed service or live data:
 

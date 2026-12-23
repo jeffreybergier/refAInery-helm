@@ -16,7 +16,7 @@
 #include "viewport.h"
 #include "store.h"
 
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
 #include "noc_worker.h"
 #include "noc_outbox.h"
 #endif
@@ -90,7 +90,7 @@ typedef struct {
   SDL_Renderer *renderer;
   SDL_Texture *backdrop;
   RFStore store;
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
   unsigned noc_revision;
 #endif
@@ -161,7 +161,7 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
 /* Artwork keys join thread, event and part with 0x1F; Matrix ids can never
  * contain that byte, so prefix matching stays unambiguous. */
 #define MEDIA_PREFIX "%s\x1f%s\x1f"
@@ -221,7 +221,7 @@ static int body_part(const RFPart *p, void *ctx)
   return 0;
 }
 
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
 typedef struct { App *app; const RFEntry *item; int index; } PfCtx;
 
 static int pf_part(const RFPart *p, void *ctx)
@@ -450,7 +450,7 @@ static void prepare_rows(App *app)
   if (rc2 == SQLITE_OK) {
     app->win_first = (int)want;
     app->win_n = (int)got;
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
     if (app->screen == DETAIL && app->module == RF_MESS) prefetch_entries(app);
 #endif
   } else {
@@ -529,7 +529,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     label(app, item->author, 32 + dx, y + 10, 270, 13, 1, 1, theme->brass);
     label(app, text, 32 + dx, y + 31, 293, 15, 2, 0,
           item->redacted ? theme->dim : theme->ink);
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
     {
       char prefix[MEDIA_KEY_SIZE];
       (void)snprintf(prefix, sizeof prefix, MEDIA_PREFIX, rc->view->thread, item->id);
@@ -597,7 +597,7 @@ static int tools_hit(App *app, int x, int y)
   return ELEM_NONE;
 }
 
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
 static void tool_action(App *app, int tool)
 {
   char path[512];
@@ -933,7 +933,7 @@ static int compose_ready(const App *app)
 /* The durable queue is the only boundary that can consume a draft. */
 static int queue_draft(App *app)
 {
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   if (app->networked) {
     if (!app->fixture_write) return 0;
     if (app->module == RF_FLOOR && app->session_detail) {
@@ -979,7 +979,7 @@ static void sessions_rebuild(App *app)
 static void open_list(App *app)
 {
   long count = 0;
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   rf_noc_worker_select(app->noc, app->module, "");
 #endif
   if (sessions_mode(app)) {
@@ -998,7 +998,7 @@ static void open_list(App *app)
 
 static void refresh_detail(App *app)
 {
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   app->can_queue = app->fixture_write && rf_noc_can_queue(&app->store, app->module, app->thread);
 #endif
   long count = 0;
@@ -1019,7 +1019,7 @@ static void refresh_detail(App *app)
 
 static void open_detail(App *app)
 {
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   rf_noc_worker_select(app->noc, app->module, app->thread);
 #endif
   refresh_detail(app);
@@ -1452,7 +1452,7 @@ static int advance(App *app, int snapshot_chat)
   while (SDL_PollEvent(&event)) {
     if (!input(app, app->window, &event)) return -1;
   }
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   if (app->networked &&
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf)) {
     if (!strcmp(app->outcome_buf, "STATISTICS UPDATED")) {
@@ -1756,12 +1756,21 @@ int main(int argc, char **argv)
   App *app = calloc(1, sizeof *app);
   char *pref = NULL;
   int status = 1;
-#if defined(__IPHONEOS__)
+#if defined(__IPHONEOS__) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
   char local_path[2048];
+#endif
+#if defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT)
+  if (!app) goto cleanup;
+  int mode = rf_noc_worker_config(&app->noc, NULL, local_path, sizeof local_path);
+  if (mode < 0) { SDL_SetError("Invalid browser NOC profile"); goto cleanup; }
+  app->networked = mode;
+  if (mode) path = local_path;
+#endif
+#if defined(__IPHONEOS__)
   if (!strcmp(path, ":memory:")) {
     pref = SDL_GetPrefPath("refAInery", "FoundryPreview");
     if (!pref) goto cleanup;
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
     if (!app) goto cleanup;
     int mode = rf_noc_worker_config(&app->noc, pref, local_path, sizeof local_path);
     if (mode < 0) { SDL_SetError("Invalid native NOC profile"); goto cleanup; }
@@ -1795,7 +1804,7 @@ int main(int argc, char **argv)
   if (open_rc != SQLITE_OK) goto cleanup;
   rf_store_trace = NULL;
   boot("boot: store-open-ok\n");
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
     app->fixture_write = rf_noc_worker_writable(app->noc);
@@ -1883,7 +1892,7 @@ cleanup:
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {
     ghost_clear(&app->ghost);
-#ifdef RF_NATIVE_NOC
+#ifdef RF_NOC_CLIENT
     rf_noc_worker_close(app->noc);
 #endif
     rf_store_close(&app->store);

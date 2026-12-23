@@ -86,7 +86,7 @@ bench: build/helm-benchmark
 	python3 scripts/summarize_benchmark.py build/bench.log
 
 analyze: | build
-	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c $(wildcard source/tests/*.c); do \
+	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
 

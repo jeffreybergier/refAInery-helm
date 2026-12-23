@@ -10,7 +10,8 @@ refAInery umbrella.
 - `source/shared/` — portable C/SDL2 core (main, store, viewport, worker,
   theme, text backends for desktop/Pango and WASM/canvas)
 - `source/iOS/` — iOS-only text backend (Core Text)
-- `source/web/` — browser preview assets (HTML/CSS/JS)
+- `source/native/` — shared C NOC worker, protocol and media code (historical path), plus the native profile and HTTP adapters
+- `source/web/` — browser bootstrap and HTTP adapter; do not add workflow or protocol interpretation here
 - `source/tests/` — unit tests (store keyset, viewport cursor, worker)
 - `scripts/` — iOS and WASM preview build scripts (run inside the pinned
   Podman services from `compose.yml`)
@@ -33,5 +34,5 @@ translation units.
 
 - Keep platform-specific code out of `source/shared/`; add a sibling folder
   under `source/` instead.
-- The preview is deliberately synthetic: no network calls, no provider
-  commands. Keep it that way until SPEC.md says otherwise.
+- Keep standalone previews synthetic. Connected builds may access only NOC's
+  client API under the conditions in `docs/SPEC.md`; use isolated NOC data for tests.

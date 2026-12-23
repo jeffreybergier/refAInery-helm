@@ -558,9 +558,9 @@ int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     int delta = module == RF_FLOOR && *cursor && !offset;
     int n;
     if (module == RF_FLOOR && delta)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?tier=1&order=desc&after=%s", target, encoded);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=1&order=desc&after=%s", target, encoded);
     else if (module == RF_FLOOR)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?tier=1&order=desc&offset=%lld", target, offset);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=1&order=desc&offset=%lld", target, offset);
     else
       n = snprintf(path, sizeof path, "/api/mess/history?id=%s%s%s", target, *cursor ? "&from=" : "", encoded);
     if (n < 0 || (size_t)n >= sizeof path) return 0;

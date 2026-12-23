@@ -163,7 +163,8 @@ def build():
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
-    sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c'])
+    sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
+                    ROOT / 'source/native/noc_platform.c'])
 
     binaries = []
     for arch, target in TARGETS:
@@ -184,7 +185,7 @@ def build():
         archive.unlink(missing_ok=True)
         run(TOOLS / 'ar', 'rcs', archive, *vendor)
         flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
-                 '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NATIVE_NOC']
+                 '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
             flags.append('-DRF_TRACE_FRAMES')
         if os.environ.get('HELM_BENCHMARK') == '1':

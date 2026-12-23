@@ -2,6 +2,25 @@
 
 var Module = {
   canvas: document.getElementById('canvas'),
+  nocEnabled: location.pathname === '/helm/',
+  nocRevoked: false,
+  nocUnauthorized() {
+    this.nocRevoked = true;
+    this.canvas.hidden = true;
+    document.getElementById('status').textContent = 'Your NOC session is no longer authorized.';
+    document.getElementById('sign-in').hidden = false;
+  },
+  nocRequest(path, body, limit, mailbox) {
+    import('./noc-worker.mjs').then(
+      bridge => bridge.request(this, path, body, limit, mailbox),
+      () => {
+        document.getElementById('status').textContent = 'Could not start the NOC connection.';
+        const slot = mailbox >>> 2;
+        Atomics.store(this.HEAP32, slot, 1);
+        Atomics.notify(this.HEAP32, slot);
+      },
+    );
+  },
   onRuntimeInitialized() { document.getElementById('status').textContent = ''; },
   onAbort() {
     document.getElementById('status').textContent = crossOriginIsolated ?

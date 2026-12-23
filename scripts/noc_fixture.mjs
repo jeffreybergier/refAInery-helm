@@ -47,7 +47,7 @@ const hub = {
     ] } };
     if (method === 'floor.sessionOperation' && input.op === 'detail' && input.key === session) {
       const query = new URLSearchParams(input.query);
-      if (query.has('after') && query.has('offset')) return { status: 400 };
+      if (query.get('format') !== 'text' || (query.has('after') && query.has('offset'))) return { status: 400 };
       const unchanged = query.get('after') === transcriptCursor;
       return { result: { entries: unchanged ? [] : [{ line: 1, title: 'Fixture operator', body: [
         { format: 'plain', text: 'A cached FLOOR transcript' },

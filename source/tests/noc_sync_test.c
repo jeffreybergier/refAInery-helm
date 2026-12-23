@@ -1,5 +1,6 @@
 #include "noc_outbox.h"
 #include "parts.h"
+#include <curl/curl.h>
 #include <stdio.h>
 #include <string.h>
 

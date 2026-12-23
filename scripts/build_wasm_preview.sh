@@ -13,17 +13,38 @@ fi
 printf '%s  %s\n' "$hash" "$src/sqlite.zip" | sha256sum -c -
 python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$src/sqlite.zip" "$src"
 sqlite="$src/sqlite-amalgamation-$version"
+cjson="$src/cjson-1.7.19"
+mkdir -p "$cjson"
+fetch_cjson() {
+  file=$1 digest=$2
+  if [ ! -f "$cjson/$file" ]; then
+    curl -fLsS "https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.19/$file" -o "$cjson/$file.download"
+    printf '%s  %s\n' "$digest" "$cjson/$file.download" | sha256sum -c -
+    mv "$cjson/$file.download" "$cjson/$file"
+  fi
+  printf '%s  %s\n' "$digest" "$cjson/$file" | sha256sum -c -
+}
+fetch_cjson cJSON.c 298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d
+fetch_cjson cJSON.h 25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee
 emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
+emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
+emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \
+  -c source/web/noc_platform.c -o "$src/noc_platform.o"
 emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
-  -isystem "$sqlite" source/shared/main.c source/shared/store.c \
+  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8 \
+  -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
+  -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
+  source/shared/main.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \
-  "$src/sqlite.o" -o "$out/foundry.js"
+  source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c \
+  source/native/noc_media.c \
+  "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/foundry.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers
 # so the full host Clang can analyze the WASM translation units separately.
 sysroot="$(em-config CACHE)/sysroot"
 mkdir -p "$src/analyzer-sysroot"
 cp -R "$sysroot/include" "$src/analyzer-sysroot/"
-cp source/web/index.html source/web/foundry.css source/web/boot.js "$out/"
+cp source/web/index.html source/web/foundry.css source/web/boot.js source/web/noc-*.mjs "$out/"
 ls "$out"

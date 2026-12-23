@@ -2,7 +2,7 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**The default preview is synthetic.** Without an explicit native profile it makes no network calls, and “Queue” writes only a local preview entry. The iOS IPA also has an opt-in NOC mode. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
+**Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted browser candidate attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -31,7 +31,13 @@ podman compose run --rm wasm-preview
 sh scripts/analyze_wasm_preview.sh
 ```
 
-WASM links the same SQLite source version as the pinned Altivec image. To serve the preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Do not expose the trusted-local listener. The browser needs the cross-origin isolation headers NOC supplies to launch the SQLite worker.
+WASM links the same SQLite source version as the pinned Altivec image. NOC hosts `/helm/` with the cross-origin isolation headers the worker needs. The browser adapter uses the normal NOC authentication policy: PAT-backed sign-in on the protected listener, no PAT on the dedicated loopback listener. The following test drives the SDL MESS workflow through both listeners with synthetic data and no deployed service or credentials:
+
+```sh
+node --test source/tests/browser-mess.test.mjs
+```
+
+This is a candidate check, not permission to replace the deployed bundle. Browser cache and full cross-platform workflow verification remain open.
 
 ## Frame pacing and diagnostics
 
@@ -60,7 +66,7 @@ The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `
 
 ## Still to do before real use
 
-- Keychain-backed provisioning and account lifecycle UI; authenticated Fetch and persistent cache on the web; MESS live invalidation and richer projections. Deployed profiles currently remain read-only.
+- Keychain-backed provisioning and account lifecycle UI; persistent cache and reload restoration in the shared client; MESS live invalidation and richer projections. Deployed profiles currently remain read-only.
 - Full-length, variable-height transcript rows and mobile IME coverage beyond the preview. Current rows show bounded excerpts.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 

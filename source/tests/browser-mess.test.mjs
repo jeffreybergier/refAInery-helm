@@ -1,0 +1,102 @@
+// Run with: node --test source/tests/browser-mess.test.mjs (requires built WASM and pw).
+// This fixture serves synthetic data only. It never calls deployed NOC or providers.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { createPatStore } from '../../../refAInery-noc/source/pats.js';
+import { listenForWebListeners } from '../../../refAInery-noc/source/web.js';
+
+const pw = async (...args) => JSON.parse((await promisify(execFile)(join(homedir(), '.local/bin/pw'), args,
+  { timeout: 15_000 })).stdout);
+const pat = `rfn_${'1'.repeat(64)}`;
+const room = '!helm-browser:fixture.test';
+const key = '2'.repeat(64);
+const artwork = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC';
+
+async function waitFor(predicate, description) {
+  for (let i = 0; i < 75; i++) {
+    if (await predicate()) return;
+    await delay(200);
+  }
+  assert.fail(description);
+}
+
+for (const trustedLocal of [true, false]) test(`the shared SDL client reads MESS on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
+  { timeout: 60_000 }, async t => {
+  const seen = { list: 0, history: [], media: [] };
+  let tokenValid = true;
+  const pats = createPatStore(() => tokenValid ? [pat] : []);
+  await pats.refresh();
+  t.after(pats.close);
+  const hub = {
+    floorConnected: () => true,
+    call: async method => method === 'floor.sessionSnapshot' ? { result: { rows: [{ revision: '1', session: {
+      title: 'Fixture FLOOR', key, modified: 41,
+    } }], requests: [] } } : { status: 404 },
+    onMessChange: () => () => {},
+    async callModule(role, method, params) {
+      assert.equal(role, 'mess');
+      if (method === 'mess.conversations') {
+        seen.list++;
+        return { result: { conversations: [{ id: room, title: 'Fixture MESS', timestamp: 1_750_000_000_000,
+          provider: 'matrix', account: 'fixture', sendText: true }], next: null } };
+      }
+      if (method === 'mess.history') {
+        seen.history.push(params.id);
+        return { result: { messages: [{ id: '$welcome', sender: 'Fixture correspondent',
+          timestamp: 1_750_000_000_000, text: 'Shared MESS history',
+          parts: [{ text: 'Shared MESS ' }, { emoji: '🎉', available: true }, { text: 'history' }],
+        }], next: null } };
+      }
+      if (method === 'mess.media') {
+        seen.media.push([params.id, params.event]);
+        return { result: { data: artwork, mime: 'image/png', kind: 'emoji', name: 'fixture artwork' } };
+      }
+      return { status: 404 };
+    },
+  };
+  const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats,
+    helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
+  t.after(listeners.close);
+  const origin = `http://localhost:${listeners.web.port}`;
+  assert.equal((await fetch(`${origin}/helm/context`)).status, 401);
+  let target = `http://127.0.0.1:${listeners.local.port}/helm`;
+  if (!trustedLocal) {
+    // Obtain a real NOC session with the synthetic PAT, without typing a
+    // token in Chromium. The throwaway bootstrap server issues the cookie.
+    const login = await fetch(`${origin}/helm/`, { method: 'POST', redirect: 'manual',
+      headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ pat }) });
+    assert.equal(login.status, 303);
+    const bootstrap = createServer((req, res) => {
+      res.writeHead(303, { Location: `${origin}/helm/`, 'Set-Cookie': login.headers.get('set-cookie') }).end();
+    });
+    bootstrap.listen(0, '127.0.0.1');
+    await once(bootstrap, 'listening');
+    t.after(() => bootstrap.close());
+    target = `http://localhost:${bootstrap.address().port}`;
+  }
+  const tab = String((await pw('open', target)).tabId);
+  t.after(() => pw('close', tab).catch(() => {}));
+  await waitFor(() => seen.list > 0, 'HELM did not request MESS conversations from NOC');
+  await pw('click', tab, '--selector', 'canvas');
+  await pw('press', tab, '1');
+  await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'MESS', 'SDL did not open MESS');
+  await pw('press', tab, 'Enter');
+  await waitFor(() => seen.history.includes(room), 'opening the SDL row did not request matching MESS history');
+  await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Fixture MESS', 'SDL did not open the real row');
+  await waitFor(() => seen.media.some(([id, event]) => id === room && event === '$welcome'),
+    'the shared visual pipeline did not request artwork for the visible MESS event');
+  if (!trustedLocal) {
+    tokenValid = false;
+    await pats.refresh();
+    await waitFor(async () => (await pw('evaljs', tab, '({ hidden: document.querySelector("canvas").hidden })')).hidden,
+      'the protected client did not hide data after PAT revocation');
+  }
+});

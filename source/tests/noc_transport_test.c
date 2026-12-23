@@ -1,5 +1,6 @@
 #include "noc_transport.h"
 #include <assert.h>
+#include <curl/curl.h>
 #include <stdio.h>
 #include <string.h>
 

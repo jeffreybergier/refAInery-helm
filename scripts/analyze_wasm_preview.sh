@@ -7,5 +7,9 @@ for unit in main store viewport listview theme text_canvas; do
   clang --analyze --target=wasm32-unknown-emscripten --sysroot="$sysroot" \
     -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -Werror -pthread \
     -isystem "$sysroot/include/SDL2" -isystem "$sysroot/include/compat" \
-    -isystem "$sqlite" "source/shared/$unit.c" -o "$src/$unit.plist"
+    -isystem "$sqlite" -DRF_NOC_CLIENT -Isource/native -Isource/shared \
+    "source/shared/$unit.c" -o "$src/$unit.plist"
 done
+clang --analyze --target=wasm32-unknown-emscripten --sysroot="$sysroot" \
+  -Xanalyzer -analyzer-werror -std=gnu11 -Wall -Wextra -Werror -pthread \
+  -Isource/native source/web/noc_platform.c -o "$src/noc_platform.plist"

@@ -167,7 +167,7 @@ async function run() {
     const timeout = () => { clearTimeout(timer); timer = setTimeout(() => abort.abort(), 15_000); };
     try {
       timeout();
-      const context = await fetch('/foundry/context', { ...options, signal: abort.signal });
+      const context = await fetch('/helm/context', { ...options, signal: abort.signal });
       if (context.status === 401) { revoke(); return; }
       if (!context.ok) throw new Error('NOC unavailable');
       const { cacheScope } = await boundedJson(context);

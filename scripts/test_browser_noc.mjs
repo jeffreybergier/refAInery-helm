@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 
 const [noc, bundle] = process.argv.slice(2);
 if (!noc || !bundle) throw new Error('Usage: node scripts/test_browser_noc.mjs NOC_CHECKOUT BUILT_WASM_BUNDLE');
-const fixture = spawn(process.execPath, [new URL('./browser_noc_fixture.mjs', import.meta.url).pathname, noc, bundle],
+const fixture = spawn(process.execPath, [new URL('../source/tests/browser_noc_fixture.mjs', import.meta.url).pathname, noc, bundle],
   { stdio: ['ignore', 'pipe', 'inherit'] });
 const finished = once(fixture, 'exit');
 const pw = async (...args) => JSON.parse((await promisify(execFile)(join(homedir(), '.local/bin/pw'), args,
@@ -22,7 +22,7 @@ try {
   const first = await lines[Symbol.asyncIterator]().next();
   assert(!first.done, 'fixture did not start');
   const { origin, bootstrap } = JSON.parse(first.value);
-  assert.equal((await fetch(`${origin}/foundry/context`)).status, 401);
+  assert.equal((await fetch(`${origin}/helm/context`)).status, 401);
   tab = String((await pw('open', bootstrap)).tabId);
   const observe = () => pw('evaljs', tab, `(() => ({ title: document.title, isolated: crossOriginIsolated,
     state: document.querySelector('#status')?.textContent,
@@ -44,7 +44,7 @@ try {
   const end = await until(x => x.title === 'Fixture FLOOR r1' && x.position > 0);
   await pw('press', tab, 'PageUp');
   const reading = await until(x => x.position > 0 && x.position < end.position);
-  await pw('goto', tab, `${origin}/foundry/`);
+  await pw('goto', tab, `${origin}/helm/`);
   await until(x => x.title === 'Fixture FLOOR r1' && x.state === 'FLOOR: current' && x.position === reading.position);
   await pw('click', tab, '--selector', 'canvas');
   await pw('press', tab, 'l');

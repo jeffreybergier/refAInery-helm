@@ -2,7 +2,7 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
-**The standalone preview is synthetic.** Its “Queue” writes only a local preview entry. The ARMv7 IPA has an opt-in NOC mode, and the bundle served by NOC at `/foundry/` connects read-only to FLOOR. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
+**The standalone preview is synthetic.** Its “Queue” writes only a local preview entry. The ARMv7 IPA has an opt-in NOC mode, and the bundle served by NOC at `/helm/` connects read-only to FLOOR. The full release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -31,13 +31,21 @@ podman compose run --rm wasm-preview
 sh scripts/analyze_wasm_preview.sh
 ```
 
-WASM links the same SQLite source version as the pinned Altivec image. To serve the connected preview, set `REFAINERY_NOC_FOUNDRY_DIR` to the absolute path to `build/wasm-preview` in an **isolated** NOC instance and visit `/foundry/` on the PAT-protected listener over HTTPS or loopback. Use the companion NOC and FLOOR changes for `/foundry/context`, `/api/sync?ready=1`, and `format=text` transcript reads. The dedicated PAT-free listener does not serve this bundle. The browser needs the cross-origin isolation headers NOC supplies for threaded WASM. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
+WASM links the same SQLite source version as the pinned Altivec image. To install HELM in the regular NOC, copy the built bundle into `refAInery-helm/build/noc-helm/` next to the NOC checkout, then restart NOC once. For a build made in the deployed checkout:
 
-For the read-only browser fixture, pass the isolated NOC checkout explicitly. The smoke test opens and closes its own tab in the `pw` test browser, using no deployed service or live data:
+```sh
+mkdir -p build/noc-helm
+cp build/wasm-preview/{index.html,boot.js,foundry.css,foundry.js,foundry.wasm,noc-worker.mjs,noc-protocol.mjs} build/noc-helm/
+systemctl --user restart refainery-noc.service
+```
+
+Open `/helm` on the normal PAT-protected NOC origin over HTTPS or loopback. HELM uses the shared SDL UI and reads live FLOOR data without writes. The PAT-free listener does not serve it. Use **2 / Enter** to open a FLOOR transcript, **Page Up / Page Down** to move, and **L** when Load older is offered.
+
+For automated regression testing only, the smoke test supplies its own test NOC and opens and closes a `pw` tab without using a deployed service or live data:
 
 ```sh
 node --test source/tests/noc_browser_test.mjs
-node scripts/test_browser_noc.mjs /path/to/noc-checkout build/wasm-preview
+node scripts/test_browser_noc.mjs ../refAInery-noc build/wasm-preview
 ```
 
 ## Native NOC on the disposable VM

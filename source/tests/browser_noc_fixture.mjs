@@ -40,18 +40,18 @@ const hub = {
     return { status: 404 };
   },
 };
-const web = await listenForWeb({ host: '127.0.0.1', port: 0, hub, pats, foundryDirectory: resolve(bundlePath) });
+const web = await listenForWeb({ host: '127.0.0.1', port: 0, hub, pats, helmDirectory: resolve(bundlePath) });
 const origin = `http://127.0.0.1:${web.port}`;
 const route = `/start-${randomBytes(16).toString('hex')}`;
 const bootstrap = createServer(async (req, res) => {
   if (req.method !== 'GET' || req.url !== route) { res.writeHead(404).end(); return; }
   bootstrap.close();
   try {
-    const response = await fetch(`${origin}/foundry/`, { method: 'POST', redirect: 'manual',
+    const response = await fetch(`${origin}/helm/`, { method: 'POST', redirect: 'manual',
       headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ pat }) });
     const cookie = response.headers.get('set-cookie');
     if (response.status !== 303 || !cookie) throw new Error('Fixture login failed');
-    res.writeHead(303, { Location: `${origin}/foundry/`, 'Set-Cookie': cookie, 'Cache-Control': 'no-store' }).end();
+    res.writeHead(303, { Location: `${origin}/helm/`, 'Set-Cookie': cookie, 'Cache-Control': 'no-store' }).end();
   } catch { res.writeHead(500).end(); }
 });
 bootstrap.listen(0, '127.0.0.1');

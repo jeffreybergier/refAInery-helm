@@ -2,7 +2,7 @@
 
 var Module = {
   canvas: document.getElementById('canvas'),
-  nocEnabled: location.pathname === '/foundry/',
+  nocEnabled: location.pathname === '/helm/',
   onRuntimeInitialized() { document.getElementById('status').textContent = ''; },
   onAbort() {
     document.getElementById('status').textContent = crossOriginIsolated ?

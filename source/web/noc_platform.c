@@ -9,6 +9,11 @@
 
 #define RF_BODY_MAX (8u * 1024u * 1024u)
 
+void rf_web_observe_viewport(void)
+{
+  EM_ASM({ Module.observeViewport(); });
+}
+
 int rf_noc_profile_load(RFNocProfile *profile, const char *prefs)
 {
   (void)prefs;

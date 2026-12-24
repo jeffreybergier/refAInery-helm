@@ -26,6 +26,13 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 
 On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, browse older history, see new data without jumping the viewport, and send text. Kill/restart mid-send and reconcile without duplicates. Verify bounded work with a large SQLite fixture and collect frame intervals and window-fetch latency during scroll and updates; compare on an authorized physical device against a 16.7 ms frame budget before claiming 60 Hz. No test sends to real chat rooms or writes live goal state.
 
+## Responsive navigation
+
+1. A single screen uses the available width and height. Text and controls retain their normal size in ordinary windows; short windows get a compact home layout. Resize keeps the selected screen, draft, and scroll position (or keeps a conversation pinned to the bottom if it was already there).
+2. When two usable portrait-width panes fit, show the existing Home → List → Detail path in a horizontal strip; otherwise show only the deepest pane. A new selection replaces descendants, Back pops, and navigation reveals the new deepest pane. Each pane scrolls vertically and remains interactive while visible; the strip scrolls horizontally. Crossing the breakpoint does not change the navigation path.
+
+Verify the layout and navigation with `make -j4 test analyze` and the isolated Chromium WASM preview (`podman compose run --rm wasm-preview`). No server protocol or storage changes are required.
+
 ## Development increments
 
 Standalone builds still use synthetic data. The iOS IPA can open a configured NOC over HTTPS with a runtime PAT and a separate SQLite projection scoped to the origin and credential. The `/helm/` WASM candidate uses that listener's same-origin browser session or loopback trust. Both targets compile the same C NOC worker, protocol handling, SQLite projection, artwork pipeline and SDL UI. The browser adapter passes only HTTP bytes to the worker; it does not implement application workflows.

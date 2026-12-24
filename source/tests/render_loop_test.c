@@ -85,6 +85,15 @@ int main(void)
   advance_effects(app, start + CANCEL_CONFIRM_MS);
   CHECK(!app->cancel_armed && app->dirty && app->frame == presents);
 
+  SDL_SetWindowSize(app->window, 820, 440);
+  layout(app, app->window);
+  int logical_w = 0, logical_h = 0;
+  SDL_RenderGetLogicalSize(app->renderer, &logical_w, &logical_h);
+  CHECK(logical_w == 820 && logical_h == 440);
+  SDL_Rect floor = card_box(app, 1);
+  CHECK(floor.y + floor.h < finish_box(app).y);
+  CHECK(hit(app, floor.x + floor.w - 1, floor.y + 1) == ELEM_FLOOR);
+
   CHECK(rf_store_open(&app->store, ":memory:") == SQLITE_OK);
   CHECK(sqlite3_exec(app->store.db, "CREATE TRIGGER reject_send BEFORE INSERT ON outbox "
                      "BEGIN SELECT raise(ABORT,'fixture failure'); END", NULL, NULL, NULL) == SQLITE_OK);
@@ -96,7 +105,13 @@ int main(void)
   memset(text, '"', TEXT_LIMIT - 3);
   memcpy(text + TEXT_LIMIT - 3, "雪", sizeof "雪");
   strcpy(app->draft, text);
+  SDL_SetWindowSize(app->window, 390, 1100);
+  layout(app, app->window);
+  SDL_RenderGetLogicalSize(app->renderer, &logical_w, &logical_h);
+  CHECK(logical_w == 390 && logical_h == 1100);
+  CHECK(app->writing && !strcmp(app->draft, text));
   SDL_Rect queue = queue_box(app);
+  CHECK(queue.x + queue.w == logical_w - 13);
   click(app, queue.x + 1, queue.y + 1);
   CHECK(app->writing && !strcmp(app->draft, text) && app->pending_n == 0);
   CHECK(sqlite3_exec(app->store.db, "DROP TRIGGER reject_send", NULL, NULL, NULL) == SQLITE_OK);

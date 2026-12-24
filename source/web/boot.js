@@ -21,6 +21,12 @@ var Module = {
       },
     );
   },
+  observeViewport() {
+    const viewport = this.canvas.parentElement;
+    const resize = () => this._rf_browser_resize(viewport.clientWidth, viewport.clientHeight);
+    new ResizeObserver(resize).observe(viewport);
+    resize();
+  },
   onRuntimeInitialized() { document.getElementById('status').textContent = ''; },
   onAbort() {
     document.getElementById('status').textContent = crossOriginIsolated ?

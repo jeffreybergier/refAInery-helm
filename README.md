@@ -16,7 +16,9 @@ build/refainery-preview --preview-db build/local-fixture.sqlite
 
 The desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
 
-On desktop/browser, keys **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, and **Esc** goes back. On iOS the preview uses Core Text and the system keyboard via SDL. For the iOS IPA, seed the project's SDK volume once from the archives in
+In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
+
+On iOS the preview uses Core Text and the system keyboard via SDL. For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
 ```sh

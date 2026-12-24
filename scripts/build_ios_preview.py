@@ -245,7 +245,9 @@ def build():
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
-        'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait'],
+        'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
+                                             'UIInterfaceOrientationLandscapeLeft',
+                                             'UIInterfaceOrientationLandscapeRight'],
         'CFBundleURLTypes': [{'CFBundleURLSchemes': ['refainery-foundry-preview']}],
     }))
     with ZipFile(OUT / (NAME + '.ipa'), 'w', ZIP_DEFLATED) as ipa:

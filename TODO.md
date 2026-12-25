@@ -12,6 +12,9 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 - [x] Show initial connection, empty lists, read-only state and failed list refreshes.
 - [ ] Distinguish offline, authentication failure, empty transcripts and stale detail data.
 
+- [x] Add FLOOR transcript tier and order controls. Open Stats immediately and handle large responses off the render thread.
+- [ ] Verify the FLOOR toolbar and statistics paging on small iOS screens and compare mixed-card transcripts with legacy NOC.
+
 ## 2. Trustworthy lists
 
 - [x] Remove the 256-session and 64-request cutoffs; expose oldest-first ordering and MESS unread markers.

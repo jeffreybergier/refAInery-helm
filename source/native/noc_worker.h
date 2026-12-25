@@ -11,7 +11,12 @@ int rf_noc_worker_writable(const RFNocWorker *worker);
 int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path,
                          const char *json);
 int rf_noc_worker_busy(const RFNocWorker *worker);
-int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size);
+typedef struct {
+  char session[RF_ID_SIZE];
+  char lines[14][128];
+  size_t count;
+} RFNocReport;
+int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
 /* Latest list poll: 0 connecting, 1 successful, -1 failed. */

@@ -16,7 +16,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   (void)noc;
   assert(!body && sqlite3_get_autocommit(db.db));
   const char *json = NULL;
-  char response[5000];
+  static char response[80000];
   if (!strcmp(path, "/api/mess/conversations")) {
     json = long_page ? "{\"conversations\":[{\"id\":\"deep\",\"title\":\"Deep\"}]}" :
       empty == 1 ? "{\"stale\":true,\"conversations\":[]}" :
@@ -43,7 +43,16 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
     else if (!strcmp(path, "/api/mess/history?id=room&from=a%2Bb"))
       json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
         "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
-    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=1&order=desc&offset=0"))
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "/statistics")) {
+      snprintf(response, sizeof response, "{\"spanMs\":123,\"usage\":{\"records\":42},\"extra\":\"%070000d\"}", 1);
+      json = response;
+    } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&offset=0"))
+      json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"title\":\"Thought\",\"body\":[{\"text\":\"expanded\"}]}]}";
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&after=thinking"))
+      json = "{\"cursor\":\"thinking\",\"entries\":[]}";
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=3&order=desc&offset=0"))
+      json = "{}";
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=2&order=desc&offset=0"))
     {
       snprintf(response, sizeof response, "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"text\":\"%04000d\"},{\"text\":\"雪\"}]}]}", 1);
       json = response;
@@ -83,7 +92,11 @@ int main(void)
   RFNoc noc = {0};
   assert(rf_noc_action(&noc, "cancel", "/api/requests/request-a/cancel", NULL) == RF_ACTION_ACCEPTED);
   assert(rf_noc_action(&noc, "wrap-up", "/api/requests/request-a/wrap-up", NULL) == RF_ACTION_ACCEPTED);
-  assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
+  assert(rf_store_open(&db, file) == SQLITE_OK);
+  assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
+    "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
+  assert(rf_noc_outbox_init(&db));
+  assert(rf_noc_tier(&db, "old") == 1 && count("SELECT older FROM noc_transcripts WHERE cursor='saved'") == 12);
   assert(rf_noc_mess(&noc, &db));
   RFHistoryChange change;
   assert(rf_noc_backfill(&noc, &db, 100, &change) && calls == 1);
@@ -111,6 +124,17 @@ int main(void)
   changed = 1;
   assert(rf_noc_mess(&noc, &db) && rf_noc_backfill(&noc, &db, 202, &change));
   assert(count("SELECT count(*) FROM entries WHERE module=1") == 3);
+  int prior_calls = calls;
+  char lines[14][128];
+  assert(rf_noc_statistics(&noc, &db, KEY));
+  assert(rf_noc_statistics_render(&db, KEY, lines, 14) >= 2 && !strcmp(lines[1], "Records: 42"));
+  assert(rf_noc_tier(&db, KEY) == 2);
+  assert(rf_noc_change_tier(&noc, &db, KEY, 4));
+  assert(count("SELECT count(*) FROM entries WHERE module=2") == 1);
+  assert(count("SELECT count(*) FROM entries WHERE body='expanded'") == 1);
+  assert(!rf_noc_change_tier(&noc, &db, KEY, 3));
+  assert(rf_noc_tier(&db, KEY) == 4 && rf_noc_refresh_head(&noc, &db, RF_FLOOR, KEY));
+  calls = prior_calls;
   removed = 1;
   assert(rf_noc_floor(&noc, &db));
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 0);

@@ -175,6 +175,8 @@ const hub = {
       { session: { key: session, title: revision === 1 ? 'Fixture FLOOR' : 'Fixture FLOOR updated',
         modified: 500 + revision }, revision: String(revision) },
     ] } };
+    if (method === 'floor.sessionOperation' && input.op === 'statistics' && input.key === session)
+      return { result: { usage: { records: 42 }, spanMs: 5000, activity: { padding: 'x'.repeat(70000) } } };
     if (method === 'floor.sessionOperation' && input.op === 'detail' && input.key === session) {
       const query = new URLSearchParams(input.query);
       if (query.get('format') !== 'text' || (query.has('after') && query.has('offset'))) return { status: 400 };

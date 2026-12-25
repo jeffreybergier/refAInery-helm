@@ -70,10 +70,18 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     return;
   }
   if (tools_visible(app)) {
+    if (!p->request_only) {
+      int w = (app->width - 28) / 4;
+      char tier[32];
+      snprintf(tier, sizeof tier, p->tier_pending ? "Tier %d…" : "Tier %d", p->tier_pending ? p->tier_pending : p->tier);
+      rf_control(pass, (RFControl){ .id = ELEM_TIER, .frame = {16, 96, w - 4, 34},
+        .style = RF_COMPACT, .title = tier, .disabled = !!p->tier_pending });
+      rf_button(pass, ELEM_ORDER, (SDL_Rect){16 + w, 96, 2*w - 4, 34}, p->newest ? "Newest first" : "Oldest first");
+      rf_button(pass, ELEM_TOOL0 + 3, (SDL_Rect){16 + 3*w, 96, w - 4, 34}, "Stats");
+    }
     static const char *const names[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
-    for (int i = 0; i < 5; ++i) {
-      if (i != 3 && !app->fixture_write) continue;
-      if (p->request_only && i != 1 && i != 2) continue;
+    for (int i = 0; app->fixture_write && i < 5; ++i) {
+      if (i == 3 || (p->request_only && i != 1 && i != 2)) continue;
       if ((i == 1 && !p->can_wrap) || (i == 2 && !p->can_cancel) ||
           (i == 4 && !p->steer && (!p->can_queue || !p->can_cancel ||
                                    strncmp(p->agent_id, "agent-", 6)))) continue;
@@ -100,8 +108,18 @@ static int modal_controls(App *app, RFControls *pass)
     if (p->reader.text[next]) rf_button(pass, ELEM_NEXT, (SDL_Rect){ 12 + w, y, w - 4, 34 }, "Next");
     if (p->reader.quote[0]) rf_button(pass, ELEM_QUOTE, (SDL_Rect){ 12 + 2*w, y, w - 4, 34 }, "Quote");
     rf_button(pass, ELEM_CLOSE_TEXT, (SDL_Rect){ 12 + 3*w, y, w - 4, 34 }, "Close");
+  } else if (p->tier_open) {
+    static const char *const labels[] = { "1 · Goal & reports", "2 · Conversation", "3 · Activity", "4 · Thinking" };
+    for (int i = 0; i < 4; ++i)
+      rf_control(pass, (RFControl){ .id = ELEM_TIER1 + i, .frame = {28, 72 + 44*i, app->width - 56, 38},
+        .style = RF_BUTTON, .title = labels[i], .selected = p->tier == i + 1 });
+    rf_button(pass, ELEM_TIER_CLOSE, (SDL_Rect){28, 250, app->width - 56, 36}, "Close");
   } else if (p->stats_open) {
-    rf_button(pass, ELEM_STATCLOSE, stats_close_box(app), "CLOSE");
+    SDL_Rect close = stats_close_box(app);
+    rf_button(pass, ELEM_STATCLOSE, close, "CLOSE");
+    if (p->stats_first) rf_button(pass, ELEM_PREV, (SDL_Rect){24, close.y, 72, 30}, "Prev");
+    if (p->stats_first + stats_capacity(app) < (int)p->stats_n)
+      rf_button(pass, ELEM_NEXT, (SDL_Rect){app->width - 96, close.y, 72, 30}, "Next");
   } else if (p->reply_open) {
     rf_button(pass, ELEM_REPLYCLOSE, reply_close_box(), "CLOSE");
     long replies = reply_thread_count(app);

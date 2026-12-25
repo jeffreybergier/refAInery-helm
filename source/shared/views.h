@@ -90,7 +90,7 @@ static View live_view(App *app)
   v.lv = &app->pane->lv;
   v.title = app->pane->title;
   v.thread = app->pane->thread;
-  v.top = v.screen == LIST ? list_top(app) : HEAD;
+  v.top = list_top(app);
   v.height = v.screen == LIST ? list_height(app) : area_height(app);
   v.rows = row_source(app);
   return v;
@@ -126,8 +126,11 @@ static void draw_pane(App *app)
     rf_plate(app->renderer, (SDL_Rect){ 12, 70, app->width - 24, app->height - 140 },
              theme, RF_STATE_NORMAL);
     rf_label(&app->ui, "SESSION STATISTICS", 28, 86, app->width - 60, 1, RF_PANEL_TITLE);
-    for (size_t i = 0; i < app->pane->stats_n; ++i)
-      rf_label(&app->ui, app->pane->stats_lines[i], 28, 118 + i * 26, app->width - 56, 1, RF_DETAIL);
+    if (!app->pane->stats_n)
+      rf_label(&app->ui, app->pane->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",
+               28, 118, app->width - 56, 2, RF_DETAIL);
+    for (int i = 0; i < stats_capacity(app) && app->pane->stats_first + i < (int)app->pane->stats_n; ++i)
+      rf_label(&app->ui, app->pane->stats_lines[app->pane->stats_first + i], 28, 118 + i * 24, app->width - 56, 1, RF_DETAIL);
   }
   const char *status = app->pane->notice ? app->pane->notice : app->networked ?
     (app->fixture_write ? "NOC  /  FIXTURE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
@@ -226,6 +229,10 @@ static void draw_pane(App *app)
     }
   }
   RFControls pass = paint_pass(app, 0);
+  if (app->pane->tier_open) {
+    rf_plate(app->renderer, (SDL_Rect){ 12, 22, app->width - 24, 278 }, theme, RF_STATE_NORMAL);
+    rf_label(&app->ui, "TRANSCRIPT DETAIL", 28, 39, app->width - 56, 1, RF_PANEL_TITLE);
+  }
   if (app->pane->reader.text) {
     rf_plate(app->renderer, (SDL_Rect){ 6, 6, app->width - 12, app->height - 12 }, theme, RF_STATE_NORMAL);
     (void)reader_page(&app->pane->reader, app->width, app->height, &app->ui);

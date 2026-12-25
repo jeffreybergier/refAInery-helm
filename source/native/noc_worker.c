@@ -24,6 +24,7 @@ struct RFNocWorker {
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   char a_kind[16], a_path[512], a_body[2048], outcome[96];
   int a_pending, a_running;
+  RFNocReport report;
   /* Bounded artwork rings: UI enqueues visible-window keys, the worker
    * fetches and decodes, the render loop reaps ready RGBA buffers. */
   struct { char thread[RF_ID_SIZE]; char event[512]; int part; } m_req[16];
@@ -199,10 +200,17 @@ static int work(void *opaque)
         "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
         "ACTION REJECTED"
       };
-      if (!strcmp(kind, "statistics")) {
-        int ok = rf_noc_statistics(&noc, &db, path);
-        (void)snprintf(result, sizeof result, "%s",
-                       ok ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+      RFNocReport report = {0};
+      if (!strcmp(kind, "tier")) {
+        snprintf(report.session, sizeof report.session, "%s", path);
+        int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
+        snprintf(result, sizeof result, "%s", ok ? "TIER UPDATED" : "TIER FAILED");
+        if (ok) publish_revision(w);
+      } else if (!strcmp(kind, "statistics")) {
+        snprintf(report.session, sizeof report.session, "%s", path);
+        if (rf_noc_statistics(&noc, &db, path))
+          report.count = (size_t)rf_noc_statistics_render(&db, path, report.lines, 14);
+        snprintf(result, sizeof result, "%s", report.count ? "STATISTICS UPDATED" : "STATISTICS FAILED");
       } else if (!strcmp(kind, "packs")) {
         /* path carries the room; stage the catalog off-thread. */
         int ok = rf_noc_packs(&noc, &db, path);
@@ -227,6 +235,7 @@ static int work(void *opaque)
       }
       SDL_LockMutex(w->lock);
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
+      w->report = report;
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
       wake_ui(w);
@@ -342,11 +351,11 @@ int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,
 {
   if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
       strlen(path) >= sizeof w->a_path) return 0;
-  if (!w->profile.fixture && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
+  if (!w->profile.fixture && strcmp(kind, "tier") && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
       strcmp(kind, "pack-assets")) return 0;
   int ok = 0;
   SDL_LockMutex(w->lock);
-  if (!w->a_pending && !w->a_running) {
+  if (!w->a_pending && !w->a_running && !w->outcome[0]) {
     (void)snprintf(w->a_kind, sizeof w->a_kind, "%s", kind);
     (void)snprintf(w->a_path, sizeof w->a_path, "%s", path);
     (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? json : "");
@@ -362,18 +371,19 @@ int rf_noc_worker_busy(const RFNocWorker *w)
   if (!w) return 0;
   int busy;
   SDL_LockMutex(w->lock);
-  busy = w->a_pending || w->a_running;
+  busy = w->a_pending || w->a_running || w->outcome[0];
   SDL_UnlockMutex(w->lock);
   return busy;
 }
 
-int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size)
+int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size, RFNocReport *report)
 {
   if (!w) return 0;
   int has = 0;
   SDL_LockMutex(w->lock);
   if (w->outcome[0]) {
     (void)snprintf(out, size, "%s", w->outcome);
+    *report = w->report;
     w->outcome[0] = '\0';
     has = 1;
   }

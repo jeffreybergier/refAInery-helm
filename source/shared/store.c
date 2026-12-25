@@ -28,6 +28,7 @@ static const char *const schema =
   "PRIMARY KEY(module,thread,id));"
   "CREATE INDEX IF NOT EXISTS entries_page "
   "ON entries(module,thread,time DESC,id DESC);"
+  "CREATE INDEX IF NOT EXISTS floor_newest ON entries(thread,time ASC,id DESC) WHERE module=2;"
   "CREATE TABLE IF NOT EXISTS cursors("
   "module INTEGER PRIMARY KEY,cursor TEXT NOT NULL);"
   "CREATE TABLE IF NOT EXISTS outbox("
@@ -250,7 +251,9 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
 static sqlite3_stmt *entry_lookup(RFStore *store, RFModule module, const char *thread,
                                   const char *root, const char *id, int position)
 {
-  const char *query = *root ? (position ?
+  const char *query = position == 2 ?
+    "SELECT (SELECT count(*) FROM entries r WHERE r.module=?1 AND r.thread=?2 AND (r.time>e.time OR (r.time=e.time AND r.id<e.id))) FROM entries e WHERE module=?1 AND thread=?2 AND id=?3" :
+    *root ? (position ?
     "SELECT (SELECT count(*) FROM thread_replies r WHERE r.module=?1 AND r.thread=?2 AND r.root=?4 AND (r.time,r.id)<(e.time,e.id)) FROM thread_replies e WHERE module=?1 AND thread=?2 AND id=?3 AND root=?4" :
     "SELECT body FROM thread_replies WHERE module=?1 AND thread=?2 AND id=?3 AND root=?4") : (position ?
     "SELECT (SELECT count(*) FROM entries r WHERE r.module=?1 AND r.thread=?2 AND (r.time,r.id)<(e.time,e.id)) FROM entries e WHERE module=?1 AND thread=?2 AND id=?3" :
@@ -278,9 +281,9 @@ char *rf_store_body(RFStore *store, RFModule module, const char *thread,
 }
 
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
-                       const char *root, const char *id)
+                       const char *root, const char *id, int newest)
 {
-  sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 1);
+  sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, newest ? 2 : 1);
   if (!q) return -1;
   long index = (long)sqlite3_column_int64(q, 0);
   sqlite3_finalize(q);
@@ -1042,11 +1045,21 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit, size_t *count)
 {
+  return rf_store_entries_ordered(store, module, thread, offset, rows, limit, count, 0);
+}
+
+int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread,
+                             long offset, RFEntry *rows, size_t limit, size_t *count, int newest)
+{
+  /* The viewport consumes each window backwards. Reverse lines only, not
+   * the sequence of cards within a single transcript line. */
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  int rc = window(store, ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3
-                  " ORDER BY e.time DESC,e.id DESC"
-                  " LIMIT ?4 OFFSET ?3", module, thread, offset, limit, &stmt);
+  const char *query = newest ? ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3
+    " AND e.module=2 ORDER BY e.time ASC,e.id DESC LIMIT ?4 OFFSET ?3" :
+    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3
+    " ORDER BY e.time DESC,e.id DESC LIMIT ?4 OFFSET ?3";
+  int rc = window(store, query, module, thread, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFEntry *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);

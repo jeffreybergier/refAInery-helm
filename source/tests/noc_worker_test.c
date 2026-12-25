@@ -35,6 +35,14 @@ static void fixture(const char *prefs)
   }
   assert(rf_noc_worker_health(worker, RF_MESS) == 1);
   assert(rf_noc_worker_health(worker, RF_FLOOR) == 1);
+  const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
+  assert(rf_noc_worker_action(worker, "statistics", session, NULL));
+  char outcome[96] = "";
+  RFNocReport report = {0};
+  for (int i = 0; i < 150 && !rf_noc_worker_outcome(worker, outcome, sizeof outcome, &report); ++i)
+    SDL_Delay(100);
+  assert(!strcmp(outcome, "STATISTICS UPDATED") && !strcmp(report.session, session));
+  assert(report.count >= 2 && !strcmp(report.lines[1], "Records: 42"));
   rf_noc_worker_close(worker);
   assert(complete);
   rf_store_close(&db);

@@ -397,10 +397,10 @@ int rf_noc_mess(const RFNoc *noc, RFStore *db)
   return ok;
 }
 
-static int transcript_get(RFStore *db, const char *id, char *cursor, long long *offset)
+static int transcript_get(RFStore *db, const char *id, char *cursor, long long *offset, int *tier)
 {
   sqlite3_stmt *q = NULL;
-  int ok = sqlite3_prepare_v2(db->db, "SELECT cursor,older FROM noc_transcripts WHERE id=?1",
+  int ok = sqlite3_prepare_v2(db->db, "SELECT cursor,older,tier FROM noc_transcripts WHERE id=?1",
                               -1, &q, NULL) == SQLITE_OK &&
            sqlite3_bind_text(q, 1, id, -1, SQLITE_TRANSIENT) == SQLITE_OK;
   if (ok) {
@@ -408,7 +408,8 @@ static int transcript_get(RFStore *db, const char *id, char *cursor, long long *
     ok = result == SQLITE_DONE;
     if (result == SQLITE_ROW) {
       const char *saved = (const char *)sqlite3_column_text(q, 0);
-      ok = saved && strlen(saved) < RF_CURSOR_SIZE;
+      *tier = sqlite3_column_int(q, 2);
+      ok = saved && strlen(saved) < RF_CURSOR_SIZE && *tier >= 1 && *tier <= 4;
       if (ok) { memcpy(cursor, saved, strlen(saved) + 1); *offset = sqlite3_column_int64(q, 1); }
     }
   }
@@ -416,16 +417,25 @@ static int transcript_get(RFStore *db, const char *id, char *cursor, long long *
   return ok;
 }
 
-static int transcript_set(RFStore *db, const char *id, const char *cursor, long long offset)
+int rf_noc_tier(RFStore *db, const char *key)
+{
+  int tier = 2;
+  char cursor[RF_CURSOR_SIZE];
+  long long offset;
+  return transcript_get(db, key, cursor, &offset, &tier) ? tier : 2;
+}
+
+static int transcript_set(RFStore *db, const char *id, const char *cursor, long long offset, int tier)
 {
   sqlite3_stmt *q = NULL;
   int ok = cursor && *cursor && strlen(cursor) < RF_CURSOR_SIZE &&
-    sqlite3_prepare_v2(db->db, "INSERT INTO noc_transcripts VALUES(?1,?2,?3) "
-      "ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,older=excluded.older "
-      "WHERE cursor!=excluded.cursor OR older!=excluded.older", -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_prepare_v2(db->db, "INSERT INTO noc_transcripts(id,cursor,older,tier) VALUES(?1,?2,?3,?4) "
+      "ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,older=excluded.older,tier=excluded.tier "
+      "WHERE cursor!=excluded.cursor OR older!=excluded.older OR tier!=excluded.tier", -1, &q, NULL) == SQLITE_OK &&
     sqlite3_bind_text(q, 1, id, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
     sqlite3_bind_text(q, 2, cursor, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
-    sqlite3_bind_int64(q, 3, offset) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
+    sqlite3_bind_int64(q, 3, offset) == SQLITE_OK && sqlite3_bind_int(q, 4, tier) == SQLITE_OK &&
+    sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(q);
   return ok;
 }
@@ -603,7 +613,7 @@ static int checkpoint(RFStore *db, const HistoryJob *job, int failed)
 
 static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                         const char *thread, const cJSON *document,
-                        int replace, long long older, HistoryJob *job)
+                        int replace, long long older, HistoryJob *job, int tier)
 {
   const cJSON *rows = get(document, module == RF_FLOOR ? "entries" : "messages");
   if (!cJSON_IsArray(rows)) return 0;
@@ -778,7 +788,11 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                                  replies[i].id, replies[i].time,
                                  replies[i].author, replies[i].body) == SQLITE_OK;
   }
-  if (module == RF_FLOOR) ok = ok && transcript_set(db, thread, str(document, "cursor"), older);
+  if (module == RF_FLOOR) {
+    ok = ok && transcript_set(db, thread, str(document, "cursor"), older, tier);
+    if (ok && replace && !job && older)
+      ok = by_id(db, "UPDATE noc_history_jobs SET due=0,page='pending' WHERE module=2 AND id=?1", thread);
+  }
   if (job && ok) ok = checkpoint(db, job, 0);
   int result = finish(db, ok);
   free(pending);
@@ -812,20 +826,19 @@ int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
   return ok;
 }
 
-int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size)
+static cJSON *statistics_data(RFStore *db, const char *key)
 {
   sqlite3_stmt *q = NULL;
-  out[0] = '\0';
+  cJSON *data = NULL;
   int ok = sqlite3_prepare_v2(db->db,
     "SELECT body FROM noc_statistics WHERE session=?1", -1, &q, NULL) == SQLITE_OK &&
     sqlite3_bind_text(q, 1, key, -1, SQLITE_TRANSIENT) == SQLITE_OK;
   if (ok && sqlite3_step(q) == SQLITE_ROW) {
     const char *body = (const char *)sqlite3_column_text(q, 0);
-    ok = body && strlen(body) < size && !memchr(body, 0, strlen(body));
-    if (ok) memcpy(out, body, strlen(body) + 1);
+    if (body) data = cJSON_Parse(body);
   }
   sqlite3_finalize(q);
-  return ok;
+  return data;
 }
 
 int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
@@ -999,9 +1012,7 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
                              size_t max)
 {
   size_t out = 0;
-  char body[64 * 1024];
-  if (!rf_noc_statistics_get(db, key, body, sizeof body)) return 0;
-  cJSON *data = cJSON_Parse(body);
+  cJSON *data = statistics_data(db, key);
   if (!data) return 0;
   const cJSON *usage = get(data, "usage");
   if (max > out)
@@ -1060,12 +1071,20 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
 }
 
 static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
-                   HistoryJob *job, int pages)
+                   HistoryJob *job, int pages, int requested_tier)
 {
   char target[3 * RF_ID_SIZE], cursor[RF_CURSOR_SIZE] = "";
   long long offset = 0;
-  if ((module == RF_FLOOR && (!key_ok(id) || !transcript_get(db, id, cursor, &offset))) ||
+  int tier = 2;
+  if ((module == RF_FLOOR && (!key_ok(id) || !transcript_get(db, id, cursor, &offset, &tier))) ||
       !encode(target, sizeof target, id)) return 0;
+  /* Cursors and offsets belong to a specific projection. Keep the previous
+   * projection readable until the new head commits with its tier. */
+  if (requested_tier) {
+    tier = requested_tier;
+    cursor[0] = 0;
+    offset = 0;
+  }
   if (job && module == RF_MESS) memcpy(cursor, job->page, sizeof cursor);
   for (int page = 0; page < pages; ++page) {
     char path[4096], encoded[3 * RF_CURSOR_SIZE];
@@ -1073,9 +1092,9 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     int delta = module == RF_FLOOR && *cursor && !offset;
     int n;
     if (module == RF_FLOOR && delta)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=1&order=desc&after=%s", target, encoded);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=%d&order=desc&after=%s", target, tier, encoded);
     else if (module == RF_FLOOR)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=1&order=desc&offset=%lld", target, offset);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=%d&order=desc&offset=%lld", target, tier, offset);
     else
       n = snprintf(path, sizeof path, "/api/mess/history?id=%s%s%s", target, *cursor ? "&from=" : "", encoded);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
@@ -1096,7 +1115,7 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
       more = older || more_delta;
       if (job) job->next = more ? "pending" : "";
       ok = (!older || older > offset) && (!more_delta || strcmp(next, cursor)) &&
-        save_history(db, noc, module, id, value, replace, older, job);
+        save_history(db, noc, module, id, value, replace, older, job, tier);
     } else if (module == RF_MESS) {
       if (job) {
         const cJSON *item;
@@ -1111,7 +1130,7 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
         }
       }
       ok = (!next || !*next || (strlen(next) < sizeof cursor && strcmp(next, cursor))) &&
-        save_history(db, noc, module, id, value, 0, 0, job);
+        save_history(db, noc, module, id, value, 0, 0, job, 0);
       more = next && *next;
     }
     if (ok && next) memcpy(cursor, next, strlen(next) + 1);
@@ -1124,12 +1143,17 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
 
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
 {
-  return history(noc, db, module, id, NULL, 8);
+  return history(noc, db, module, id, NULL, 8, 0);
+}
+
+int rf_noc_change_tier(const RFNoc *noc, RFStore *db, const char *key, int tier)
+{
+  return tier >= 1 && tier <= 4 && history(noc, db, RF_FLOOR, key, NULL, 1, tier);
 }
 
 int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
 {
-  return history(noc, db, module, id, NULL, 1);
+  return history(noc, db, module, id, NULL, 1, 0);
 }
 
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change)
@@ -1152,7 +1176,7 @@ int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange 
     utf8_copy(job.head, sizeof job.head, (const char *)sqlite3_column_text(q, 4)) &&
     utf8_copy(job.newest, sizeof job.newest, (const char *)sqlite3_column_text(q, 5));
   sqlite3_finalize(q);
-  if (!valid || !history(noc, db, module, id, &job, 1)) (void)checkpoint(db, &job, 1);
+  if (!valid || !history(noc, db, module, id, &job, 1, 0)) (void)checkpoint(db, &job, 1);
   else {
     change->module = module;
     snprintf(change->id, sizeof change->id, "%s", id);

@@ -29,17 +29,33 @@ async function waitFor(predicate, description) {
 
 for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS and FLOOR on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
   { timeout: 60_000 }, async t => {
-  const seen = { list: 0, history: [], media: [] };
+  const seen = { list: 0, history: [], media: [], stats: 0, tiers: [] };
   let tokenValid = true;
   const pats = createPatStore(() => tokenValid ? [pat] : []);
   await pats.refresh();
   t.after(pats.close);
   const hub = {
     floorConnected: () => true,
-    call: async method => method === 'floor.sessionSnapshot' ? { result: { rows: [{ revision: '1', session: {
+    call: async (method, input) => {
+      if (method === 'floor.sessionOperation' && input.key === key) {
+        if (input.op === 'statistics') {
+          seen.stats++;
+          return { result: { usage: { records: 42 }, spanMs: 123, extra: 'x'.repeat(70000) } };
+        }
+        if (input.op === 'detail') {
+          const query = new URLSearchParams(input.query);
+          const tier = query.get('tier');
+          seen.tiers.push(tier);
+          return { result: { cursor: `tier-${tier}`, entries: query.has('after') ? [] : [
+            { line: 1, title: 'User', body: [{ text: 'Hello' }] },
+          ] } };
+        }
+      }
+      return method === 'floor.sessionSnapshot' ? { result: { rows: [{ revision: '1', session: {
       title: 'Fixture FLOOR', key, modified: 41,
       managed: { isRoot: true, kind: 'root', requestId: 'request-sdl', agentId: 'agent-001' },
-    } }], requests: [] } } : { status: 404 },
+    } }], requests: [] } } : { status: 404 };
+    },
     onMessChange: () => () => {},
     async callModule(role, method, params) {
       assert.equal(role, 'mess');
@@ -103,6 +119,13 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');
   await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture FLOOR'), 'SDL did not open the managed session');
+  await waitFor(() => seen.tiers.includes('2'), 'missing default conversation tier');
+  await pw('press', tab, 's');
+  await waitFor(() => seen.stats > 0, 'Stats did not reach NOC');
+  await pw('press', tab, 'Escape');
+  await pw('press', tab, 't');
+  await pw('press', tab, '4');
+  await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
   if (!trustedLocal) {
     tokenValid = false;
     await pats.refresh();

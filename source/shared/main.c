@@ -143,7 +143,8 @@ typedef struct {
   char notice_buf[96];
   char stats_lines[14][128];
   size_t stats_n;
-  int stats_open;
+  int stats_open, stats_loading, stats_first;
+  int tier, tier_open, tier_pending, newest;
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
   RFReader reader;
@@ -473,7 +474,18 @@ static void fmt_age(char *out, size_t size, int64_t t)
 }
 
 static int row_height(const App *app) { return app->pane->screen == LIST ? 60 : 86; }
-static int area_height(const App *app) { return app->height - HEAD - FOOT; }
+static int tools_visible(const App *app)
+{
+  return app->networked && app->pane->module == RF_FLOOR &&
+    app->pane->screen == DETAIL && app->pane->session_detail;
+}
+
+static int detail_top(const App *app)
+{
+  return tools_visible(app) ? (app->fixture_write ? 172 : 136) : HEAD;
+}
+
+static int area_height(const App *app) { return app->height - detail_top(app) - FOOT; }
 
 /* NOC-connected FLOOR lists render the session run model instead of raw
  * threads; the control strip and search field shift the list window down. */
@@ -494,12 +506,13 @@ static int service_filter_on(const App *app)
 }
 static int list_top(const App *app)
 {
+  if (app->pane->screen == DETAIL) return detail_top(app);
   return HEAD + (sessions_mode(app) ? CTRL_H + (app->pane->search_on ? SRCH_H : 0) :
                  service_filter_on(app) ? CTRL_H : 0);
 }
 static int list_height(const App *app)
 {
-  return area_height(app) - (list_top(app) - HEAD);
+  return app->height - FOOT - list_top(app);
 }
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
@@ -595,6 +608,7 @@ typedef enum {
   /* Thread-browsing entry point in the reply inspector; renumbered from
    * 1036 to 1041 because the compose-rich picker now owns 1036-1040. */
   ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
+  ELEM_ORDER, ELEM_TIER, ELEM_TIER_CLOSE, ELEM_TIER1, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -670,8 +684,8 @@ static void prepare_rows(App *app)
       rf_store_thread_replies_at(&app->store, app->pane->module, app->pane->thread,
                                  app->pane->view_root, want, app->pane->win_entries,
                                  (size_t)need, &got) :
-      rf_store_entries_at(&app->store, app->pane->module, app->pane->thread, want,
-                          app->pane->win_entries, (size_t)need, &got);
+      rf_store_entries_ordered(&app->store, app->pane->module, app->pane->thread, want,
+                               app->pane->win_entries, (size_t)need, &got, app->pane->newest);
 #ifdef RF_BENCHMARK
   app->bench.sql += SDL_GetPerformanceCounter() - began;
   ++app->bench.fetches;
@@ -892,22 +906,21 @@ static RFListModel make_model(RowCtx *ctx)
 }
 static SDL_Rect tool_box(const App *app, int i)
 {
-  int step = (app->width - 40) / 5;
-  return (SDL_Rect){ 16 + i * step, 90, step - 4, 18 };
+  int step = (app->width - 28) / 4;
+  return (SDL_Rect){ 16 + (i == 4 ? 3 : i) * step, 134, step - 4, 32 };
 }
 
-/* FLOOR session detail shows an action toolbar mirroring the NOC web gates. */
-static int tools_visible(const App *app)
+static int stats_capacity(const App *app)
 {
-  return app->networked && app->pane->module == RF_FLOOR &&
-    app->pane->screen == DETAIL && app->pane->session_detail;
+  int n = (app->height - 218) / 24;
+  return n > 0 ? n : 1;
 }
 
 #ifdef RF_NOC_CLIENT
 static void tool_action(App *app, int tool)
 {
   char path[512];
-  if (tool != 3 && !app->fixture_write) return;
+  if (!app->fixture_write) return;
   if (rf_noc_worker_busy(app->noc)) {
     app->pane->notice = "Action in flight";
     return;
@@ -943,20 +956,6 @@ static void tool_action(App *app, int tool)
       app->pane->cancel_armed = 0;
       (void)snprintf(path, sizeof path, "/api/requests/%s/cancel", app->pane->request_id);
       kind = "cancel";
-      break;
-    case 3:
-      if (app->pane->stats_open) {
-        app->pane->stats_open = 0;
-        app->dirty = 1;
-        return;
-      }
-      if (app->pane->stats_n) {
-        app->pane->stats_open = 1;
-        app->dirty = 1;
-        return;
-      }
-      (void)snprintf(path, sizeof path, "%s", app->pane->thread);
-      kind = "statistics";
       break;
     default:
       app->pane->steer = !app->pane->steer;
@@ -1373,7 +1372,7 @@ static void save_anchor(Pane *p, char *id)
 static void restore_anchor(App *app, const char *id, double pos)
 {
   Pane *p = app->pane;
-  long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id) : -1;
+  long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id, p->newest) : -1;
   p->lv.pos = row < 0 ? pos : row * 86.0 + (pos - (long)(pos / 86) * 86.0);
 }
 
@@ -1382,12 +1381,13 @@ static void refresh_visible_detail(App *app)
   Pane *p = app->pane;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
-  int pinned = !p->down && p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2;
+  int pinned = !p->down && (p->newest ? p->lv.pos <= 2 :
+    p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
   long count = p->count;
   refresh_detail(app);
-  if (pinned) rf_list_scroll_to(&p->lv, &model, area_height(app), INT_MAX);
+  if (pinned) rf_list_scroll_to(&p->lv, &model, area_height(app), p->newest ? 0 : INT_MAX);
   else if (count != p->count) restore_anchor(app, anchor, p->lv.pos);
 }
 
@@ -1416,6 +1416,12 @@ static void draft_flush(App *app)
 
 static void open_detail(App *app)
 {
+  if (tools_visible(app)) {
+    app->pane->tier = 2;
+#ifdef RF_NOC_CLIENT
+    app->pane->tier = rf_noc_tier(&app->store, app->pane->thread);
+#endif
+  }
   select_screen(app);
   draft_load(app);
   refresh_visible_detail(app);
@@ -1559,7 +1565,27 @@ static void activate_control(App *app, int id)
     app->dirty = 1;
     return;
   }
+  Pane *detail = app->pane;
+  if (detail->tier_open) {
+    detail->tier_open = 0;
+    int tier = id - ELEM_TIER1 + 1;
+    if (tier >= 1 && tier <= 4 && tier != detail->tier) {
+#ifdef RF_NOC_CLIENT
+      char value[] = { (char)('0' + tier), 0 };
+      if (rf_noc_worker_action(app->noc, "tier", detail->thread, value)) {
+        detail->tier_pending = tier;
+        detail->notice = "Loading transcript…";
+      } else detail->notice = "Busy — try changing tier again";
+#endif
+    }
+    app->dirty = 1;
+    return;
+  }
   if (app->pane->stats_open) {
+    int cap = stats_capacity(app);
+    if (id == ELEM_NEXT && detail->stats_first + cap < (int)detail->stats_n) detail->stats_first += cap;
+    if (id == ELEM_PREV) detail->stats_first = detail->stats_first > cap ? detail->stats_first - cap : 0;
+    app->dirty = 1;
     if (id == ELEM_STATCLOSE) {
       app->pane->stats_open = 0;
       app->dirty = 1;
@@ -1631,6 +1657,28 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == DETAIL) {
+    if (id == ELEM_TIER || id == ELEM_ORDER || id == ELEM_TOOL0 + 3) {
+      stop_text(app);
+      if (id == ELEM_TIER) detail->tier_open = 1;
+      else if (id == ELEM_ORDER) {
+        detail->newest = !detail->newest;
+        detail->win_n = 0;
+        rf_list_reset(&detail->lv);
+        refresh_visible_detail(app);
+        RowCtx rc = { .app = app };
+        RFListModel model = make_model(&rc);
+        rf_list_scroll_to(&detail->lv, &model, area_height(app), detail->newest ? 0 : INT_MAX);
+      } else {
+        detail->stats_open = 1;
+        detail->stats_first = 0;
+        detail->stats_n = 0;
+#ifdef RF_NOC_CLIENT
+        detail->stats_loading = rf_noc_worker_action(app->noc, "statistics", detail->thread, NULL);
+#endif
+      }
+      app->dirty = 1;
+      return;
+    }
     if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
       tool_action(app, id - ELEM_TOOL0);
       return;
@@ -1825,7 +1873,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
           app->dirty = 1;
         }
       }
-      if (app->pane->dragged && !app->pane->reader.text) {
+      if (app->pane->dragged && !app->pane->reader.text && !app->pane->tier_open && !app->pane->stats_open) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
@@ -1854,7 +1902,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
       if (activate) activate_control(app, id);
-    } else if (app->pane->reader.text) {
+    } else if (app->pane->tier_open) {
+      return;
+    } else if (app->pane->reader.text || app->pane->stats_open) {
       if (abs(y - app->pane->y_down) > 36)
         activate_control(app, y < app->pane->y_down ? ELEM_NEXT : ELEM_PREV);
     } else {
@@ -1948,9 +1998,9 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   }
   if (!vertical) return;
   Pane *target = pane_at(app, x);
-  if (!target || target->screen == HOME) return;
+  if (!target || target->screen == HOME || target->tier_open) return;
   app->pane = target;
-  if (target->reader.text) {
+  if (target->reader.text || target->stats_open) {
     activate_control(app, vertical < 0 ? ELEM_NEXT : ELEM_PREV);
     app->pane = &app->panes[app->leaf];
     return;
@@ -1988,7 +2038,7 @@ static void layout(App *app, SDL_Window *window)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     app->height = old_height;
-    int at_bottom = i == DETAIL &&
+    int at_bottom = i == DETAIL && !app->pane->newest &&
       app->pane->lv.pos >= rf_list_max(&app->pane->lv, &model, list_height(app)) - 2;
     app->height = height;
     if (old_height != height)
@@ -2077,9 +2127,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       }
       break;
     case SDL_KEYDOWN:
-      if (app->pane->reader.text) {
+      if (app->pane->tier_open) {
         SDL_Keycode key = event->key.keysym.sym;
-        if (key == SDLK_ESCAPE) activate_control(app, ELEM_CLOSE_TEXT);
+        if (key == SDLK_ESCAPE) activate_control(app, ELEM_TIER_CLOSE);
+        if (key >= SDLK_1 && key <= SDLK_4) activate_control(app, ELEM_TIER1 + key - SDLK_1);
+      } else if (app->pane->reader.text || app->pane->stats_open) {
+        SDL_Keycode key = event->key.keysym.sym;
+        if (key == SDLK_ESCAPE) activate_control(app, app->pane->stats_open ? ELEM_STATCLOSE : ELEM_CLOSE_TEXT);
         if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN) activate_control(app, ELEM_NEXT);
         if (key == SDLK_LEFT || key == SDLK_PAGEUP) activate_control(app, ELEM_PREV);
       } else if (app->pane->writing && app->pane->composition[0]) {
@@ -2088,10 +2142,15 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       } else if (app->pane->writing && edit_key(&app->pane->edit, app->pane->draft, event->key.keysym)) {
         app->dirty = 1;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
-        if (app->pane->stats_open) {
-          SDL_Rect close = stats_close_box(app);
-          click(app, close.x + 1, close.y + 1);
-        } else click(app, 30, 27);
+        click(app, 30, 27);
+      } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
+                 !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) &&
+                 (event->key.keysym.sym == SDLK_s || event->key.keysym.sym == SDLK_o ||
+                  event->key.keysym.sym == SDLK_t)) {
+        int command = event->key.keysym.sym == SDLK_t ? ELEM_TIER :
+                      event->key.keysym.sym == SDLK_o ? ELEM_ORDER : ELEM_TOOL0 + 3;
+        SDL_Rect frame;
+        if (box_for(app, command, &frame)) activate_control(app, command);
       }
       else if (app->multi && !app->text_pane &&
                (event->key.keysym.sym == SDLK_LEFT || event->key.keysym.sym == SDLK_RIGHT)) {
@@ -2186,19 +2245,28 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
+  RFNocReport report;
   if (app->networked &&
-      rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf)) {
-    if (!strcmp(app->outcome_buf, "STATISTICS UPDATED")) {
-      app->pane->stats_n = 0;
-      boot("stats: render start thread=%s\n", app->pane->thread);
-      int n = rf_noc_statistics_render(&app->store, app->pane->thread,
-                                       app->pane->stats_lines, 14);
-      app->pane->stats_n = n > 0 ? (size_t)n : 0;
-      boot("stats: render n=%zu\n", app->pane->stats_n);
-      if (n > 0)
-        app->pane->stats_open = 1;
-      else
-        app->pane->notice = "Statistics unavailable";
+      rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, &report)) {
+    if (report.session[0]) {
+      Pane *p = app->pane;
+      if (tools_visible(app) && !strcmp(report.session, p->thread)) {
+        if (!strncmp(app->outcome_buf, "STATISTICS ", 11)) {
+          p->stats_loading = 0;
+          p->stats_n = report.count;
+          memcpy(p->stats_lines, report.lines, sizeof p->stats_lines);
+        } else {
+          p->tier_pending = 0;
+          p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "Tier change failed — previous view kept";
+          int tier = rf_noc_tier(&app->store, p->thread);
+          if (tier != p->tier) {
+            p->tier = tier;
+            p->count = 0;
+            rf_list_reset(&p->lv);
+            refresh_visible_detail(app);
+          }
+        }
+      }
     } else if (!strcmp(app->outcome_buf, "PACKS UPDATED") ||
                !strcmp(app->outcome_buf, "PACK ASSETS UPDATED")) {
       /* Catalog/assets staged off-thread; the revision handler below refreshes

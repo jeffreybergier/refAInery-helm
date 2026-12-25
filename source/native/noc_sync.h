@@ -34,7 +34,8 @@ int rf_noc_pack_assets(const RFNoc *noc, RFStore *db, const char *room,
  * HTTP status with the same outcome rules as rf_noc_action. */
 int rf_noc_import_pack(const RFNoc *noc, RFStore *db, const char *room,
                        const char *pack);
-int rf_noc_statistics_get(RFStore *db, const char *key, char *out, size_t size);
+int rf_noc_tier(RFStore *db, const char *key);
+int rf_noc_change_tier(const RFNoc *noc, RFStore *db, const char *key, int tier);
 /* Flatten the stored statistics projection into bounded UI lines. */
 int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
                              size_t max);

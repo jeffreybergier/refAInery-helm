@@ -135,7 +135,7 @@ int rf_store_thread(RFStore *store, RFModule module, const char *id,
 char *rf_store_body(RFStore *store, RFModule module, const char *thread,
                     const char *root, const char *id);
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
-                       const char *root, const char *id);
+                       const char *root, const char *id, int newest);
 int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
                    const char *text);
@@ -170,6 +170,8 @@ int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
 int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,
                        char *out, size_t cap);
 int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread);
+int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread,
+                             long offset, RFEntry *rows, size_t limit, size_t *count, int newest);
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit,
                         size_t *count);

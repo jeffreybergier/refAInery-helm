@@ -1,0 +1,127 @@
+#include "noc_sync.h"
+#include "noc_outbox.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define KEY "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+static int calls, changed, fail, removed, empty, long_page;
+static RFStore db;
+
+int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
+{
+  (void)noc;
+  assert(!body && sqlite3_get_autocommit(db.db));
+  const char *json = NULL;
+  char response[256];
+  if (!strcmp(path, "/api/mess/conversations")) {
+    json = long_page ? "{\"conversations\":[{\"id\":\"deep\",\"title\":\"Deep\"}]}" :
+      empty == 1 ? "{\"stale\":true,\"conversations\":[]}" :
+      empty == 2 ? "{\"conversations\":[]}" : changed ? "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"historyRevision\":2}]}" :
+      "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001}]}";
+  } else if (!strcmp(path, "/api/sync")) {
+    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"managed\":{\"depth\":1}}}]}\n\n";
+  } else if (!strcmp(path, "/api/sync?cursor=a") && removed) {
+    json = "event: change\ndata: {\"cursor\":\"b\",\"upserts\":[],\"removals\":[\"" KEY "\"]}\n\n";
+  } else {
+    calls++;
+    if (long_page) {
+      char expected[100] = "/api/mess/history?id=deep";
+      if (long_page > 1) snprintf(expected, sizeof expected, "/api/mess/history?id=deep&from=%d", long_page);
+      assert(!strcmp(path, expected));
+      snprintf(response, sizeof response,
+        "{\"messages\":[{\"id\":\"$%d\",\"sender\":\"s\",\"text\":\"page\"}],\"next\":\"%d\"}",
+        long_page, long_page + 1);
+      json = long_page == 13 ? "{\"messages\":[],\"next\":null}" : response;
+      ++long_page;
+    } else if (!strcmp(path, "/api/mess/history?id=room"))
+      json = changed ? "{\"messages\":[{\"id\":\"$new\",\"sender\":\"S\",\"text\":\"new\"},{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\"}],\"next\":\"not-needed\"}" :
+        "{\"messages\":[{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\"}],\"next\":\"a+b\"}";
+    else if (!strcmp(path, "/api/mess/history?id=room&from=a%2Bb"))
+      json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
+        "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=1&order=desc&offset=0"))
+      json = "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"text\":\"floor\"}]}]}";
+  }
+  assert(json);
+  r->data = strdup(json); r->length = strlen(json); r->status = 200;
+  return 1;
+}
+int rf_noc_request_kind(const RFNoc *n, const char *path, const char *kind,
+                        const char *body, RFResponse *r)
+{ (void)kind; return rf_noc_request(n, path, body, r); }
+void rf_noc_response_free(RFResponse *r) { free(r->data); }
+
+static int count(const char *query)
+{
+  sqlite3_stmt *q = NULL;
+  assert(sqlite3_prepare_v2(db.db, query, -1, &q, NULL) == SQLITE_OK);
+  assert(sqlite3_step(q) == SQLITE_ROW);
+  int n = sqlite3_column_int(q, 0);
+  sqlite3_finalize(q);
+  return n;
+}
+
+int main(void)
+{
+  char file[] = "/tmp/helm-backfill-XXXXXX";
+  int fd = mkstemp(file);
+  assert(fd >= 0); close(fd);
+  RFNoc noc = {0};
+  assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
+  assert(rf_noc_mess(&noc, &db));
+  RFHistoryChange change;
+  assert(rf_noc_backfill(&noc, &db, 100, &change) && calls == 1);
+  assert(change.module == RF_MESS && !strcmp(change.id, "room"));
+  rf_store_close(&db);
+  assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
+  assert(rf_noc_mess(&noc, &db) && rf_noc_floor(&noc, &db));
+  fail = 1;
+  assert(rf_noc_backfill(&noc, &db, 101, &change));
+  assert(change.module == RF_FLOOR && !strcmp(change.id, KEY));
+  assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0]);
+  assert(!rf_noc_backfill(&noc, &db, 102, &change) && calls == 3);
+  assert(count("SELECT count(*) FROM entries") == 2);
+  fail = 0;
+  assert(rf_noc_backfill(&noc, &db, 200, &change) && calls == 4);
+  assert(count("SELECT count(*) FROM entries WHERE module=1") == 2);
+  int writes = sqlite3_total_changes(db.db);
+  assert(rf_noc_mess(&noc, &db) && !rf_noc_backfill(&noc, &db, 201, &change));
+  assert(sqlite3_total_changes(db.db) == writes);
+  changed = 1;
+  assert(rf_noc_mess(&noc, &db) && rf_noc_backfill(&noc, &db, 202, &change));
+  assert(count("SELECT count(*) FROM entries WHERE module=1") == 3);
+  removed = 1;
+  assert(rf_noc_floor(&noc, &db));
+  assert(count("SELECT count(*) FROM entries WHERE module=2") == 0);
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE module=2") == 0);
+  assert(!rf_noc_backfill(&noc, &db, 203, &change) && calls == 5);
+  empty = 1;
+  assert(rf_noc_mess(&noc, &db) && count("SELECT count(*) FROM entries") == 3);
+  empty = 2;
+  assert(rf_noc_mess(&noc, &db));
+  assert(count("SELECT count(*) FROM entries") == 0);
+  assert(count("SELECT count(*) FROM noc_history_jobs") == 0);
+  assert(count("SELECT count(*) FROM noc_targets") == 0);
+  /* An upgraded installation can resume FLOOR without another snapshot. */
+  assert(rf_store_thread(&db, RF_FLOOR, KEY, 10, "Previously cached") == SQLITE_OK);
+  assert(sqlite3_exec(db.db, "DROP TABLE noc_history_jobs", NULL, NULL, NULL) == SQLITE_OK);
+  assert(rf_noc_outbox_init(&db));
+  assert(rf_noc_backfill(&noc, &db, 204, &change) && change.module == RF_FLOOR);
+  assert(rf_noc_outbox_init(&db) && !rf_noc_backfill(&noc, &db, 205, &change));
+  long_page = 1;
+  assert(rf_noc_mess(&noc, &db));
+  for (int i = 1; i <= 13; ++i) {
+    assert(rf_noc_backfill(&noc, &db, 206, &change) && long_page == i + 1);
+    if (i == 8) {
+      rf_store_close(&db);
+      assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
+    }
+  }
+  assert(!rf_noc_backfill(&noc, &db, 207, &change));
+  assert(count("SELECT count(*) FROM entries WHERE thread='deep'") == 12);
+  rf_store_close(&db); unlink(file);
+  puts("backfill-test ok");
+}

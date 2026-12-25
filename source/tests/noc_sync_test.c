@@ -67,7 +67,17 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "online")) {
     CHECK(rf_noc_floor(&noc, &store));
     CHECK(rf_noc_mess(&noc, &store));
-    CHECK(rf_noc_history(&noc, &store, RF_FLOOR, session));
+    /* Drain without selecting anything. Reopen before any detail request. */
+    RFHistoryChange change;
+    for (int i = 0; i < 32 && rf_noc_backfill(&noc, &store, 100, &change); ++i)
+      CHECK(change.id[0]);
+    rf_store_close(&store);
+    CHECK(rf_store_open(&store, argv[3]) == SQLITE_OK);
+    long cached = 0;
+    CHECK(rf_store_entry_count(&store, RF_MESS, room, &cached) == SQLITE_OK && cached == 4);
+    CHECK(rf_store_entry_count(&store, RF_FLOOR, session, &cached) == SQLITE_OK && cached == 1);
+    CHECK(!rf_noc_backfill(&noc, &store, 100, &change));
+    /* Detailed relations are still enriched on selection. */
     CHECK(rf_noc_history(&noc, &store, RF_MESS, room));
     RFEntry entries[3];
     size_t n = 0;

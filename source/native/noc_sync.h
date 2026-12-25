@@ -10,6 +10,10 @@ typedef enum {
 /* Worker-only, one SQLite connection per owner. Return true on success. */
 int rf_noc_floor(const RFNoc *noc, RFStore *db);
 int rf_noc_mess(const RFNoc *noc, RFStore *db);
+/* Try one due history page. Returns nonzero if a request was attempted. */
+typedef struct { RFModule module; char id[RF_ID_SIZE]; } RFHistoryChange;
+int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change);
+int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const char *id);
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id);
 /* Bounded statistics snapshot for one session; get reads it back for the UI. */
 int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key);

@@ -66,7 +66,10 @@ build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c
   $(NOC_CORE) source/native/noc_platform.c source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(SDL_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
 
-test: all build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c source/native/noc_outbox.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
+
+test: all build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -77,6 +80,7 @@ test: all build/screen-rows-test build/render-loop-test build/store-test build/s
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	build/noc-worker-test
+	build/backfill-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

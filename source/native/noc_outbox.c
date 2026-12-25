@@ -15,6 +15,14 @@ int rf_noc_outbox_init(RFStore *db)
     "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
     "older INTEGER NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS noc_history_jobs("
+    "module INTEGER NOT NULL,id TEXT NOT NULL,stamp INTEGER NOT NULL,"
+    "page TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 0,"
+    "head TEXT NOT NULL DEFAULT '',newest TEXT NOT NULL DEFAULT '',UNIQUE(module,id));"
+    "CREATE INDEX IF NOT EXISTS noc_history_due ON noc_history_jobs(due) WHERE due>=0;"
+    /* A pre-backfill FLOOR cursor may resume directly into deltas. */
+    "INSERT INTO noc_history_jobs(module,id,stamp) SELECT module,id,time FROM threads "
+    "WHERE module=2 AND NOT EXISTS(SELECT 1 FROM noc_history_jobs WHERE module=2);"
     "CREATE TABLE IF NOT EXISTS noc_compose_actions(operation TEXT PRIMARY KEY "
     "REFERENCES noc_intents(operation) ON DELETE CASCADE,"
     "kind TEXT NOT NULL CHECK(kind IN ('steer','prompt')),path TEXT NOT NULL);",

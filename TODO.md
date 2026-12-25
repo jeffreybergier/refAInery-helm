@@ -9,7 +9,7 @@ Update this checklist with each change. Check items only after verification; rec
 - [x] Agree on scope and dependency order: MESS and FLOOR, including child transcripts, on native and WASM.
 - [x] Trace the selection gate (`source/shared/main.c`, `source/native/noc_worker.c`) and eight-page fetch limit (`source/native/noc_sync.c`).
 - [x] Record the existing host benchmark before changing behavior.
-- [ ] Reconcile `../refAInery-spec/requirements/helm-software.sdoc` (open-only child fetch), NOC RF-SW-NOC-010 and `docs/SPEC.md`. Preserve authorization, branch and visibility restrictions.
+- [x] Reconcile `../refAInery-spec/requirements/helm-software.sdoc` (open-only child fetch), NOC RF-SW-NOC-010 and `docs/SPEC.md`. Preserve authorization, branch and visibility restrictions.
 - [x] Run the seeded journey in the disposable iPhone 5 iOS 6.0 VM; reproduce and fix the rejected tall-screen window query.
 - [ ] Repeat VM workloads and investigate navigation spikes before tuning rendering budgets.
 
@@ -17,6 +17,7 @@ Update this checklist with each change. Check items only after verification; rec
 
 ### `noc-replication`
 
+- [x] Persist Matrix per-room history revisions through list reads and reader restarts (`refAInery-mess` 42d1f08).
 - [ ] Verify provider support for durable changes, removals, owned pack inventory and stable asset revisions. Report partial coverage explicitly.
 - [ ] Supply bounded snapshot pages and ordered replay from a common checkpoint for MESS and FLOOR. Preserve existing clients. Avoid polling every thread on every cycle.
 - [ ] Test concurrent snapshot changes, duplicate delivery, interrupted pages, expired cursors, restart, denied access and account isolation.
@@ -25,14 +26,16 @@ Update this checklist with each change. Check items only after verification; rec
 
 - [ ] Migrate SQLite without losing drafts, outbox, preferences or reading positions. Keep authorized structured data outside all LRU budgets.
 - [ ] Store complete MESS histories, participants, edits, reactions, replies, receipts and asset references; FLOOR sessions, child transcripts, goals, requests, results and statistics.
-- [ ] Commit each change with its cursor; persist per-history backfill progress. Stage resets before replacing readable data. Pause on disk full without skipping changes.
+- [x] Persist history jobs and commit each page with its continuation. Resume pre-existing FLOOR databases without requiring a new snapshot.
+- [ ] Stage transcript resets before replacing readable data. Pause on disk full without skipping changes.
 - [ ] Verify bounded indexed queries on large histories and short write transactions. Never hold a write lock across network or decode work.
 
 ## 3. `client-sync` — depends on both foundations
 
 - [ ] Open locally first. Subscribe from the snapshot checkpoint while backfilling. Resume on relaunch, reconnect and foregrounding.
 - [ ] Prioritize revocations/outbox, live changes, visible gaps, recent history, older history, then enrichment. Bound queues, coalesce duplicates and guarantee background progress.
-- [ ] Remove selection as a fetch requirement. Update only affected windows; off-screen commits must not trigger unnecessary queries, text bakes or frames.
+- [x] Remove selection as a requirement for base MESS and FLOOR history. Schedule one background page per turn, skip unchanged completed jobs and avoid publishing off-screen page commits.
+- [ ] Replicate relations, historical edits/redactions outside the overlap and statistics independently. Narrow list and foreground revision invalidation to affected windows.
 - [ ] Verify offline reading and local drafts, safe replay of supported sends, and accurate incomplete/offline status.
 
 ## 4. `client-assets` — depends on `client-replica`
@@ -60,6 +63,8 @@ Use isolated synthetic data only. No production writes or real conversations.
 - [ ] Run `make -j4 test analyze`, `make bench`, NOC `npm test`, umbrella `scripts/test-all.mjs --with-spec`, connected WASM and iOS 6 VM fixtures. Investigate skips. Confirm physical-device performance separately before claiming 60 Hz.
 
 ## Evidence
+
+- Host `make -j4 test analyze`, `bash scripts/test_noc_fixture.sh` and MESS `npm test` (47 passed). The HTTPS fixture closes/reopens SQLite and checks MESS/FLOOR before selecting any thread. `backfill-test` covers 13 pages with restart at page 8, malformed-page retry, stale versus authoritative removals, child history, unchanged polls and revision changes. `refAInery-spec` 7f2731a; `./check --component HELM --component MESS` passed. Native and WASM builds are not connected-device tests.
 
 - `make -j4 test analyze` and `make bench` passed with the tall-screen regression test. The previous 96-row buffer allowed reads exceeding `RF_PAGE_MAX` (64). Windows now trim overscan to fit and use 64 slots per pane.
 - Disposable headless iPhone 5 (N42, iOS 6.0 10A405), `HELM_BENCHMARK=1 ios-preview`, no profile, fresh NAND each run. Before the fix the journey failed to enter detail (98 window queries). After: home → MESS → detail → MESS, 3 window queries, 40 text bakes, 154 frames, 0 idle draws. One successful run, not a connected-sync test or a 60 Hz pass. Steps 70/108 took 177/172 ms CPU opening list/detail.

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 struct RFNocWorker {
   RFNocProfile profile;
@@ -116,19 +117,34 @@ static int work(void *opaque)
   RFStore db;
   if (rf_store_open(&db, w->profile.db) != SQLITE_OK) return 1;
   RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca };
+  Uint32 last_poll = SDL_GetTicks() - 2000u;
+  RFModule previous_module = 0;
+  char previous[RF_ID_SIZE] = "";
+  int online = 0, backlog = 0;
   while (!SDL_AtomicGet(&w->stop)) {
+    /* Artwork and page continuations must not each trigger a full list poll. */
+    int poll = SDL_GetTicks() - last_poll >= 2000u;
     int before = sqlite3_total_changes(db.db);
-    if (w->profile.fixture) (void)rf_noc_dispatch(&noc, &db);
-    if (!SDL_AtomicGet(&w->stop)) (void)rf_noc_floor(&noc, &db);
-    if (!SDL_AtomicGet(&w->stop)) (void)rf_noc_mess(&noc, &db);
-    if (before != sqlite3_total_changes(db.db)) publish_revision(w);
+    if (poll) {
+      if (w->profile.fixture) (void)rf_noc_dispatch(&noc, &db);
+      int floor_ok = !SDL_AtomicGet(&w->stop) && rf_noc_floor(&noc, &db);
+      int mess_ok = !SDL_AtomicGet(&w->stop) && rf_noc_mess(&noc, &db);
+      online = floor_ok || mess_ok;
+      backlog = online;
+      if (before != sqlite3_total_changes(db.db)) publish_revision(w);
+    }
     SDL_LockMutex(w->lock);
     RFModule module = w->module;
     char selected[RF_ID_SIZE];
     memcpy(selected, w->selected, sizeof selected);
     SDL_UnlockMutex(w->lock);
     before = sqlite3_total_changes(db.db);
-    if (!SDL_AtomicGet(&w->stop) && *selected) (void)rf_noc_history(&noc, &db, module, selected);
+    if (!SDL_AtomicGet(&w->stop) && *selected &&
+        (poll || module != previous_module || strcmp(selected, previous)))
+      (void)rf_noc_refresh_head(&noc, &db, module, selected);
+    if (poll) last_poll = SDL_GetTicks();
+    previous_module = module;
+    memcpy(previous, selected, sizeof previous);
     if (before != sqlite3_total_changes(db.db)) publish_revision(w);
     char kind[16], path[512], body[2048];
     SDL_LockMutex(w->lock);
@@ -228,6 +244,15 @@ static int work(void *opaque)
         rf_noc_response_free(&response);
       }
     }
+    if (backlog && !SDL_AtomicGet(&w->stop)) {
+      RFHistoryChange change;
+      backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
+      /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
+      SDL_LockMutex(w->lock);
+      int visible = *change.id && change.module == w->module && !strcmp(change.id, w->selected);
+      SDL_UnlockMutex(w->lock);
+      if (visible) publish_revision(w);
+    }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
       SDL_LockMutex(w->lock);
@@ -237,7 +262,7 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed) break;
+      if (changed || backlog || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
   rf_store_close(&db);

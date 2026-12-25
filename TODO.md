@@ -40,15 +40,20 @@ Update this checklist with each change. Check items only after verification; rec
 
 ## 4. `client-assets` — depends on `client-replica`
 
-- [ ] Download complete purchased and deliberately acquired free packs automatically, including animated originals. Repair missing/corrupt files. Never evict owned assets on LRU, low space or media clear.
-- [ ] Prefetch received unowned stickers under the normal visual LRU alongside avatars, thumbnails, posters, emoji and previews. Fetch unowned catalog previews on demand.
-- [ ] Deduplicate within authorization scope. Promote existing bytes when a pack becomes owned. Purge revoked data without deleting still-authorized references.
-- [ ] Lazy disk limits: 512 MiB visual assets and 2 GiB originals (64-bit accounting). Evict least recently used to 90% on overflow. Protect free space and handle browser quotas.
+- [x] Fetch authorized LINE catalogs, imported manifests and their available artwork on the worker. Pin owned payloads outside both LRUs and retain on media clear. No automatic bridge import or other remote write.
+- [ ] Support unprovisioned owned packs when authorized bytes become available, animated originals, and missing/corrupt payload repair.
+- [x] Prefetch received stickers and inline emoji under the normal visual LRU.
+- [ ] Extend prefetch to avatars, thumbnails, posters and previews. Fetch unowned catalog previews on demand.
+- [x] Share pack payloads between authorized rooms with matching provider and account. Drop unused references on conversation removal.
+- [ ] Map received event artwork to owned pack identities for cross-key promotion. Deduplicate catalog requests and handle account changes.
+- [x] Lazy disk limits: 512 MiB visual assets and 2 GiB originals (64-bit compressed payload accounting). Evict least recently used to 90% on overflow.
+- [ ] Protect filesystem free space and handle browser quotas. SQLite free pages can be reused but are not necessarily returned to the OS.
 - [ ] Load originals on demand except small voice messages. Test cache clear, restart, eviction, low space and offline hits without network access.
 
 ## 5. `client-render-cache` — depends on `client-assets`
 
-- [ ] Bound decode buffers, SDL textures and rendered text by bytes. Limit source dimensions before allocation; prioritize visible rows and adapt prefetch to memory pressure.
+- [x] Check dimensions before decode; cap RGBA output at 4 MiB, SDL artwork at 8 MiB split equally between chat and picker, rendered text at 4 MiB. Release textures on SDL low-memory events.
+- [ ] Supply scaled derivatives for oversized sources, adapt prefetch under pressure and measure actual peak memory including decoder temporaries.
 - [ ] Release replaceable RAM resources under pressure. Recover from disk without re-downloading. Preserve separate picker and conversation caches.
 - [ ] Test decode/texture/text profiles in MiB: 2/4/2, **4/8/4** (initial), 4/16/8 and 8/24/8. Measure total process memory separately. Choose limits from results.
 
@@ -63,6 +68,11 @@ Use isolated synthetic data only. No production writes or real conversations.
 - [ ] Run `make -j4 test analyze`, `make bench`, NOC `npm test`, umbrella `scripts/test-all.mjs --with-spec`, connected WASM and iOS 6 VM fixtures. Investigate skips. Confirm physical-device performance separately before claiming 60 Hz.
 
 ## Evidence
+
+- Final cache checks: `make -j4 test analyze`, `make bench`, isolated HTTPS fixture, Podman `ios-preview` and `wasm-preview` passed. With an isolated HOME, `node scripts/test-all.mjs --keep` passed all 554 tests (zero skipped) and FLOOR types. The normal HOME exposed an unrelated user skill to one FLOOR test. `--with-spec` also treats the unversioned umbrella as a Git checkout and fails for INTEGRATION; the explicit FLOOR, HELM, MESS and NOC component trace check passed. No live services or devices changed.
+
+- `assets-test` verifies independent LRU budgets with small fixtures, promotion, same-account sharing, retry and cache clear. `scripts/test_noc_fixture.sh` starts a real worker without selecting a chat and verifies that received emoji and imported pack bytes arrive and only the latter survive reopening and clearing media.
+- iOS 6 VM, standalone seeded journey with the initial 4/8/4 MiB limits: 142 frames, 3 queries, 40 text bakes and 0 idle draws. Frame CPU p50/p95/p99 4.08/9.56/208.22 ms; present intervals 19.83/27.61/47.42 ms. The long navigation stalls remain. This is not a media-heavy workload or proof of a performance improvement.
 
 - Host `make -j4 test analyze`, `bash scripts/test_noc_fixture.sh` and MESS `npm test` (47 passed). The HTTPS fixture closes/reopens SQLite and checks MESS/FLOOR before selecting any thread. `backfill-test` covers 13 pages with restart at page 8, malformed-page retry, stale versus authoritative removals, child history, unchanged polls and revision changes. `refAInery-spec` 7f2731a; `./check --component HELM --component MESS` passed. Native and WASM builds are not connected-device tests.
 

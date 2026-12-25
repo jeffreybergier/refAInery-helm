@@ -37,6 +37,12 @@
 #define HEAD 110
 #define FOOT 68
 #define CACHE 256
+#ifndef RF_TEXT_BYTES
+#define RF_TEXT_BYTES (4u * 1024 * 1024)
+#endif
+#ifndef RF_TEXTURE_BYTES
+#define RF_TEXTURE_BYTES (8u * 1024 * 1024)
+#endif
 #define MIN_PANE 360
 #define MAX_PANE 440
 #define MEDIA_CACHE 24
@@ -63,6 +69,7 @@
 typedef struct {
   SDL_Texture *texture;
   unsigned used;
+  size_t bytes;
   int size, width, lines, bold;
   char text[RF_TEXT_SIZE];
 } Ink;
@@ -188,6 +195,7 @@ typedef struct {
   int slide, dir, entering;
   unsigned enter_t;
   Ink cache[CACHE];
+  size_t ink_bytes;
   /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
   SDL_Texture *media_tex[MEDIA_CACHE];
   char media_key[MEDIA_CACHE][MEDIA_KEY_SIZE];
@@ -284,7 +292,46 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
+static void release_textures(App *app)
+{
+  for (int i = 0; i < CACHE; ++i) {
+    destroy_texture(app->cache[i].texture);
+    app->cache[i].texture = NULL;
+    app->cache[i].bytes = 0;
+  }
+  app->ink_bytes = 0;
+  for (int i = 0; i < MEDIA_CACHE; ++i) {
+    destroy_texture(app->media_tex[i]); app->media_tex[i] = NULL;
+  }
+  for (int i = 0; i < PICKER_MEDIA_CACHE; ++i) {
+    destroy_texture(app->picker_tex[i]); app->picker_tex[i] = NULL;
+  }
+}
+
 #ifdef RF_NOC_CLIENT
+/* Partition the byte budget so opening a picker cannot evict chat art. */
+static int texture_slot(SDL_Texture **textures, const unsigned *ticks, const int *widths,
+                        const int *heights, int count, int w, int h)
+{
+  size_t used = (size_t)w * h * 4;
+  if (used > RF_TEXTURE_BYTES / 2) return -1;
+  int slot = -1;
+  for (int i = 0; i < count; ++i) {
+    if (!textures[i]) slot = i;
+    else used += (size_t)widths[i] * heights[i] * 4;
+  }
+  while (slot < 0 || used > RF_TEXTURE_BYTES / 2) {
+    int oldest = -1;
+    for (int i = 0; i < count; ++i)
+      if (textures[i] && (oldest < 0 || ticks[i] < ticks[oldest])) oldest = i;
+    if (oldest < 0) return -1;
+    slot = oldest;
+    used -= (size_t)widths[slot] * heights[slot] * 4;
+    destroy_texture(textures[slot]); textures[slot] = NULL;
+  }
+  return slot;
+}
+
 /* Artwork keys are built and matched with the parts.h media-key helpers so
  * the layout stays defined in one place. */
 static int media_cache_find(const App *app, const char *key)
@@ -297,9 +344,9 @@ static int media_cache_find(const App *app, const char *key)
 static void media_cache_put(App *app, const char *key, unsigned char *rgba,
                             int w, int h)
 {
-  int slot = 0;
-  for (int i = 1; i < MEDIA_CACHE; ++i)
-    if (!app->media_tex[i] || app->media_tick[i] < app->media_tick[slot]) slot = i;
+  int slot = texture_slot(app->media_tex, app->media_tick, app->media_w, app->media_h,
+                          MEDIA_CACHE, w, h);
+  if (slot < 0) { free(rgba); return; }
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
   int ok = tex && SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4) == 0;
@@ -312,7 +359,6 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
 #ifdef RF_TRACE_FRAMES
   boot("media: uploaded %dx%d\n", w, h);
 #endif
-  destroy_texture(app->media_tex[slot]);
   app->media_tex[slot] = tex;
   app->dirty = 1;
   (void)snprintf(app->media_key[slot], sizeof app->media_key[0], "%s", key);
@@ -336,11 +382,9 @@ static int picker_cache_find(const App *app, const char *key)
 static void picker_cache_put(App *app, const char *key, unsigned char *rgba,
                              int w, int h)
 {
-  int slot = 0;
-  for (int i = 1; i < PICKER_MEDIA_CACHE; ++i)
-    if (!app->picker_tex[i] ||
-        app->picker_tick[i] < app->picker_tick[slot]) slot = i;
-  destroy_texture(app->picker_tex[slot]);
+  int slot = texture_slot(app->picker_tex, app->picker_tick, app->picker_w, app->picker_h,
+                          PICKER_MEDIA_CACHE, w, h);
+  if (slot < 0) { free(rgba); return; }
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
   if (!tex) { free(rgba); return; }
@@ -457,7 +501,27 @@ static void label(App *app, const char *text, int x, int y, int width,
 #endif
     SDL_Texture *texture = rf_text_bake(app->renderer, text, size, width, lines, bold);
     if (!texture) return;
+    int tw, th;
+    if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
+        (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
+    size_t bytes = (size_t)tw * th * 4;
+    app->ink_bytes -= old->bytes;
     destroy_texture(old->texture);
+    old->texture = NULL;
+    while (app->ink_bytes + bytes > RF_TEXT_BYTES) {
+      Ink *victim = NULL;
+      for (size_t i = 0; i < CACHE; ++i) {
+        Ink *item = &app->cache[i];
+        if (item->texture && (!victim || item->used < victim->used)) victim = item;
+      }
+      if (!victim) break;
+      app->ink_bytes -= victim->bytes;
+      destroy_texture(victim->texture);
+      victim->texture = NULL;
+      victim->bytes = 0;
+    }
+    old->bytes = bytes;
+    app->ink_bytes += bytes;
     old->texture = texture;
     old->size = size;
     old->width = width;
@@ -2388,6 +2452,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   switch (event->type) {
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
+    case SDL_APP_LOWMEMORY: release_textures(app); break;
     case SDL_APP_WILLENTERBACKGROUND: app->background = 1; draft_flush(app); break;
     case SDL_APP_DIDENTERFOREGROUND: app->background = 0; app->dirty = 1; break;
     case SDL_WINDOWEVENT:
@@ -3066,10 +3131,7 @@ cleanup:
 #endif
     rf_store_close(&app->store);
     destroy_texture(app->backdrop);
-    for (size_t i = 0; i < CACHE; ++i) destroy_texture(app->cache[i].texture);
-    for (int i = 0; i < MEDIA_CACHE; ++i) destroy_texture(app->media_tex[i]);
-    for (int i = 0; i < PICKER_MEDIA_CACHE; ++i)
-      destroy_texture(app->picker_tex[i]);
+    release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     free(app);
   }

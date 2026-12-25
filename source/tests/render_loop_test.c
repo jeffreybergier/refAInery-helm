@@ -42,6 +42,7 @@ int main(void)
   CHECK(app->frame == 0 && presents == 0); /* Updating must not draw. */
   CHECK(render_frame(app, NULL) == 0);
   CHECK(draws_at_last_present == 1 && presents == 1);
+  CHECK(app->ink_bytes && app->ink_bytes <= RF_TEXT_BYTES);
   for (int i = 0; app->dirty && i < 8; ++i) {
     CHECK(advance(app, 0) == 1);
     CHECK(render_frame(app, NULL) == 0);
@@ -58,6 +59,10 @@ int main(void)
   CHECK(render_frame(app, NULL) == 0);
   CHECK(draws_at_last_present == idle_frames + 1 && presents == idle_frames + 1);
   CHECK(!app->dirty && advance(app, 0) == 0);
+  SDL_Event low = { .type = SDL_APP_LOWMEMORY };
+  CHECK(SDL_PushEvent(&low) == 1);
+  (void)advance(app, 0);
+  CHECK(!app->ink_bytes);
 
   SDL_Event lifecycle = { .type = SDL_APP_WILLENTERBACKGROUND };
   CHECK(SDL_PushEvent(&lifecycle) == 1 && SDL_PushEvent(&exposed) == 1);
@@ -65,6 +70,10 @@ int main(void)
   lifecycle.type = SDL_APP_DIDENTERFOREGROUND;
   CHECK(SDL_PushEvent(&lifecycle) == 1);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
+  /* Re-bake purged labels over bounded frames, then return to idle. */
+  for (int i = 0; app->dirty && i < 8; ++i)
+    CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
+  CHECK(app->ink_bytes && app->ink_bytes <= RF_TEXT_BYTES);
   CHECK(advance(app, 0) == 0 && app->frame == presents);
 
   /* Effects and destructive confirmation expire even without rendering;

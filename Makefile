@@ -15,7 +15,7 @@ GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
   source/shared/viewport.c source/shared/store.c source/shared/listview.c \
   source/shared/session_model.c
 HEADERS = $(wildcard source/shared/*.h)
-NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c
+NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c
 NOC_HEADERS = $(wildcard source/native/*.h)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
@@ -66,10 +66,13 @@ build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c
   $(NOC_CORE) source/native/noc_platform.c source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(SDL_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
 
-build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c source/native/noc_outbox.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/assets-test: source/tests/assets_test.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
+
+build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -81,6 +84,7 @@ test: all build/backfill-test build/screen-rows-test build/render-loop-test buil
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	build/noc-worker-test
 	build/backfill-test
+	build/assets-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

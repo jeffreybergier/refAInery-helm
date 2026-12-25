@@ -3,6 +3,11 @@
 
 #include <stddef.h>
 
+#ifndef RF_DECODE_BYTES
+#define RF_DECODE_BYTES (4u * 1024 * 1024)
+#endif
+size_t rf_media_pixels(const unsigned char *bytes, size_t length);
+
 /* Decode MESS artwork off the render thread. Decoding runs on the NOC
  * worker; the render loop only wraps the result in a texture. Returns 1 and
  * a caller-owned RGBA buffer (free() it) on success, 0 when the bytes are

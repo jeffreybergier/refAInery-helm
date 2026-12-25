@@ -26,6 +26,9 @@ int main(void)
   assert(rgba[0] == 0xd6 && rgba[1] == 0x89 && rgba[2] == 0x3e && rgba[3] == 0xff);
   free(rgba);
 
+  /* Read dimensions without allocating pixels, including on 32-bit builds. */
+  assert(rf_media_pixels(png, sizeof png) == 16);
+  assert(!rf_media_pixels(png, 4));
   /* Bounded memory: a 4x4 image exceeds a 15-pixel budget. */
   assert(rf_media_decode(png, sizeof png, 15, &rgba, &w, &h) == 0 && !rgba);
 

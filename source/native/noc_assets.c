@@ -1,0 +1,200 @@
+#include "noc_assets.h"
+#include <stdlib.h>
+#include <string.h>
+
+/* Separate the payload so touching LRU metadata never rewrites a large blob.
+ * A zero-sized, unscheduled row remembers eviction: replaying a history page
+ * must not continuously download the least recently used artwork again. */
+int rf_assets_init(RFStore *db)
+{
+  return sqlite3_exec(db->db,
+    "CREATE TABLE IF NOT EXISTS noc_assets(id INTEGER PRIMARY KEY,room TEXT NOT NULL,"
+    "event TEXT NOT NULL,part INTEGER NOT NULL,kind INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,"
+    "used INTEGER NOT NULL DEFAULT 0,size INTEGER NOT NULL DEFAULT 0,content INTEGER,UNIQUE(room,event,part));"
+    "CREATE INDEX IF NOT EXISTS asset_content ON noc_assets(content) WHERE content IS NOT NULL;"
+    "CREATE INDEX IF NOT EXISTS asset_owned ON noc_assets(event,part) WHERE kind=2 AND size>0;"
+    "CREATE INDEX IF NOT EXISTS asset_work ON noc_assets(due) WHERE due>=0;"
+    "CREATE INDEX IF NOT EXISTS asset_lru ON noc_assets(kind,used) WHERE size>0;"
+    "CREATE TABLE IF NOT EXISTS noc_bytes(id INTEGER PRIMARY KEY,body BLOB NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS noc_usage(kind INTEGER PRIMARY KEY,total INTEGER NOT NULL);"
+    "INSERT OR IGNORE INTO noc_usage VALUES(0,0),(1,0),(2,0);"
+    "CREATE TRIGGER IF NOT EXISTS asset_size AFTER UPDATE OF size,kind ON noc_assets BEGIN "
+    "UPDATE noc_usage SET total=total-old.size WHERE kind=old.kind;"
+    "UPDATE noc_usage SET total=total+new.size WHERE kind=new.kind; END;"
+    "CREATE TRIGGER IF NOT EXISTS asset_replace AFTER UPDATE OF content ON noc_assets "
+    "WHEN old.content IS NOT NULL BEGIN DELETE FROM noc_bytes WHERE id=old.content "
+    "AND NOT EXISTS(SELECT 1 FROM noc_assets WHERE content=old.content); END;"
+    "CREATE TRIGGER IF NOT EXISTS media_changed AFTER UPDATE ON entry_meta "
+    "WHEN new.module=1 AND (new.redacted OR new.media_available!=old.media_available "
+    "OR new.media_kind!=old.media_kind OR new.parts!=old.parts) BEGIN "
+    "DELETE FROM noc_assets WHERE room=old.thread AND event=old.id; END;"
+    "CREATE TRIGGER IF NOT EXISTS asset_drop AFTER DELETE ON noc_assets BEGIN "
+    "UPDATE noc_usage SET total=total-old.size WHERE kind=old.kind;"
+    "DELETE FROM noc_bytes WHERE id=old.content AND NOT EXISTS(SELECT 1 FROM noc_assets "
+    "WHERE content=old.content); END;", NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static int bind(sqlite3_stmt *s, const char *room, const char *event, int part)
+{
+  return sqlite3_bind_text(s, 1, room, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_text(s, 2, event, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+    sqlite3_bind_int(s, 3, part) == SQLITE_OK;
+}
+
+int rf_asset_schedule(RFStore *db, const char *room, const char *event, int part, int kind)
+{
+  if (!room || !event || strlen(room) >= RF_ID_SIZE || strlen(event) >= sizeof ((RFAsset *)0)->event)
+    return 0;
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "INSERT INTO noc_assets(room,event,part,kind) VALUES(?1,?2,?3,?4) "
+    "ON CONFLICT(room,event,part) DO UPDATE SET kind=2,due=CASE WHEN size=0 THEN 0 ELSE -1 END "
+    "WHERE excluded.kind=2 AND kind<2", -1, &s, NULL) == SQLITE_OK &&
+    bind(s, room, event, part) && sqlite3_bind_int(s, 4, kind) == SQLITE_OK &&
+    sqlite3_step(s) == SQLITE_DONE;
+  sqlite3_finalize(s);
+  return ok;
+}
+
+int rf_asset_kind(RFStore *db, const RFAsset *key)
+{
+  sqlite3_stmt *s = NULL;
+  int kind = key->part < 0 ? RF_ORIGINAL : RF_VISUAL;
+  if (sqlite3_prepare_v2(db->db, "SELECT kind FROM noc_assets WHERE room=?1 AND event=?2 AND part=?3",
+      -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) &&
+      sqlite3_step(s) == SQLITE_ROW) kind = sqlite3_column_int(s, 0);
+  sqlite3_finalize(s);
+  return kind;
+}
+
+/* Require an independently authorized manifest in both rooms. Only the
+ * compressed payload is shared, never the room's access or send targets. */
+int rf_asset_share(RFStore *db, const RFAsset *key)
+{
+  if (key->kind != RF_OWNED || strncmp(key->event, "pack:", 5)) return 0;
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "WITH src AS (SELECT a.content,a.size FROM noc_assets a "
+    "JOIN noc_targets t ON t.module=1 AND t.id=a.room "
+    "JOIN noc_targets r ON r.module=1 AND r.id=?1 AND r.provider=t.provider AND r.account=t.account "
+    "WHERE a.event=?2 AND a.part=?3 AND a.kind=2 AND a.size>0 AND t.account!='' LIMIT 1) "
+    "UPDATE noc_assets SET (content,size)=(SELECT content,size FROM src),due=-1 "
+    "WHERE room=?1 AND event=?2 AND part=?3 AND kind=2 AND size=0 AND EXISTS(SELECT 1 FROM src)",
+    -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) &&
+    sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db->db) == 1;
+  sqlite3_finalize(s);
+  return ok;
+}
+
+int rf_asset_next(RFStore *db, int64_t now, RFAsset *out)
+{
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "SELECT room,event,part,kind FROM noc_assets WHERE due>=0 AND due<=?1 ORDER BY due,id LIMIT 1",
+    -1, &s, NULL) == SQLITE_OK && sqlite3_bind_int64(s, 1, now) == SQLITE_OK &&
+    sqlite3_step(s) == SQLITE_ROW;
+  if (ok) {
+    const char *room = (const char *)sqlite3_column_text(s, 0);
+    const char *event = (const char *)sqlite3_column_text(s, 1);
+    ok = room && event && strlen(room) < sizeof out->room && strlen(event) < sizeof out->event;
+    if (ok) {
+      strcpy(out->room, room); strcpy(out->event, event);
+      out->part = sqlite3_column_int(s, 2); out->kind = sqlite3_column_int(s, 3);
+    }
+  }
+  sqlite3_finalize(s);
+  return ok;
+}
+
+static int update(RFStore *db, const RFAsset *key, const char *sql, int64_t value)
+{
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db, sql, -1, &s, NULL) == SQLITE_OK &&
+    bind(s, key->room, key->event, key->part) && sqlite3_bind_int64(s, 4, value) == SQLITE_OK &&
+    sqlite3_step(s) == SQLITE_DONE;
+  sqlite3_finalize(s);
+  return ok;
+}
+
+int rf_asset_defer(RFStore *db, const RFAsset *key, int64_t until)
+{
+  return update(db, key, "UPDATE noc_assets SET due=?4 WHERE room=?1 AND event=?2 AND part=?3", until);
+}
+
+char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size)
+{
+  sqlite3_stmt *s = NULL;
+  char *result = NULL;
+  *size = 0;
+  if (sqlite3_prepare_v2(db->db, "SELECT body FROM noc_assets JOIN noc_bytes ON noc_bytes.id=content "
+      "WHERE room=?1 AND event=?2 AND part=?3", -1, &s, NULL) == SQLITE_OK &&
+      bind(s, key->room, key->event, key->part) && sqlite3_step(s) == SQLITE_ROW) {
+    int n = sqlite3_column_bytes(s, 0);
+    const void *data = sqlite3_column_blob(s, 0);
+    if (data && n > 0 && (result = malloc((size_t)n))) {
+      memcpy(result, data, (size_t)n); *size = (size_t)n;
+    }
+  }
+  sqlite3_finalize(s);
+  if (result) (void)update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 "
+                           "AND part=?3 AND kind<2 AND used!=?4", now);
+  return result;
+}
+
+static int trim(RFStore *db, int kind, int64_t limit)
+{
+  if (kind == RF_OWNED) return 1;
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db, "SELECT total FROM noc_usage WHERE kind=?1", -1, &s, NULL) == SQLITE_OK &&
+    sqlite3_bind_int(s, 1, kind) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW;
+  int64_t total = ok ? sqlite3_column_int64(s, 0) : 0;
+  sqlite3_finalize(s);
+  if (!ok || total <= limit) return ok;
+  /* Evict down to 90% without scanning unrelated payloads. */
+  s = NULL;
+  ok = sqlite3_prepare_v2(db->db,
+    "UPDATE noc_assets SET size=0,content=NULL WHERE id IN (SELECT id FROM noc_assets "
+    "WHERE kind=?1 AND size>0 ORDER BY used,id LIMIT ?2)", -1, &s, NULL) == SQLITE_OK &&
+    sqlite3_bind_int(s, 1, kind) == SQLITE_OK;
+  sqlite3_stmt *oldest = NULL;
+  ok = ok && sqlite3_prepare_v2(db->db, "SELECT size FROM noc_assets WHERE kind=?1 AND size>0 "
+    "ORDER BY used,id LIMIT 16", -1, &oldest, NULL) == SQLITE_OK &&
+    sqlite3_bind_int(oldest, 1, kind) == SQLITE_OK;
+  int64_t target = limit - limit / 10;
+  while (ok && total > target) {
+    int count = 0;
+    while (total > target && sqlite3_step(oldest) == SQLITE_ROW) {
+      total -= sqlite3_column_int64(oldest, 0);
+      ++count;
+    }
+    if (!count || sqlite3_reset(oldest) != SQLITE_OK) { ok = 0; break; }
+    ok = sqlite3_bind_int(s, 2, count) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE &&
+      sqlite3_changes(db->db) == count && sqlite3_reset(s) == SQLITE_OK;
+  }
+  sqlite3_finalize(oldest); sqlite3_finalize(s);
+  return ok;
+}
+
+int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                  int64_t now, int64_t limit)
+{
+  if (!bytes || !size || size > 16 * 1024 * 1024 || key->kind < 0 || key->kind > RF_OWNED ||
+      (key->kind != RF_OWNED && (int64_t)size > limit) || rf_store_begin(db) != SQLITE_OK) return 0;
+  sqlite3_stmt *s = NULL;
+  int ok = rf_asset_schedule(db, key->room, key->event, key->part, key->kind) &&
+    sqlite3_prepare_v2(db->db, "INSERT INTO noc_bytes(body) VALUES(?1)", -1, &s, NULL) == SQLITE_OK &&
+    sqlite3_bind_blob(s, 1, bytes, (int)size, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+  sqlite3_finalize(s);
+  ok = ok && update(db, key, "UPDATE noc_assets SET content=last_insert_rowid(),size=?4,due=-1 WHERE room=?1 AND event=?2 AND part=?3", (int64_t)size) &&
+    update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 AND part=?3", now) &&
+    trim(db, key->kind, limit);
+  if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
+  (void)rf_store_rollback(db);
+  return 0;
+}
+
+int rf_assets_clear(RFStore *db)
+{
+  return sqlite3_exec(db->db, "UPDATE noc_assets SET size=0,content=NULL WHERE kind<2 AND size>0",
+                      NULL, NULL, NULL) == SQLITE_OK;
+}

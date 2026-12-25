@@ -1,4 +1,5 @@
 #include "noc_outbox.h"
+#include "noc_assets.h"
 
 #include "parts.h"
 #include <cJSON.h>
@@ -8,7 +9,7 @@
 
 int rf_noc_outbox_init(RFStore *db)
 {
-  return sqlite3_exec(db->db,
+  return rf_assets_init(db) && sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"

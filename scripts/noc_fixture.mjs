@@ -205,7 +205,7 @@ const hub = {
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---
       { id: lineRoom, title: 'Fixture LINE', provider: 'line', account: 'fixture',
-        sendText: true, timestamp: 800 },
+        sendText: true, sendArtwork: true, timestamp: 800 },
       { id: imessageRoom, title: 'Fixture iMessage', provider: 'imessage',
         account: 'fixture', sendText: true, timestamp: 700 },
       // --- end service-filter fixture ---

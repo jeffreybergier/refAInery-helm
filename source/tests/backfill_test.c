@@ -1,4 +1,5 @@
 #include "noc_sync.h"
+#include "noc_assets.h"
 #include "noc_outbox.h"
 #include <assert.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       ++long_page;
     } else if (!strcmp(path, "/api/mess/history?id=room"))
       json = changed ? "{\"messages\":[{\"id\":\"$new\",\"sender\":\"S\",\"text\":\"new\"},{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\"}],\"next\":\"not-needed\"}" :
-        "{\"messages\":[{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\"}],\"next\":\"a+b\"}";
+        "{\"messages\":[{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\",\"media\":{\"kind\":\"sticker\",\"available\":true}}],\"next\":\"a+b\"}";
     else if (!strcmp(path, "/api/mess/history?id=room&from=a%2Bb"))
       json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
         "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
@@ -75,6 +76,9 @@ int main(void)
   RFHistoryChange change;
   assert(rf_noc_backfill(&noc, &db, 100, &change) && calls == 1);
   assert(change.module == RF_MESS && !strcmp(change.id, "room"));
+  RFAsset art;
+  assert(rf_asset_next(&db, 100, &art) && art.kind == RF_VISUAL);
+  assert(!strcmp(art.room, "room") && !strcmp(art.event, "$one") && art.part == -1);
   rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_mess(&noc, &db) && rf_noc_floor(&noc, &db));
@@ -105,6 +109,7 @@ int main(void)
   assert(count("SELECT count(*) FROM entries") == 0);
   assert(count("SELECT count(*) FROM noc_history_jobs") == 0);
   assert(count("SELECT count(*) FROM noc_targets") == 0);
+  assert(count("SELECT count(*) FROM noc_assets") == 0);
   /* An upgraded installation can resume FLOOR without another snapshot. */
   assert(rf_store_thread(&db, RF_FLOOR, KEY, 10, "Previously cached") == SQLITE_OK);
   assert(sqlite3_exec(db.db, "DROP TABLE noc_history_jobs", NULL, NULL, NULL) == SQLITE_OK);

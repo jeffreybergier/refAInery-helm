@@ -1,4 +1,5 @@
 #include "noc_sync.h"
+#include "noc_assets.h"
 
 #include "parts.h"
 
@@ -326,6 +327,7 @@ static int reconcile_rooms(RFStore *db, RoomSet *rooms)
       by_id(db, "DELETE FROM thread_replies WHERE module=1 AND thread=?1", id) &&
       by_id(db, "DELETE FROM noc_history_jobs WHERE module=1 AND id=?1", id) &&
       by_id(db, "DELETE FROM noc_targets WHERE module=1 AND id=?1", id) &&
+      by_id(db, "DELETE FROM noc_assets WHERE room=?1", id) &&
       by_id(db, "DELETE FROM noc_packs WHERE room=?1", id) &&
       by_id(db, "DELETE FROM noc_pack_assets WHERE room=?1", id) &&
       by_id(db, "DELETE FROM threads WHERE module=1 AND id=?1", id);
@@ -362,6 +364,8 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms)
                               number(row, "historyRevision") : number(row, "timestamp")) ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
                          cJSON_IsTrue(get(row, "sendText")) && str(row, "provider") && str(row, "account")) ||
+            (cJSON_IsTrue(get(row, "sendArtwork")) &&
+             !rf_asset_schedule(db, id, "", -2, RF_CATALOG)) ||
             rf_store_thread_meta(db, RF_MESS, id,
                                  str_or(row, "provider"),
                                  str_or(row, "kind"),
@@ -724,6 +728,18 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                                  thread_root ? thread_root : "", kind, name,
                                  media && cJSON_IsTrue(get(media, "available")),
                                  flat, reply_to ? reply_to : "") == SQLITE_OK;
+        if (ok && !redacted && id[0] == '$' && strlen(id) < 512) {
+          if (!strcmp(kind, "sticker") && cJSON_IsTrue(get(media, "available")))
+            ok = rf_asset_schedule(db, thread, id, -1, RF_VISUAL);
+          int index = 0;
+          const cJSON *part;
+          cJSON_ArrayForEach(part, parts) {
+            if (!ok || index >= 64) break;
+            if (str(part, "emoji") && cJSON_IsTrue(get(part, "available")))
+              ok = rf_asset_schedule(db, thread, id, index, RF_VISUAL);
+            ++index;
+          }
+        }
       }
     }
   }
@@ -839,7 +855,8 @@ static int save_packs(RFStore *db, const char *room, const cJSON *document)
     (void)snprintf(pack.kind, sizeof pack.kind, "%s", kind);
     (void)snprintf(pack.name, sizeof pack.name, "%s", name);
     pack.imported = cJSON_IsTrue(get(item, "imported"));
-    if (rf_store_pack(db, room, &pack) != SQLITE_OK) { ok = 0; break; }
+    if (rf_store_pack(db, room, &pack) != SQLITE_OK ||
+        (pack.imported && !rf_asset_schedule(db, room, id, -3, RF_PACK))) { ok = 0; break; }
   }
   return finish(db, ok);
 }
@@ -873,7 +890,10 @@ static int save_pack_assets(RFStore *db, const char *room, const char *pack,
     memset(&asset, 0, sizeof asset);
     (void)snprintf(asset.id, sizeof asset.id, "%s", id);
     (void)snprintf(asset.name, sizeof asset.name, "%s", name);
-    if (rf_store_pack_asset(db, room, pack, &asset) != SQLITE_OK) { ok = 0; break; }
+    char event[RF_PACK_MEDIA_EVENT_SIZE];
+    if (rf_store_pack_asset(db, room, pack, &asset) != SQLITE_OK ||
+        rf_pack_media_event_of(event, sizeof event, pack, id) ||
+        !rf_asset_schedule(db, room, event, 0, RF_OWNED)) { ok = 0; break; }
   }
   return finish(db, ok);
 }

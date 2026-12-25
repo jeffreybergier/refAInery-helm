@@ -38,7 +38,7 @@ emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   source/shared/main.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \
-  source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c \
+  source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \
   source/native/noc_media.c \
   "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/foundry.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers

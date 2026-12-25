@@ -1,4 +1,8 @@
 #include "noc_worker.h"
+#include "noc_assets.h"
+#include "noc_outbox.h"
+#include <SDL.h>
+#include <stdlib.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -7,8 +11,43 @@
 /* The worker artwork fetch path must keep the event id when the &part=
  * suffix is appended: a stale cursor once overwrote the encoded event and
  * every emoji fetch came back 400 from NOC. */
-int main(void)
+static void fixture(const char *prefs)
 {
+  assert(SDL_Init(SDL_INIT_TIMER | SDL_INIT_EVENTS) == 0);
+  RFNocWorker *worker = NULL;
+  char path[4096];
+  RFStore db;
+  assert(rf_noc_worker_config(&worker, prefs, path, sizeof path) == 1);
+  assert(rf_noc_worker_writable(worker)); /* isolated loopback fixture only */
+  assert(rf_store_open(&db, path) == SQLITE_OK && rf_noc_outbox_init(&db));
+  assert(rf_noc_worker_start(worker));
+  RFAsset owned = { .room = "!helm-line:fixture.test", .event = "pack:emoji-helmtest/emoji_grin" };
+  RFAsset received = { .room = "!helm:fixture.test", .event = "$helm-multi", .part = 1 };
+  int complete = 0;
+  size_t n = 0;
+  for (int i = 0; i < 150 && !complete; ++i) {
+    SDL_Delay(100);
+    char *a = rf_asset_read(&db, &owned, 1, &n);
+    char *b = rf_asset_read(&db, &received, 1, &n);
+    complete = a && b;
+    free(a); free(b);
+  }
+  rf_noc_worker_close(worker);
+  assert(complete);
+  rf_store_close(&db);
+  assert(rf_store_open(&db, path) == SQLITE_OK && rf_assets_clear(&db));
+  assert(!rf_asset_read(&db, &received, 2, &n));
+  char *bytes = rf_asset_read(&db, &owned, 2, &n);
+  assert(bytes && n > 8 && !memcmp(bytes, "\x89PNG", 4));
+  free(bytes);
+  rf_store_close(&db);
+  SDL_Quit();
+  puts("Unselected worker prefetched artwork; owned pack survived reopen and clear");
+}
+
+int main(int argc, char **argv)
+{
+  if (argc == 2) fixture(argv[1]);
   char path[1600];
 
   assert(rf_media_request_path(path, sizeof path, "!helm:fixture.test",

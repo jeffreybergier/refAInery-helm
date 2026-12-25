@@ -1,4 +1,5 @@
 #include "noc_worker.h"
+#include "noc_assets.h"
 #include "noc_outbox.h"
 #include "noc_media.h"
 #include "noc_media_path.h"
@@ -111,6 +112,32 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
   return rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;
 }
 
+/* Enrichment stores original compressed bytes. Only the visible-window path
+ * below allocates pixels. Reading a catalog never provisions a pack. */
+static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
+{
+  RFAsset key;
+  if (!rf_asset_next(db, now, &key)) return 0;
+  if (rf_asset_share(db, &key)) return 1;
+  int ok = 0;
+  if (key.kind == RF_CATALOG) ok = rf_noc_packs(noc, db, key.room);
+  else if (key.kind == RF_PACK) ok = rf_noc_pack_assets(noc, db, key.room, key.event);
+  else {
+    char path[4096];
+    RFResponse response = {0};
+    if (rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
+        rf_noc_request(noc, path, NULL, &response) && response.status == 200 &&
+        rf_media_pixels((const unsigned char *)response.data, response.length))
+      ok = rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+    rf_noc_response_free(&response);
+    if (ok) return 1;
+  }
+  /* Recheck ownership periodically; immutable imported manifests need only
+   * one successful read. Failed requests must yield to other queued work. */
+  int64_t due = !ok ? now + 300 : key.kind == RF_CATALOG ? now + 3600 : -1;
+  return rf_asset_defer(db, &key, due);
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -120,7 +147,8 @@ static int work(void *opaque)
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
   char previous[RF_ID_SIZE] = "";
-  int online = 0, backlog = 0;
+  int backlog = 0, assets = 0;
+  unsigned turns = 0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
     int poll = SDL_GetTicks() - last_poll >= 2000u;
@@ -129,8 +157,8 @@ static int work(void *opaque)
       if (w->profile.fixture) (void)rf_noc_dispatch(&noc, &db);
       int floor_ok = !SDL_AtomicGet(&w->stop) && rf_noc_floor(&noc, &db);
       int mess_ok = !SDL_AtomicGet(&w->stop) && rf_noc_mess(&noc, &db);
-      online = floor_ok || mess_ok;
-      backlog = online;
+      backlog = floor_ok || mess_ok;
+      assets = mess_ok;
       if (before != sqlite3_total_changes(db.db)) publish_revision(w);
     }
     SDL_LockMutex(w->lock);
@@ -198,8 +226,8 @@ static int work(void *opaque)
     /* One artwork fetch per iteration: the UI prefetched the visible window,
      * the worker downloads and decodes off-thread, the render loop reaps. */
     SDL_LockMutex(w->lock);
-    int fetch = w->m_req_n > 0 &&
-                w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0]);
+    /* Do not start another full-sized decode while an upload is pending. */
+    int fetch = w->m_req_n > 0 && !w->m_ready_n;
     char req_thread[RF_ID_SIZE], req_event[512];
     int req_part = 0;
     if (fetch) {
@@ -216,13 +244,28 @@ static int work(void *opaque)
       char path[4096];
       if (rf_media_request_path(path, sizeof path, req_thread, req_event,
                                 req_part)) {
+        RFAsset key = { .part = req_part };
+        memcpy(key.room, req_thread, sizeof key.room);
+        memcpy(key.event, req_event, sizeof key.event);
         RFResponse response = { 0 };
-        if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
-            response.data) {
+        int64_t now = (int64_t)time(NULL);
+        response.data = rf_asset_read(&db, &key, now, &response.length);
+        if (!response.data) {
+          key.kind = rf_asset_kind(&db, &key);
+          if (rf_asset_share(&db, &key))
+            response.data = rf_asset_read(&db, &key, now, &response.length);
+        }
+        int cached = response.data != NULL;
+        if (cached || (rf_noc_request(&noc, path, NULL, &response) &&
+                       response.status == 200 && response.data)) {
           unsigned char *rgba = NULL;
           int rw = 0, rh = 0;
           if (rf_media_decode((const unsigned char *)response.data, response.length,
-                              8 * 1024 * 1024, &rgba, &rw, &rh)) {
+                              RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
+            if (!cached) {
+              (void)rf_asset_save(&db, &key, response.data, response.length, now,
+                                  key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES);
+            }
             SDL_LockMutex(w->lock);
             if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
               snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
@@ -244,7 +287,12 @@ static int work(void *opaque)
         rf_noc_response_free(&response);
       }
     }
-    if (backlog && !SDL_AtomicGet(&w->stop)) {
+    /* One background operation per turn. Give visible artwork first use
+     * of the connection but still advance on every fourth busy turn. */
+    ++turns;
+    if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
+      assets = enrich(&noc, &db, (int64_t)time(NULL));
+    } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
       backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
       /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
@@ -262,7 +310,7 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed || backlog || SDL_GetTicks() - last_poll >= 2000u) break;
+      if (changed || backlog || assets || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
   rf_store_close(&db);

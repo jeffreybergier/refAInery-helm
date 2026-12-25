@@ -1,0 +1,25 @@
+#ifndef RF_NOC_ASSETS_H
+#define RF_NOC_ASSETS_H
+#include "store.h"
+
+#define RF_VISUAL_BYTES (512LL * 1024 * 1024)
+#define RF_ORIGINAL_BYTES (2LL * 1024 * 1024 * 1024)
+enum { RF_VISUAL, RF_ORIGINAL, RF_OWNED, RF_CATALOG, RF_PACK };
+typedef struct {
+  char room[RF_ID_SIZE], event[512];
+  int part, kind;
+} RFAsset;
+
+/* Worker only. Schedule inside the enclosing projection transaction. */
+int rf_assets_init(RFStore *db);
+int rf_asset_schedule(RFStore *db, const char *room, const char *event, int part, int kind);
+int rf_asset_next(RFStore *db, int64_t now, RFAsset *out);
+int rf_asset_kind(RFStore *db, const RFAsset *key);
+int rf_asset_share(RFStore *db, const RFAsset *key);
+int rf_asset_defer(RFStore *db, const RFAsset *key, int64_t until);
+/* Caller owns the returned compressed bytes. */
+char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size);
+int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                  int64_t now, int64_t limit);
+int rf_assets_clear(RFStore *db);
+#endif

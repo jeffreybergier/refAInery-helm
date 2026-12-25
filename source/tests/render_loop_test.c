@@ -134,6 +134,13 @@ int main(void)
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
   CHECK(app->leaf == LIST && app->offset == 0);
+  /* iPhone 5: visible rows plus overscan exceed the store page limit. */
+  SDL_SetWindowSize(app->window, 640, 1136);
+  layout(app, app->window);
+  prepare_rows(app);
+  CHECK(app->pane->win_n > 0 && app->pane->win_n <= RF_PAGE_MAX);
+  SDL_SetWindowSize(app->window, 800, 440);
+  layout(app, app->window);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   route_pointer(app, 0, 435, list_top(app) + 15, 1);
   route_pointer(app, 2, 435, list_top(app) + 15, 1);

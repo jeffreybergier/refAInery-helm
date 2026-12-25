@@ -10,7 +10,8 @@ Update this checklist with each change. Check items only after verification; rec
 - [x] Trace the selection gate (`source/shared/main.c`, `source/native/noc_worker.c`) and eight-page fetch limit (`source/native/noc_sync.c`).
 - [x] Record the existing host benchmark before changing behavior.
 - [ ] Reconcile `../refAInery-spec/requirements/helm-software.sdoc` (open-only child fetch), NOC RF-SW-NOC-010 and `docs/SPEC.md`. Preserve authorization, branch and visibility restrictions.
-- [ ] Capture the same baseline in the disposable iOS 6 VM before tuning. Record hardware/VM settings and repeat each workload.
+- [x] Run the seeded journey in the disposable iPhone 5 iOS 6.0 VM; reproduce and fix the rejected tall-screen window query.
+- [ ] Repeat VM workloads and investigate navigation spikes before tuning rendering budgets.
 
 ## 2. Replication foundations (independent)
 
@@ -59,6 +60,16 @@ Use isolated synthetic data only. No production writes or real conversations.
 - [ ] Run `make -j4 test analyze`, `make bench`, NOC `npm test`, umbrella `scripts/test-all.mjs --with-spec`, connected WASM and iOS 6 VM fixtures. Investigate skips. Confirm physical-device performance separately before claiming 60 Hz.
 
 ## Evidence
+
+- `make -j4 test analyze` and `make bench` passed with the tall-screen regression test. The previous 96-row buffer allowed reads exceeding `RF_PAGE_MAX` (64). Windows now trim overscan to fit and use 64 slots per pane.
+- Disposable headless iPhone 5 (N42, iOS 6.0 10A405), `HELM_BENCHMARK=1 ios-preview`, no profile, fresh NAND each run. Before the fix the journey failed to enter detail (98 window queries). After: home → MESS → detail → MESS, 3 window queries, 40 text bakes, 154 frames, 0 idle draws. One successful run, not a connected-sync test or a 60 Hz pass. Steps 70/108 took 177/172 ms CPU opening list/detail.
+
+| VM metric (ms) | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| Frame CPU | 3.70 | 11.06 | 171.50 |
+| Present interval | 19.10 | 24.51 | 44.95 |
+| Input to present | 7.01 | 32.14 | 179.56 |
+| Window fetch (3 samples) | 3.03 | 7.53 | 7.53 |
 
 - Host baseline at `3b5c0ee`: `make bench` passed (SDL dummy, seeded 12,000-row MESS journey, no connected sync). 203 frames, 3 window queries, 32 text bakes, **0 idle draws**. One run; not a device budget.
 

@@ -51,7 +51,7 @@
 #define ENTER_MAX 32
 #define CANCEL_CONFIRM_MS 5000
 #define FRAME_WAIT_MS 16
-#define WIN_ROWS 96
+#define WIN_ROWS RF_PAGE_MAX
 #define WIN_OVER 24
 #define OUTBOX_MAX RF_PENDING_ROWS
 #define CTRL_H 34
@@ -670,8 +670,12 @@ static void prepare_rows(App *app)
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
   if (span.first >= span.end || (rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) return;
-  long want = span.first > WIN_OVER ? (long)span.first - WIN_OVER : 0;
-  int need = (int)(span.end - span.first) + 2 * WIN_OVER;
+  /* Keep visible rows in the page; trim overscan first on tall displays. */
+  int visible_rows = (int)(span.end - span.first);
+  int over = visible_rows >= WIN_ROWS ? 0 : (WIN_ROWS - visible_rows) / 2;
+  if (over > WIN_OVER) over = WIN_OVER;
+  long want = span.first > (size_t)over ? (long)span.first - over : 0;
+  int need = visible_rows + 2 * over;
   if (need > WIN_ROWS) need = WIN_ROWS;
   size_t got = 0;
 #ifdef RF_BENCHMARK

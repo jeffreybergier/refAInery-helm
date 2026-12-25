@@ -37,11 +37,15 @@ WASM links the same SQLite source version as the pinned Altivec image. NOC hosts
 
 ```sh
 node --test source/tests/browser-mess.test.mjs
+node --test source/tests/{workspace_test,noc_browser_test}.mjs
+node scripts/test_browser_noc.mjs ../refAInery-noc build/wasm-preview
 ```
 
 This is a candidate check, not permission to replace the deployed bundle. Browser cache and full cross-platform workflow verification remain open.
 
 ## Frame pacing and diagnostics
+
+The optional HTML [browser workspace](docs/browser-cutover.md) lives at `/helm/workspace.html`. It provides Sessions, Messages, Mail and Config alongside the shared SDL client, with its own credential-scoped IndexedDB cache and explicit retry of uncertain operations. It is read-only by default. The workspace smoke test uses synthetic writes only.
 
 Foundry draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
 

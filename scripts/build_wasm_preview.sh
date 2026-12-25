@@ -46,5 +46,6 @@ emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
 sysroot="$(em-config CACHE)/sysroot"
 mkdir -p "$src/analyzer-sysroot"
 cp -R "$sysroot/include" "$src/analyzer-sysroot/"
-cp source/web/index.html source/web/foundry.css source/web/boot.js source/web/noc-*.mjs "$out/"
+cp source/web/index.html source/web/foundry.css source/web/boot.js source/web/noc-*.mjs \
+  source/web/workspace.html source/web/workspace.css source/web/*workspace*.mjs "$out/"
 ls "$out"

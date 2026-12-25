@@ -60,6 +60,28 @@ static const char *const schema =
   "j_cancel INTEGER NOT NULL DEFAULT 0,received TEXT NOT NULL DEFAULT '',"
   "run TEXT NOT NULL DEFAULT '',goal TEXT NOT NULL DEFAULT '',"
   "root TEXT NOT NULL DEFAULT '',priority TEXT NOT NULL DEFAULT '');"
+  "CREATE TABLE IF NOT EXISTS reactions("
+  "module INTEGER NOT NULL,thread TEXT NOT NULL,entry TEXT NOT NULL,"
+  "id TEXT NOT NULL,sender TEXT NOT NULL DEFAULT '',"
+  "rkey TEXT NOT NULL DEFAULT '',PRIMARY KEY(module,thread,entry,id));"
+  "CREATE TABLE IF NOT EXISTS thread_replies("
+  "module INTEGER NOT NULL,thread TEXT NOT NULL,root TEXT NOT NULL,"
+  "id TEXT NOT NULL,time INTEGER NOT NULL,author TEXT NOT NULL,"
+  "body TEXT NOT NULL,PRIMARY KEY(module,thread,root,id));"
+  "CREATE INDEX IF NOT EXISTS thread_replies_page "
+  "ON thread_replies(module,thread,root,time DESC,id DESC);"
+  "CREATE TABLE IF NOT EXISTS noc_packs("
+  "room TEXT NOT NULL,pack TEXT NOT NULL,kind TEXT NOT NULL DEFAULT '',"
+  "name TEXT NOT NULL DEFAULT '',imported INTEGER NOT NULL DEFAULT 0,"
+  "PRIMARY KEY(room,pack));"
+  "CREATE TABLE IF NOT EXISTS noc_pack_assets("
+  "room TEXT NOT NULL,pack TEXT NOT NULL,asset TEXT NOT NULL,"
+  "name TEXT NOT NULL DEFAULT '',PRIMARY KEY(room,pack,asset));"
+  "CREATE TABLE IF NOT EXISTS prefs("
+  "key TEXT PRIMARY KEY,value TEXT NOT NULL);"
+  "CREATE TABLE IF NOT EXISTS drafts("
+  "module INTEGER NOT NULL,thread TEXT NOT NULL,body TEXT NOT NULL,"
+  "PRIMARY KEY(module,thread));"
   "COMMIT;";
 
 static int exec(RFStore *store, const char *sql)
@@ -142,6 +164,14 @@ static int migrate(RFStore *store)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
     rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
+  /* Rich sends carry the wire JSON artwork array alongside the exact text. */
+  if (rc == SQLITE_OK)
+    rc = add_column(store, "outbox", "artwork", "TEXT NOT NULL DEFAULT ''");
+  /* The provider-filtered conversation window gets its own index; the
+   * provider column only exists after the migration above. */
+  if (rc == SQLITE_OK)
+    rc = exec(store, "CREATE INDEX IF NOT EXISTS threads_service "
+                     "ON threads(module,provider,time DESC,id DESC)");
   return rc;
 }
 
@@ -456,6 +486,329 @@ int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
   return write_and_finish(stmt, rc);
 }
 
+int rf_store_reaction(RFStore *store, RFModule module, const char *thread,
+                      const char *entry, const char *id, const char *sender,
+                      const char *key)
+{
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(entry, RF_ID_SIZE) ||
+      !*entry || !valid(id, RF_ID_SIZE) || !*id ||
+      !valid(sender, RF_TITLE_SIZE) || !valid(key, RF_SMALL_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO reactions(module,thread,entry,id,sender,rkey) "
+    "VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(module,thread,entry,id) "
+    "DO UPDATE SET sender=excluded.sender,rkey=excluded.rkey "
+    "WHERE sender!=excluded.sender OR rkey!=excluded.rkey", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, entry);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 5, sender);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 6, key);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_reactions_clear(RFStore *store, RFModule module, const char *thread,
+                             const char *entry)
+{
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(entry, RF_ID_SIZE) ||
+      !*entry) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM reactions WHERE module=?1 AND thread=?2 AND entry=?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, entry);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
+                          const char *entry, RFReaction *rows, size_t limit,
+                          size_t *count)
+{
+  sqlite3_stmt *stmt = NULL;
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || !valid(thread, RF_ID_SIZE) ||
+      !valid(entry, RF_ID_SIZE)) return SQLITE_RANGE;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT id,sender,rkey FROM reactions WHERE module=?1 AND thread=?2 "
+    "AND entry=?3 ORDER BY id LIMIT ?4", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, entry);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, (int)limit);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFReaction *row = &rows[*count];
+    rc = copy_column(stmt, 0, row->id, sizeof row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->sender, sizeof row->sender);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->key, sizeof row->key);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_reaction_count(RFStore *store, RFModule module, const char *thread,
+                            const char *entry, long *count)
+{
+  *count = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(entry, RF_ID_SIZE) ||
+      !*entry) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM reactions WHERE module=?1 AND thread=?2 AND entry=?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, entry);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+/* ---- LINE pack catalog staging + bounded reads (see store.h) ---- */
+
+int rf_store_pack(RFStore *store, const char *room, const RFPack *pack)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room || !pack ||
+      !valid(pack->id, sizeof pack->id) || !*pack->id ||
+      !valid(pack->kind, sizeof pack->kind) || !pack->kind[0] ||
+      !valid(pack->name, sizeof pack->name))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO noc_packs(room,pack,kind,name,imported) VALUES(?1,?2,?3,?4,?5) "
+    "ON CONFLICT(room,pack) DO UPDATE SET kind=excluded.kind,name=excluded.name,"
+    "imported=excluded.imported WHERE kind!=excluded.kind OR name!=excluded.name "
+    "OR imported!=excluded.imported", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack->id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, pack->kind);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, pack->name);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, pack->imported);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_packs_clear(RFStore *store, const char *room)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM noc_packs WHERE room=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_count(RFStore *store, const char *room, long *count)
+{
+  *count = 0;
+  if (!valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM noc_packs WHERE room=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_packs_at(RFStore *store, const char *room, long offset,
+                      RFPack *rows, size_t limit, size_t *count)
+{
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0 ||
+      !valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT pack,kind,name,imported FROM noc_packs WHERE room=?1 "
+    "ORDER BY name,pack LIMIT ?2 OFFSET ?3", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, (int)limit);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, offset);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFPack *row = &rows[*count];
+    rc = copy_column(stmt, 0, row->id, sizeof row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->kind, sizeof row->kind);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->name, sizeof row->name);
+    if (rc == SQLITE_OK) { row->imported = sqlite3_column_int(stmt, 3); ++*count; }
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_pack_asset(RFStore *store, const char *room, const char *pack,
+                        const RFPackAsset *asset)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack || !asset ||
+      !valid(asset->id, sizeof asset->id) || !*asset->id ||
+      !valid(asset->name, sizeof asset->name))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO noc_pack_assets(room,pack,asset,name) VALUES(?1,?2,?3,?4) "
+    "ON CONFLICT(room,pack,asset) DO UPDATE SET name=excluded.name "
+    "WHERE name!=excluded.name", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, asset->id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, asset->name);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_assets_clear(RFStore *store, const char *room, const char *pack)
+{
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM noc_pack_assets WHERE room=?1 AND pack=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pack_asset_count(RFStore *store, const char *room, const char *pack,
+                              long *count)
+{
+  *count = 0;
+  if (!valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM noc_pack_assets WHERE room=?1 AND pack=?2",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_pack_assets_at(RFStore *store, const char *room, const char *pack,
+                            long offset, RFPackAsset *rows, size_t limit,
+                            size_t *count)
+{
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0 ||
+      !valid(room, RF_ID_SIZE) || !*room ||
+      !valid(pack, RF_PACK_ID_SIZE) || !*pack) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT asset,name FROM noc_pack_assets WHERE room=?1 AND pack=?2 "
+    "ORDER BY name,asset LIMIT ?3 OFFSET ?4", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, (int)limit);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 4, offset);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFPackAsset *row = &rows[*count];
+    rc = copy_column(stmt, 0, row->id, sizeof row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->name, sizeof row->name);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+/* Thread replies: additive to the reactions pattern, keyed per root. The
+ * page index mirrors the entries window index, so counts and OFFSET/LIMIT
+ * windows stay index-local reads on committed state. */
+int rf_store_thread_reply(RFStore *store, RFModule module, const char *thread,
+                          const char *root, const char *id, int64_t time,
+                          const char *author, const char *body)
+{
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
+      !*root || !valid(id, RF_ID_SIZE) || !*id ||
+      !valid(author, RF_TITLE_SIZE) || !valid(body, RF_TEXT_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO thread_replies(module,thread,root,id,time,author,body) "
+    "VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(module,thread,root,id) "
+    "DO UPDATE SET time=excluded.time,author=excluded.author,"
+    "body=excluded.body WHERE time!=excluded.time OR "
+    "author!=excluded.author OR body!=excluded.body", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, root);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, id);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 5, time);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 6, author);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 7, body);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_thread_replies_clear(RFStore *store, RFModule module,
+                                  const char *thread, const char *root)
+{
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
+      !*root) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM thread_replies WHERE module=?1 AND thread=?2 AND root=?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, root);
+  return write_and_finish(stmt, rc);
+}
+
+/* Bounded OFFSET/LIMIT window with the entries tie breakers (time DESC,
+ * id DESC). Rows come back as RFEntry with key/author/text set and the
+ * remaining fields zeroed, so the render loop reuses its entry projection. */
+int rf_store_thread_replies_at(RFStore *store, RFModule module,
+                               const char *thread, const char *root,
+                               long offset, RFEntry *rows, size_t limit,
+                               size_t *count)
+{
+  sqlite3_stmt *stmt = NULL;
+  *count = 0;
+  if (limit == 0 || limit > RF_PAGE_MAX || offset < 0 ||
+      !valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
+      !*root)
+    return SQLITE_RANGE;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT time,id,author,body FROM thread_replies WHERE module=?1 "
+    "AND thread=?2 AND root=?3 ORDER BY time DESC,id DESC "
+    "LIMIT ?5 OFFSET ?4", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, root);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 4, offset);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, (int)limit);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (*count >= limit) { rc = SQLITE_RANGE; break; }
+    RFEntry *row = &rows[*count];
+    memset(row, 0, sizeof *row);
+    rc = key(stmt, &row->key, row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_thread_reply_count(RFStore *store, RFModule module,
+                                const char *thread, const char *root, long *count)
+{
+  *count = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
+      !*root) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT COUNT(*) FROM thread_replies WHERE module=?1 AND thread=?2 "
+    "AND root=?3", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, root);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
+  return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread)
 {
@@ -487,6 +840,91 @@ int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
                     module, thread, count);
 }
 
+int rf_store_thread_count_service(RFStore *store, RFModule module,
+                                  const char *provider, long *count)
+{
+  if (!provider || !*provider)
+    return rf_store_thread_count(store, module, count);
+  return count_rows(store,
+                    "SELECT COUNT(*) FROM threads WHERE module=?1 AND provider=?2",
+                    module, provider, count);
+}
+
+int rf_store_pref_set(RFStore *store, const char *key, const char *value)
+{
+  if (!valid(key, RF_SMALL_SIZE) || !*key || !valid(value, RF_TITLE_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO prefs(key,value) VALUES(?1,?2) "
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+    "WHERE value!=excluded.value", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, key);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, value);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap)
+{
+  out[0] = '\0';
+  if (!valid(key, RF_SMALL_SIZE) || !*key || cap == 0) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT value FROM prefs WHERE key=?1", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, key);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
+  return finish(stmt, rc);
+}
+
+/* Per-conversation compose drafts. Local client state only: the key is the
+ * (module,thread) primary key, so set/get/clear are single index-local
+ * reads or writes and never touch the projection tables. An empty thread
+ * is a valid bucket (the new-goal composer); text is bounded by
+ * RF_TEXT_SIZE, the compose buffer size. */
+int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
+                       const char *text)
+{
+  if (!valid(thread, RF_ID_SIZE) || !valid(text, RF_TEXT_SIZE))
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "INSERT INTO drafts(module,thread,body) VALUES(?1,?2,?3) "
+    "ON CONFLICT(module,thread) DO UPDATE SET body=excluded.body "
+    "WHERE body!=excluded.body", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, text);
+  return write_and_finish(stmt, rc);
+}
+
+int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,
+                       char *out, size_t cap)
+{
+  if (cap == 0) return SQLITE_RANGE;
+  out[0] = '\0';
+  if (!valid(thread, RF_ID_SIZE)) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT body FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
+  return finish(stmt, rc);
+}
+
+int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread)
+{
+  if (!valid(thread, RF_ID_SIZE)) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "DELETE FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  return write_and_finish(stmt, rc);
+}
+
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
                         RFThread *rows, size_t limit, size_t *count)
 {
@@ -494,6 +932,29 @@ int rf_store_threads_at(RFStore *store, RFModule module, long offset,
   *count = 0;
   int rc = window(store, THREAD_COLUMNS " ORDER BY time DESC,id DESC"
                   " LIMIT ?4 OFFSET ?3", module, NULL, offset, limit, &stmt);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    RFThread *row = &rows[*count];
+    rc = key(stmt, &row->key, row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->title, sizeof row->title);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->provider, sizeof row->provider);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->kind, sizeof row->kind);
+    if (rc == SQLITE_OK) row->unread = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+int rf_store_threads_at_service(RFStore *store, RFModule module,
+                                const char *provider, long offset,
+                                RFThread *rows, size_t limit, size_t *count)
+{
+  if (!provider || !*provider)
+    return rf_store_threads_at(store, module, offset, rows, limit, count);
+  sqlite3_stmt *stmt = NULL;
+  *count = 0;
+  int rc = window(store, THREAD_COLUMNS " AND provider=?2"
+                  " ORDER BY time DESC,id DESC"
+                  " LIMIT ?4 OFFSET ?3", module, provider, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFThread *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
@@ -558,21 +1019,27 @@ int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor)
 
 int rf_store_send(RFStore *store, const RFSend *send)
 {
+  /* A send needs text, or a MESS artwork selection (a standalone sticker has
+   * empty text); the two are never both blank. */
   if (!valid(send->operation, sizeof send->operation) || !send->operation[0] ||
       !valid(send->thread, sizeof send->thread) || (!send->thread[0] && send->module != RF_FLOOR) ||
-      !valid(send->text, sizeof send->text) || !send->text[0]) return SQLITE_RANGE;
+      !valid(send->text, sizeof send->text) || (!send->text[0] && !send->artwork[0]))
+    return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "INSERT INTO outbox VALUES(?1,?2,?3,?4,?5,?6) "
+    "INSERT INTO outbox(operation,module,thread,body,created,state,artwork) "
+    "VALUES(?1,?2,?3,?4,?5,?6,?7) "
     "ON CONFLICT(operation) DO UPDATE SET operation=operation "
     "WHERE module=excluded.module AND thread=excluded.thread "
-    "AND body=excluded.body AND created=excluded.created", -1, &stmt, NULL);
+    "AND body=excluded.body AND created=excluded.created AND artwork=excluded.artwork",
+    -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, send->operation);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, send->module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, send->thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, send->text);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 5, send->created);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 6, RF_QUEUED);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 7, send->artwork);
   rc = write_and_finish(stmt, rc);
   if (rc == SQLITE_OK && sqlite3_changes(store->db) != 1) rc = SQLITE_CONSTRAINT;
   return rc;
@@ -581,10 +1048,15 @@ int rf_store_send(RFStore *store, const RFSend *send)
 int rf_store_send_state(RFStore *store, const char *operation,
                         RFSendState previous, RFSendState next)
 {
+  /* The retry edge FAILED -> UNKNOWN re-queues the same durable operation
+   * (operationId and payload stay untouched) so the dispatcher runs the
+   * SPEC status lookup before any re-dispatch; it never creates a second
+   * operation. Everything else keeps the original dispatch graph. */
   if (!(((previous == RF_QUEUED || previous == RF_SENDING || previous == RF_UNKNOWN) && next == RF_SENDING) ||
         (previous == RF_SENDING && next == RF_UNKNOWN) ||
         ((previous == RF_SENDING || previous == RF_UNKNOWN) &&
-         (next == RF_ACCEPTED || next == RF_FAILED)))) return SQLITE_MISUSE;
+         (next == RF_ACCEPTED || next == RF_FAILED)) ||
+        (previous == RF_FAILED && next == RF_UNKNOWN))) return SQLITE_MISUSE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
     "UPDATE outbox SET state=?1 WHERE operation=?2 AND state=?3", -1,
@@ -603,7 +1075,7 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
   sqlite3_stmt *stmt = NULL;
   *count = 0;
   int rc = sqlite3_prepare_v2(store->db,
-    "SELECT operation,body,created,state FROM outbox "
+    "SELECT operation,body,created,state,artwork FROM outbox "
     "WHERE module=?1 AND thread=?2 ORDER BY created DESC,operation DESC LIMIT ?3",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
@@ -617,12 +1089,73 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
     row->status = (RFSendState)sqlite3_column_int(stmt, 3);
     rc = copy_column(stmt, 0, row->operation, sizeof row->operation);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->artwork, sizeof row->artwork);
     if (rc == SQLITE_OK) {
       size_t len = strlen(thread);
       if (len >= sizeof row->thread) rc = SQLITE_RANGE;
       else memcpy(row->thread, thread, len + 1);
     }
     if (rc == SQLITE_OK) ++*count;
+  }
+  return finish(stmt, rc);
+}
+
+/* Bounded outbox projection for list markers: the most urgent unreconciled
+ * state among recent rows for one thread. Accepted rows never surface a
+ * marker; the window bound keeps the read index-local and O(window). */
+int rf_store_thread_send_state(RFStore *store, RFModule module,
+                               const char *thread, int64_t since,
+                               int *urgent, RFSendState *state)
+{
+  *urgent = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread)
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT state FROM outbox WHERE module=?1 AND thread=?2 "
+    "AND state<>3 AND created>=?3 ORDER BY state DESC LIMIT 1",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, since);
+  if (rc == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW) {
+    *state = (RFSendState)sqlite3_column_int(stmt, 0);
+    *urgent = 1;
+  }
+  return finish(stmt, rc);
+}
+
+/* Reply inspector: resolve a reply_to target. The lookup is the entries
+ * primary key with the id added, so it stays a single index-local read on
+ * committed state; the UI thread only ever does this on a tap. */
+int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
+                       const char *id, int *found, RFEntry *out)
+{
+  *found = 0;
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
+      !*id)
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3 " AND e.id=?3",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, id);
+  while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    RFEntry *row = out;
+    rc = key(stmt, &row->key, row->id);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
+    if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 7, row->media_kind, sizeof row->media_kind);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 8, row->media_name, sizeof row->media_name);
+    if (rc == SQLITE_OK) row->media_available = sqlite3_column_int(stmt, 9);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 10, row->parts, sizeof row->parts);
+    if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 11, row->reply_to, sizeof row->reply_to);
+    if (rc == SQLITE_OK) *found = 1;
   }
   return finish(stmt, rc);
 }

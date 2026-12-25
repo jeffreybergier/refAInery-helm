@@ -20,8 +20,20 @@ unsigned rf_noc_worker_revision(RFNocWorker *worker);
  * and frees them after uploading. Duplicates and overflow are dropped. */
 int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
                                 const char *event, int part);
+/* LINE pack preview variant: enqueues one (room, pack, asset) preview under
+ * the "pack:" event prefix (parts.h) through the same bounded rings; the
+ * worker fetches /api/mess/line-packs/media and decodes it off-thread. The
+ * picker reaps the ready buffer into its own bounded texture cache. */
+int rf_noc_worker_pack_media_request(RFNocWorker *worker, const char *room,
+                                     const char *pack, const char *asset);
 int rf_noc_worker_media_take(RFNocWorker *worker, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
                              int *height);
+/* Build the worker's artwork fetch path for one enqueued request; part < 0
+ * omits the part index. An event with the "pack:" prefix (parts.h) builds
+ * the LINE pack-media path instead, ignoring part. Returns the path length,
+ * or 0 on truncation or a malformed pack event. */
+size_t rf_media_request_path(char *out, size_t cap, const char *thread,
+                             const char *event, int part);
 void rf_noc_worker_close(RFNocWorker *worker);
 #endif

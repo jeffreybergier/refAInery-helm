@@ -212,7 +212,8 @@ def build():
         # Standalone guest smoke test; intentionally not included in the IPA.
         for name, source in (('noc-probe', 'noc_transport_test.c'), ('noc-sync-test', 'noc_sync_test.c')):
             probe = OUT / f'{name}-{arch}'
-            run(*base, *flags, *native, ROOT / 'source/shared/store.c',
+            extra = [app[sources.index(ROOT / 'source/native/noc_media.c')]] if name == 'noc-sync-test' else []
+            run(*base, *flags, *native, *extra, ROOT / 'source/shared/store.c',
                 ROOT / 'source/tests' / source, '-o', probe, *libraries,
                 *network_frameworks, '-framework', 'CoreFoundation')
     for name in ('noc-probe', 'noc-sync-test'):

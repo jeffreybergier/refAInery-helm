@@ -117,6 +117,9 @@ int main(void)
   CHECK(queue.x + queue.w == logical_w - 13);
   click(app, queue.x + 1, queue.y + 1);
   CHECK(app->pane->writing && !strcmp(app->pane->draft, text) && app->pane->pending_n == 0);
+  strcpy(app->pane->view_root, "quoted-root");
+  CHECK(!compose_ready(app)); /* A hidden conversation composer must not send from a thread. */
+  app->pane->view_root[0] = 0;
   CHECK(sqlite3_exec(app->store.db, "DROP TRIGGER reject_send", NULL, NULL, NULL) == SQLITE_OK);
   click(app, queue.x + 1, queue.y + 1);
   CHECK(!app->pane->writing && !app->pane->draft[0] && app->pane->pending_n == 1);
@@ -146,10 +149,14 @@ int main(void)
   CHECK(app->offset == 230 && app->panes[LIST].lv.pos == list_pos && app->leaf == DETAIL);
   char first_thread[RF_ID_SIZE];
   strcpy(first_thread, app->pane->thread);
+  strcpy(app->pane->draft, "save on sibling navigation");
   int x = app->width - app->offset + 40;
   route_pointer(app, 0, x, list_y + 60, 1);
   route_pointer(app, 2, x, list_y + 60, 1);
   CHECK(app->leaf == DETAIL && strcmp(first_thread, app->pane->thread));
+  char saved[RF_TEXT_SIZE];
+  CHECK(rf_store_draft_get(&app->store, RF_MESS, first_thread, saved, sizeof saved) == SQLITE_OK);
+  CHECK(!strcmp(saved, "save on sibling navigation") && !app->pane->draft[0]);
   CHECK(app->offset == 400 && app->panes[LIST].lv.pos == list_pos);
   SDL_Event key = { .key = { .type = SDL_KEYDOWN, .keysym = { .sym = SDLK_LEFT } } };
   CHECK(input(app, app->window, &key) && app->offset == 0 && app->leaf == DETAIL);

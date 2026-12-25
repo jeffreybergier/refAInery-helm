@@ -4,6 +4,7 @@
 #include "noc_media_path.h"
 #include "noc_transport.h"
 #include "noc_platform.h"
+#include "parts.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -64,6 +65,51 @@ static void publish_revision(RFNocWorker *w)
   wake_ui(w);
 }
 
+/* Assemble the worker's LINE pack preview fetch path. The event carries
+ * "pack:<pack>/<asset>" (parts.h) and the fetch targets the NOC pack-media
+ * route, which serves the asset's raw image bytes; the part index is
+ * irrelevant here. The pack id is not NUL-terminated inside the event, so it
+ * is copied into a bounded buffer (store pack ids fit RF_PACK_ID_SIZE).
+ * Malformed events and oversized pack ids fail like truncation. */
+static size_t rf_pack_media_path(char *out, size_t cap, const char *thread,
+                                 const char *event)
+{
+  size_t plen;
+  const char *asset;
+  if (rf_pack_media_event_parse(event, &plen, &asset)) return 0;
+  if (!plen || plen >= RF_PACK_ID_SIZE) return 0;
+  char pack[RF_PACK_ID_SIZE];
+  memcpy(pack, event + sizeof RF_PACK_MEDIA_PREFIX - 1, plen);
+  pack[plen] = 0;
+  size_t n = (size_t)snprintf(out, cap, "/api/mess/line-packs/media?id=");
+  if (n >= cap) return 0;
+  if (!rf_media_encode_key(out, cap, &n, thread)) return 0;
+  n += (size_t)snprintf(out + n, cap - n, "&pack=");
+  if (n >= cap) return 0;
+  if (!rf_media_encode_key(out, cap, &n, pack)) return 0;
+  n += (size_t)snprintf(out + n, cap - n, "&asset=");
+  if (n >= cap) return 0;
+  return rf_media_encode_key(out, cap, &n, asset) ? n : 0;
+}
+
+/* Assemble the worker's artwork fetch path. Each encoded segment must
+ * advance the cursor: appending &part= at a stale offset after the event
+ * would clobber the event id and NOC would refuse the request with 400.
+ * LINE pack previews ride the same entry point under the "pack:" event
+ * prefix (parts.h); message events are Matrix ids and never start with it,
+ * so the message-media path is untouched. Returns the path length, or 0
+ * when the buffer is too small or the event is malformed; the output stays
+ * NUL-terminated either way. */
+size_t rf_media_request_path(char *out, size_t cap, const char *thread,
+                             const char *event, int part)
+{
+  if (!cap) return 0;
+  out[cap - 1] = 0;
+  if (rf_pack_media_event_is(event))
+    return rf_pack_media_path(out, cap, thread, event);
+  return rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -97,15 +143,31 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     if (pending) {
       char result[96];
+      static const char *const names[] = {
+        "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
+        "ACTION REJECTED"
+      };
       if (!strcmp(kind, "statistics")) {
         int ok = rf_noc_statistics(&noc, &db, path);
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+      } else if (!strcmp(kind, "packs")) {
+        /* path carries the room; stage the catalog off-thread. */
+        int ok = rf_noc_packs(&noc, &db, path);
+        (void)snprintf(result, sizeof result, "%s",
+                       ok ? "PACKS UPDATED" : "PACKS FAILED");
+      } else if (!strcmp(kind, "pack-assets")) {
+        /* path carries the room, body the pack id; stage its assets. */
+        int ok = rf_noc_pack_assets(&noc, &db, path, body);
+        (void)snprintf(result, sizeof result, "%s",
+                       ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
+      } else if (!strcmp(kind, "import-pack")) {
+        /* path carries the room, body the pack id; gated private import. */
+        int outcome = w->profile.fixture ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
+        (void)snprintf(result, sizeof result, "%s",
+                       (unsigned)outcome < sizeof names / sizeof names[0]
+                         ? names[outcome] : "ACTION FAILED");
       } else {
-        static const char *const names[] = {
-          "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
-          "ACTION REJECTED"
-        };
         int outcome = rf_noc_action(&noc, kind, path, body[0] ? body : NULL);
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
@@ -133,39 +195,47 @@ static int work(void *opaque)
     }
     SDL_UnlockMutex(w->lock);
     if (fetch) {
-      char path[3 * (sizeof req_thread + sizeof req_event) + 64];
-      RFResponse response = { 0 };
-      if (rf_media_path(path, sizeof path, req_thread, req_event, req_part) &&
-          rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
-          response.data) {
-        unsigned char *rgba = NULL;
-        int rw = 0, rh = 0;
-        if (rf_media_decode((const unsigned char *)response.data, response.length,
-                            8 * 1024 * 1024, &rgba, &rw, &rh)) {
-          SDL_LockMutex(w->lock);
-          if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
-            snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
-                     "%s", req_thread);
-            snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
-                     "%s", req_event);
-            w->m_ready[w->m_ready_n].part = req_part;
-            w->m_ready[w->m_ready_n].rgba = rgba;
-            w->m_ready[w->m_ready_n].w = rw;
-            w->m_ready[w->m_ready_n].h = rh;
-            w->m_ready_n++;
-            rgba = NULL;
+      /* 4096 keeps every encoded room/pack/asset triple (worst case ~3.8 KB)
+       * inside the buffer, matching the pack catalog paths in noc_sync.c. */
+      char path[4096];
+      if (rf_media_request_path(path, sizeof path, req_thread, req_event,
+                                req_part)) {
+        RFResponse response = { 0 };
+        if (rf_noc_request(&noc, path, NULL, &response) && response.status == 200 &&
+            response.data) {
+          unsigned char *rgba = NULL;
+          int rw = 0, rh = 0;
+          if (rf_media_decode((const unsigned char *)response.data, response.length,
+                              8 * 1024 * 1024, &rgba, &rw, &rh)) {
+            SDL_LockMutex(w->lock);
+            if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
+              snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
+                       "%s", req_thread);
+              snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
+                       "%s", req_event);
+              w->m_ready[w->m_ready_n].part = req_part;
+              w->m_ready[w->m_ready_n].rgba = rgba;
+              w->m_ready[w->m_ready_n].w = rw;
+              w->m_ready[w->m_ready_n].h = rh;
+              w->m_ready_n++;
+              rgba = NULL;
+            }
+            SDL_UnlockMutex(w->lock);
+            if (!rgba) wake_ui(w);
           }
-          SDL_UnlockMutex(w->lock);
-          if (!rgba) wake_ui(w);
+          free(rgba);
         }
-        free(rgba);
+        rf_noc_response_free(&response);
       }
-      rf_noc_response_free(&response);
     }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
       SDL_LockMutex(w->lock);
-      int changed = module != w->module || strcmp(selected, w->selected);
+      /* Wake early when the UI queues an action (packs, import) or an artwork
+       * fetch so the picker and previews stay responsive instead of waiting
+       * out the full inter-sync pause. */
+      int changed = module != w->module || strcmp(selected, w->selected) ||
+                    w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
       if (changed) break;
     }
@@ -264,6 +334,16 @@ int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
   }
   SDL_UnlockMutex(w->lock);
   return rc;
+}
+
+int rf_noc_worker_pack_media_request(RFNocWorker *w, const char *room,
+                                     const char *pack, const char *asset)
+{
+  char event[RF_PACK_MEDIA_EVENT_SIZE];
+  if (!w || !room || !*room ||
+      rf_pack_media_event_of(event, sizeof event, pack, asset) != 0)
+    return 0;
+  return rf_noc_worker_media_request(w, room, event, 0);
 }
 
 int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,

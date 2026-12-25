@@ -36,6 +36,7 @@ probe
 [[ $(printf 'rfn_%064d\n' 0 | build/noc-probe "$origin" "$work/cert.pem" || :) == 'transport=1 status=401' ]]
 [[ $(build/noc-probe "https://localhost:$port" "$work/cert.pem" < "$work/pat" || :) == 'transport=0 status=0' ]]
 sync online
+sync packs
 kill -HUP "$server"
 sync resume
 sync send
@@ -45,6 +46,16 @@ sync reconcile
 sync floor-write
 sync floor-compose
 [[ $(grep -c '^Fixture prompt effect$' "$work/server.log") == 1 ]]
+# --- send-status slice: a failed send stays failed across a retry lookup,
+# and the retry never produces a second dispatch (reject count stays 1).
+sync fail
+sleep 2
+before=$(grep -c '^Fixture status lookup' "$work/server.log" || true)
+sync failretry
+after=$(grep -c '^Fixture status lookup' "$work/server.log" || true)
+[[ $after -gt $before ]]
+[[ $(grep -c '^Fixture MESS reject$' "$work/server.log") == 1 ]]
+# --- end send-status slice ---
 stop
 sync offline
 start

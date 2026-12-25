@@ -47,8 +47,8 @@ build/session-model-test: source/tests/session_model_test.c source/shared/sessio
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/session_model_test.c \
 	  source/shared/session_model.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
 
-build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -o $@
+build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/parts_test.c $(LDFLAGS) -o $@
@@ -62,7 +62,11 @@ build/render-loop-test: source/tests/render_loop_test.c $(GUI) $(HEADERS) | buil
 build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $< $(LDFLAGS) -o $@
 
-test: all build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test
+build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c \
+  $(NOC_CORE) source/native/noc_platform.c source/native/noc_media.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(SDL_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
+
+test: all build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -72,6 +76,7 @@ test: all build/screen-rows-test build/render-loop-test build/store-test build/s
 	build/parts-test
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
+	build/noc-worker-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp
 

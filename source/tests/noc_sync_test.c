@@ -1,7 +1,9 @@
 #include "noc_outbox.h"
+#include "noc_media.h"
 #include "parts.h"
 #include <curl/curl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct { char text[128]; int emoji_avail; } parts_seen;
@@ -13,6 +15,37 @@ static int collect_text(const RFPart *part, void *ctx)
       strlen(parts_seen.text) + part->len < sizeof parts_seen.text)
     memcpy(parts_seen.text + strlen(parts_seen.text), part->data, part->len);
   if (part->kind == 'e' && part->avail) parts_seen.emoji_avail = 1;
+  return 0;
+}
+
+/* Mirror of the render-loop projection: text and unavailable emoji become
+ * inline text; available emoji are recorded by part index for artwork. */
+typedef struct {
+  char text[160];
+  size_t used;
+  int index, total;
+  int emoji_at[8];
+  unsigned char emoji_avail[8];
+  int emoji_n;
+} PartsSeen;
+
+static int collect_parts(const RFPart *part, void *ctx)
+{
+  PartsSeen *seen = ctx;
+  if (part->kind == 't' || (part->kind == 'e' && !part->avail)) {
+    if (seen->used + part->len < sizeof seen->text) {
+      memcpy(seen->text + seen->used, part->data, part->len);
+      seen->used += part->len;
+      seen->text[seen->used] = 0;
+    }
+  }
+  if (part->kind == 'e' && seen->emoji_n < 8) {
+    seen->emoji_at[seen->emoji_n] = seen->index;
+    seen->emoji_avail[seen->emoji_n] = (unsigned char)part->avail;
+    seen->emoji_n++;
+  }
+  seen->index++;
+  seen->total++;
   return 0;
 }
 
@@ -36,16 +69,110 @@ int main(int argc, char **argv)
     CHECK(rf_noc_mess(&noc, &store));
     CHECK(rf_noc_history(&noc, &store, RF_FLOOR, session));
     CHECK(rf_noc_history(&noc, &store, RF_MESS, room));
-    RFEntry entry;
+    RFEntry entries[3];
     size_t n = 0;
-    CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, &entry, 1, &n) == SQLITE_OK && n == 1);
-    CHECK(!strcmp(entry.id, "$helm-test"));
-    CHECK(!strcmp(entry.reply_to, "$helm-root"));
+    CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, entries, 3, &n) == SQLITE_OK && n == 3);
+    /* Newest first: multi-part, denied media, then the original message. */
+    CHECK(!strcmp(entries[0].id, "$helm-multi"));
+    CHECK(!strcmp(entries[1].id, "$helm-denied"));
+    CHECK(!strcmp(entries[2].id, "$helm-test"));
+    CHECK(!strcmp(entries[2].reply_to, "$helm-root"));
     parts_seen.text[0] = 0;
     parts_seen.emoji_avail = 0;
-    CHECK(rf_parts_walk(entry.parts, collect_text, NULL) == 0);
+    CHECK(rf_parts_walk(entries[2].parts, collect_text, NULL) == 0);
     CHECK(!strcmp(parts_seen.text, "A cached MESS message"));
     CHECK(parts_seen.emoji_avail);
+    /* The denied message keeps text and its media marker; the fixture
+     * refuses its media reference, so no artwork is ever staged. */
+    CHECK(entries[1].media_available);
+    CHECK(!strcmp(entries[1].media_kind, "image"));
+    CHECK(!strcmp(entries[1].media_name, "refused.png"));
+    CHECK(!entries[0].media_available && !entries[0].media_kind[0]);
+    /* Multi-part projection: emoji at parts 1, 3 and 7 are available
+     * artwork; the part-5 emoji is unavailable and falls back to text. */
+    PartsSeen multi = { 0 };
+    CHECK(rf_parts_walk(entries[0].parts, collect_parts, &multi) == 0);
+    CHECK(multi.total == 9);
+    CHECK(multi.emoji_n == 4);
+    CHECK(multi.emoji_at[0] == 1 && multi.emoji_avail[0] == 1);
+    CHECK(multi.emoji_at[1] == 3 && multi.emoji_avail[1] == 1);
+    CHECK(multi.emoji_at[2] == 5 && multi.emoji_avail[2] == 0);
+    CHECK(multi.emoji_at[3] == 7 && multi.emoji_avail[3] == 1);
+    CHECK(!strcmp(multi.text, "Shift check cool \xe2\x9d\xa4" "break done"));
+    /* Media routing: the unauthorized reference is refused with 403, the
+     * multi-emoji parts serve decodable PNGs, unknown parts are 404. */
+    static const char *const room_query = "id=%21helm%3Afixture.test";
+    RFResponse media = { 0 };
+    char path[256];
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-denied", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 403);
+    rf_noc_response_free(&media);
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-multi&part=1", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 200 && media.length > 8 &&
+      !memcmp(media.data, "\x89PNG\r\n\x1a\n", 8));
+    rf_noc_response_free(&media);
+    (void)snprintf(path, sizeof path, "/api/mess/media?%s&event=%%24helm-multi&part=5", room_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 404);
+    rf_noc_response_free(&media);
+    /* Reply inspector: the quoted root resolves from committed state. */
+    int found = 0;
+    RFEntry root;
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, entries[2].reply_to,
+                             &found, &root) == SQLITE_OK);
+    CHECK(found && !strcmp(root.id, "$helm-root"));
+    CHECK(!strcmp(root.author, "Fixture root"));
+    CHECK(!strcmp(root.text, "The quoted root message"));
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, "$helm-missing",
+                             &found, &root) == SQLITE_OK && !found);
+    /* Reactions are fetched on the worker and committed with the history. */
+    RFReaction reactions[8];
+    size_t rn = 0;
+    long rcount = 0;
+    CHECK(rf_store_reaction_count(&store, RF_MESS, room, "$helm-test", &rcount) == SQLITE_OK);
+    CHECK(rcount == 3);
+    CHECK(rf_store_reactions_at(&store, RF_MESS, room, "$helm-test", reactions, 8, &rn) == SQLITE_OK);
+    CHECK(rn == 3);
+    CHECK(!strcmp(reactions[0].id, "$helm-react-alpha"));
+    CHECK(!strcmp(reactions[0].sender, "@alice:fixture.test"));
+    CHECK(!strcmp(reactions[0].key, "\xf0\x9f\x91\x8d")); /* thumbs up */
+    CHECK(!strcmp(reactions[1].id, "$helm-react-beta"));
+    CHECK(!strcmp(reactions[2].id, "$helm-react-gamma"));
+    CHECK(!strcmp(reactions[2].key, "\xf0\x9f\x8e\x89")); /* party popper */
+    /* FLOOR sessions have no reactions. */
+    CHECK(rf_store_reaction_count(&store, RF_FLOOR, session, "$helm-test", &rcount) == SQLITE_OK);
+    CHECK(rcount == 0);
+    /* Thread replies are fetched on the worker and committed with the
+     * history; the fixture serves them across two relation pages, so this
+     * also proves the bounded page-following. */
+    long tcount = 0;
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-root", &tcount) == SQLITE_OK);
+    CHECK(tcount == 2);
+    RFEntry replies[4];
+    size_t tn = 0;
+    CHECK(rf_store_thread_replies_at(&store, RF_MESS, room, "$helm-root", 0, replies, 4, &tn) == SQLITE_OK);
+    CHECK(tn == 2);
+    /* Newest first: the second page's reply, then the first page's. */
+    CHECK(!strcmp(replies[0].id, "$helm-reply-two"));
+    CHECK(replies[0].key.time == 520);
+    CHECK(!strcmp(replies[0].author, "Fixture replier"));
+    CHECK(!strcmp(replies[0].text, "Second thread reply under the root"));
+    CHECK(!strcmp(replies[1].id, "$helm-reply-one"));
+    CHECK(replies[1].key.time == 510);
+    CHECK(!strcmp(replies[1].text, "First thread reply under the root"));
+    /* Replies live in their own table and never leak into entries. */
+    RFEntry leaked;
+    CHECK(rf_store_entry_get(&store, RF_MESS, room, "$helm-reply-one", &found, &leaked) == SQLITE_OK && !found);
+    /* Other roots, unknown roots and FLOOR stay empty. */
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-test", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    CHECK(rf_store_thread_reply_count(&store, RF_MESS, room, "$helm-missing", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    CHECK(rf_store_thread_reply_count(&store, RF_FLOOR, session, "$helm-root", &tcount) == SQLITE_OK);
+    CHECK(tcount == 0);
+    puts("MESS reactions and thread replies committed with history");
   } else if (!strcmp(argv[4], "reset") || !strcmp(argv[4], "resume")) {
     int resume = !strcmp(argv[4], "resume");
     char old[RF_CURSOR_SIZE], current[RF_CURSOR_SIZE];
@@ -63,7 +190,7 @@ int main(int argc, char **argv)
   if (!strcmp(argv[4], "send") || !strcmp(argv[4], "reconcile")) {
     int sending = !strcmp(argv[4], "send");
     const char *text = " Exact synthetic text ☕\n ";
-    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text));
+    if (sending) CHECK(rf_noc_queue(&store, RF_MESS, room, text, NULL));
     CHECK(rf_noc_dispatch(&noc, &store));
     RFSend rows[2]; size_t n = 0;
     CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 2, &n) == SQLITE_OK && n == 1);
@@ -71,10 +198,52 @@ int main(int argc, char **argv)
     CHECK(rows[0].status == (sending ? RF_UNKNOWN : RF_ACCEPTED));
     puts(sending ? "Interrupted send persisted as unknown" : "Original MESS operation reconciled");
   }
+  if (!strcmp(argv[4], "fail")) {
+    /* Send-status slice: a send the synthetic provider definitely rejects
+     * must settle in RF_FAILED with the receipt preserved, and the failed
+     * operation must remain a single durable row. */
+    CHECK(rf_noc_queue(&store, RF_MESS, room, "!fail helm", NULL));
+    CHECK(rf_noc_dispatch(&noc, &store));
+    RFSend rows[8];
+    size_t n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    int failed = 0;
+    for (size_t i = 0; i < n; ++i)
+      if (rows[i].status == RF_FAILED && !strcmp(rows[i].text, "!fail helm")) ++failed;
+    CHECK(failed == 1);
+    puts("Rejected send settled as failed");
+  } else if (!strcmp(argv[4], "failretry")) {
+    /* Retry contract: the tap-level retry only flips the guarded store
+     * transition FAILED -> UNKNOWN on the SAME persisted row; the existing
+     * dispatch machinery then runs the SPEC status lookup and re-dispatches
+     * the same operationId and payload only if the lookup says it never
+     * landed. The fixture ledger still knows the failed operation, so the
+     * lookup answers "failed" and the row stays failed — no second send. */
+    RFSend rows[8];
+    size_t n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    char op[RF_OPERATION_SIZE] = "";
+    for (size_t i = 0; i < n; ++i)
+      if (rows[i].status == RF_FAILED && !strcmp(rows[i].text, "!fail helm"))
+        (void)snprintf(op, sizeof op, "%s", rows[i].operation);
+    CHECK(op[0]);
+    CHECK(rf_store_send_state(&store, op, RF_FAILED, RF_UNKNOWN) == SQLITE_OK);
+    /* Retrying an already re-queued operation is NOTFOUND, not a duplicate. */
+    CHECK(rf_store_send_state(&store, op, RF_FAILED, RF_UNKNOWN) == SQLITE_NOTFOUND);
+    CHECK(rf_noc_dispatch(&noc, &store));
+    n = 0;
+    CHECK(rf_store_outbox(&store, RF_MESS, room, rows, 8, &n) == SQLITE_OK && n == 2);
+    int kept = 0;
+    for (size_t i = 0; i < n; ++i)
+      if (!strcmp(rows[i].operation, op))
+        kept = rows[i].status == RF_FAILED;
+    CHECK(kept); /* lookup said failed; the operation stayed, not duplicated */
+    puts("Retry reused the failed operation after a status lookup");
+  }
   if (!strcmp(argv[4], "floor-write")) {
     const char *targets[] = { session, "" };
     for (size_t i = 0; i < 2; ++i) {
-      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text"));
+      CHECK(rf_noc_queue(&store, RF_FLOOR, targets[i], "Synthetic FLOOR text", NULL));
       CHECK(rf_noc_dispatch(&noc, &store));
       RFSend row; size_t n = 0;
       CHECK(rf_store_outbox(&store, RF_FLOOR, targets[i], &row, 1, &n) == SQLITE_OK && n == 1);
@@ -123,11 +292,102 @@ int main(int argc, char **argv)
     CHECK(matches == 1);
     puts("FLOOR composer preserves 3,000 bytes, persists intents, and does not replay uncertain prompts");
   }
+  // --- compose rich: LINE pack catalog / assets / gated import ---
+  if (!strcmp(argv[4], "packs")) {
+    /* The catalog and a pack's assets are fetched and staged on the worker;
+     * the picker would read them back from committed state only. */
+    long pack_count = 0;
+    RFPack packs[4];
+    size_t pn = 0;
+    CHECK(rf_noc_packs(&noc, &store, room));
+    CHECK(rf_store_pack_count(&store, room, &pack_count) == SQLITE_OK);
+    CHECK(pack_count == 2);
+    CHECK(rf_store_packs_at(&store, room, 0, packs, 4, &pn) == SQLITE_OK && pn == 2);
+    /* Ordered by name: "Fixture Emoji" precedes "Fixture Hearts". The emoji
+     * pack ships imported; the sticker pack does not yet. */
+    CHECK(!strcmp(packs[0].id, "emoji-helmtest") && packs[0].imported == 1);
+    CHECK(!strcmp(packs[1].id, "sticker-42") && packs[1].imported == 0);
+    RFPackAsset assets[4];
+    size_t an = 0;
+    long asset_count = 0;
+    CHECK(rf_noc_pack_assets(&noc, &store, room, "sticker-42"));
+    CHECK(rf_store_pack_asset_count(&store, room, "sticker-42", &asset_count) == SQLITE_OK);
+    CHECK(asset_count == 2);
+    CHECK(rf_store_pack_assets_at(&store, room, "sticker-42", 0, assets, 4, &an) ==
+          SQLITE_OK && an == 2);
+    CHECK(!strcmp(assets[0].id, "sticker_heart") && !strcmp(assets[0].name, "Heart"));
+    CHECK(!strcmp(assets[1].id, "sticker-star") && !strcmp(assets[1].name, "Star"));
+    /* Pack media serves decodable PNGs through the worker-side pipeline. */
+    RFResponse media = { 0 };
+    char path[512];
+    static const char *const pack_query =
+      "id=%21helm%3Afixture.test&pack=sticker-42&asset=sticker_heart";
+    (void)snprintf(path, sizeof path, "/api/mess/line-packs/media?%s", pack_query);
+    CHECK(rf_noc_request(&noc, path, NULL, &media));
+    CHECK(media.status == 200 && media.length > 8 &&
+      !memcmp(media.data, "\x89PNG\r\n\x1a\n", 8));
+    /* The fetch is the picker preview's first leg: the same bounded decode
+     * the NOC worker runs turns the fetched bytes into an RGBA buffer the
+     * render loop reaps into the picker's texture cache (the fixture's
+     * solid-colour preview is 8x8). */
+    unsigned char *rgba = NULL;
+    int mw = 0, mh = 0;
+    CHECK(rf_media_decode((const unsigned char *)media.data, media.length,
+                          8 * 1024 * 1024, &rgba, &mw, &mh));
+    CHECK(mw == 8 && mh == 8 && rgba);
+    free(rgba);
+    rf_noc_response_free(&media);
+    /* Gating: an import POST without the mess-packs request header is refused
+     * with 403 even though the two-key body is well-formed. */
+    RFResponse denied = { 0 };
+    CHECK(rf_noc_request(&noc, "/api/mess/line-packs",
+                         "{\"id\":\"!helm:fixture.test\",\"pack\":\"sticker-42\"}",
+                         &denied));
+    CHECK(denied.status == 403);
+    rf_noc_response_free(&denied);
+    /* Importing an owned pack privately succeeds and refreshes the catalog's
+     * imported flags, so the sticker pack now reads back imported. */
+    CHECK(rf_noc_import_pack(&noc, &store, room, "sticker-42") == RF_ACTION_ACCEPTED);
+    RFPack refreshed[4];
+    size_t rn = 0;
+    CHECK(rf_store_packs_at(&store, room, 0, refreshed, 4, &rn) == SQLITE_OK && rn == 2);
+    int heart_imported = 0;
+    for (size_t i = 0; i < rn; ++i)
+      if (!strcmp(refreshed[i].id, "sticker-42")) heart_imported = refreshed[i].imported;
+    CHECK(heart_imported == 1);
+    /* An unknown pack id fails client-side validation before any request. */
+    CHECK(rf_noc_import_pack(&noc, &store, room, "not-a-pack") == RF_ACTION_FAILED);
+    puts("LINE pack catalog, assets, media and gated import committed");
+  }
+  // --- end compose rich ---
   long count;
-  CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 1);
+  CHECK(rf_store_thread_count(&store, RF_MESS, &count) == SQLITE_OK && count == 3);
   CHECK(rf_store_thread_count(&store, RF_FLOOR, &count) == SQLITE_OK && count == 1);
-  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 1);
+  CHECK(rf_store_entry_count(&store, RF_MESS, room, &count) == SQLITE_OK && count == 4);
   CHECK(rf_store_entry_count(&store, RF_FLOOR, session, &count) == SQLITE_OK && count == 1);
+  // --- service-filter fixture: provider-filtered windows over committed state ---
+  {
+    const char *svc_ids[] = { "!helm-line:fixture.test", "!helm-imessage:fixture.test", room };
+    const char *svc_providers[] = { "line", "imessage", "matrix" };
+    RFThread row;
+    size_t n = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      CHECK(rf_store_thread_count_service(&store, RF_MESS, svc_providers[i], &count) == SQLITE_OK);
+      CHECK(count == 1);
+      CHECK(rf_store_threads_at_service(&store, RF_MESS, svc_providers[i], 0,
+                                        &row, 1, &n) == SQLITE_OK && n == 1);
+      CHECK(!strcmp(row.id, svc_ids[i]));
+      CHECK(!strcmp(row.provider, svc_providers[i]));
+    }
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, NULL, &count) == SQLITE_OK && count == 3);
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, "", &count) == SQLITE_OK && count == 3);
+    CHECK(rf_store_thread_count_service(&store, RF_MESS, "sms", &count) == SQLITE_OK && count == 0);
+    CHECK(rf_store_threads_at_service(&store, RF_MESS, "line", 0, &row, 4,
+                                      &n) == SQLITE_OK && n == 1);
+    CHECK(rf_store_threads_at_service(&store, RF_MESS, "line", 1, &row, 4,
+                                      &n) == SQLITE_OK && n == 0);
+  }
+  // --- end service-filter fixture ---
   rf_store_close(&store);
   curl_global_cleanup();
   puts("FLOOR/MESS projection checks passed");

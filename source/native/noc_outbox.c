@@ -1,5 +1,6 @@
 #include "noc_outbox.h"
 
+#include "parts.h"
 #include <cJSON.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,10 +42,25 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
 }
 
 static int queue(RFStore *db, RFModule module, const char *thread, const char *text,
-                 const char *kind, const char *path)
+                 const char *kind, const char *path, const char *artwork)
 {
-  if (!*text || !text[strspn(text, " \t\r\n")] || strlen(text) > 3000 ||
-      strlen(thread) >= RF_ID_SIZE || rf_store_begin(db) != SQLITE_OK) return 0;
+  if (!text) text = "";
+  int rich = artwork && *artwork;
+  if (strlen(text) > 3000 || strlen(thread) >= RF_ID_SIZE) return 0;
+  if (module == RF_MESS) {
+    if (rich) {
+      /* The selection must be a valid, self-consistent artwork array for the
+       * exact text: a sticker alone with empty text, or inline emoji whose
+       * UTF-16 offsets land on character boundaries within it (wire cap 16).
+       * Validation happens before anything is committed, so a rejected rich
+       * send never becomes an outbox entry. */
+      if (rf_artwork_validate(artwork, text, strlen(text)) != 0) return 0;
+    } else if (!*text || !text[strspn(text, " \t\r\n")]) {
+      return 0;   /* a plain send needs non-blank text */
+    }
+  } else if (rich || !*text || !text[strspn(text, " \t\r\n")]) {
+    return 0;     /* FLOOR runs carry text only; artwork is a MESS concept */
+  }
   RFSend send = { .module = module, .created = (int64_t)time(NULL) };
   unsigned char uuid[16];
   sqlite3_randomness(sizeof uuid, uuid);
@@ -57,6 +73,10 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   }
   snprintf(send.thread, sizeof send.thread, "%s", thread);
   snprintf(send.text, sizeof send.text, "%s", text);
+  /* Persist the wire JSON array (ASCII-safe) beside the exact text; the render
+   * loop never sees this, and dispatch replays the committed bytes. */
+  if (rich && rf_artwork_json(send.artwork, sizeof send.artwork, artwork) != 0) return 0;
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *t = target(db, module, thread), *q = NULL;
   int ok = (t || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
@@ -82,20 +102,21 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   return 0;
 }
 
-int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text)
+int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text,
+                 const char *artwork)
 {
-  return queue(db, module, thread, text, NULL, NULL);
+  return queue(db, module, thread, text, NULL, NULL, artwork);
 }
 
 int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *session,
                              const char *request, const char *agent, const char *text)
 {
   if (!session || strlen(session) != 64 || strspn(session, "0123456789abcdef") != 64) return 0;
-  if (action == RF_NOC_REPLY) return rf_noc_queue(db, RF_FLOOR, session, text);
+  if (action == RF_NOC_REPLY) return rf_noc_queue(db, RF_FLOOR, session, text, NULL);
   char path[RF_ID_SIZE + 64];
   if (action == RF_NOC_PROMPT) {
     snprintf(path, sizeof path, "/api/pi-sessions/%s/prompt", session);
-    return queue(db, RF_FLOOR, session, text, "prompt", path);
+    return queue(db, RF_FLOOR, session, text, "prompt", path, NULL);
   }
   if (action != RF_NOC_STEER || !request || strncmp(request, "request-", 8) ||
       !request[8] || strlen(request) >= RF_OPERATION_SIZE ||
@@ -103,7 +124,7 @@ int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *sess
       !agent || strncmp(agent, "agent-", 6) || strlen(agent) < 9 || strlen(agent) > 12 ||
       agent[6 + strspn(agent + 6, "0123456789")]) return 0;
   snprintf(path, sizeof path, "/api/requests/%s/agents/%s/steer", request, agent);
-  return queue(db, RF_FLOOR, session, text, "steer", path);
+  return queue(db, RF_FLOOR, session, text, "steer", path, NULL);
 }
 
 static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
@@ -123,6 +144,20 @@ static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
     cJSON_AddStringToObject(value, "text", text) &&
     cJSON_AddStringToObject(value, "provider", (const char *)sqlite3_column_text(q, 5)) &&
     cJSON_AddStringToObject(value, "account", (const char *)sqlite3_column_text(q, 6));
+  /* Rich send: attach the persisted artwork array. The stored value is the exact
+   * wire JSON (ASCII-safe ids), so a parse failure here means corruption and
+   * must fail the send rather than silently change its type. */
+  if (ok && module == RF_MESS) {
+    const char *art = (const char *)sqlite3_column_text(q, 10);
+    if (art && *art) {
+      cJSON *arr = cJSON_Parse(art);
+      if (arr == NULL || !cJSON_IsArray(arr) ||
+          !cJSON_AddItemToObject(value, "artwork", arr)) {
+        cJSON_Delete(arr);
+        ok = 0;
+      }
+    }
+  }
   if (ok && module == RF_FLOOR)
     ok = cJSON_AddStringToObject(value, prompt ? "prompt" : *id ? "message" : "goal", text) != NULL;
   char *out = ok ? cJSON_PrintUnformatted(value) : NULL;
@@ -157,7 +192,7 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   RFSendState state = RF_QUEUED;
   int prompt = 0, steer = 0;
   char *wire = NULL;
-  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path "
+  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path,o.artwork "
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
       "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&

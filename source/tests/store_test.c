@@ -110,6 +110,80 @@ static void test_outbox(RFStore *store)
   assert(rf_store_send_state(store, "op1", RF_UNKNOWN, RF_QUEUED) == SQLITE_MISUSE);
   OK(rf_store_outbox(store, RF_MESS, "b", rows, 2, &n));
   assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].text, "Ready 🔧"));
+  /* Retry contract: FAILED -> UNKNOWN is the only retry edge; it re-queues
+   * the SAME persisted row (operation and body are never rewritten) so the
+   * dispatcher runs the status lookup before any re-dispatch. A second
+   * retry of an already re-queued row is NOTFOUND, never a duplicate. */
+  OK(rf_store_send_state(store, "op1", RF_UNKNOWN, RF_FAILED));
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_QUEUED) == SQLITE_MISUSE);
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_SENDING) == SQLITE_MISUSE);
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_ACCEPTED) == SQLITE_MISUSE);
+  OK(rf_store_send_state(store, "op1", RF_FAILED, RF_UNKNOWN));
+  assert(rf_store_send_state(store, "op1", RF_FAILED, RF_UNKNOWN) == SQLITE_NOTFOUND);
+  OK(rf_store_outbox(store, RF_MESS, "b", rows, 2, &n));
+  assert(n == 1 && rows[0].status == RF_UNKNOWN && !strcmp(rows[0].operation, "op1") &&
+         !strcmp(rows[0].text, "Ready 🔧"));
+  /* Bounded list-marker projection on a separate thread: most urgent
+   * unreconciled state wins; accepted-only threads carry no marker and
+   * the window bound excludes older rows. */
+  RFSend second = { .module = RF_MESS, .created = 1000, .operation = "op2",
+                    .thread = "c", .text = "Other thread" };
+  RFSend third = { .module = RF_MESS, .created = 999, .operation = "op3",
+                   .thread = "d", .text = "Uncertain twin" };
+  RFSend fourth = { .module = RF_MESS, .created = 1001, .operation = "op4",
+                    .thread = "d", .text = "Failed twin" };
+  OK(rf_store_send(store, &second));
+  OK(rf_store_send(store, &third));
+  OK(rf_store_send(store, &fourth));
+  OK(rf_store_send_state(store, "op2", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op2", RF_SENDING, RF_ACCEPTED));
+  OK(rf_store_send_state(store, "op3", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op3", RF_SENDING, RF_UNKNOWN));
+  OK(rf_store_send_state(store, "op4", RF_QUEUED, RF_SENDING));
+  OK(rf_store_send_state(store, "op4", RF_SENDING, RF_FAILED));
+  int urgent = 1;
+  RFSendState state = RF_QUEUED;
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 0, &urgent, &state));
+  assert(urgent && state == RF_FAILED); /* FAILED outranks the UNKNOWN row */
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 1000, &urgent, &state));
+  assert(urgent && state == RF_FAILED); /* the 999 row leaves the window */
+  OK(rf_store_thread_send_state(store, RF_MESS, "d", 1002, &urgent, &state));
+  assert(!urgent);
+  OK(rf_store_thread_send_state(store, RF_MESS, "c", 0, &urgent, &state));
+  assert(!urgent); /* accepted-only thread carries no marker */
+  OK(rf_store_thread_send_state(store, RF_MESS, "nope", 0, &urgent, &state));
+  assert(!urgent);
+  assert(rf_store_thread_send_state(store, RF_MESS, "", 0, &urgent, &state) == SQLITE_RANGE);
+}
+
+/* Rich-send persistence: a standalone sticker queues with empty text, the wire
+ * JSON array is stored beside it and reads back verbatim, and a blank send
+ * (no text, no artwork) is still refused. */
+static void test_outbox_artwork(RFStore *store)
+{
+  char flat[256], art[RF_ART_SIZE];
+  RFArtworkOut ao;
+  rf_artwork_init(&ao, flat, sizeof flat);
+  assert(rf_artwork_add_sticker(&ao, "sticker-42", "sticker_heart") == 0);
+  assert(rf_artwork_json(art, sizeof art, flat) == 0);
+  assert(!strcmp(art, "[{\"pack\":\"sticker-42\",\"asset\":\"sticker_heart\"}]"));
+
+  RFSend send = { .module = RF_MESS, .created = 1000, .operation = "art1",
+                  .thread = "art", .text = "" };
+  (void)snprintf(send.artwork, sizeof send.artwork, "%s", art);
+  OK(rf_store_send(store, &send));
+  /* Re-queueing the identical operation is an idempotent no-op. */
+  OK(rf_store_send(store, &send));
+
+  RFSend blank = { .module = RF_MESS, .created = 1001, .operation = "art2",
+                   .thread = "art", .text = "" };   /* artwork stays empty */
+  assert(rf_store_send(store, &blank) == SQLITE_RANGE);
+
+  RFSend rows[2];
+  size_t n;
+  OK(rf_store_outbox(store, RF_MESS, "art", rows, 2, &n));
+  assert(n == 1 && rows[0].status == RF_QUEUED);
+  assert(!strcmp(rows[0].text, "") && !strcmp(rows[0].artwork, art));
 }
 
 static void test_sessions(RFStore *store)
@@ -204,6 +278,374 @@ static void test_rich_meta(RFStore *store)
   assert(sqlite3_total_changes(store->db) == revision + 2);
 }
 
+/* Reply inspector: the root-message projection/lookup path. */
+static void test_reply_lookup(RFStore *store)
+{
+  RFEntry row;
+  int found = -1;
+  OK(rf_store_begin(store));
+  OK(rf_store_entry(store, RF_MESS, "b", "root-1", 5, "Ada",
+                    "The quoted root 🔧"));
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "root-1", 0, 0, "", "", "", 0,
+                         "", ""));
+  OK(rf_store_entry(store, RF_MESS, "b", "reply-1", 6, "Sparks", "A reply"));
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "reply-1", 0, 0, "", "", "", 0,
+                         "", "root-1"));
+  OK(rf_store_commit(store));
+  OK(rf_store_entry_get(store, RF_MESS, "b", "reply-1", &found, &row));
+  assert(found && !strcmp(row.id, "reply-1") && row.key.time == 6);
+  assert(!strcmp(row.author, "Sparks") && !strcmp(row.reply_to, "root-1"));
+  OK(rf_store_entry_get(store, RF_MESS, "b", "root-1", &found, &row));
+  assert(found && !strcmp(row.text, "The quoted root 🔧"));
+  assert(!strcmp(row.author, "Ada") && !row.reply_to[0]);
+  /* Absent target, other thread, and malformed ids all report cleanly. */
+  OK(rf_store_entry_get(store, RF_MESS, "b", "missing", &found, &row));
+  assert(!found);
+  OK(rf_store_entry_get(store, RF_MESS, "a", "root-1", &found, &row));
+  assert(!found);
+  assert(rf_store_entry_get(store, RF_MESS, "b", "", &found, &row) == SQLITE_RANGE);
+  assert(rf_store_entry_get(store, RF_MESS, "", "root-1", &found, &row) == SQLITE_RANGE);
+  assert(rf_store_entry_get(store, RF_MESS, NULL, "root-1", &found, &row) == SQLITE_RANGE);
+}
+
+/* Reactions: per-message reaction projection with upsert, clear and rollback. */
+static void test_reactions(RFStore *store)
+{
+  RFReaction rows[4];
+  size_t n = 0;
+  long count = 0;
+  /* Stage reactions for one message inside a single transaction. */
+  OK(rf_store_begin(store));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r1", "@alice:fixture.test", "\xf0\x9f\x91\x8d"));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r2", "@bob:fixture.test", "\xf0\x9f\x91\x8d"));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r3", "@carol:fixture.test", "\xe2\x9d\xa4"));
+  OK(rf_store_commit(store));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 3);
+  assert(!strcmp(rows[0].id, "$r1") && !strcmp(rows[0].sender, "@alice:fixture.test"));
+  assert(!strcmp(rows[0].key, "\xf0\x9f\x91\x8d") && !strcmp(rows[2].id, "$r3"));
+  /* Upsert: the same reaction id updated in place, not duplicated. */
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r1", "@alice:fixture.test", "\xf0\x9f\x8e\x89"));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 3 && !strcmp(rows[0].key, "\xf0\x9f\x8e\x89"));
+  /* Other messages and threads are untouched. */
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$other", &count));
+  assert(count == 0);
+  OK(rf_store_reaction_count(store, RF_FLOOR, "b", "$msg", &count));
+  assert(count == 0);
+  /* A rollback drops uncommitted reactions. */
+  OK(rf_store_begin(store));
+  OK(rf_store_reaction(store, RF_MESS, "b", "$msg", "$r9", "@dave:fixture.test", "\xe2\x9c\xa8"));
+  OK(rf_store_rollback(store));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 3);
+  /* Clearing removes every reaction for that message only. */
+  OK(rf_store_reactions_clear(store, RF_MESS, "b", "$msg"));
+  OK(rf_store_reaction_count(store, RF_MESS, "b", "$msg", &count));
+  assert(count == 0);
+  OK(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 4, &n));
+  assert(n == 0);
+  /* Bad inputs are rejected before touching the database. */
+  assert(rf_store_reaction(store, RF_MESS, "b", "$msg", "", "@x:f", "\xf0\x9f\x91\x8d") == SQLITE_RANGE);
+  assert(rf_store_reactions_at(store, RF_MESS, "b", "$msg", rows, 0, &n) == SQLITE_RANGE);
+}
+
+/* Thread replies: per-root reply projection with upsert, clear, rollback,
+ * bounded windows and a deep index-local window check. Leaves "$keep" staged
+ * so the restart check below proves persistence. */
+static void test_thread_replies(RFStore *store)
+{
+  RFEntry rows[4];
+  size_t n = 0;
+  long count = 0;
+  /* Stage replies for one root inside a single transaction. */
+  OK(rf_store_begin(store));
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r1", 510, "Ada",
+                           "First reply"));
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r2", 520, "Sparks",
+                           "Second reply"));
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r3", 515, "Ada",
+                           "Middle reply"));
+  OK(rf_store_commit(store));
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$root", &count));
+  assert(count == 3);
+  /* Newest first: time DESC with the id DESC tie breaker. */
+  OK(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", 0, rows, 4, &n));
+  assert(n == 3);
+  assert(!strcmp(rows[0].id, "$r2") && rows[0].key.time == 520);
+  assert(!strcmp(rows[0].author, "Sparks") && !strcmp(rows[0].text, "Second reply"));
+  assert(!strcmp(rows[1].id, "$r3") && rows[1].key.time == 515);
+  assert(!strcmp(rows[2].id, "$r1") && !strcmp(rows[2].text, "First reply"));
+  /* Reply rows reuse RFEntry with the unused fields zeroed. */
+  assert(!rows[0].parts[0] && !rows[0].reply_to[0] && !rows[0].thread_root[0]);
+  assert(!rows[0].media_kind[0] && !rows[0].edited && !rows[0].redacted);
+  /* Bounded windows: offset steps and past-the-end read cleanly. */
+  OK(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", 2, rows, 4, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "$r1"));
+  OK(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", 3, rows, 4, &n));
+  assert(n == 0);
+  assert(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", 0, rows, 0, &n) == SQLITE_RANGE);
+  assert(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", -1, rows, 4, &n) == SQLITE_RANGE);
+  /* Other roots, threads and modules are untouched. */
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$other", &count));
+  assert(count == 0);
+  OK(rf_store_thread_reply_count(store, RF_MESS, "a", "$root", &count));
+  assert(count == 0);
+  OK(rf_store_thread_reply_count(store, RF_FLOOR, "b", "$root", &count));
+  assert(count == 0);
+  /* Replies never leak into the conversation entries. */
+  int found = -1;
+  RFEntry row;
+  OK(rf_store_entry_get(store, RF_MESS, "b", "$r1", &found, &row));
+  assert(!found);
+  /* Upsert: the same reply id updated in place, not duplicated. */
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r1", 511, "Ada",
+                           "Edited reply"));
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$root", &count));
+  assert(count == 3);
+  OK(rf_store_thread_replies_at(store, RF_MESS, "b", "$root", 2, rows, 4, &n));
+  assert(n == 1 && !strcmp(rows[0].text, "Edited reply") && rows[0].key.time == 511);
+  /* A rollback drops uncommitted replies. */
+  OK(rf_store_begin(store));
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r9", 600, "Dave",
+                           "Lost reply"));
+  OK(rf_store_rollback(store));
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$root", &count));
+  assert(count == 3);
+  /* A deep window over a large root stays index-local: no scan, no sort. */
+  OK(rf_store_begin(store));
+  for (int i = 0; i < 500; i++) {
+    char id[24], body[32];
+    (void)snprintf(id, sizeof id, "$deep-%04d", i);
+    (void)snprintf(body, sizeof body, "Deep reply %04d", i);
+    OK(rf_store_thread_reply(store, RF_MESS, "b", "$deep", id, 1000 + i,
+                             "Ada", body));
+  }
+  OK(rf_store_commit(store));
+  Plan plan = { 0, 0, 0 };
+  OK(sqlite3_trace_v2(store->db, SQLITE_TRACE_PROFILE, measure_page, &plan));
+  OK(rf_store_thread_replies_at(store, RF_MESS, "b", "$deep", 498, rows, 2, &n));
+  OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
+  assert(n == 2 && !strcmp(rows[0].id, "$deep-0001") &&
+         !strcmp(rows[1].id, "$deep-0000"));
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  /* Clearing removes every reply for that root only. */
+  OK(rf_store_thread_replies_clear(store, RF_MESS, "b", "$root"));
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$root", &count));
+  assert(count == 0);
+  OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$deep", &count));
+  assert(count == 500);
+  /* Leave two replies staged for the restart persistence check. */
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$keep", "$k1", 7, "Ada", "Kept one"));
+  OK(rf_store_thread_reply(store, RF_MESS, "b", "$keep", "$k2", 8, "Sparks", "Kept two"));
+  /* Bad inputs are rejected before touching the database. */
+  assert(rf_store_thread_reply(store, RF_MESS, "b", "$root", "", 1, "Ada", "x") == SQLITE_RANGE);
+  assert(rf_store_thread_reply(store, RF_MESS, "b", "", "$r1", 1, "Ada", "x") == SQLITE_RANGE);
+  assert(rf_store_thread_reply(store, RF_MESS, "b", "$root", "$r1", 1, "Ada", NULL) == SQLITE_RANGE);
+  assert(rf_store_thread_replies_clear(store, RF_MESS, "b", "") == SQLITE_RANGE);
+  assert(rf_store_thread_reply_count(store, RF_MESS, "b", NULL, &count) == SQLITE_RANGE);
+}
+
+/* LINE pack catalogs: staging, bounded OFFSET/LIMIT windows, per-room
+ * isolation and the gated-import flag flip; independent of the service
+ * filter, so it runs between the reactions and service-filter tests. */
+static void test_packs(RFStore *store)
+{
+  RFPack packs[4];
+  RFPackAsset assets[4];
+  size_t n;
+  long count;
+  const char *room = "!helm:fixture.test";
+  RFPack p1 = { .id = "sticker-42", .kind = "sticker", .name = "Hearts" };
+  RFPack p2 = { .id = "emoji-abc123", .kind = "emoji", .name = "Animals", .imported = 1 };
+  OK(rf_store_pack(store, room, &p1));
+  OK(rf_store_pack(store, room, &p2));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 2);
+  OK(rf_store_packs_at(store, room, 0, packs, 4, &n));
+  assert(n == 2);
+  /* Ordered by name then id: "Animals" precedes "Hearts". */
+  assert(!strcmp(packs[0].id, "emoji-abc123") && packs[0].imported == 1);
+  assert(!strcmp(packs[1].id, "sticker-42") && packs[1].imported == 0);
+  /* Bounded window: limit and offset are honoured. */
+  OK(rf_store_packs_at(store, room, 1, packs, 1, &n));
+  assert(n == 1 && !strcmp(packs[0].id, "sticker-42"));
+  assert(rf_store_packs_at(store, room, 0, packs, 0, &n) == SQLITE_RANGE);
+  /* Idempotent upsert flips the imported flag in place, no duplicate row. */
+  p1.imported = 1;
+  OK(rf_store_pack(store, room, &p1));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 2);
+  /* Each room owns a separate catalog. */
+  OK(rf_store_pack_count(store, "!other:fixture.test", &count));
+  assert(count == 0);
+  OK(rf_store_packs_clear(store, room));
+  OK(rf_store_pack_count(store, room, &count));
+  assert(count == 0);
+  /* Assets are staged and read per (room, pack). */
+  RFPackAsset a1 = { .id = "sticker_heart", .name = "Heart" };
+  RFPackAsset a2 = { .id = "sticker-star", .name = "Star" };
+  OK(rf_store_pack_asset(store, room, "sticker-42", &a1));
+  OK(rf_store_pack_asset(store, room, "sticker-42", &a2));
+  OK(rf_store_pack_asset_count(store, room, "sticker-42", &count));
+  assert(count == 2);
+  OK(rf_store_pack_assets_at(store, room, "sticker-42", 0, assets, 4, &n));
+  assert(n == 2 && !strcmp(assets[0].id, "sticker_heart"));
+  assert(!strcmp(assets[1].id, "sticker-star"));
+  OK(rf_store_pack_asset_count(store, room, "emoji-abc123", &count));
+  assert(count == 0);
+  /* Empty ids and empty rooms are rejected. */
+  RFPack bad = { .id = "", .kind = "sticker", .name = "x" };
+  assert(rf_store_pack(store, room, &bad) == SQLITE_RANGE);
+  RFPackAsset bada = { .id = "", .name = "x" };
+  assert(rf_store_pack_asset(store, room, "sticker-42", &bada) == SQLITE_RANGE);
+  assert(rf_store_pack_count(store, "", &count) == SQLITE_RANGE);
+  OK(rf_store_pack_assets_clear(store, room, "sticker-42"));
+  OK(rf_store_pack_asset_count(store, room, "sticker-42", &count));
+  assert(count == 0);
+}
+
+
+/* Service filter: provider-tagged threads, bounded per-provider windows and
+ * the persisted preference. Runs after test_rich_meta, which leaves "b"
+ * provider-tagged matrix; the reply/reaction/thread tests above add no
+ * threads. */
+static void test_service_filter(RFStore *store)
+{
+  RFThread rows[4];
+  size_t n = 0;
+  long count = 0;
+  char pref[RF_SMALL_SIZE];
+  /* Enough provider-tagged threads that the planner must walk the
+   * provider index instead of scanning and sorting the whole list. */
+  OK(rf_store_begin(store));
+  for (int i = 0; i < 2000; i++) {
+    char id[24], title[32];
+    (void)snprintf(id, sizeof id, "svc-line-%04d", i);
+    (void)snprintf(title, sizeof title, "Line %04d", i);
+    OK(rf_store_thread(store, RF_MESS, id, 1000 + i, title));
+    OK(rf_store_thread_meta(store, RF_MESS, id, "line", "chat", i % 7 == 0));
+  }
+  OK(rf_store_thread(store, RF_MESS, "svc-matrix-1", 5000, "Matrix one"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-matrix-1", "matrix", "group", 0));
+  OK(rf_store_thread(store, RF_MESS, "svc-matrix-2", 5000, "Matrix two"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-matrix-2", "matrix", "conversation", 1));
+  OK(rf_store_thread(store, RF_MESS, "svc-imessage-1", 5000, "iMessage one"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-imessage-1", "imessage", "chat", 0));
+  OK(rf_store_commit(store));
+  OK(rf_store_thread_count_service(store, RF_MESS, "line", &count));
+  assert(count == 2000);
+  /* "b" already carries provider matrix from test_rich_meta. */
+  OK(rf_store_thread_count_service(store, RF_MESS, "matrix", &count));
+  assert(count == 3);
+  OK(rf_store_thread_count_service(store, RF_MESS, "imessage", &count));
+  assert(count == 1);
+  OK(rf_store_thread_count_service(store, RF_MESS, "sms", &count));
+  assert(count == 0);
+  OK(rf_store_thread_count_service(store, RF_FLOOR, "line", &count));
+  assert(count == 0);
+  /* Empty and NULL providers mean no filter. */
+  OK(rf_store_thread_count_service(store, RF_MESS, NULL, &count));
+  assert(count == 2006);
+  OK(rf_store_thread_count_service(store, RF_MESS, "", &count));
+  assert(count == 2006);
+  /* Bounded windows per provider keep the time DESC, id DESC tie breakers. */
+  OK(rf_store_threads_at_service(store, RF_MESS, "matrix", 0, rows, 2, &n));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-matrix-2") && rows[0].unread == 1);
+  assert(!strcmp(rows[1].id, "svc-matrix-1") && !strcmp(rows[1].provider, "matrix"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "imessage", 0, rows, 2, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "svc-imessage-1"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 0, rows, 2, &n));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-line-1999"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 1999, rows, 2, &n));
+  assert(n == 1 && !strcmp(rows[0].id, "svc-line-0000"));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 2000, rows, 2, &n));
+  assert(n == 0);
+  assert(rf_store_threads_at_service(store, RF_MESS, "line", 0, rows, 0, &n) == SQLITE_RANGE);
+  assert(rf_store_threads_at_service(store, RF_MESS, "line", -1, rows, 2, &n) == SQLITE_RANGE);
+  /* Unfiltered call through the service API matches the plain window. */
+  OK(rf_store_threads_at_service(store, RF_MESS, NULL, 0, rows, 3, &n));
+  assert(n == 3 && !strcmp(rows[0].id, "svc-matrix-2"));
+  Plan plan = { 0, 0, 0 };
+  OK(sqlite3_trace_v2(store->db, SQLITE_TRACE_PROFILE, measure_page, &plan));
+  OK(rf_store_threads_at_service(store, RF_MESS, "line", 1998, rows, 2, &n));
+  OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
+  assert(n == 2 && !strcmp(rows[0].id, "svc-line-0001") &&
+         !strcmp(rows[1].id, "svc-line-0000"));
+  /* Deep filtered windows stay index-local: no table scan, no sort. */
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  /* Preferences persist selections; missing keys read back empty. */
+  OK(rf_store_pref_set(store, "mess.service", "line"));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, "line"));
+  OK(rf_store_pref_set(store, "mess.service", ""));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, ""));
+  OK(rf_store_pref_set(store, "mess.service", "matrix"));
+  OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));
+  assert(!strcmp(pref, "matrix"));
+  OK(rf_store_pref_get(store, "mess.missing", pref, sizeof pref));
+  assert(!strcmp(pref, ""));
+  assert(rf_store_pref_set(store, "", "x") == SQLITE_RANGE);
+  assert(rf_store_pref_get(store, "", pref, sizeof pref) == SQLITE_RANGE);
+}
+
+/* Per-chat drafts: local composer state keyed by (module,thread). Covers
+ * set/get/clear, per-conversation isolation, the empty-thread new-goal
+ * bucket, the RF_TEXT_SIZE bound and malformed inputs. Restart persistence
+ * is verified in main() after the reopen, following the prefs pattern. */
+static void test_drafts(RFStore *store)
+{
+  char text[RF_TEXT_SIZE];
+  static char big[RF_TEXT_SIZE];
+  /* A missing draft reads back empty. */
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!text[0]);
+  /* Set, overwrite and read back, mixed script included. */
+  OK(rf_store_draft_set(store, RF_MESS, "b", "Half-written reply \xf0\x9f\x94\xa7"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!strcmp(text, "Half-written reply \xf0\x9f\x94\xa7"));
+  OK(rf_store_draft_set(store, RF_MESS, "b", "Revised draft"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!strcmp(text, "Revised draft"));
+  /* Per-conversation isolation: other threads and modules stay untouched. */
+  OK(rf_store_draft_set(store, RF_MESS, "a", "Other thread"));
+  OK(rf_store_draft_set(store, RF_FLOOR, "b", "Other module"));
+  OK(rf_store_draft_get(store, RF_MESS, "c", text, sizeof text));
+  assert(!text[0]);
+  OK(rf_store_draft_get(store, RF_FLOOR, "a", text, sizeof text));
+  assert(!text[0]);
+  /* The empty-thread composer (new goal) has its own bucket. */
+  OK(rf_store_draft_set(store, RF_FLOOR, "", "New goal draft"));
+  OK(rf_store_draft_get(store, RF_FLOOR, "", text, sizeof text));
+  assert(!strcmp(text, "New goal draft"));
+  /* Full-length drafts round-trip; one byte over the bound is rejected. */
+  memset(big, 'x', RF_TEXT_SIZE - 1);
+  OK(rf_store_draft_set(store, RF_MESS, "big", big));
+  OK(rf_store_draft_get(store, RF_MESS, "big", text, sizeof text));
+  assert(!strcmp(text, big) && strlen(text) == RF_TEXT_SIZE - 1);
+  big[RF_TEXT_SIZE - 1] = 'y';
+  assert(rf_store_draft_set(store, RF_MESS, "big", big) == SQLITE_RANGE);
+  big[RF_TEXT_SIZE - 1] = '\0';
+  /* Clear removes one conversation's draft only, and is idempotent. */
+  OK(rf_store_draft_clear(store, RF_MESS, "b"));
+  OK(rf_store_draft_get(store, RF_MESS, "b", text, sizeof text));
+  assert(!text[0]);
+  OK(rf_store_draft_get(store, RF_MESS, "a", text, sizeof text));
+  assert(!strcmp(text, "Other thread"));
+  OK(rf_store_draft_clear(store, RF_MESS, "b"));
+  /* Malformed inputs are rejected before touching the database. */
+  assert(rf_store_draft_set(store, RF_MESS, NULL, "x") == SQLITE_RANGE);
+  assert(rf_store_draft_set(store, RF_MESS, "b", NULL) == SQLITE_RANGE);
+  assert(rf_store_draft_get(store, RF_MESS, NULL, text, sizeof text) == SQLITE_RANGE);
+  assert(rf_store_draft_get(store, RF_MESS, "b", text, 0) == SQLITE_RANGE);
+  assert(rf_store_draft_clear(store, RF_MESS, NULL) == SQLITE_RANGE);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -215,8 +657,15 @@ int main(void)
   test_windows(&store);
   test_sessions(&store);
   test_rich_meta(&store);
+  test_reply_lookup(&store);
+  test_reactions(&store);
+  test_thread_replies(&store);
+  test_packs(&store);
   test_cursor(&store);
   test_outbox(&store);
+  test_outbox_artwork(&store);
+  test_service_filter(&store);
+  test_drafts(&store);
   rf_store_close(&store);
   OK(rf_store_open(&store, path));
   RFSend rows[2];
@@ -226,8 +675,32 @@ int main(void)
   RFSession survived[2];
   OK(rf_store_sessions_all(&store, survived, 2, &n));
   assert(n == 1 && !strcmp(survived[0].key, "s1"));
+  char service[RF_SMALL_SIZE];
+  OK(rf_store_pref_get(&store, "mess.service", service, sizeof service));
+  assert(!strcmp(service, "matrix"));
+  /* Drafts survive the restart exactly as committed; cleared drafts stay
+   * cleared and the empty-thread bucket persists too. */
+  char draft[RF_TEXT_SIZE];
+  OK(rf_store_draft_get(&store, RF_MESS, "a", draft, sizeof draft));
+  assert(!strcmp(draft, "Other thread"));
+  OK(rf_store_draft_get(&store, RF_FLOOR, "", draft, sizeof draft));
+  assert(!strcmp(draft, "New goal draft"));
+  OK(rf_store_draft_get(&store, RF_MESS, "b", draft, sizeof draft));
+  assert(!draft[0]);
+  OK(rf_store_draft_get(&store, RF_MESS, "big", draft, sizeof draft));
+  assert(strlen(draft) == RF_TEXT_SIZE - 1);
+  long count = 0;
+  OK(rf_store_thread_count_service(&store, RF_MESS, "matrix", &count));
+  assert(count == 3);
+  RFEntry kept[2];
+  OK(rf_store_thread_reply_count(&store, RF_MESS, "b", "$keep", &count));
+  assert(count == 2);
+  OK(rf_store_thread_replies_at(&store, RF_MESS, "b", "$keep", 0, kept, 2, &n));
+  assert(n == 2 && !strcmp(kept[0].id, "$k2") && !strcmp(kept[1].id, "$k1"));
   rf_store_close(&store);
   assert(unlink(path) == 0);
-  puts("store: counts, deep virtualized windows, sessions, rich meta, rollback and restart passed");
+  puts("store: counts, deep virtualized windows, sessions, rich meta, reply "
+       "lookup, reactions, thread replies, packs, drafts, service filter, "
+       "prefs, rollback and restart passed");
   return 0;
 }

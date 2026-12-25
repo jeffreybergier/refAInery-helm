@@ -16,16 +16,16 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   (void)noc;
   assert(!body && sqlite3_get_autocommit(db.db));
   const char *json = NULL;
-  char response[256];
+  char response[5000];
   if (!strcmp(path, "/api/mess/conversations")) {
     json = long_page ? "{\"conversations\":[{\"id\":\"deep\",\"title\":\"Deep\"}]}" :
       empty == 1 ? "{\"stale\":true,\"conversations\":[]}" :
       empty == 2 ? "{\"conversations\":[]}" : changed ? "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"historyRevision\":2}]}" :
       "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001}]}";
   } else if (!strcmp(path, "/api/sync")) {
-    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"managed\":{\"depth\":1}}}]}\n\n";
+    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"managed\":{\"depth\":1}}}]}\n\n";
   } else if (!strcmp(path, "/api/sync?cursor=a") && removed) {
-    json = "event: change\ndata: {\"cursor\":\"b\",\"upserts\":[],\"removals\":[\"" KEY "\"]}\n\n";
+    json = "event: change\ndata: {\"cursor\":\"b\",\"requests\":[],\"upserts\":[],\"removals\":[\"" KEY "\"]}\n\n";
   } else {
     calls++;
     if (long_page) {
@@ -44,7 +44,10 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
         "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=1&order=desc&offset=0"))
-      json = "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"text\":\"floor\"}]}]}";
+    {
+      snprintf(response, sizeof response, "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"text\":\"%04000d\"},{\"text\":\"雪\"}]}]}", 1);
+      json = response;
+    }
   }
   assert(json);
   r->data = strdup(json); r->length = strlen(json); r->status = 200;
@@ -52,7 +55,14 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
 }
 int rf_noc_request_kind(const RFNoc *n, const char *path, const char *kind,
                         const char *body, RFResponse *r)
-{ (void)kind; return rf_noc_request(n, path, body, r); }
+{
+  if (!strcmp(kind, "cancel") || !strcmp(kind, "wrap-up")) {
+    assert(body && !strcmp(body, "{}"));
+    r->status = 200;
+    return 1;
+  }
+  return rf_noc_request(n, path, body, r);
+}
 void rf_noc_response_free(RFResponse *r) { free(r->data); }
 
 static int count(const char *query)
@@ -71,6 +81,8 @@ int main(void)
   int fd = mkstemp(file);
   assert(fd >= 0); close(fd);
   RFNoc noc = {0};
+  assert(rf_noc_action(&noc, "cancel", "/api/requests/request-a/cancel", NULL) == RF_ACTION_ACCEPTED);
+  assert(rf_noc_action(&noc, "wrap-up", "/api/requests/request-a/wrap-up", NULL) == RF_ACTION_ACCEPTED);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_mess(&noc, &db));
   RFHistoryChange change;
@@ -85,6 +97,8 @@ int main(void)
   fail = 1;
   assert(rf_noc_backfill(&noc, &db, 101, &change));
   assert(change.module == RF_FLOOR && !strcmp(change.id, KEY));
+  assert(count("SELECT count(*) FROM requests") == 1);
+  assert(count("SELECT length(body) FROM entries WHERE module=2 AND substr(body,-2)=char(10)||'雪'") == 4002);
   assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0]);
   assert(!rf_noc_backfill(&noc, &db, 102, &change) && calls == 3);
   assert(count("SELECT count(*) FROM entries") == 2);
@@ -100,6 +114,7 @@ int main(void)
   removed = 1;
   assert(rf_noc_floor(&noc, &db));
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 0);
+  assert(count("SELECT count(*) FROM requests") == 0);
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE module=2") == 0);
   assert(!rf_noc_backfill(&noc, &db, 203, &change) && calls == 5);
   empty = 1;

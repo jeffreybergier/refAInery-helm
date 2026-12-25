@@ -131,6 +131,11 @@ int rf_store_commit(RFStore *store);
 int rf_store_rollback(RFStore *store);
 int rf_store_thread(RFStore *store, RFModule module, const char *id,
                     int64_t time, const char *title);
+/* Full body on explicit open only. Caller owns the sqlite3_free allocation. */
+char *rf_store_body(RFStore *store, RFModule module, const char *thread,
+                    const char *root, const char *id);
+long rf_store_position(RFStore *store, RFModule module, const char *thread,
+                       const char *root, const char *id);
 int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
                    const char *text);
@@ -221,6 +226,7 @@ int rf_store_session_drop(RFStore *store, const char *key);
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,
                           size_t *count);
 int rf_store_request(RFStore *store, const RFRequest *request);
+int rf_store_request_state(RFStore *store, const char *id, const char *session, RFRequest *state);
 int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
                           size_t *count);
 int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,

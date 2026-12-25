@@ -18,7 +18,7 @@ struct RFNocWorker {
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision;
+  SDL_atomic_t stop, revision, floor_health, mess_health;
   Uint32 wake_event;
   RFModule module;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
@@ -142,7 +142,12 @@ static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
   RFStore db;
-  if (rf_store_open(&db, w->profile.db) != SQLITE_OK) return 1;
+  if (rf_store_open(&db, w->profile.db) != SQLITE_OK) {
+    SDL_AtomicSet(&w->floor_health, -1);
+    SDL_AtomicSet(&w->mess_health, -1);
+    publish_revision(w);
+    return 1;
+  }
   RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca };
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
@@ -159,7 +164,10 @@ static int work(void *opaque)
       int mess_ok = !SDL_AtomicGet(&w->stop) && rf_noc_mess(&noc, &db);
       backlog = floor_ok || mess_ok;
       assets = mess_ok;
-      if (before != sqlite3_total_changes(db.db)) publish_revision(w);
+      int old_floor = SDL_AtomicSet(&w->floor_health, floor_ok ? 1 : -1);
+      int old_mess = SDL_AtomicSet(&w->mess_health, mess_ok ? 1 : -1);
+      if (old_floor != (floor_ok ? 1 : -1) || old_mess != (mess_ok ? 1 : -1) ||
+          before != sqlite3_total_changes(db.db)) publish_revision(w);
     }
     SDL_LockMutex(w->lock);
     RFModule module = w->module;
@@ -334,6 +342,8 @@ int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,
 {
   if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
       strlen(path) >= sizeof w->a_path) return 0;
+  if (!w->profile.fixture && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
+      strcmp(kind, "pack-assets")) return 0;
   int ok = 0;
   SDL_LockMutex(w->lock);
   if (!w->a_pending && !w->a_running) {
@@ -378,6 +388,13 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);
+}
+
+int rf_noc_worker_health(RFNocWorker *w, RFModule module)
+{
+  if (!w) return 0;
+  int floor = SDL_AtomicGet(&w->floor_health), mess = SDL_AtomicGet(&w->mess_health);
+  return module == RF_FLOOR ? floor : module == RF_MESS ? mess : floor < mess ? floor : mess;
 }
 
 unsigned rf_noc_worker_revision(RFNocWorker *w)

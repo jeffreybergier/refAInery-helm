@@ -27,7 +27,7 @@ async function waitFor(predicate, description) {
   assert.fail(description);
 }
 
-for (const trustedLocal of [true, false]) test(`the shared SDL client reads MESS on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
+for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS and FLOOR on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
   { timeout: 60_000 }, async t => {
   const seen = { list: 0, history: [], media: [] };
   let tokenValid = true;
@@ -38,6 +38,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client reads MESS
     floorConnected: () => true,
     call: async method => method === 'floor.sessionSnapshot' ? { result: { rows: [{ revision: '1', session: {
       title: 'Fixture FLOOR', key, modified: 41,
+      managed: { isRoot: true, kind: 'root', requestId: 'request-sdl', agentId: 'agent-001' },
     } }], requests: [] } } : { status: 404 },
     onMessChange: () => () => {},
     async callModule(role, method, params) {
@@ -93,6 +94,15 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client reads MESS
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Fixture MESS', 'SDL did not open the real row');
   await waitFor(() => seen.media.some(([id, event]) => id === room && event === '$welcome'),
     'the shared visual pipeline did not request artwork for the visible MESS event');
+  const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
+  await pw('press', tab, 'Escape');
+  await waitFor(() => titleIs('MESS'), 'SDL did not return to conversations');
+  await pw('press', tab, 'Escape');
+  await waitFor(() => titleIs('refAInery / Foundry'), 'SDL did not return home');
+  await pw('press', tab, '2');
+  await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');
+  await pw('press', tab, 'Enter');
+  await waitFor(() => titleIs('Fixture FLOOR'), 'SDL did not open the managed session');
   if (!trustedLocal) {
     tokenValid = false;
     await pats.refresh();

@@ -14,6 +14,8 @@ int rf_noc_worker_busy(const RFNocWorker *worker);
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+/* Latest list poll: 0 connecting, 1 successful, -1 failed. */
+int rf_noc_worker_health(RFNocWorker *worker, RFModule module);
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment); the worker
  * fetches and decodes off-thread; the render loop reaps ready RGBA slots

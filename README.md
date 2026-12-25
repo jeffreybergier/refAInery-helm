@@ -32,6 +32,8 @@ The desktop and browser previews use an in-memory SQLite database by default; `-
 
 In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
 
+Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe vertically, scroll the wheel, or press **Page Up / Page Down**. **Quote** opens reply context. **Close** or **Esc** returns to the timeline. On FLOOR, use **Show subagents** to reveal child transcripts. In an editable composer, use arrows, Shift-selection, Home/End, standard clipboard shortcuts and Shift+Return for a newline. Connected remote profiles remain read-only.
+
 On iOS the preview uses Core Text and the system keyboard via SDL. For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
@@ -87,7 +89,7 @@ The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `
 ## Still to do before real use
 
 - Keychain-backed provisioning and account lifecycle UI; persistent cache and reload restoration in the shared client; MESS live invalidation and richer projections. Deployed profiles currently remain read-only.
-- Full-length, variable-height transcript rows and mobile IME coverage beyond the preview. Current rows show bounded excerpts.
+- Mobile IME and full-body reader acceptance on both targets. Timeline rows remain bounded excerpts; previously truncated cache entries need a new fetch to recover missing text.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 
 The compiler and Clang analyzer gate the client translation units. The iOS SDL compatibility build also treats compiler warnings as errors; this does not mean the entire third-party SDL or SQLite codebase has passed static analysis.

@@ -130,7 +130,18 @@ static void draw_pane(App *app)
       rf_label(&app->ui, app->pane->stats_lines[i], 28, 118 + i * 26, app->width - 56, 1, RF_DETAIL);
   }
   const char *status = app->pane->notice ? app->pane->notice : app->networked ?
-    "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+    (app->fixture_write ? "NOC  /  FIXTURE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
+    "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+#ifdef RF_NOC_CLIENT
+  if (app->networked && !app->pane->notice) {
+    int health = rf_noc_worker_health(app->noc, app->pane->screen == HOME ? 0 : app->pane->module);
+    if (!health) status = "Connecting to NOC…";
+    if (health < 0) status = "List refresh failed · cached data may be stale";
+    if (app->pane->screen == LIST && !app->pane->count && health > 0)
+      rf_label(&app->ui, sessions_mode(app) ? "No matching sessions" : "No conversations",
+               24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
+  }
+#endif
   rf_label(&app->ui, status, 17, y + 5, app->width - 43, 1, RF_FOOTER);
   if (app->pane->reply_open && app->pane->screen == DETAIL) {
     rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);
@@ -215,6 +226,10 @@ static void draw_pane(App *app)
     }
   }
   RFControls pass = paint_pass(app, 0);
+  if (app->pane->reader.text) {
+    rf_plate(app->renderer, (SDL_Rect){ 6, 6, app->width - 12, app->height - 12 }, theme, RF_STATE_NORMAL);
+    (void)reader_page(&app->pane->reader, app->width, app->height, &app->ui);
+  }
   modal_controls(app, &pass);
   draw_feedback(app);
   if (app->multi)

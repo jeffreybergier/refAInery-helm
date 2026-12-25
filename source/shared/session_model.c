@@ -1,5 +1,6 @@
 #include "session_model.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,13 +14,12 @@ typedef struct {
   RFUnit unit;
   int session_ix; /* -1 when request-only */
   int request_ix; /* -1 when none */
-  char cwd[RF_TITLE_SIZE];
-  char prompt[RF_TITLE_SIZE];
-  char answer[RF_TITLE_SIZE];
+  size_t child_count;
 } Item;
 
 typedef struct {
   int item_ix;
+  char parent[RF_OPERATION_SIZE];
   int session_ix;
   char key[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
@@ -102,23 +102,55 @@ static int compare_items(const Item *a, const Item *b, RFSessionSort sort)
   return strcmp(a->unit.key, b->unit.key);
 }
 
+void rf_session_clear(RFSessionModel *model)
+{
+  free(model->units);
+  free(model->children);
+  free(model->requests);
+  free(model->owned_requests);
+  *model = (RFSessionModel){0};
+}
+
+int rf_session_refresh(RFStore *store, const RFSessionQuery *query, RFSessionModel *model)
+{
+  /* Count and read under a single deferred snapshot, never a writer lock. */
+  sqlite3_stmt *q = NULL;
+  int rc = sqlite3_prepare_v2(store->db, "SELECT (SELECT count(*) FROM sessions),"
+    "(SELECT count(*) FROM requests)", -1, &q, NULL);
+  if (rc != SQLITE_OK) return rc;
+  rc = sqlite3_step(q);
+  if (rc != SQLITE_ROW) { sqlite3_finalize(q); return rc; }
+  size_t ns = (size_t)sqlite3_column_int64(q, 0), nr = (size_t)sqlite3_column_int64(q, 1);
+  RFSession *sessions = ns ? calloc(ns, sizeof *sessions) : NULL;
+  RFRequest *requests = nr ? calloc(nr, sizeof *requests) : NULL;
+  rc = (ns && !sessions) || (nr && !requests) ? SQLITE_NOMEM : SQLITE_OK;
+  if (rc == SQLITE_OK && ns) rc = rf_store_sessions_all(store, sessions, ns, &ns);
+  if (rc == SQLITE_OK && nr) rc = rf_store_requests_all(store, requests, nr, &nr);
+  sqlite3_finalize(q);
+  if (rc == SQLITE_OK) rc = rf_session_build(sessions, ns, requests, nr, query, model);
+  free(sessions);
+  if (rc == SQLITE_OK) model->owned_requests = requests;
+  else free(requests);
+  return rc;
+}
+
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 int rf_session_build(const RFSession *sessions, size_t ns,
                      const RFRequest *requests, size_t nr,
                      const RFSessionQuery *q, RFSessionModel *model)
 {
-  static Item items[RF_MODEL_UNITS];
-  static PendingChild pending[RF_MODEL_CHILDREN];
-  if (ns > RF_MODEL_CHILDREN || nr > RF_MODEL_UNITS || !model || !q)
-    return SQLITE_TOOBIG;
-  memset(model, 0, sizeof *model);
-  memset(pending, 0, sizeof pending);
+  if (!model || !q || nr > INT_MAX || ns > (INT_MAX - nr) / 2) return SQLITE_TOOBIG;
+  rf_session_clear(model);
+  if (!ns && !nr) return SQLITE_OK;
+  Item *items = calloc(ns + nr, sizeof *items);
+  PendingChild *pending = ns ? calloc(ns, sizeof *pending) : NULL;
+  size_t *order = calloc(ns + nr, sizeof *order);
+  if (!items || (ns && !pending) || !order) goto nomem;
   const char *query = q->search && *q->search ? q->search : NULL;
 
   size_t count = 0, children = 0;
   for (size_t i = 0; i < nr; ++i) {
     if (!request_id_ok(requests[i].id)) continue;
-    if (count >= RF_MODEL_UNITS) return SQLITE_TOOBIG;
     Item *it = &items[count++];
     memset(it, 0, sizeof *it);
     it->session_ix = -1;
@@ -150,7 +182,6 @@ int rf_session_build(const RFSession *sessions, size_t ns,
       }
     } else (void)snprintf(key, sizeof key, "%s", s->key);
     if (managed && !s->is_root) {
-      if (children >= RF_MODEL_CHILDREN) return SQLITE_TOOBIG;
       PendingChild *pc = &pending[children++];
       pc->session_ix = (int)i;
       pc->depth = s->depth ? s->depth : 1;
@@ -159,17 +190,13 @@ int rf_session_build(const RFSession *sessions, size_t ns,
       (void)snprintf(pc->key, sizeof pc->key, "%s", s->key);
       (void)snprintf(pc->title, sizeof pc->title, "%s", s->title);
       (void)snprintf(pc->status, sizeof pc->status, "%s", s->m_status);
-      for (size_t u = 0; u < count; ++u) {
-        if (!strcmp(items[u].unit.key, key)) { ix = (int)u; break; }
-      }
-      pc->item_ix = ix;
+      memcpy(pc->parent, key, strlen(key) + 1);
       continue;
     }
     for (size_t u = 0; u < count; ++u) {
       if (!strcmp(items[u].unit.key, key)) { ix = (int)u; break; }
     }
     if (ix < 0) {
-      if (count >= RF_MODEL_UNITS) return SQLITE_TOOBIG;
       ix = (int)count++;
       Item *it = &items[ix];
       memset(it, 0, sizeof *it);
@@ -186,12 +213,9 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     if (managed) {
       if (!it->unit.status[0] && s->m_status[0])
         (void)snprintf(it->unit.status, sizeof it->unit.status, "%s", s->m_status);
-      if (!it->unit.agent[0] && s->m_kind[0])
-        (void)snprintf(it->unit.agent, sizeof it->unit.agent, "%s", s->m_kind);
+      if (it->session_ix == (int)i && s->m_agent[0])
+        (void)snprintf(it->unit.agent, sizeof it->unit.agent, "%s", s->m_agent);
     }
-    (void)snprintf(it->cwd, sizeof it->cwd, "%s", s->cwd);
-    (void)snprintf(it->prompt, sizeof it->prompt, "%s", s->prompt);
-    (void)snprintf(it->answer, sizeof it->answer, "%s", s->answer);
     it->unit.cancel = it->unit.cancel || s->cancel;
     it->unit.unread = it->unit.unread || s->unread;
   }
@@ -199,14 +223,20 @@ int rf_session_build(const RFSession *sessions, size_t ns,
   size_t kept = 0;
   for (size_t c = 0; c < children; ++c) {
     PendingChild *pc = &pending[c];
+    /* Modified order often places a child before its parent. */
+    pc->item_ix = -1;
+    for (size_t u = 0; u < count; ++u) {
+      if (!strcmp(items[u].unit.key, pc->parent)) { pc->item_ix = (int)u; break; }
+    }
     if (pc->item_ix < 0) continue;
     if (!match_session(&sessions[pc->session_ix], query)) continue;
     if (q->unread && !pc->unread) continue;
+    items[pc->item_ix].unit.unread |= pc->unread;
+    ++items[pc->item_ix].child_count;
     pending[kept++] = *pc;
   }
   children = kept;
 
-  size_t order[RF_MODEL_UNITS];
   size_t visible = 0;
   for (size_t i = 0; i < count; ++i) {
     Item *it = &items[i];
@@ -245,29 +275,63 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     for (size_t k = i; k > j; --k) order[k] = order[k - 1];
     order[j] = v;
   }
-  for (size_t u = 0; u < visible; ++u) {
-    model->units[u] = items[order[u]].unit;
-    model->requests[u] = items[order[u]].request_ix >= 0
-                           ? &requests[items[order[u]].request_ix] : NULL;
+  size_t capacity = visible;
+  for (size_t u = 0; q->expanded && u < visible; ++u) {
+    Item *it = &items[order[u]];
+    if (it->child_count) capacity += 1 + (!strcmp(q->expanded, it->unit.key) ? it->child_count : 0);
   }
-  /* Children in final unit order, key order within a unit. */
+  if (visible) {
+    model->units = calloc(capacity, sizeof *model->units);
+    model->requests = calloc(capacity, sizeof *model->requests);
+    if (!model->units || !model->requests) goto nomem;
+  }
+  if (children) {
+    model->children = calloc(children, sizeof *model->children);
+    if (!model->children) goto nomem;
+  }
   for (size_t u = 0; u < visible; ++u) {
     int ix = (int)order[u];
+    Item *it = &items[ix];
+    size_t parent = model->count++;
+    model->units[parent] = it->unit;
+    if (it->request_ix >= 0) model->requests[parent] = &requests[it->request_ix];
+    if (!it->child_count) continue;
+    int expanded = q->expanded && !strcmp(q->expanded, it->unit.key);
+    if (q->expanded) {
+      RFUnit *toggle = &model->units[model->count++];
+      toggle->disclosure = 1;
+      snprintf(toggle->key, sizeof toggle->key, "%s", it->unit.key);
+      snprintf(toggle->title, sizeof toggle->title, "%s subagents (%zu)",
+               expanded ? "Hide" : "Show", it->child_count);
+    }
     for (size_t c = 0; c < children; ++c) {
       if (pending[c].item_ix != ix) continue;
-      if (model->children_count >= RF_MODEL_CHILDREN) return SQLITE_TOOBIG;
       RFUnitChild *row = &model->children[model->children_count++];
-      row->unit = (int)u;
+      row->unit = (int)parent;
       row->depth = pending[c].depth;
       row->unread = pending[c].unread;
       row->modified = pending[c].modified;
       (void)snprintf(row->key, sizeof row->key, "%s", pending[c].key);
       (void)snprintf(row->title, sizeof row->title, "%s", pending[c].title);
       (void)snprintf(row->status, sizeof row->status, "%s", pending[c].status);
+      if (expanded) {
+        RFUnit *child = &model->units[model->count++];
+        child->child = child->managed = child->has_session = 1;
+        child->unread = row->unread;
+        child->updated = row->modified;
+        snprintf(child->session_key, sizeof child->session_key, "%s", row->key);
+        snprintf(child->title, sizeof child->title, "%s", row->title);
+        snprintf(child->status, sizeof child->status, "%s", row->status);
+        snprintf(child->agent, sizeof child->agent, "%s", sessions[pending[c].session_ix].m_agent);
+      }
     }
   }
-  model->count = visible;
+  free(order); free(pending); free(items);
   return SQLITE_OK;
+nomem:
+  free(order); free(pending); free(items);
+  rf_session_clear(model);
+  return SQLITE_NOMEM;
 }
 
 const RFRequest *rf_session_request(const RFSessionModel *model, size_t unit)

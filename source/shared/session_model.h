@@ -3,11 +3,6 @@
 
 #include "store.h"
 
-/* Bounded so a revision rebuild never grows with unbounded input; the NOC
- * session projection is small enough that these caps are headroom. */
-#define RF_MODEL_UNITS 256
-#define RF_MODEL_CHILDREN 1024
-
 typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI } RFSessionScope;
 typedef enum { RF_SORT_SUBMITTED, RF_SORT_UPDATED, RF_SORT_UPDATED_ASC } RFSessionSort;
 
@@ -16,6 +11,7 @@ typedef struct {
   RFSessionSort sort;
   int unread;
   const char *search; /* NULL or empty disables filtering */
+  const char *expanded; /* NULL for root-only results, otherwise disclosed run key */
 } RFSessionQuery;
 
 typedef struct {
@@ -25,7 +21,7 @@ typedef struct {
   char agent[RF_SMALL_SIZE];
   char goal[RF_TITLE_SIZE];
   char session_key[RF_ID_SIZE];
-  int managed;
+  int managed, disclosure, child;
   int cancel;
   int unread;
   int has_session;
@@ -45,17 +41,18 @@ typedef struct {
 } RFUnitChild;
 
 typedef struct {
-  RFUnit units[RF_MODEL_UNITS];
+  RFUnit *units;
   size_t count;
-  RFUnitChild children[RF_MODEL_CHILDREN];
+  RFUnitChild *children;
   size_t children_count;
-  const RFRequest *requests[RF_MODEL_UNITS];
+  const RFRequest **requests;
+  RFRequest *owned_requests;
 } RFSessionModel;
 
-/* Group sessions and requests into run units, apply scope/search/unread
- * filters and the requested ordering. Pure over caller buffers; returns
- * SQLITE_TOOBIG when input exceeds the caps. Rebuild on revision commit
- * only, never per frame. */
+/* Zero-initialize before first build; clear before disposal. Direct builds
+ * borrow requests. Store refresh owns a consistent snapshot of request rows. */
+void rf_session_clear(RFSessionModel *model);
+int rf_session_refresh(RFStore *store, const RFSessionQuery *query, RFSessionModel *model);
 int rf_session_build(const RFSession *sessions, size_t ns,
                      const RFRequest *requests, size_t nr,
                      const RFSessionQuery *q, RFSessionModel *model);

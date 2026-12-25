@@ -162,7 +162,9 @@ static void fill_session(RFSession *s, const cJSON *session)
 
 static int save_requests(RFStore *db, const cJSON *requests)
 {
-  if (!cJSON_IsArray(requests)) return 1;
+  /* An omitted queue means unchanged; a supplied array replaces it. */
+  if (!requests) return 1;
+  if (!cJSON_IsArray(requests) || !sql(db, "DELETE FROM requests")) return 0;
   const cJSON *item;
   cJSON_ArrayForEach(item, requests) {
     const char *id = str(item, "id");
@@ -173,8 +175,8 @@ static int save_requests(RFStore *db, const cJSON *requests)
     (void)snprintf(r.status, sizeof r.status, "%s", str_or(item, "status"));
     (void)snprintf(r.received, sizeof r.received, "%s", str_or(item, "receivedAt"));
     (void)snprintf(r.run, sizeof r.run, "%s", str_or(item, "runId"));
-    (void)snprintf(r.goal, sizeof r.goal, "%s", str_or(item, "goal"));
-    (void)snprintf(r.root, sizeof r.root, "%s", str_or(item, "root"));
+    (void)utf8_copy(r.goal, sizeof r.goal, str(item, "goal") ? str(item, "goal") : str_or(item, "title"));
+    (void)utf8_copy(r.root, sizeof r.root, str(item, "root") ? str(item, "root") : str_or(item, "rootAgent"));
     (void)snprintf(r.priority, sizeof r.priority, "%s", str_or(item, "priority"));
     r.cancel = cJSON_IsTrue(get(item, "cancelRequested"));
     if (rf_store_request(db, &r) != SQLITE_OK) return 0;
@@ -671,7 +673,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   int64_t last_line = 0;
   unsigned ordinal = 0;
   cJSON_ArrayForEach(item, rows) {
-    char floor_id[32], author[RF_TITLE_SIZE], text[RF_TEXT_SIZE];
+    char floor_id[32], author[RF_TITLE_SIZE];
+    char *joined = NULL;
     const char *id = str(item, "id"), *name = str(item, "sender");
     const char *body = str(item, "text");
     int64_t time = number(item, "timestamp");
@@ -683,20 +686,32 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       id = time > 0 ? floor_id : NULL;
       name = str(item, "title");
       const cJSON *piece;
-      size_t used = 0;
-      text[0] = 0;
+      /* The input document is bounded by the transport. Only the window
+       * preview, not the durable entry, has a compose-sized text limit. */
+      size_t bytes = 1;
       cJSON_ArrayForEach(piece, get(item, "body")) {
         const char *part = str(piece, "text");
-        if (!part || used >= sizeof text - 2) continue;
-        if (used) text[used++] = '\n';
-        (void)utf8_copy(text + used, sizeof text - used, part);
-        used += strlen(text + used);
+        if (part) bytes += strlen(part) + 1;
       }
-    } else (void)utf8_copy(text, sizeof text, body ? body : "[Non-text message]");
-    if (!ok || !id || !utf8_copy(author, sizeof author, name) ||
-        rf_store_entry(db, module, thread, id, time, author, text) != SQLITE_OK) {
-      ok = 0; break;
+      joined = malloc(bytes);
+      if (!joined) { ok = 0; break; }
+      size_t used = 0, blocks = 0;
+      cJSON_ArrayForEach(piece, get(item, "body")) {
+        const char *part = str(piece, "text");
+        if (!part) continue;
+        if (blocks++) joined[used++] = '\n';
+        size_t n = strlen(part);
+        memcpy(joined + used, part, n);
+        used += n;
+      }
+      joined[used] = 0;
+      body = joined;
     }
+    ok = ok && id && utf8_copy(author, sizeof author, name) &&
+      rf_store_entry(db, module, thread, id, time, author,
+                     body ? body : "[Non-text message]") == SQLITE_OK;
+    free(joined);
+    if (!ok) break;
     if (module == RF_MESS && ok) {
       const cJSON *media = get(item, "media");
       const cJSON *parts = get(item, "parts");
@@ -817,6 +832,7 @@ int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
                   const char *json)
 {
   RFResponse r = { 0 };
+  if (!json && (!strcmp(kind, "cancel") || !strcmp(kind, "wrap-up"))) json = "{}";
   if (!rf_noc_request_kind(noc, path, kind, json ? json : "", &r)) {
     rf_noc_response_free(&r);
     return RF_ACTION_FAILED;

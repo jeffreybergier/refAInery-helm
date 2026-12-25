@@ -228,7 +228,7 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *text)
 {
   if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
-      !*id || !valid(author, RF_TITLE_SIZE) || !valid(text, RF_TEXT_SIZE))
+      !*id || !valid(author, RF_TITLE_SIZE) || !text)
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -244,6 +244,61 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 5, author);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 6, text);
   return write_and_finish(stmt, rc);
+}
+
+/* Both lookups use the same keys and ordering as the timeline window. */
+static sqlite3_stmt *entry_lookup(RFStore *store, RFModule module, const char *thread,
+                                  const char *root, const char *id, int position)
+{
+  const char *query = *root ? (position ?
+    "SELECT (SELECT count(*) FROM thread_replies r WHERE r.module=?1 AND r.thread=?2 AND r.root=?4 AND (r.time,r.id)<(e.time,e.id)) FROM thread_replies e WHERE module=?1 AND thread=?2 AND id=?3 AND root=?4" :
+    "SELECT body FROM thread_replies WHERE module=?1 AND thread=?2 AND id=?3 AND root=?4") : (position ?
+    "SELECT (SELECT count(*) FROM entries r WHERE r.module=?1 AND r.thread=?2 AND (r.time,r.id)<(e.time,e.id)) FROM entries e WHERE module=?1 AND thread=?2 AND id=?3" :
+    "SELECT e.body FROM entries e LEFT JOIN entry_meta m USING(module,thread,id) WHERE e.module=?1 AND e.thread=?2 AND e.id=?3 AND NOT coalesce(m.redacted,0)");
+  sqlite3_stmt *q = NULL;
+  if (sqlite3_prepare_v2(store->db, query, -1, &q, NULL) != SQLITE_OK ||
+      sqlite3_bind_int(q, 1, module) != SQLITE_OK || BIND_TEXT(q, 2, thread) != SQLITE_OK ||
+      BIND_TEXT(q, 3, id) != SQLITE_OK || (*root && BIND_TEXT(q, 4, root) != SQLITE_OK) ||
+      sqlite3_step(q) != SQLITE_ROW) {
+    sqlite3_finalize(q);
+    return NULL;
+  }
+  return q;
+}
+
+char *rf_store_body(RFStore *store, RFModule module, const char *thread,
+                    const char *root, const char *id)
+{
+  sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 0);
+  if (!q) return NULL;
+  const unsigned char *body = sqlite3_column_text(q, 0);
+  char *copy = body ? sqlite3_mprintf("%s", body) : NULL;
+  sqlite3_finalize(q);
+  return copy;
+}
+
+long rf_store_position(RFStore *store, RFModule module, const char *thread,
+                       const char *root, const char *id)
+{
+  sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 1);
+  if (!q) return -1;
+  long index = (long)sqlite3_column_int64(q, 0);
+  sqlite3_finalize(q);
+  return index;
+}
+
+static int preview(sqlite3_stmt *stmt, RFEntry *row)
+{
+  const unsigned char *src = sqlite3_column_text(stmt, 3);
+  if (!src) return SQLITE_CORRUPT;
+  size_t n = (size_t)sqlite3_column_bytes(stmt, 3);
+  if (n >= sizeof row->text) {
+    n = sizeof row->text - 1;
+    while (n && (src[n] & 0xc0) == 0x80) --n;
+  }
+  memcpy(row->text, src, n);
+  row->text[n] = 0;
+  return SQLITE_OK;
 }
 
 static int copy_column(sqlite3_stmt *stmt, int column, char *out, size_t cap)
@@ -419,6 +474,23 @@ int rf_store_request(RFStore *store, const RFRequest *r)
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 7, r->root);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 8, r->priority);
   return write_and_finish(stmt, rc);
+}
+
+int rf_store_request_state(RFStore *store, const char *id, const char *session, RFRequest *state)
+{
+  sqlite3_stmt *q = NULL;
+  *state = (RFRequest){0};
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT r.status,r.j_cancel OR coalesce(s.j_cancel,0) FROM requests r "
+    "LEFT JOIN sessions s ON s.key=?2 WHERE r.id=?1", -1, &q, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 1, id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 2, session);
+  if (rc == SQLITE_OK) rc = sqlite3_step(q);
+  if (rc == SQLITE_ROW) {
+    rc = copy_column(q, 0, state->status, sizeof state->status);
+    state->cancel = sqlite3_column_int(q, 1);
+  }
+  return finish(q, rc);
 }
 
 int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
@@ -722,7 +794,7 @@ int rf_store_thread_reply(RFStore *store, RFModule module, const char *thread,
 {
   if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
       !*root || !valid(id, RF_ID_SIZE) || !*id ||
-      !valid(author, RF_TITLE_SIZE) || !valid(body, RF_TEXT_SIZE))
+      !valid(author, RF_TITLE_SIZE) || !body)
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -785,7 +857,7 @@ int rf_store_thread_replies_at(RFStore *store, RFModule module,
     memset(row, 0, sizeof *row);
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) rc = preview(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);
@@ -979,7 +1051,7 @@ int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
     RFEntry *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) rc = preview(stmt, row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
@@ -1146,7 +1218,7 @@ int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
     RFEntry *row = out;
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->text, sizeof row->text);
+    if (rc == SQLITE_OK) rc = preview(stmt, row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);

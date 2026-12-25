@@ -14,7 +14,8 @@ static void list_controls(App *app, RFControls *pass)
   Pane *p = app->pane;
   if (sessions_mode(app)) {
     rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "RUNS" : "PI");
-    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "SUBMIT" : "UPDATED");
+    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "SUBMIT" :
+              p->q.sort == RF_SORT_UPDATED ? "UPDATED" : "OLDEST");
     rf_button(pass, ELEM_UNREAD, chip_box(app, 2), p->q.unread ? "UNREAD" : "ALL");
     rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "CLOSE" : "FIND");
     if (p->search_on)
@@ -37,11 +38,15 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   const char *prompt = module == RF_MESS ? "Write a message" :
     app->networked && !p->thread[0] ? "Write a goal" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
+  char preview[RF_TEXT_SIZE];
   if (live && p->composition[0]) prompt = p->composition;
   else if (live && p->artwork[0]) prompt = "Sticker attached";
-  else if (live && p->draft[0]) prompt = p->draft;
+  else if (live && p->writing) {
+    edit_preview(&p->edit, p->draft, composer_box(app).w, preview);
+    prompt = preview;
+  } else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
-    .title = prompt, .style = RF_FIELD });
+    .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
     .title = "Queue", .disabled = !live || !compose_ready(app) });
 }
@@ -66,13 +71,19 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   }
   if (tools_visible(app)) {
     static const char *const names[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 5; ++i) {
+      if (i != 3 && !app->fixture_write) continue;
+      if (p->request_only && i != 1 && i != 2) continue;
+      if ((i == 1 && !p->can_wrap) || (i == 2 && !p->can_cancel) ||
+          (i == 4 && !p->steer && (!p->can_queue || !p->can_cancel ||
+                                   strncmp(p->agent_id, "agent-", 6)))) continue;
       rf_control(pass, (RFControl){ .id = ELEM_TOOL0 + i, .frame = tool_box(app, i),
         .title = i == 2 && p->cancel_armed ? "CONFIRM" : names[i],
         .style = RF_TOOL, .selected = i == 4 && p->steer });
+    }
   }
   if (p->view_root[0]) return;
-  if (!app->networked || p->can_queue || tools_visible(app))
+  if (!app->networked || (app->fixture_write && p->can_queue))
     composer_controls(app, pass, module, 1);
   if (app->fixture_write && module == RF_MESS && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
@@ -82,7 +93,14 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
-  if (p->stats_open) {
+  if (p->reader.text) {
+    int w = (app->width - 24) / 4, y = app->height - 50;
+    if (p->reader.page) rf_button(pass, ELEM_PREV, (SDL_Rect){ 12, y, w - 4, 34 }, "Prev");
+    size_t next = reader_page(&p->reader, app->width, app->height, NULL);
+    if (p->reader.text[next]) rf_button(pass, ELEM_NEXT, (SDL_Rect){ 12 + w, y, w - 4, 34 }, "Next");
+    if (p->reader.quote[0]) rf_button(pass, ELEM_QUOTE, (SDL_Rect){ 12 + 2*w, y, w - 4, 34 }, "Quote");
+    rf_button(pass, ELEM_CLOSE_TEXT, (SDL_Rect){ 12 + 3*w, y, w - 4, 34 }, "Close");
+  } else if (p->stats_open) {
     rf_button(pass, ELEM_STATCLOSE, stats_close_box(app), "CLOSE");
   } else if (p->reply_open) {
     rf_button(pass, ELEM_REPLYCLOSE, reply_close_box(), "CLOSE");

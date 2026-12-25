@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "reader.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -47,6 +48,7 @@
 #define PICKER_MEDIA_CACHE 24
 #define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
+#include "editor.h"
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
@@ -100,6 +102,7 @@ typedef struct {
   char thread[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
+  RFEdit edit;
   char composition[SDL_TEXTEDITINGEVENT_TEXT_SIZE];
   /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
    * pack picker; empty for a plain send. Validated and cleared on queue. */
@@ -127,9 +130,10 @@ typedef struct {
   size_t emoji_n;
   RFSessionQuery q;
   RFSessionModel smodel;
+  char expanded[RF_OPERATION_SIZE];
   int search_on;
   char search[RF_SMALL_SIZE];
-  int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap;
+  int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
   Uint32 cancel_until;
   /* MESS list provider filter; "" shows every provider. Persisted in the
    * store prefs table so the choice survives restarts. */
@@ -142,6 +146,9 @@ typedef struct {
   int stats_open;
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
+  RFReader reader;
+  double parent_pos;
+  char parent_anchor[RF_ID_SIZE];
   char reply_author[RF_TITLE_SIZE];
   char reply_body[RF_TEXT_SIZE];
   char reply_root[RF_ID_SIZE];
@@ -587,7 +594,7 @@ typedef enum {
   ELEM_PICKERBACK = 1039, ELEM_PICKERCLEAR = 1040,
   /* Thread-browsing entry point in the reply inspector; renumbered from
    * 1036 to 1041 because the compose-rich picker now owns 1036-1040. */
-  ELEM_THREADOPEN = 1041,
+  ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -750,10 +757,15 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFUnit *u = &rows.units[idx];
     rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
              theme, row_state(ctx, row));
+    if (u->disclosure) {
+      rf_label(&app->ui, u->title, 46 + dx, y + 18, width - 80, 1, RF_ACCENT);
+      return;
+    }
     if (u->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 12, 6, 6 }, theme->signal);
     char age[32];
     fmt_age(age, sizeof age, u->updated);
-    rf_label(&app->ui, u->title, 36 + dx, y + 10, 196 + extra, 1, RF_HEADLINE);
+    int indent = u->child ? 18 : 0;
+    rf_label(&app->ui, u->title, 36 + dx + indent, y + 10, 196 + extra - indent, 1, RF_HEADLINE);
     rf_label(&app->ui, u->status[0] ? u->status : "idle", width - 120 + dx, y + 12, 96, 1, RF_STATUS);
     rf_label(&app->ui, u->agent[0] ? u->agent : "adhoc", 36 + dx, y + 34, 180 + extra, 1, RF_CAPTION);
     rf_label(&app->ui, age, width - 120 + dx, y + 34, 96, 1, RF_CAPTION);
@@ -765,6 +777,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFThread *item = &rows.threads[idx];
     rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
              theme, row_state(ctx, row));
+    if (item->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 24, 6, 6 }, theme->signal);
     rf_label(&app->ui, item->title, 33 + dx, y + 18, 265 + extra, 1, RF_ROW_TITLE);
     rf_label(&app->ui, ">", width - 50 + dx, y + 18, 20, 1, RF_DISCLOSURE);
     /* MESS only: a small outbox marker projected from committed SQLite
@@ -894,7 +907,7 @@ static int tools_visible(const App *app)
 static void tool_action(App *app, int tool)
 {
   char path[512];
-  char body[2048] = { 0 };
+  if (tool != 3 && !app->fixture_write) return;
   if (rf_noc_worker_busy(app->noc)) {
     app->pane->notice = "Action in flight";
     return;
@@ -950,7 +963,7 @@ static void tool_action(App *app, int tool)
       app->dirty = 1;
       return;
   }
-  if (!rf_noc_worker_action(app->noc, kind, path, body[0] ? body : NULL))
+  if (!rf_noc_worker_action(app->noc, kind, path, NULL))
     app->pane->notice = "Could not queue action";
   app->dirty = 1;
 }
@@ -1087,10 +1100,8 @@ static void picker_attach(App *app, size_t index)
       app->pane->notice = "Sticker selection failed";
       return;
     }
-    app->pane->draft[0] = '\0';
-    app->pane->composition[0] = '\0';
-    app->pane->emoji_n = 0;            /* a sticker is sent alone */
-    app->pane->notice = "Sticker attached";
+    stop_text(app);
+    app->pane->notice = "Sticker attached; draft kept";
   } else {
     if (app->pane->emoji_n >= RF_ARTWORK_MAX) {
       app->pane->notice = "At most 16 custom emoji";
@@ -1107,6 +1118,7 @@ static void picker_attach(App *app, size_t index)
       return;
     }
     memcpy(app->pane->draft + used, token, (size_t)tn + 1);
+    app->pane->edit.caret = app->pane->edit.anchor = used + (size_t)tn;
     (void)snprintf(app->pane->emoji_tokens[app->pane->emoji_n].pack,
                    sizeof app->pane->emoji_tokens[app->pane->emoji_n].pack, "%s",
                    app->pane->picker_pack);
@@ -1155,7 +1167,8 @@ static int compose_ready(const App *app)
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
   return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-    (!app->networked || app->pane->can_queue) &&
+    (!app->networked || (app->fixture_write && app->pane->can_queue)) &&
+    (!app->pane->steer || app->pane->can_cancel) &&
     !app->pane->composition[0] &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
      app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
@@ -1260,23 +1273,14 @@ static int queue_draft(App *app)
   return rf_store_send(&app->store, &send) == SQLITE_OK;
 }
 
-/* Bounded pools for the session model rebuild; the model lives in App and
- * is only rebuilt when the NOC revision or a query control changes. */
-static RFSession sess_pool[RF_MODEL_UNITS];
-static RFRequest req_pool[64];
-
 static void sessions_rebuild(App *app)
 {
-  size_t ns = 0, nr = 0;
-  (void)rf_store_sessions_all(&app->store, sess_pool, RF_MODEL_UNITS, &ns);
-  (void)rf_store_requests_all(&app->store, req_pool, 64, &nr);
-  app->pane->q.search = app->pane->search;
-  int rc = rf_session_build(sess_pool, ns, req_pool, nr, &app->pane->q, &app->pane->smodel);
-  if (rc == SQLITE_OK) app->pane->count = (long)app->pane->smodel.count;
-  else {
-    app->pane->count = 0;
-    app->pane->notice = "Session projection too large";
-  }
+  Pane *p = app->pane;
+  p->q.search = p->search;
+  p->q.expanded = p->expanded;
+  int rc = rf_session_refresh(&app->store, &p->q, &p->smodel);
+  p->count = rc == SQLITE_OK ? (long)p->smodel.count : 0;
+  p->notice = rc == SQLITE_OK ? NULL : "Could not load sessions";
   app->pane->win_first = -1;
   app->pane->win_n = 0;
 }
@@ -1311,7 +1315,7 @@ static void select_screen(App *app)
   const Pane *pane = app->pane;
 #ifdef RF_NOC_CLIENT
   RFModule module = pane->screen == HOME ? app->panes[LIST].module : pane->module;
-  rf_noc_worker_select(app->noc, module, pane->screen == DETAIL ? pane->thread : "");
+  rf_noc_worker_select(app->noc, module, pane->screen == DETAIL && !pane->request_only ? pane->thread : "");
 #endif
   SDL_SetWindowTitle(app->window, pane->screen == DETAIL ? pane->title :
                      pane->screen == LIST ? module_name(pane->module) : "refAInery / Foundry");
@@ -1319,6 +1323,16 @@ static void select_screen(App *app)
 
 static void refresh_detail(App *app)
 {
+  Pane *p = app->pane;
+  if (p->session_detail) {
+    RFRequest state;
+    int active = p->request_id[0] && rf_store_request_state(&app->store, p->request_id,
+                                                            p->thread, &state) == SQLITE_OK;
+    p->can_cancel = active && rf_session_cancellable(&state);
+    p->can_wrap = active && rf_session_wrapup(&state);
+    if (!p->can_cancel) p->cancel_armed = 0;
+    if (p->request_only) p->notice = active && state.status[0] ? "Waiting for session" : "Request no longer active";
+  }
 #ifdef RF_NOC_CLIENT
   app->pane->can_queue = app->fixture_write && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
 #endif
@@ -1348,6 +1362,35 @@ static void refresh_detail(App *app)
   app->dirty = 1;
 }
 
+static void save_anchor(Pane *p, char *id)
+{
+  long index = p->count - 1 - (long)(p->lv.pos / 86) - p->win_first;
+  id[0] = 0;
+  if (index >= 0 && index < p->win_n)
+    snprintf(id, RF_ID_SIZE, "%s", p->win_entries[index].id);
+}
+
+static void restore_anchor(App *app, const char *id, double pos)
+{
+  Pane *p = app->pane;
+  long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id) : -1;
+  p->lv.pos = row < 0 ? pos : row * 86.0 + (pos - (long)(pos / 86) * 86.0);
+}
+
+static void refresh_visible_detail(App *app)
+{
+  Pane *p = app->pane;
+  RowCtx rc = { .app = app };
+  RFListModel model = make_model(&rc);
+  int pinned = !p->down && p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2;
+  char anchor[RF_ID_SIZE];
+  save_anchor(p, anchor);
+  long count = p->count;
+  refresh_detail(app);
+  if (pinned) rf_list_scroll_to(&p->lv, &model, area_height(app), INT_MAX);
+  else if (count != p->count) restore_anchor(app, anchor, p->lv.pos);
+}
+
 /* Per-chat drafts: the composer buffer is the only in-memory draft state;
  * the store keeps it per (module,thread) so drafts survive navigation and
  * restarts. go() clears the buffer on every transition, so the load happens
@@ -1375,10 +1418,7 @@ static void open_detail(App *app)
 {
   select_screen(app);
   draft_load(app);
-  refresh_detail(app);
-  RowCtx rc = { .app = app };
-  RFListModel model = make_model(&rc);
-  rf_list_scroll_to(&app->pane->lv, &model, area_height(app), INT_MAX);
+  refresh_visible_detail(app);
 }
 
 /* Thread browsing: swap the detail list to the committed replies under the
@@ -1387,6 +1427,8 @@ static void open_detail(App *app)
  * fetches, parses or decodes thread relations itself. */
 static void open_thread(App *app)
 {
+  app->pane->parent_pos = app->pane->lv.pos;
+  save_anchor(app->pane, app->pane->parent_anchor);
   (void)snprintf(app->pane->view_root, sizeof app->pane->view_root, "%s", app->pane->reply_root);
   app->pane->reply_open = 0;
   refresh_detail(app);
@@ -1426,6 +1468,7 @@ static void go(App *app, Screen next)
   if (app->leaf == DETAIL) {
     Pane *active = app->pane;
     app->pane = &app->panes[DETAIL];
+    reader_close(&app->pane->reader);
     draft_flush(app);
     app->pane = active;
   }
@@ -1439,6 +1482,7 @@ static void go(App *app, Screen next)
   app->leaf = next;
   app->pane = &app->panes[next];
   if (push) {
+    rf_session_clear(&app->pane->smodel);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next;
     app->pane->module = origin->module;
@@ -1483,17 +1527,12 @@ static void reply_project(const RFEntry *item, char *out, size_t cap)
 /* A tap on a detail row carrying the "· reply" marker resolves the quoted
  * root from committed state only — one index-local primary-key read — and
  * reveals it in an overlay. Nothing here touches the network. */
-static void reply_tap(App *app, long row)
+static void show_quote(App *app, const char *id)
 {
-  long d = app->pane->count - 1 - row;
-  long idx = d - app->pane->win_first;
-  if (idx < 0 || idx >= app->pane->win_n) return;
-  const RFEntry *item = &app->pane->win_entries[idx];
-  if (!item->reply_to[0]) return;
   int found = 0;
   RFEntry root;
   if (rf_store_entry_get(&app->store, app->pane->module, app->pane->thread,
-                         item->reply_to, &found, &root) != SQLITE_OK) {
+                         id, &found, &root) != SQLITE_OK) {
     app->pane->notice = "Local database error";
   } else if (!found) {
     app->pane->notice = "Original message unavailable";
@@ -1501,7 +1540,7 @@ static void reply_tap(App *app, long row)
     (void)snprintf(app->pane->reply_author, sizeof app->pane->reply_author, "%s",
                    root.author);
     (void)snprintf(app->pane->reply_root, sizeof app->pane->reply_root, "%s",
-                   item->reply_to);
+                   id);
     reply_project(&root, app->pane->reply_body, sizeof app->pane->reply_body);
     app->pane->reply_open = 1;
   }
@@ -1511,6 +1550,15 @@ static void reply_tap(App *app, long row)
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
+  RFReader *reader = &app->pane->reader;
+  if (reader->text) {
+    if (id == ELEM_PREV && reader->page) --reader->page;
+    if (id == ELEM_NEXT) (void)reader_next(reader, app->width, app->height);
+    if (id == ELEM_QUOTE) show_quote(app, reader->quote);
+    if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
+    app->dirty = 1;
+    return;
+  }
   if (app->pane->stats_open) {
     if (id == ELEM_STATCLOSE) {
       app->pane->stats_open = 0;
@@ -1574,9 +1622,8 @@ static void activate_control(App *app, int id)
       /* Leave thread browsing for the conversation history. */
       app->pane->view_root[0] = '\0';
       refresh_detail(app);
-      RowCtx rc = { .app = app };
-      RFListModel model = make_model(&rc);
-      rf_list_scroll_to(&app->pane->lv, &model, area_height(app), INT_MAX);
+      rf_list_reset(&app->pane->lv);
+      restore_anchor(app, app->pane->parent_anchor, app->pane->parent_pos);
       return;
     }
     go(app, last == LIST ? HOME : LIST);
@@ -1599,6 +1646,8 @@ static void activate_control(App *app, int id)
       return;
     }
     if (id == ELEM_COMPOSER) {
+      if (!app->pane->writing)
+        app->pane->edit.caret = app->pane->edit.anchor = strlen(app->pane->draft);
       start_text(app, composer_box(app));
       app->pane->writing = 1;
     } else if (id == ELEM_QUEUE && compose_ready(app)) {
@@ -1610,20 +1659,21 @@ static void activate_control(App *app, int id)
         (void)rf_store_outbox(&app->store, app->pane->module, app->pane->thread,
                               app->pane->win_pending, OUTBOX_MAX, &n);
         app->pane->pending_n = n;
-        app->pane->draft[0] = '\0';
+        /* A standalone sticker never consumes the text/inline emoji draft. */
+        if (!app->pane->artwork[0]) {
+          app->pane->draft[0] = '\0';
+          app->pane->edit = (RFEdit){0};
+          app->pane->emoji_n = 0;
+        }
         app->pane->composition[0] = '\0';
         app->pane->artwork[0] = '\0';
-        app->pane->emoji_n = 0;
-        /* Send handoff: the durable outbox owns the text now, so the
-         * conversation's draft is cleared with it. */
-        (void)rf_store_draft_clear(&app->store, app->pane->module, app->pane->thread);
+        draft_flush(app);
       } else {
         app->pane->notice = "Could not queue locally";
       }
       app->dirty = 1;
     }
-    /* Tapping a "· reply" row opens the reply inspector; other detail
-     * rows keep the previous no-op. */
+    /* A timeline preview opens the full committed body on demand. */
     int i = id - ELEM_ROWS;
     if (i >= 0) {
       /* Retry affordance on a FAILED outbox entry: the tap only flips the
@@ -1652,7 +1702,18 @@ static void activate_control(App *app, int id)
           return;
         }
       }
-      reply_tap(app, i);
+      Pane *p = app->pane;
+      long slot = p->count - 1 - i - p->win_first;
+      if (slot < 0 || slot >= p->win_n) return;
+      const RFEntry *item = &p->win_entries[slot];
+      if (item->redacted) return;
+      reader->text = rf_store_body(&app->store, p->module, p->thread, p->view_root, item->id);
+      if (!reader->text) p->notice = "Message unavailable";
+      else {
+        stop_text(app);
+        snprintf(reader->quote, sizeof reader->quote, "%s", item->reply_to);
+      }
+      app->dirty = 1;
     }
     return;
   }
@@ -1662,7 +1723,7 @@ static void activate_control(App *app, int id)
       if (i == 0) app->pane->q.scope = app->pane->q.scope == RF_SCOPE_MANAGED ?
         RF_SCOPE_PI : RF_SCOPE_MANAGED;
       else if (i == 1) app->pane->q.sort = app->pane->q.sort == RF_SORT_SUBMITTED ?
-        RF_SORT_UPDATED : RF_SORT_SUBMITTED;
+        RF_SORT_UPDATED : app->pane->q.sort == RF_SORT_UPDATED ? RF_SORT_UPDATED_ASC : RF_SORT_SUBMITTED;
       else if (i == 2) app->pane->q.unread = !app->pane->q.unread;
       else {
         app->pane->search_on = !app->pane->search_on;
@@ -1701,18 +1762,24 @@ static void activate_control(App *app, int id)
     if (sessions_mode(app)) {
       if (i < 0 || (size_t)i >= app->pane->smodel.count) return;
       const RFUnit *u = &app->pane->smodel.units[i];
+      if (u->disclosure) {
+        Pane *p = app->pane;
+        snprintf(p->expanded, sizeof p->expanded, "%s", strcmp(p->expanded, u->key) ? u->key : "");
+        sessions_rebuild(app);
+        app->dirty = 1;
+        return;
+      }
       const char *thread = u->session_key[0] ? u->session_key : u->key;
       if (reveal_existing(app, DETAIL, app->pane->module, thread)) return;
       go(app, DETAIL);
       (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", thread);
       (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", u->title);
       app->pane->session_detail = 1;
-      app->pane->session_managed = u->managed && u->has_request;
+      app->pane->session_managed = u->managed;
+      app->pane->request_only = !u->has_session;
       (void)snprintf(app->pane->request_id, sizeof app->pane->request_id, "%s",
-                     app->pane->session_managed ? u->key : "");
+                     u->has_request ? u->key : "");
       (void)snprintf(app->pane->agent_id, sizeof app->pane->agent_id, "%s", u->agent);
-      app->pane->can_cancel = rf_session_cancellable_status(u->status, u->cancel);
-      app->pane->can_wrap = rf_session_wrapup_status(u->status);
       app->pane->steer = 0;
       open_detail(app);
       return;
@@ -1758,7 +1825,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
           app->dirty = 1;
         }
       }
-      if (app->pane->dragged) {
+      if (app->pane->dragged && !app->pane->reader.text) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
@@ -1787,6 +1854,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
       if (activate) activate_control(app, id);
+    } else if (app->pane->reader.text) {
+      if (abs(y - app->pane->y_down) > 36)
+        activate_control(app, y < app->pane->y_down ? ELEM_NEXT : ELEM_PREV);
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */
@@ -1880,6 +1950,11 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   Pane *target = pane_at(app, x);
   if (!target || target->screen == HOME) return;
   app->pane = target;
+  if (target->reader.text) {
+    activate_control(app, vertical < 0 ? ELEM_NEXT : ELEM_PREV);
+    app->pane = &app->panes[app->leaf];
+    return;
+  }
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
@@ -1989,13 +2064,10 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         break;
       }
       if (app->pane->writing && app->pane->screen == DETAIL) {
-        size_t length = strlen(app->pane->draft);
-        size_t extra = strlen(event->text.text);
-        if (length + extra <= TEXT_LIMIT) {
-          memcpy(app->pane->draft + length, event->text.text, extra + 1);
-          app->pane->composition[0] = '\0';
-          app->dirty = 1;
-        }
+        if (!edit_insert(&app->pane->edit, app->pane->draft, event->text.text))
+          app->pane->notice = "Draft full";
+        app->pane->composition[0] = '\0';
+        app->dirty = 1;
       }
       break;
     case SDL_TEXTEDITING:
@@ -2005,7 +2077,17 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       }
       break;
     case SDL_KEYDOWN:
-      if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
+      if (app->pane->reader.text) {
+        SDL_Keycode key = event->key.keysym.sym;
+        if (key == SDLK_ESCAPE) activate_control(app, ELEM_CLOSE_TEXT);
+        if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN) activate_control(app, ELEM_NEXT);
+        if (key == SDLK_LEFT || key == SDLK_PAGEUP) activate_control(app, ELEM_PREV);
+      } else if (app->pane->writing && app->pane->composition[0]) {
+        /* Let the IME handle navigation, confirmation and cancellation. */
+        break;
+      } else if (app->pane->writing && edit_key(&app->pane->edit, app->pane->draft, event->key.keysym)) {
+        app->dirty = 1;
+      } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
         if (app->pane->stats_open) {
           SDL_Rect close = stats_close_box(app);
           click(app, close.x + 1, close.y + 1);
@@ -2038,14 +2120,6 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         /* Queue via the same path as the button. */
         SDL_Rect queue = queue_box(app);
         click(app, queue.x + queue.w / 2, queue.y + queue.h / 2);
-      }
-      else if (event->key.keysym.sym == SDLK_BACKSPACE && app->pane->writing) {
-        size_t n = strlen(app->pane->draft);
-        if (n && !app->pane->composition[0]) {
-          while (--n > 0 && ((unsigned char)app->pane->draft[n] & 0xc0) == 0x80) {}
-          app->pane->draft[n] = '\0';
-          app->dirty = 1;
-        }
       }
       break;
     default: break;
@@ -2147,19 +2221,13 @@ static int advance(App *app, int snapshot_chat)
   unsigned revision = rf_noc_worker_revision(app->noc);
   if (revision != app->noc_revision) {
     app->noc_revision = revision;
+    app->dirty = 1;
     if (app->leaf >= LIST) {
       app->pane = &app->panes[LIST];
       refresh_list(app);
       app->pane = &app->panes[app->leaf];
     }
-    if (app->leaf == DETAIL) {
-      RowCtx rc = { .app = app };
-      RFListModel model = make_model(&rc);
-      int at_bottom = app->pane->lv.pos >= rf_list_max(&app->pane->lv, &model, area_height(app)) - 2;
-      refresh_detail(app);
-      if (at_bottom && !app->pane->down)
-        rf_list_scroll_to(&app->pane->lv, &model, area_height(app), INT_MAX);
-    }
+    if (app->leaf == DETAIL) refresh_visible_detail(app);
     /* Pack catalog/asset staging and the import re-fetch all bump the
      * revision; refresh the open picker from committed state here. */
     if (app->pane->picker_view) picker_refresh(app);
@@ -2617,6 +2685,8 @@ cleanup:
     destroy_texture(app->backdrop);
     release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
+    reader_close(&app->panes[DETAIL].reader);
+    rf_session_clear(&app->panes[LIST].smodel);
     free(app);
   }
   if (window) SDL_DestroyWindow(window);

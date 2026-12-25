@@ -56,7 +56,7 @@ int main(void)
   set_request(&requests[0], "request-a", "running",
               "2026-12-20T00:00:00Z", "Rebuild the kiln", 0);
 
-  RFSessionModel model;
+  RFSessionModel model = {0};
   RFSessionQuery q = base_query();
   assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
   assert(model.count == 1);
@@ -74,6 +74,16 @@ int main(void)
   assert(n == 1 && !strcmp(children[0].key, "k3"));
   assert(rf_session_children_at(&model, 5, 0, children, 8, &n) == SQLITE_RANGE);
 
+  RFSession reversed[] = { sessions[2], sessions[0] };
+  reversed[1].unread = 0;
+  q.unread = 1;
+  assert(rf_session_build(reversed, 2, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 1 && model.children_count == 1);
+  q.unread = 0;
+  q.expanded = "request-a";
+  assert(rf_session_build(reversed, 2, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 3 && model.units[1].disclosure && !strcmp(model.units[2].session_key, "k3"));
+  q.expanded = NULL;
   /* Scope pi drops managed units and shows the ad-hoc session. */
   q.scope = RF_SCOPE_PI;
   assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
@@ -124,24 +134,26 @@ int main(void)
 
   /* Sort stress: a full page must sort completely and lose no unit. */
   {
-    static RFSession many[40];
-    RFSessionModel big;
+    static RFSession many[320];
+    RFSessionModel big = {0};
     char key[64], title[32];
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < 320; ++i) {
       (void)snprintf(key, sizeof key, "k%02d", i);
       (void)snprintf(title, sizeof title, "t%02d", i);
       set_session(&many[i], key, title, 1000 + i * 7, "", 1, "", "", 0, "", "");
     }
     RFSessionQuery q2 = { .scope = RF_SCOPE_PI, .sort = RF_SORT_UPDATED };
-    assert(rf_session_build(many, 40, requests, 0, &q2, &big) == SQLITE_OK);
-    assert(big.count == 40);
-    for (int i = 1; i < 40; ++i) {
+    assert(rf_session_build(many, 320, requests, 0, &q2, &big) == SQLITE_OK);
+    assert(big.count == 320);
+    for (int i = 1; i < 320; ++i) {
       assert(big.units[i].updated <= big.units[i - 1].updated);
       for (int j = 0; j < i; ++j)
         assert(strcmp(big.units[i].key, big.units[j].key));
     }
+    rf_session_clear(&big);
   }
 
+  rf_session_clear(&model);
   puts("session-model: grouping, scope, search, unread, sort and gates passed");
   return 0;
 }

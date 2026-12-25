@@ -1,0 +1,173 @@
+#include "ui.h"
+#include "text.h"
+#include <stdio.h>
+#include <string.h>
+
+void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
+                 unsigned frame, int budget)
+{
+  ui->renderer = renderer;
+  ui->theme = theme;
+  ui->frame = frame;
+  ui->bake_budget = budget;
+  ui->next_frame = ui->misses = 0;
+}
+
+void rf_ui_purge(RFUIContext *ui)
+{
+  for (int i = 0; i < RF_INK_SLOTS; ++i) {
+    RFInk *item = &ui->cache[i];
+    if (item->texture) SDL_DestroyTexture(item->texture);
+    item->texture = NULL;
+    item->bytes = 0;
+  }
+  ui->ink_bytes = 0;
+}
+
+static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
+                         int size, int lines, int bold, SDL_Color color);
+
+typedef enum { INK, DIM, BRASS, SIGNAL } Tone;
+typedef struct { int size, bold; Tone tone; } Font;
+static const Font fonts[] = {
+  [RF_LARGE_TITLE] = { 29, 1, INK }, [RF_SMALL_TITLE] = { 23, 1, INK },
+  [RF_NAV_TITLE] = { 22, 1, BRASS }, [RF_PANEL_TITLE] = { 18, 1, BRASS },
+  [RF_SUBTITLE] = { 16, 0, DIM }, [RF_CARD_TITLE] = { 24, 1, BRASS },
+  [RF_CARD_SMALL] = { 16, 1, BRASS }, [RF_DISCLOSURE] = { 15, 1, BRASS },
+  [RF_ROW_TITLE] = { 17, 1, INK }, [RF_HEADLINE] = { 16, 1, INK },
+  [RF_DETAIL_TITLE] = { 14, 1, INK }, [RF_BODY] = { 15, 0, INK },
+  [RF_BODY_MUTED] = { 15, 0, DIM }, [RF_NOTE] = { 14, 0, INK },
+  [RF_NOTE_MUTED] = { 14, 0, DIM }, [RF_DETAIL] = { 13, 0, INK },
+  [RF_CAPTION] = { 12, 0, DIM }, [RF_CAPTION_ALERT] = { 12, 0, BRASS },
+  [RF_STATUS] = { 12, 1, SIGNAL }, [RF_FOOTNOTE] = { 11, 0, DIM },
+  [RF_FOOTER] = { 11, 1, SIGNAL }, [RF_ACCENT] = { 13, 1, BRASS },
+  [RF_SIGNAL] = { 13, 1, SIGNAL }
+};
+
+void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
+              int lines, RFTextStyle style)
+{
+  const RFTheme *t = ui->theme;
+  SDL_Color colors[] = { t->ink, t->dim, t->brass, t->signal };
+  Font font = fonts[style];
+  rf_text_draw(ui, text, x, y, width, font.size, lines, font.bold, colors[font.tone]);
+}
+
+typedef struct { int left, top, right, size, bold; } Metrics;
+static const Metrics metrics[] = {
+  [RF_BUTTON]     = { 12, 8, 9, 13, 1 },
+  [RF_COMPACT]    = { 10, 9, 8, 12, 1 },
+  [RF_NAVIGATION] = { 15, 16, 1, 13, 1 },
+  [RF_TOOL]       = { 4, 2, 4, 11, 1 },
+  [RF_FIELD]      = { 12, 8, 15, 14, 0 },
+  [RF_SEARCH]     = { 12, 8, 16, 13, 0 }
+};
+
+RFState rf_control(RFControls *pass, RFControl c)
+{
+  SDL_Rect box = c.frame;
+  RFUIContext *ui = pass->paint;
+  if (!ui) {
+    /* The iOS preview pins SDL 2.0.3, before SDL_PointInRect. */
+    int inside = pass->x >= box.x && pass->x < box.x + box.w &&
+                 pass->y >= box.y && pass->y < box.y + box.h;
+    if (!c.disabled && (pass->find_id ? c.id == pass->find_id : inside)) {
+      pass->result = c.id;
+      pass->frame = box;
+    }
+    return RF_STATE_NORMAL;
+  }
+  RFState state = c.disabled ? RF_STATE_NORMAL :
+    c.selected || pass->pressed == c.id ? RF_STATE_PRESSED :
+    pass->hover == c.id ? RF_STATE_HOVER : RF_STATE_NORMAL;
+  if (c.style == RF_CUSTOM) return state;
+  const RFTheme *t = ui->theme;
+  box.x += pass->dx;
+  if (c.style == RF_NAVIGATION) {
+    if (state != RF_STATE_NORMAL) {
+      SDL_Color tint = state == RF_STATE_PRESSED ? t->dark : t->brass;
+      tint.a = state == RF_STATE_PRESSED ? 150 : 46;
+      SDL_BlendMode previous = SDL_BLENDMODE_NONE;
+      SDL_GetRenderDrawBlendMode(ui->renderer, &previous);
+      SDL_SetRenderDrawBlendMode(ui->renderer, SDL_BLENDMODE_BLEND);
+      rf_fill(ui->renderer, (SDL_Rect){ box.x+2, box.y+2, box.w-4, box.h-4 }, tint);
+      SDL_SetRenderDrawBlendMode(ui->renderer, previous);
+    }
+  } else rf_plate(ui->renderer, box, t, state);
+  Metrics m = metrics[c.style];
+  SDL_Color color = c.disabled || c.placeholder ? t->dim :
+    c.style == RF_NAVIGATION || !m.bold ? t->ink : t->brass;
+  rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
+               box.w - m.left - m.right, m.size, 1, m.bold, color);
+  return state;
+}
+
+void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title)
+{
+  rf_control(pass, (RFControl){ .id = id, .frame = frame, .title = title });
+}
+
+static void destroy_texture(SDL_Texture *texture)
+{
+  if (texture) SDL_DestroyTexture(texture);
+}
+
+static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
+                         int size, int lines, int bold, SDL_Color color)
+{
+  if (!text[0] || width <= 0) return;
+  RFInk *hit = NULL;
+  RFInk *old = &ui->cache[0];
+  for (size_t i = 0; i < RF_INK_SLOTS; ++i) {
+    RFInk *item = &ui->cache[i];
+    if (!item->texture || item->used < old->used) old = item;
+    if (item->texture && item->width == width && item->size == size &&
+        item->lines == lines && item->bold == bold && !strcmp(item->text, text)) {
+      hit = item;
+      break;
+    }
+  }
+  if (!hit) {
+    if (!ui->bake_budget) {
+      ui->next_frame = 1;
+      return;
+    }
+    --ui->bake_budget;
+    ++ui->misses;
+    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold);
+    if (!texture) return;
+    int tw, th;
+    if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
+        (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
+    size_t bytes = (size_t)tw * th * 4;
+    ui->ink_bytes -= old->bytes;
+    destroy_texture(old->texture);
+    old->texture = NULL;
+    while (ui->ink_bytes + bytes > RF_TEXT_BYTES) {
+      RFInk *victim = NULL;
+      for (size_t i = 0; i < RF_INK_SLOTS; ++i) {
+        RFInk *item = &ui->cache[i];
+        if (item->texture && (!victim || item->used < victim->used)) victim = item;
+      }
+      if (!victim) break;
+      ui->ink_bytes -= victim->bytes;
+      destroy_texture(victim->texture);
+      victim->texture = NULL;
+      victim->bytes = 0;
+    }
+    old->bytes = bytes;
+    ui->ink_bytes += bytes;
+    old->texture = texture;
+    old->size = size;
+    old->width = width;
+    old->lines = lines;
+    old->bold = bold;
+    (void)snprintf(old->text, sizeof old->text, "%s", text);
+    hit = old;
+  }
+  hit->used = ui->frame;
+  (void)SDL_SetTextureColorMod(hit->texture, color.r, color.g, color.b);
+  SDL_Rect where = { x, y, 0, 0 };
+  if (SDL_QueryTexture(hit->texture, NULL, NULL, &where.w, &where.h) == 0)
+    (void)SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where);
+}

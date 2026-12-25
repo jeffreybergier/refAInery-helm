@@ -2,6 +2,20 @@
 
 Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
+## Adding a control
+
+Declare controls once in `source/shared/controls.h`, using pane-local logical coordinates. For example:
+
+```c
+rf_button(pass, ELEM_FINISH, finish_box(app), "Switch finish");
+rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
+  .title = "Queue", .disabled = !compose_ready(app) });
+```
+
+Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in `activate_control()` in `main.c`. The same declarations run for drawing, hit testing and feedback, so keep them side-effect free. Omit hidden controls; disabled controls paint but cannot activate. Modal declarations block underlying controls. Titles are borrowed only during the call. `views.h` composes the screens; `ui.h` and `ui.c` provide app-independent controls, semantic label styles and a bounded text cache shared across panes. Editing, IME and draft persistence remain application responsibilities.
+
+## Previews
+
 **Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted browser candidate attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check

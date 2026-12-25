@@ -35,7 +35,7 @@ emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8 \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
-  source/shared/main.c source/shared/store.c \
+  source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \
   source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \

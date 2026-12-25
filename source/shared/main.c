@@ -12,7 +12,7 @@
 #include "screen_rows.h"
 #include "session_model.h"
 #include "text.h"
-#include "theme.h"
+#include "ui.h"
 #include "viewport.h"
 #include "store.h"
 
@@ -36,10 +36,6 @@
 #define HEIGHT 640
 #define HEAD 110
 #define FOOT 68
-#define CACHE 256
-#ifndef RF_TEXT_BYTES
-#define RF_TEXT_BYTES (4u * 1024 * 1024)
-#endif
 #ifndef RF_TEXTURE_BYTES
 #define RF_TEXTURE_BYTES (8u * 1024 * 1024)
 #endif
@@ -63,16 +59,6 @@
 #define CTRL_H 34
 #define SRCH_H 30
 
-/* Fixed-size window over SQLite rows. The row count comes from COUNT(*) and
- * only the visible cells are fetched, UITableView-style; the texture cache
- * is independent of the window and survives no-op redraws and scrolling. */
-typedef struct {
-  SDL_Texture *texture;
-  unsigned used;
-  size_t bytes;
-  int size, width, lines, bold;
-  char text[RF_TEXT_SIZE];
-} Ink;
 
 typedef enum { HOME, LIST, DETAIL } Screen;
 
@@ -187,15 +173,14 @@ typedef struct {
   SDL_FingerID finger;
   int finger_active;
   unsigned frame;
-  int dirty, next_frame, background, bake_budget;
+  int dirty, background;
   int fade, animate_feedback;
   Uint32 fade_started, enter_started;
   char outcome_buf[96];
   Ghost ghost;
   int slide, dir, entering;
   unsigned enter_t;
-  Ink cache[CACHE];
-  size_t ink_bytes;
+  RFUIContext ui;
   /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
   SDL_Texture *media_tex[MEDIA_CACHE];
   char media_key[MEDIA_CACHE][MEDIA_KEY_SIZE];
@@ -294,12 +279,7 @@ static void destroy_texture(SDL_Texture *texture)
 
 static void release_textures(App *app)
 {
-  for (int i = 0; i < CACHE; ++i) {
-    destroy_texture(app->cache[i].texture);
-    app->cache[i].texture = NULL;
-    app->cache[i].bytes = 0;
-  }
-  app->ink_bytes = 0;
+  rf_ui_purge(&app->ui);
   for (int i = 0; i < MEDIA_CACHE; ++i) {
     destroy_texture(app->media_tex[i]); app->media_tex[i] = NULL;
   }
@@ -475,79 +455,6 @@ static void reap_media(App *app)
 }
 #endif
 
-static void label(App *app, const char *text, int x, int y, int width,
-                  int size, int lines, int bold, SDL_Color color)
-{
-  if (!text[0] || width <= 0) return;
-  Ink *hit = NULL;
-  Ink *old = &app->cache[0];
-  for (size_t i = 0; i < CACHE; ++i) {
-    Ink *item = &app->cache[i];
-    if (!item->texture || item->used < old->used) old = item;
-    if (item->texture && item->width == width && item->size == size &&
-        item->lines == lines && item->bold == bold && !strcmp(item->text, text)) {
-      hit = item;
-      break;
-    }
-  }
-  if (!hit) {
-    if (!app->bake_budget) {
-      app->next_frame = 1;
-      return;
-    }
-    --app->bake_budget;
-#ifdef RF_BENCHMARK
-    ++app->bench.misses;
-#endif
-    SDL_Texture *texture = rf_text_bake(app->renderer, text, size, width, lines, bold);
-    if (!texture) return;
-    int tw, th;
-    if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
-        (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
-    size_t bytes = (size_t)tw * th * 4;
-    app->ink_bytes -= old->bytes;
-    destroy_texture(old->texture);
-    old->texture = NULL;
-    while (app->ink_bytes + bytes > RF_TEXT_BYTES) {
-      Ink *victim = NULL;
-      for (size_t i = 0; i < CACHE; ++i) {
-        Ink *item = &app->cache[i];
-        if (item->texture && (!victim || item->used < victim->used)) victim = item;
-      }
-      if (!victim) break;
-      app->ink_bytes -= victim->bytes;
-      destroy_texture(victim->texture);
-      victim->texture = NULL;
-      victim->bytes = 0;
-    }
-    old->bytes = bytes;
-    app->ink_bytes += bytes;
-    old->texture = texture;
-    old->size = size;
-    old->width = width;
-    old->lines = lines;
-    old->bold = bold;
-    (void)snprintf(old->text, sizeof old->text, "%s", text);
-    hit = old;
-  }
-  hit->used = app->frame;
-  (void)SDL_SetTextureColorMod(hit->texture, color.r, color.g, color.b);
-  SDL_Rect where = { x, y, 0, 0 };
-  if (SDL_QueryTexture(hit->texture, NULL, NULL, &where.w, &where.h) == 0)
-    (void)SDL_RenderCopy(app->renderer, hit->texture, NULL, &where);
-}
-
-static void badge(App *app, SDL_Rect box, const char *text, RFState state)
-{
-  rf_plate(app->renderer, box, app->theme, state);
-  label(app, text, box.x + 12, box.y + 8, box.w - 21, 13, 1, 1, app->theme->brass);
-}
-
-static int inside(SDL_Rect r, int x, int y)
-{
-  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-}
-
 static void fmt_age(char *out, size_t size, int64_t t)
 {
   int64_t now = (int64_t)time(NULL), d = t > 0 ? now - t : -1;
@@ -667,7 +574,7 @@ static long reply_thread_count(App *app)
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
-  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_ROWS = 64,
+  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH, ELEM_GOAL,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* Service chips follow the reply-inspector close button; the service-filter
    * slice originally claimed 1031, renumbered here to keep both sets. */
@@ -680,7 +587,8 @@ typedef enum {
   ELEM_PICKERBACK = 1039, ELEM_PICKERCLEAR = 1040,
   /* Thread-browsing entry point in the reply inspector; renumbered from
    * 1036 to 1041 because the compose-rich picker now owns 1036-1040. */
-  ELEM_THREADOPEN = 1041
+  ELEM_THREADOPEN = 1041,
+  ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
 static RFState state_for(const App *app, int id)
@@ -845,10 +753,10 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     if (u->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 12, 6, 6 }, theme->signal);
     char age[32];
     fmt_age(age, sizeof age, u->updated);
-    label(app, u->title, 36 + dx, y + 10, 196 + extra, 16, 1, 1, theme->ink);
-    label(app, u->status[0] ? u->status : "idle", width - 120 + dx, y + 12, 96, 12, 1, 1, theme->signal);
-    label(app, u->agent[0] ? u->agent : "adhoc", 36 + dx, y + 34, 180 + extra, 12, 1, 0, theme->dim);
-    label(app, age, width - 120 + dx, y + 34, 96, 12, 1, 0, theme->dim);
+    rf_label(&app->ui, u->title, 36 + dx, y + 10, 196 + extra, 1, RF_HEADLINE);
+    rf_label(&app->ui, u->status[0] ? u->status : "idle", width - 120 + dx, y + 12, 96, 1, RF_STATUS);
+    rf_label(&app->ui, u->agent[0] ? u->agent : "adhoc", 36 + dx, y + 34, 180 + extra, 1, RF_CAPTION);
+    rf_label(&app->ui, age, width - 120 + dx, y + 34, 96, 1, RF_CAPTION);
     return;
   }
   if (rows.kind == RF_ROWS_THREADS) {
@@ -857,8 +765,8 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFThread *item = &rows.threads[idx];
     rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
              theme, row_state(ctx, row));
-    label(app, item->title, 33 + dx, y + 18, 265 + extra, 17, 1, 1, theme->ink);
-    label(app, ">", width - 50 + dx, y + 18, 20, 15, 1, 1, theme->brass);
+    rf_label(&app->ui, item->title, 33 + dx, y + 18, 265 + extra, 1, RF_ROW_TITLE);
+    rf_label(&app->ui, ">", width - 50 + dx, y + 18, 20, 1, RF_DISCLOSURE);
     /* MESS only: a small outbox marker projected from committed SQLite
      * state (one bounded index-local read per visible row, the same
      * pattern as the reaction summaries). Accepted sends never mark. */
@@ -870,8 +778,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                                      &urgent, &mark) == SQLITE_OK && urgent) {
         char text[48];
         (void)snprintf(text, sizeof text, "OUTBOX · %s", outbox_label(mark));
-        label(app, text, 33 + dx, y + 40, 265, 12, 1, 0,
-              mark == RF_FAILED ? theme->brass : theme->dim);
+        rf_label(&app->ui, text, 33 + dx, y + 40, 265, 1, mark == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION);
       }
     }
   } else if ((long)row < rc->view->count) {
@@ -916,9 +823,8 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       }
       text = body;
     }
-    label(app, item->author, 32 + dx, y + 10, 270 + extra, 13, 1, 1, theme->brass);
-    label(app, text, 32 + dx, y + 31, 293 + extra, 15, 2, 0,
-          item->redacted ? theme->dim : theme->ink);
+    rf_label(&app->ui, item->author, 32 + dx, y + 10, 270 + extra, 1, RF_ACCENT);
+    rf_label(&app->ui, text, 32 + dx, y + 31, 293 + extra, 2, item->redacted ? RF_BODY_MUTED : RF_BODY);
 #ifdef RF_NOC_CLIENT
     {
       int matches = 0, drawn = 0, tx = 32 + dx;
@@ -940,7 +846,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       if (matches > drawn) {
         char more[16];
         (void)snprintf(more, sizeof more, "+%d", matches - drawn);
-        label(app, more, tx, y + 63, 40, 12, 1, 0, theme->dim);
+        rf_label(&app->ui, more, tx, y + 63, 40, 1, RF_CAPTION);
       }
     }
 #endif
@@ -952,15 +858,13 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
              theme, RF_STATE_NORMAL);
     const char *state = "YOU / LOCAL OUTBOX";
     if (app->networked) state = outbox_label(item->status);
-    label(app, state, 61 + dx, y + 11, 200, 13, 1, 1,
-          app->networked && item->status == RF_FAILED ? theme->brass
-                                                      : theme->signal);
+    rf_label(&app->ui, state, 61 + dx, y + 11, 200, 1, app->networked && item->status == RF_FAILED ? RF_ACCENT : RF_SIGNAL);
     /* Retry affordance: FAILED is the one state a tap can act on; the tap
      * re-queues the same durable operation for the worker's status lookup
      * before any re-dispatch (see click()). */
     if (app->networked && item->status == RF_FAILED)
-      label(app, "RETRY ›", 281 + dx, y + 11, 57, 13, 1, 1, theme->brass);
-    label(app, item->text, 61 + dx, y + 34, 263 + extra, 15, 2, 0, theme->ink);
+      rf_label(&app->ui, "RETRY ›", 281 + dx, y + 11, 57, 1, RF_ACCENT);
+    rf_label(&app->ui, item->text, 61 + dx, y + 34, 263 + extra, 2, RF_BODY);
   }
 }
 
@@ -984,13 +888,6 @@ static int tools_visible(const App *app)
 {
   return app->networked && app->pane->module == RF_FLOOR &&
     app->pane->screen == DETAIL && app->pane->session_detail;
-}
-static int tools_hit(App *app, int x, int y)
-{
-  if (!tools_visible(app)) return ELEM_NONE;
-  for (int i = 0; i < 5; ++i)
-    if (inside(tool_box(app, i), x, y)) return ELEM_TOOL0 + i;
-  return ELEM_NONE;
 }
 
 #ifdef RF_NOC_CLIENT
@@ -1252,70 +1149,28 @@ static void rf_compose_send(const App *app, char *text, size_t text_cap,
 }
 #endif
 
-/* Interactive element under a point; mirrors the hit order of click(). */
+static int compose_ready(const App *app)
+{
+  /* Ready when there is sendable content: non-whitespace draft text, a
+   * selected sticker (sent alone with an empty draft), or inline-emoji
+   * placeholders. The IME composition must be settled. */
+  return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
+    (!app->networked || app->pane->can_queue) &&
+    !app->pane->composition[0] &&
+    (app->pane->artwork[0] || app->pane->emoji_n ||
+     app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
+}
+
+#include "controls.h"
+
 static int hit(App *app, int x, int y)
 {
-  if (app->pane->stats_open) {
-    if (inside(stats_close_box(app), x, y))
-      return ELEM_STATCLOSE;
-    return ELEM_NONE;
-  }
-  if (app->pane->reply_open) {
-    if (inside(reply_close_box(), x, y)) return ELEM_REPLYCLOSE;
-    if (reply_thread_count(app) > 0 && inside(reply_thread_box(), x, y))
-      return ELEM_THREADOPEN;
-    return ELEM_NONE;
-  }
-  if (app->pane->picker_view) {
-    /* The picker is a modal over the composer: swallow every other hit. */
-    if (inside(picker_close_box(app), x, y)) return ELEM_PICKERCLOSE;
-    if (app->pane->picker_view == 2) {
-      if (inside(picker_back_box(app), x, y)) return ELEM_PICKERBACK;
-      if (!picker_pack_imported(app) && inside(picker_import_box(app), x, y))
-        return ELEM_PICKERIMPORT;
-      int cap = picker_row_cap(app);
-      size_t n = app->pane->picker_assets_n < (size_t)cap
-        ? app->pane->picker_assets_n : (size_t)cap;
-      for (int i = 0; i < (int)n; ++i)
-        if (inside(picker_row_box(i), x, y)) return ELEM_ROWS + i;
-    } else {
-      int cap = picker_row_cap(app);
-      size_t n = app->pane->picker_packs_n < (size_t)cap
-        ? app->pane->picker_packs_n : (size_t)cap;
-      for (int i = 0; i < (int)n; ++i)
-        if (inside(picker_row_box(i), x, y)) return ELEM_ROWS + i;
-    }
-    return ELEM_NONE;
-  }
-  if (app->pane->screen == HOME) {
-    if (inside(finish_box(app), x, y)) return ELEM_FINISH;
-    for (int i = 0; i < 2; ++i)
-      if (inside(card_box(app, i), x, y)) return i ? ELEM_FLOOR : ELEM_MESS;
-    return ELEM_NONE;
-  }
-  if (inside(back_box(), x, y)) return ELEM_BACK;
-  if (app->pane->screen == DETAIL) {
-    int tool = tools_hit(app, x, y);
-    if (tool != ELEM_NONE) return tool;
-    if (app->pane->view_root[0]) return ELEM_NONE;
-    if (app->fixture_write && app->pane->module == RF_MESS &&
-        inside(picker_open_box(app), x, y))
-      return app->pane->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER;
-    if (inside(composer_box(app), x, y)) return ELEM_COMPOSER;
-    if (inside(queue_box(app), x, y)) return ELEM_QUEUE;
-    return ELEM_NONE;
-  }
-  if (sessions_mode(app)) {
-    for (int i = 0; i < 4; ++i)
-      if (inside(chip_box(app, i), x, y)) return ELEM_SCOPE + i;
-    if (app->pane->search_on && inside(search_box(app), x, y)) return ELEM_FIND;
-  }
-  if (service_filter_on(app)) {
-    for (int i = 0; i < 4; ++i)
-      if (inside(chip_box(app, i), x, y)) return ELEM_SERVICE0 + i;
-  }
-  if (app->pane->count > 0 && y >= list_top(app) && y < list_top(app) + list_height(app) &&
-      x >= 16 && x < app->width - 16) {
+  RFControls pass = { .x = x, .y = y };
+  Pane *p = app->pane;
+  if (query_controls(app, &pass) || pass.result || p->screen == HOME)
+    return pass.result;
+  if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
+      (p->screen == DETAIL || (x >= 16 && x < app->width - 16))) {
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,
@@ -1325,37 +1180,12 @@ static int hit(App *app, int x, int y)
   return ELEM_NONE;
 }
 
-static int box_for(const App *app, int id, SDL_Rect *out)
+static int box_for(App *app, int id, SDL_Rect *out)
 {
-  switch (id) {
-    case ELEM_BACK: *out = back_box(); return 1;
-    case ELEM_QUEUE: *out = queue_box(app); return 1;
-    case ELEM_COMPOSER: *out = composer_box(app); return 1;
-    case ELEM_FINISH: *out = finish_box(app); return 1;
-    case ELEM_MESS: *out = card_box(app, 0); return 1;
-    case ELEM_FLOOR: *out = card_box(app, 1); return 1;
-    case ELEM_PICKER: *out = picker_open_box(app); return 1;
-    case ELEM_PICKERCLEAR: *out = picker_open_box(app); return 1;
-    case ELEM_PICKERCLOSE: *out = picker_close_box(app); return 1;
-    case ELEM_PICKERIMPORT: *out = picker_import_box(app); return 1;
-    case ELEM_PICKERBACK: *out = picker_back_box(app); return 1;
-    case ELEM_THREADOPEN:
-      if (app->pane->reply_open) { *out = reply_thread_box(); return 1; }
-      break;
-    default: break;
-  }
-  if (id >= ELEM_SCOPE && id <= ELEM_FIND && sessions_mode(app)) {
-    *out = chip_box(app, id - ELEM_SCOPE); return 1;
-  }
-  if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + 4 && service_filter_on(app)) {
-    *out = chip_box(app, id - ELEM_SERVICE0); return 1;
-  }
-  if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5 && tools_visible(app)) {
-    *out = tool_box(app, id - ELEM_TOOL0); return 1;
-  }
-  if (app->pane->picker_view && id >= ELEM_ROWS && id < ELEM_ROWS + RF_PAGE_MAX) {
-    *out = picker_row_box(id - ELEM_ROWS); return 1;
-  }
+  RFControls pass = { .find_id = id };
+  int modal = query_controls(app, &pass);
+  if (pass.result) { *out = pass.frame; return 1; }
+  if (modal) return 0;
   if (id >= ELEM_ROWS && app->pane->screen == LIST && app->pane->count > 0) {
     int i = id - ELEM_ROWS;
     if (i >= 0 && (long)i < app->pane->count) {
@@ -1369,331 +1199,12 @@ static int box_for(const App *app, int id, SDL_Rect *out)
   return 0;
 }
 
-static void home(App *app, int dx, int anim)
-{
-  int compact = app->height < 560;
-  label(app, "PLANT CONTROL", 23 + dx, compact ? 69 : 116, app->width - 46,
-        compact ? 23 : 29, 1, 1, app->theme->ink);
-  label(app, "Select a department", 24 + dx, compact ? 99 : 158,
-        app->width - 46, 16, 1, 0, app->theme->dim);
-  static const char *const sections[] = { "MESS", "FLOOR" };
-  static const char *const descriptions[] = {
-    "Conversations and dispatch", "Runs and agent transcripts"
-  };
-  for (int i = 0; i < 2; ++i) {
-    SDL_Rect box = card_box(app, i);
-    box.x += dx;
-    if (anim >= 0) box.y += rf_list_drop(anim - i * 2);
-    rf_plate(app->renderer, box, app->theme,
-             state_for(app, i ? ELEM_FLOOR : ELEM_MESS));
-    int short_card = box.h < 66;
-    int y = box.y + (short_card ? 7 : 16);
-    if (box.h > 88)
-      rf_fill(app->renderer, (SDL_Rect){ box.x + 18, box.y + 80, 5, 5 }, app->theme->signal);
-    label(app, sections[i], box.x + 18, y, box.w - 70, short_card ? 16 : 24, 1, 1, app->theme->brass);
-    if (box.h >= 50)
-      label(app, descriptions[i], box.x + 18, box.y + (short_card ? 27 : 47),
-            box.w - 70, 15, 1, 0, app->theme->ink);
-    label(app, ">", box.x + box.w - 45, y, 27, short_card ? 15 : 22, 1, 1, app->theme->brass);
-  }
-}
-
-/* The status dot is steady; only explicit interactions animate. */
-static void draw_feedback(App *app)
-{
-  rf_fill(app->renderer, (SDL_Rect){ app->width - 21, app->height - FOOT + 8, 4, 4 },
-          app->theme->signal);
-  if (app->pane->pop_id != ELEM_NONE) {
-    SDL_Rect box = { 0, 0, 0, 0 };
-    if (box_for(app, app->pane->pop_id, &box)) {
-      int grow = app->pane->pop_age + 1;
-      SDL_Rect ring = { box.x - grow, box.y - grow,
-                        box.w + grow * 2, box.h + grow * 2 };
-      rf_ring(app->renderer, ring, app->theme->brass,
-              (Uint8)(110 * (POP_FRAMES - app->pane->pop_age) / POP_FRAMES));
-    }
-  }
-  if (app->fade > 0) {
-    SDL_Color veil = app->theme->soot;
-    veil.a = (Uint8)(255 * app->fade / FADE_FRAMES);
-    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-    rf_fill(app->renderer, (SDL_Rect){ 0, 0, app->width, app->height }, veil);
-    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
-  }
-}
-
-/* One screen view at horizontal offset dx. `anim` frames since entering
- * (staggered build-in), `exitp` slide-out progress, `live` draws the
- * interactive chrome (back tint, finish badge, composer state). */
-static void draw_screen(App *app, const View *v, int dx, int anim,
-                        double exitp, int live)
-{
-  const RFTheme *theme = app->theme;
-  rf_plate(app->renderer, (SDL_Rect){ 12 + dx, 10, app->width - 24, 50 }, theme, RF_STATE_NORMAL);
-  label(app, v->screen == HOME ? "refAInery / FOUNDRY" : module_name(v->module),
-        (v->screen == HOME ? 29 : 88) + dx, 22, app->width - (v->screen == HOME ? 55 : 109), 22, 1, 1, theme->brass);
-  if (v->screen == HOME) {
-    home(app, dx, anim);
-    if (live) badge(app, finish_box(app), "Switch finish", state_for(app, ELEM_FINISH));
-    return;
-  }
-  if (live) {
-    RFState back = state_for(app, ELEM_BACK);
-    if (back != RF_STATE_NORMAL) {
-      SDL_Color tint = back == RF_STATE_PRESSED ? theme->dark : theme->brass;
-      tint.a = back == RF_STATE_PRESSED ? 150 : 46;
-      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
-      rf_fill(app->renderer, (SDL_Rect){ 14 + dx, 12, 68, 46 }, tint);
-      SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
-    }
-  }
-  label(app, "< Back", 27 + dx, 26, 56, 13, 1, 1, theme->ink);
-  if (v->screen == DETAIL) label(app, v->title ? v->title : "", 16 + dx, 77, app->width - 32, 14, 1, 1, theme->ink);
-  if (live && v->screen == DETAIL && tools_visible(app)) {
-    static const char *const labels[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
-    for (int i = 0; i < 5; ++i) {
-      RFState state = state_for(app, ELEM_TOOL0 + i);
-      if (i == 4 && app->pane->steer) state = RF_STATE_PRESSED;
-      const char *text = labels[i];
-      if (i == 2 && app->pane->cancel_armed) text = "CONFIRM";
-      badge(app, (SDL_Rect){ tool_box(app, i).x + dx, tool_box(app, i).y, tool_box(app, i).w,
-                             tool_box(app, i).h }, text, state);
-    }
-  }
-  {
-    RowCtx rc = { app, v, !live };
-    RFListModel model = make_model(&rc);
-    rf_list_draw(v->lv, &model, app->renderer, theme, v->top,
-                 app->width, v->height, dx, anim, exitp);
-  }
-  if (live && service_filter_on(app)) {
-    for (int i = 0; i < 4; ++i) {
-      RFState state = state_for(app, ELEM_SERVICE0 + i);
-      if (!strcmp(app->pane->service, service_values[i])) state = RF_STATE_PRESSED;
-      /* "iMessage" needs the extra room a 12 px label gives in the chip. */
-      SDL_Rect box = chip_box(app, i);
-      rf_plate(app->renderer, box, theme, state);
-      label(app, service_labels[i], box.x + 10, box.y + 9, box.w - 18, 12, 1, 1,
-            theme->brass);
-    }
-  }
-  if (live && sessions_mode(app)) {
-    static const char *const scopes[] = { "RUNS", "PI" };
-    static const char *const sorts[] = { "SUBMIT", "UPDATED" };
-    badge(app, chip_box(app, 0), scopes[app->pane->q.scope == RF_SCOPE_MANAGED ? 0 : 1],
-          state_for(app, ELEM_SCOPE));
-    badge(app, chip_box(app, 1), sorts[app->pane->q.sort == RF_SORT_SUBMITTED ? 0 : 1],
-          state_for(app, ELEM_SORT));
-    badge(app, chip_box(app, 2), app->pane->q.unread ? "UNREAD" : "ALL",
-          state_for(app, ELEM_UNREAD));
-    badge(app, chip_box(app, 3), app->pane->search_on ? "CLOSE" : "FIND",
-          state_for(app, ELEM_FIND));
-    if (app->pane->search_on) {
-      rf_plate(app->renderer, search_box(app), theme, RF_STATE_NORMAL);
-      label(app, app->pane->search[0] ? app->pane->search : "Search sessions",
-            search_box(app).x + 12, search_box(app).y + 8, app->width - 60, 13, 1, 0,
-            app->pane->search[0] ? theme->ink : theme->dim);
-    }
-  }
-  if (v->screen == DETAIL && !app->pane->view_root[0] &&
-      (!app->networked || (live && app->pane->can_queue) ||
-       (live && tools_visible(app)))) {
-    int y = app->height - FOOT;
-    SDL_Rect box = composer_box(app);
-    box.x += dx;
-    rf_plate(app->renderer, box, theme, state_for(app, ELEM_COMPOSER));
-    const char *prompt = v->module == RF_MESS ? "Write a message" :
-      app->networked && !app->pane->thread[0] ? "Write a goal" :
-      app->pane->steer ? "Steer instruction" :
-      app->pane->session_managed ? "Write a reply" : "Write a follow-up";
-    if (live && app->pane->composition[0]) prompt = app->pane->composition;
-    else if (live && app->pane->artwork[0]) prompt = "Sticker attached";
-    else if (live && app->pane->draft[0]) prompt = app->pane->draft;
-    label(app, prompt, 27 + dx, y + 33, app->width - 146, 14, 1, 0, theme->ink);
-    SDL_Rect queue = queue_box(app);
-    queue.x += dx;
-    badge(app, queue, "Queue", state_for(app, ELEM_QUEUE));
-  }
-}
-
-static View live_view(App *app)
-{
-  View v;
-  v.screen = app->pane->screen;
-  v.module = app->pane->module;
-  v.count = app->pane->count;
-  v.pending_n = app->pane->pending_n;
-  v.lv = &app->pane->lv;
-  v.title = app->pane->title;
-  v.thread = app->pane->thread;
-  v.top = v.screen == LIST ? list_top(app) : HEAD;
-  v.height = v.screen == LIST ? list_height(app) : area_height(app);
-  v.rows = row_source(app);
-  return v;
-}
-
-static void draw_pane(App *app)
-{
-  const RFTheme *theme = app->theme;
-  SDL_Rect bounds = { 0, 0, app->width, app->height };
-  rf_fill(app->renderer, bounds, theme->soot);
-  if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, &bounds);
-  int y = app->height - FOOT;
-  rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, FOOT }, theme->dark);
-  if (app->slide > 0) {
-    /* Push/pop: both screens move with a gentle ease. */
-    double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
-    int off = (int)(ease(p) * app->width);
-    draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
-    View live = live_view(app);
-    draw_screen(app, &live, app->dir * (app->width - off), (int)app->enter_t, -1.0, 1);
-  } else {
-    View live = live_view(app);
-    int entering = app->entering && app->pane->screen == app->leaf;
-    draw_screen(app, &live, 0, entering ? (int)app->enter_t : -1, -1.0, 1);
-  }
-  if (app->pane->screen != HOME) {
-    RowCtx rc = { .app = app };
-    RFListModel model = make_model(&rc);
-    rf_list_bar(&app->pane->lv, &model, app->renderer, theme, list_top(app),
-                app->width, list_height(app));
-  }
-  if (app->pane->stats_open) {
-    rf_plate(app->renderer, (SDL_Rect){ 12, 70, app->width - 24, app->height - 140 },
-             theme, RF_STATE_NORMAL);
-    label(app, "SESSION STATISTICS", 28, 86, app->width - 60, 18, 1, 1, theme->brass);
-    for (size_t i = 0; i < app->pane->stats_n; ++i)
-      label(app, app->pane->stats_lines[i], 28, 118 + i * 26, app->width - 56, 13, 1, 0, theme->ink);
-    badge(app, stats_close_box(app), "CLOSE",
-          state_for(app, ELEM_STATCLOSE));
-  }
-  const char *status = app->pane->notice ? app->pane->notice : app->networked ?
-    "NOC  /  LOCAL CACHE" : "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
-  label(app, status, 17, y + 5, app->width - 43, 11, 1, 1, theme->signal);
-  if (app->fixture_write && app->pane->screen == LIST && app->pane->module == RF_FLOOR)
-    badge(app, (SDL_Rect){ 17, y + 25, 125, 34 }, "New goal", RF_STATE_NORMAL);
-  if (app->fixture_write && app->pane->module == RF_MESS &&
-      app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-      !app->pane->picker_view) {
-    /* While a sticker is attached the button clears it; otherwise it opens
-     * the pack picker. */
-    if (app->pane->artwork[0])
-      badge(app, picker_open_box(app), "CLEAR",
-            state_for(app, ELEM_PICKERCLEAR));
-    else
-      badge(app, picker_open_box(app), "PACKS",
-            state_for(app, ELEM_PICKER));
-  }
-  if (app->pane->reply_open && app->pane->screen == DETAIL) {
-    rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);
-    label(app, "QUOTED MESSAGE", 28, 86, 300, 18, 1, 1, theme->brass);
-    label(app, app->pane->reply_author, 28, 116, 304, 13, 1, 1, theme->signal);
-    label(app, app->pane->reply_body, 28, 142, 304, 14, 6, 0, theme->ink);
-    badge(app, reply_close_box(), "CLOSE", state_for(app, ELEM_REPLYCLOSE));
-    /* Thread-browsing entry point: offered only when the quoted root has
-     * committed thread replies (bounded, immediate count from SQLite). */
-    long replies = reply_thread_count(app);
-    if (replies > 0) {
-      char affordance[32];
-      (void)snprintf(affordance, sizeof affordance, "REPLIES %ld", replies);
-      badge(app, reply_thread_box(), affordance,
-            state_for(app, ELEM_THREADOPEN));
-    }
-  }
-  if (app->pane->picker_view) {
-    rf_plate(app->renderer, picker_plate(app), theme, RF_STATE_NORMAL);
-    int cap = picker_row_cap(app);
-    if (app->pane->picker_view == 1) {
-      label(app, "LINE PACKS", 28, 76, 300, 18, 1, 1, theme->brass);
-      size_t n = app->pane->picker_packs_n < (size_t)cap
-        ? app->pane->picker_packs_n : (size_t)cap;
-      if (!n)
-        label(app, app->pane->picker_pack_total ? "Loading packs…"
-                                          : "No packs available",
-              28, PICKER_TOP, 304, 14, 1, 0, theme->dim);
-      for (size_t i = 0; i < n; ++i) {
-        const RFPack *pack = &app->pane->picker_packs[i];
-        char line[RF_TITLE_SIZE + 32];
-        (void)snprintf(line, sizeof line, "%s%s", pack->name,
-                       pack->imported ? "" : "  · not imported");
-        label(app, line, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 3, 296, 14,
-              1, 0, theme->ink);
-        label(app, pack->kind, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 21,
-              296, 11, 1, 0, theme->dim);
-      }
-      if (app->pane->picker_pack_total > (long)n) {
-        char more[48];
-        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
-                       app->pane->picker_pack_total);
-        label(app, more, 28, picker_button_row(app) - 18, 300, 11, 1, 0,
-              theme->dim);
-      }
-    } else {
-      label(app, app->pane->picker_kind[0] ? app->pane->picker_kind : "ASSETS", 28, 76,
-            300, 18, 1, 1, theme->brass);
-      size_t n = app->pane->picker_assets_n < (size_t)cap
-        ? app->pane->picker_assets_n : (size_t)cap;
-      if (!n)
-        label(app, app->pane->picker_asset_total ? "Loading assets…" : "No assets",
-              28, PICKER_TOP, 304, 14, 1, 0, theme->dim);
-      for (size_t i = 0; i < n; ++i) {
-        int ty = PICKER_TOP + (int)i * PICKER_ROW_H;
-        int thumb = -1;
-        char event[RF_PACK_MEDIA_EVENT_SIZE];
-        /* Only ready-state textures render: the key is the same one the
-         * worker reap stored (parts.h media-key layout, pack event). */
-        if (rf_pack_media_event_of(event, sizeof event, app->pane->picker_pack,
-                                   app->pane->picker_assets[i].id) == 0) {
-          char key[MEDIA_KEY_SIZE];
-          (void)rf_media_key_of(key, sizeof key, app->pane->thread, event, 0);
-          for (int c = 0; c < PICKER_MEDIA_CACHE; ++c)
-            if (app->picker_tex[c] && !strcmp(app->picker_key[c], key)) {
-              thumb = c;
-              break;
-            }
-        }
-        if (thumb >= 0) {
-          /* 32px slot, aspect-fit, vertically centered in the row. */
-          int tw = app->picker_w[thumb] * 32 /
-                   (app->picker_h[thumb] ? app->picker_h[thumb] : 1);
-          int th = 32;
-          if (tw > 32) {
-            tw = 32;
-            th = app->picker_h[thumb] * 32 /
-                 (app->picker_w[thumb] ? app->picker_w[thumb] : 1);
-          }
-          if (tw < 8) tw = 8;
-          if (th < 8) th = 8;
-          SDL_Rect dst = { 32, ty + 4 + (32 - th) / 2, tw, th };
-          SDL_RenderCopy(app->renderer, app->picker_tex[thumb], NULL, &dst);
-        }
-        label(app, app->pane->picker_assets[i].name, thumb >= 0 ? 72 : 32, ty + 11,
-              thumb >= 0 ? 256 : 296, 14, 1, 0, theme->ink);
-      }
-      if (app->pane->picker_asset_total > (long)n) {
-        char more[48];
-        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
-                       app->pane->picker_asset_total);
-        label(app, more, 28, picker_button_row(app) - 18, 300, 11, 1, 0,
-              theme->dim);
-      }
-      if (!picker_pack_imported(app))
-        badge(app, picker_import_box(app), "IMPORT",
-              state_for(app, ELEM_PICKERIMPORT));
-      badge(app, picker_back_box(app), "BACK", state_for(app, ELEM_PICKERBACK));
-    }
-    badge(app, picker_close_box(app), "CLOSE", state_for(app, ELEM_PICKERCLOSE));
-  }
-  draw_feedback(app);
-  if (app->multi)
-    rf_fill(app->renderer, (SDL_Rect){ app->width - 1, 0, 1, app->height }, theme->edge);
-}
+#include "views.h"
 
 static void draw(App *app)
 {
   ++app->frame;
-  app->bake_budget = 8;
-  app->next_frame = 0;
+  rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
   if (app->multi) {
     SDL_Rect surface = { 0, 0, app->viewport_w, app->height };
     rf_fill(app->renderer, surface, app->theme->soot);
@@ -1716,19 +1227,10 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
-  app->dirty = app->next_frame;
-}
-
-static int compose_ready(const App *app)
-{
-  /* Ready when there is sendable content: non-whitespace draft text, a
-   * selected sticker (sent alone with an empty draft), or inline-emoji
-   * placeholders. The IME composition must be settled. */
-  return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-    (!app->networked || app->pane->can_queue) &&
-    !app->pane->composition[0] &&
-    (app->pane->artwork[0] || app->pane->emoji_n ||
-     app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
+#ifdef RF_BENCHMARK
+  app->bench.misses += app->ui.misses;
+#endif
+  app->dirty = app->ui.next_frame;
 }
 
 /* The durable queue is the only boundary that can consume a draft. */
@@ -2006,55 +1508,45 @@ static void reply_tap(App *app, long row)
   app->dirty = 1;
 }
 
-static void click(App *app, int x, int y)
+static void activate_control(App *app, int id)
 {
+  if (id == ELEM_NONE) return;
   if (app->pane->stats_open) {
-    if (inside(stats_close_box(app), x, y)) {
+    if (id == ELEM_STATCLOSE) {
       app->pane->stats_open = 0;
       app->dirty = 1;
     }
     return;
   }
   if (app->pane->reply_open) {
-    if (inside(reply_close_box(), x, y)) {
+    if (id == ELEM_REPLYCLOSE) {
       app->pane->reply_open = 0;
       app->dirty = 1;
-    } else if (reply_thread_count(app) > 0 &&
-               inside(reply_thread_box(), x, y)) {
+    } else if (id == ELEM_THREADOPEN) {
       open_thread(app);
     }
     return;
   }
   if (app->pane->picker_view) {
-    if (inside(picker_close_box(app), x, y)) { picker_close(app); return; }
+    if (id == ELEM_PICKERCLOSE) { picker_close(app); return; }
     if (app->pane->picker_view == 2) {
-      if (inside(picker_back_box(app), x, y)) {
+      if (id == ELEM_PICKERBACK) {
         app->pane->picker_view = 1;
         picker_refresh(app);
         app->dirty = 1;
         return;
       }
-      if (!picker_pack_imported(app) && inside(picker_import_box(app), x, y)) {
+      if (id == ELEM_PICKERIMPORT) {
         picker_fetch(app, "import-pack", app->pane->thread, app->pane->picker_pack);
         app->dirty = 1;
         return;
       }
-      int cap = picker_row_cap(app);
-      size_t n = app->pane->picker_assets_n < (size_t)cap
-        ? app->pane->picker_assets_n : (size_t)cap;
-      for (int i = 0; i < (int)n; ++i)
-        if (inside(picker_row_box(i), x, y)) { picker_attach(app, (size_t)i); return; }
-    } else {
-      int cap = picker_row_cap(app);
-      size_t n = app->pane->picker_packs_n < (size_t)cap
-        ? app->pane->picker_packs_n : (size_t)cap;
-      for (int i = 0; i < (int)n; ++i)
-        if (inside(picker_row_box(i), x, y)) { picker_select_pack(app, (size_t)i); return; }
-    }
+      if (id >= ELEM_ROWS) picker_attach(app, (size_t)(id - ELEM_ROWS));
+    } else if (id >= ELEM_ROWS) picker_select_pack(app, (size_t)(id - ELEM_ROWS));
     return;
   }
   if (app->pane->screen == HOME) {
-    if (inside(finish_box(app), x, y)) {
+    if (id == ELEM_FINISH) {
       app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
       destroy_texture(app->backdrop);
       app->backdrop = rf_backdrop(app->renderer, WIDTH, HEIGHT, app->theme);
@@ -2065,9 +1557,8 @@ static void click(App *app, int x, int y)
       app->dirty = 1;
       return;
     }
-    for (int i = 0; i < 2; ++i) {
-      if (!inside(card_box(app, i), x, y)) continue;
-      RFModule module = i ? RF_FLOOR : RF_MESS;
+    if (id == ELEM_FLOOR || id == ELEM_MESS) {
+      RFModule module = id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
       if (reveal_existing(app, LIST, module, NULL)) return;
       go(app, LIST);
       app->pane->module = module;
@@ -2077,7 +1568,7 @@ static void click(App *app, int x, int y)
     }
     return;
   }
-  if (inside(back_box(), x, y)) {
+  if (id == ELEM_BACK) {
     Screen last = app->pane->screen;
     if (last == DETAIL && app->pane->view_root[0]) {
       /* Leave thread browsing for the conversation history. */
@@ -2093,15 +1584,12 @@ static void click(App *app, int x, int y)
     return;
   }
   if (app->pane->screen == DETAIL) {
-    int tool = tools_hit(app, x, y);
-    if (tool != ELEM_NONE) {
-      tool_action(app, tool - ELEM_TOOL0);
+    if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
+      tool_action(app, id - ELEM_TOOL0);
       return;
     }
-    if (app->pane->view_root[0] && y >= app->height - FOOT) return;
-    if (app->fixture_write && app->pane->module == RF_MESS &&
-        inside(picker_open_box(app), x, y)) {
-      if (app->pane->artwork[0]) {        /* the button clears the sticker first */
+    if (id == ELEM_PICKER || id == ELEM_PICKERCLEAR) {
+      if (id == ELEM_PICKERCLEAR) {
         app->pane->artwork[0] = '\0';
         app->pane->notice = "Sticker cleared";
       } else {
@@ -2110,11 +1598,10 @@ static void click(App *app, int x, int y)
       app->dirty = 1;
       return;
     }
-    if ((!app->networked || app->pane->can_queue || tools_visible(app)) &&
-        inside(composer_box(app), x, y)) {
+    if (id == ELEM_COMPOSER) {
       start_text(app, composer_box(app));
       app->pane->writing = 1;
-    } else if (inside(queue_box(app), x, y) && compose_ready(app)) {
+    } else if (id == ELEM_QUEUE && compose_ready(app)) {
       if (queue_draft(app)) {
         app->pane->notice = NULL;
         stop_text(app);
@@ -2137,9 +1624,7 @@ static void click(App *app, int x, int y)
     }
     /* Tapping a "· reply" row opens the reply inspector; other detail
      * rows keep the previous no-op. */
-    RowCtx rc = { .app = app };
-    RFListModel model = make_model(&rc);
-    int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y, list_height(app));
+    int i = id - ELEM_ROWS;
     if (i >= 0) {
       /* Retry affordance on a FAILED outbox entry: the tap only flips the
        * guarded store transition FAILED -> UNKNOWN on the same persisted
@@ -2172,8 +1657,8 @@ static void click(App *app, int x, int y)
     return;
   }
   if (sessions_mode(app)) {
-    for (int i = 0; i < 4; ++i) {
-      if (!inside(chip_box(app, i), x, y)) continue;
+    if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
+      int i = id - ELEM_SCOPE;
       if (i == 0) app->pane->q.scope = app->pane->q.scope == RF_SCOPE_MANAGED ?
         RF_SCOPE_PI : RF_SCOPE_MANAGED;
       else if (i == 1) app->pane->q.sort = app->pane->q.sort == RF_SORT_SUBMITTED ?
@@ -2188,13 +1673,12 @@ static void click(App *app, int x, int y)
       app->dirty = 1;
       return;
     }
-    if (app->pane->search_on && inside(search_box(app), x, y)) {
+    if (id == ELEM_SEARCH) {
       start_text(app, search_box(app));
       return;
     }
   }
-  if (app->fixture_write && app->pane->module == RF_FLOOR &&
-      inside((SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, x, y)) {
+  if (id == ELEM_GOAL) {
     if (reveal_existing(app, DETAIL, RF_FLOOR, "")) return;
     go(app, DETAIL);
     snprintf(app->pane->title, sizeof app->pane->title, "New FLOOR goal");
@@ -2202,8 +1686,8 @@ static void click(App *app, int x, int y)
     return;
   }
   if (service_filter_on(app)) {
-    for (int i = 0; i < 4; ++i) {
-      if (!inside(chip_box(app, i), x, y)) continue;
+    if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + 4) {
+      int i = id - ELEM_SERVICE0;
       (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", service_values[i]);
       (void)rf_store_pref_set(&app->store, SERVICE_PREF, app->pane->service);
       refresh_list(app);
@@ -2212,13 +1696,8 @@ static void click(App *app, int x, int y)
       return;
     }
   }
-  if (app->pane->count > 0 && y >= list_top(app) &&
-      y < list_top(app) + list_height(app) && x >= 16 && x < app->width - 16) {
-    RowCtx rc = { .app = app };
-    RFListModel model = make_model(&rc);
-    int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,
-                           list_height(app));
-    if (i < 0) return;
+  if (id >= ELEM_ROWS) {
+    int i = id - ELEM_ROWS;
     if (sessions_mode(app)) {
       if (i < 0 || (size_t)i >= app->pane->smodel.count) return;
       const RFUnit *u = &app->pane->smodel.units[i];
@@ -2248,6 +1727,11 @@ static void click(App *app, int x, int y)
     (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", row->title);
     open_detail(app);
   }
+}
+
+static void click(App *app, int x, int y)
+{
+  activate_control(app, hit(app, x, y));
 }
 
 static void pointer(App *app, int event, int x, int y, int mouse)
@@ -2293,8 +1777,8 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->pane->down = 0;
     int id = hit(app, x, y);
     if (!app->pane->dragged) {
-      int activate = id == app->pane->pressed;
-      if (app->animate_feedback && id != ELEM_NONE && activate) {
+      int activate = id != ELEM_NONE && id == app->pane->pressed;
+      if (app->animate_feedback && activate) {
         app->pane->pop_id = id;
         app->pane->pop_age = 0;
         app->pane->pop_started = SDL_GetTicks();
@@ -2302,7 +1786,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->pressed = ELEM_NONE;
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
-      if (activate) click(app, x, y);
+      if (activate) activate_control(app, id);
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */

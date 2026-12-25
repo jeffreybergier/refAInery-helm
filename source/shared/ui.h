@@ -1,0 +1,64 @@
+#ifndef RF_UI_H
+#define RF_UI_H
+#include "theme.h"
+
+#ifndef RF_TEXT_BYTES
+#define RF_TEXT_BYTES (4u * 1024 * 1024)
+#endif
+#define RF_INK_SLOTS 256
+
+typedef struct {
+  SDL_Texture *texture;
+  unsigned used;
+  size_t bytes;
+  int size, width, lines, bold;
+  char text[3073];
+} RFInk;
+
+/* Zero-initialize once per renderer. Purge before destroying the renderer. */
+typedef struct {
+  SDL_Renderer *renderer;
+  const RFTheme *theme;
+  RFInk cache[RF_INK_SLOTS];
+  size_t ink_bytes;
+  unsigned frame, misses;
+  int bake_budget, next_frame;
+} RFUIContext;
+
+void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
+                 unsigned frame, int budget);
+void rf_ui_purge(RFUIContext *ui);
+typedef enum {
+  RF_LARGE_TITLE, RF_SMALL_TITLE, RF_NAV_TITLE, RF_PANEL_TITLE, RF_SUBTITLE,
+  RF_CARD_TITLE, RF_CARD_SMALL, RF_DISCLOSURE, RF_ROW_TITLE, RF_HEADLINE,
+  RF_DETAIL_TITLE, RF_BODY, RF_BODY_MUTED, RF_NOTE, RF_NOTE_MUTED, RF_DETAIL,
+  RF_CAPTION, RF_CAPTION_ALERT, RF_STATUS, RF_FOOTNOTE, RF_FOOTER,
+  RF_ACCENT, RF_SIGNAL
+} RFTextStyle;
+void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
+              int lines, RFTextStyle style);
+
+typedef enum {
+  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_TOOL, RF_FIELD, RF_SEARCH, RF_CUSTOM
+} RFStyle;
+typedef struct {
+  int id;
+  SDL_Rect frame;
+  const char *title;
+  RFStyle style;
+  int selected, disabled, placeholder;
+} RFControl;
+
+/* Replay the same pane-local declarations for paint, hit or feedback lookup.
+ * No retained strings or stale hit regions between events. Last hit wins. */
+typedef struct {
+  RFUIContext *paint;
+  int dx, pressed, hover;
+  int x, y, find_id;
+  int result;
+  SDL_Rect frame;
+} RFControls;
+
+RFState rf_control(RFControls *pass, RFControl control);
+void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title);
+#endif

@@ -42,7 +42,7 @@ int main(void)
   CHECK(app->frame == 0 && presents == 0); /* Updating must not draw. */
   CHECK(render_frame(app, NULL) == 0);
   CHECK(draws_at_last_present == 1 && presents == 1);
-  CHECK(app->ink_bytes && app->ink_bytes <= RF_TEXT_BYTES);
+  CHECK(app->ui.ink_bytes && app->ui.ink_bytes <= RF_TEXT_BYTES);
   for (int i = 0; app->dirty && i < 8; ++i) {
     CHECK(advance(app, 0) == 1);
     CHECK(render_frame(app, NULL) == 0);
@@ -62,7 +62,7 @@ int main(void)
   SDL_Event low = { .type = SDL_APP_LOWMEMORY };
   CHECK(SDL_PushEvent(&low) == 1);
   (void)advance(app, 0);
-  CHECK(!app->ink_bytes);
+  CHECK(!app->ui.ink_bytes);
 
   SDL_Event lifecycle = { .type = SDL_APP_WILLENTERBACKGROUND };
   CHECK(SDL_PushEvent(&lifecycle) == 1 && SDL_PushEvent(&exposed) == 1);
@@ -73,7 +73,7 @@ int main(void)
   /* Re-bake purged labels over bounded frames, then return to idle. */
   for (int i = 0; app->dirty && i < 8; ++i)
     CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
-  CHECK(app->ink_bytes && app->ink_bytes <= RF_TEXT_BYTES);
+  CHECK(app->ui.ink_bytes && app->ui.ink_bytes <= RF_TEXT_BYTES);
   CHECK(advance(app, 0) == 0 && app->frame == presents);
 
   /* Effects and destructive confirmation expire even without rendering;
@@ -104,6 +104,47 @@ int main(void)
   CHECK(floor.y + floor.h < finish_box(app).y);
   CHECK(hit(app, floor.x + floor.w - 1, floor.y + 1) == ELEM_FLOOR);
 
+  /* Geometry and input must agree even before the next draw. */
+  app->pane = &app->panes[LIST];
+  app->pane->screen = LIST;
+  app->pane->module = RF_FLOOR;
+  app->networked = app->fixture_write = 1;
+  int goal = hit(app, 17, app->height - FOOT + 25);
+  CHECK(goal == ELEM_GOAL);
+  SDL_Rect frame;
+  CHECK(box_for(app, goal, &frame) && frame.x == 17);
+  CHECK(hit(app, frame.x + frame.w, frame.y) == ELEM_NONE);
+  app->pane->search_on = 1;
+  SDL_Rect search = search_box(app);
+  int field = hit(app, search.x, search.y);
+  CHECK(field == ELEM_SEARCH && field != ELEM_FIND);
+  CHECK(box_for(app, field, &frame) && SDL_RectEquals(&frame, &search));
+  SDL_Rect toggle = chip_box(app, 3);
+  pointer(app, 0, search.x, search.y, 1);
+  pointer(app, 2, toggle.x, toggle.y, 1);
+  CHECK(app->pane->search_on && app->pane->pop_id == ELEM_NONE);
+  app->pane->search_on = 0;
+  app->fixture_write = 0;
+  app->pane = &app->panes[DETAIL];
+  app->pane->screen = DETAIL;
+  app->pane->module = RF_MESS;
+  SDL_Rect editor = composer_box(app), send = queue_box(app);
+  CHECK(hit(app, editor.x, editor.y) == ELEM_NONE);
+  CHECK(hit(app, send.x, send.y) == ELEM_NONE);
+  app->networked = 0;
+  CHECK(hit(app, editor.x, editor.y) == ELEM_COMPOSER);
+  CHECK(hit(app, send.x, send.y) == ELEM_NONE);
+  strcpy(app->pane->draft, "test");
+  CHECK(hit(app, send.x, send.y) == ELEM_QUEUE);
+  app->pane->stats_open = 1;
+  CHECK(hit(app, send.x, send.y) == ELEM_NONE);
+  CHECK(!box_for(app, ELEM_QUEUE, &frame));
+  SDL_Rect close = stats_close_box(app);
+  CHECK(hit(app, close.x, close.y) == ELEM_STATCLOSE);
+  CHECK(box_for(app, ELEM_STATCLOSE, &frame) && SDL_RectEquals(&frame, &close));
+  app->pane->stats_open = 0;
+  app->pane->draft[0] = 0;
+
   CHECK(rf_store_open(&app->store, ":memory:") == SQLITE_OK);
   CHECK(sqlite3_exec(app->store.db, "CREATE TRIGGER reject_send BEFORE INSERT ON outbox "
                      "BEGIN SELECT raise(ABORT,'fixture failure'); END", NULL, NULL, NULL) == SQLITE_OK);
@@ -130,7 +171,9 @@ int main(void)
   CHECK(!compose_ready(app)); /* A hidden conversation composer must not send from a thread. */
   app->pane->view_root[0] = 0;
   CHECK(sqlite3_exec(app->store.db, "DROP TRIGGER reject_send", NULL, NULL, NULL) == SQLITE_OK);
-  click(app, queue.x + 1, queue.y + 1);
+  pointer(app, 0, queue.x, queue.y, 1);
+  CHECK(app->pane->pressed == ELEM_QUEUE);
+  pointer(app, 2, queue.x, queue.y, 1);
   CHECK(!app->pane->writing && !app->pane->draft[0] && app->pane->pending_n == 1);
   CHECK(!strcmp(app->pane->win_pending[0].text, text));
   CHECK(seed(&app->store) == SQLITE_OK);

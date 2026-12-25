@@ -11,7 +11,7 @@ WARNINGS = -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isource/shared
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
-GUI = source/shared/main.c source/shared/theme.c source/shared/text_pango.c \
+GUI = source/shared/main.c source/shared/ui.c source/shared/theme.c source/shared/text_pango.c \
   source/shared/viewport.c source/shared/store.c source/shared/listview.c \
   source/shared/session_model.c
 HEADERS = $(wildcard source/shared/*.h)

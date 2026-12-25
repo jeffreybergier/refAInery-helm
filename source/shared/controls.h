@@ -1,0 +1,124 @@
+#ifndef HELM_CONTROLS_H
+#define HELM_CONTROLS_H
+
+/* Private screen declarations. Paint and input both evaluate these against
+ * the current pane. Only the live pane participates in input. */
+static RFControls paint_pass(App *app, int dx)
+{
+  return (RFControls){ .paint = &app->ui, .dx = dx,
+    .pressed = app->pane->pressed, .hover = app->pane->hover };
+}
+
+static void list_controls(App *app, RFControls *pass)
+{
+  Pane *p = app->pane;
+  if (sessions_mode(app)) {
+    rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "RUNS" : "PI");
+    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "SUBMIT" : "UPDATED");
+    rf_button(pass, ELEM_UNREAD, chip_box(app, 2), p->q.unread ? "UNREAD" : "ALL");
+    rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "CLOSE" : "FIND");
+    if (p->search_on)
+      rf_control(pass, (RFControl){ .id = ELEM_SEARCH, .frame = search_box(app),
+        .style = RF_SEARCH, .placeholder = !p->search[0],
+        .title = p->search[0] ? p->search : "Search sessions" });
+  } else if (service_filter_on(app)) {
+    for (int i = 0; i < 4; ++i)
+      rf_control(pass, (RFControl){ .id = ELEM_SERVICE0 + i, .frame = chip_box(app, i),
+        .title = service_labels[i], .style = RF_COMPACT,
+        .selected = !strcmp(p->service, service_values[i]) });
+  }
+  if (app->fixture_write && p->module == RF_FLOOR)
+    rf_button(pass, ELEM_GOAL, (SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, "New goal");
+}
+
+static void composer_controls(App *app, RFControls *pass, RFModule module, int live)
+{
+  Pane *p = app->pane;
+  const char *prompt = module == RF_MESS ? "Write a message" :
+    app->networked && !p->thread[0] ? "Write a goal" :
+    p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
+  if (live && p->composition[0]) prompt = p->composition;
+  else if (live && p->artwork[0]) prompt = "Sticker attached";
+  else if (live && p->draft[0]) prompt = p->draft;
+  rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
+    .title = prompt, .style = RF_FIELD });
+  rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
+    .title = "Queue", .disabled = !live || !compose_ready(app) });
+}
+
+static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
+{
+  Pane *p = app->pane;
+  if (screen == HOME) {
+    if (live) rf_button(pass, ELEM_FINISH, finish_box(app), "Switch finish");
+    return;
+  }
+  rf_control(pass, (RFControl){ .id = ELEM_BACK, .frame = back_box(),
+    .title = "< Back", .style = RF_NAVIGATION });
+  if (!live) {
+    if (screen == DETAIL && !app->networked && !p->view_root[0])
+      composer_controls(app, pass, module, 0);
+    return;
+  }
+  if (screen == LIST) {
+    list_controls(app, pass);
+    return;
+  }
+  if (tools_visible(app)) {
+    static const char *const names[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
+    for (int i = 0; i < 5; ++i)
+      rf_control(pass, (RFControl){ .id = ELEM_TOOL0 + i, .frame = tool_box(app, i),
+        .title = i == 2 && p->cancel_armed ? "CONFIRM" : names[i],
+        .style = RF_TOOL, .selected = i == 4 && p->steer });
+  }
+  if (p->view_root[0]) return;
+  if (!app->networked || p->can_queue || tools_visible(app))
+    composer_controls(app, pass, module, 1);
+  if (app->fixture_write && module == RF_MESS && !p->picker_view)
+    rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
+              picker_open_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
+}
+
+static int modal_controls(App *app, RFControls *pass)
+{
+  Pane *p = app->pane;
+  if (p->stats_open) {
+    rf_button(pass, ELEM_STATCLOSE, stats_close_box(app), "CLOSE");
+  } else if (p->reply_open) {
+    rf_button(pass, ELEM_REPLYCLOSE, reply_close_box(), "CLOSE");
+    long replies = reply_thread_count(app);
+    if (replies > 0) {
+      char title[32];
+      (void)snprintf(title, sizeof title, "REPLIES %ld", replies);
+      rf_button(pass, ELEM_THREADOPEN, reply_thread_box(), title);
+    }
+  } else if (p->picker_view) {
+    size_t count = p->picker_view == 2 ? p->picker_assets_n : p->picker_packs_n;
+    int cap = picker_row_cap(app);
+    for (int i = 0; i < cap && (size_t)i < count; ++i)
+      rf_control(pass, (RFControl){ .id = ELEM_ROWS + i,
+        .frame = picker_row_box(i), .style = RF_CUSTOM });
+    if (p->picker_view == 2) {
+      if (!picker_pack_imported(app))
+        rf_button(pass, ELEM_PICKERIMPORT, picker_import_box(app), "IMPORT");
+      rf_button(pass, ELEM_PICKERBACK, picker_back_box(app), "BACK");
+    }
+    rf_button(pass, ELEM_PICKERCLOSE, picker_close_box(app), "CLOSE");
+  } else return 0;
+  return 1;
+}
+
+/* Return true when a modal consumes the query, even on empty space. */
+static int query_controls(App *app, RFControls *pass)
+{
+  Pane *p = app->pane;
+  if (modal_controls(app, pass)) return 1;
+  screen_controls(app, pass, p->screen, p->module, 1);
+  if (p->screen == HOME) {
+    for (int i = 0; i < 2; ++i)
+      rf_control(pass, (RFControl){ .id = i ? ELEM_FLOOR : ELEM_MESS,
+        .frame = card_box(app, i), .style = RF_CUSTOM });
+  }
+  return 0;
+}
+#endif

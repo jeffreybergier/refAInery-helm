@@ -138,6 +138,9 @@ static void draw_pane(App *app)
 #ifdef __EMSCRIPTEN__
   const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
   if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
+#elif defined(__IPHONEOS__)
+  const char *send_hint = "Return: new line · Tap history to hide keyboard";
+  if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
 #elif defined(RF_NOC_CLIENT)
   const char *send_hint = "Enter to send · Shift+Enter for a new line";
 #endif

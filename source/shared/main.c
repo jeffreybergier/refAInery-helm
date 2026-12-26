@@ -48,6 +48,9 @@
 #define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
 #include "editor.h"
+#ifdef __IPHONEOS__
+#include "../iOS/composer.h"
+#endif
 #include "reader.h"
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
@@ -181,7 +184,9 @@ typedef struct {
   Pane *pane;
   Screen leaf;
   Pane *captured, *hovered, *text_pane;
-  int viewport_w, width, height, multi, offset;
+  int viewport_w, viewport_h, width, height, multi, offset;
+  /* Fractions of full viewport height, independent of Retina backing scale. */
+  double keyboard_fraction, editor_fraction;
   int mouse_x, down_x, down_offset, gesture;
   SDL_FingerID finger;
   int finger_active;
@@ -254,6 +259,9 @@ static void reveal_leaf(App *app)
 
 static void stop_text(App *app)
 {
+#ifdef __IPHONEOS__
+  rf_ios_editor_close();
+#endif
   if (app->text_pane) {
     app->text_pane->writing = 0;
     app->text_pane->composition[0] = '\0';
@@ -264,6 +272,9 @@ static void stop_text(App *app)
 
 static void place_text_input(const App *app, SDL_Rect box)
 {
+#ifdef __IPHONEOS__
+  if (app->text_pane->screen == DETAIL) return;
+#endif
   int w = 0, h = 0;
   SDL_GetWindowSize(app->window, &w, &h);
   box.x += pane_x(app, app->text_pane->screen);
@@ -278,6 +289,16 @@ static void start_text(App *app, SDL_Rect box)
 {
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
+#ifdef __IPHONEOS__
+  if (app->pane->screen == DETAIL) {
+    /* UIKit owns this keyboard. Neutralize SDL 2.0.3's automatic pan and
+     * never focus its hidden UITextField alongside our UITextView. */
+    SDL_Rect zero = {0};
+    SDL_SetTextInputRect(&zero);
+    app->dirty = 1;
+    return;
+  }
+#endif
   place_text_input(app, box);
   SDL_StartTextInput();
 }
@@ -507,11 +528,20 @@ static int detail_top(const App *app)
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
-  return p->screen == DETAIL && p->writing &&
-    (p->composition[0] || strchr(p->draft, '\n') || strlen(p->draft) > (size_t)(app->width - 143)/16) ? 42 : 0;
+  if (p->screen != DETAIL || !p->writing) return 0;
+  if (app->editor_fraction > 0 && app->height < app->viewport_h) {
+    int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
+    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - 48));
+  }
+#ifdef __IPHONEOS__
+  return 0; /* Wait for UIKit's frame before shrinking the timeline. */
+#else
+  return p->composition[0] || strchr(p->draft, '\n') ||
+    strlen(p->draft) > (size_t)(app->width - 143)/16 ? 42 : 0;
+#endif
 }
 
-static int area_height(const App *app) { return app->height - detail_top(app) - FOOT - composer_extra(app); }
+static int area_height(const App *app) { return (int)fmax(0, app->height - detail_top(app) - FOOT - composer_extra(app)); }
 
 /* NOC-connected FLOOR lists render the session run model instead of raw
  * threads; the control strip and search field shift the list window down. */
@@ -538,7 +568,7 @@ static int list_top(const App *app)
 }
 static int list_height(const App *app)
 {
-  return app->height - FOOT - list_top(app) - composer_extra(app);
+  return (int)fmax(0, app->height - FOOT - list_top(app) - composer_extra(app));
 }
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
@@ -573,7 +603,10 @@ static SDL_Rect stats_close_box(const App *app)
 static SDL_Rect composer_box(const App *app)
 { int extra = composer_extra(app); return (SDL_Rect){ 15, app->height - FOOT + 25 - extra, app->width - 119, 35 + extra }; }
 static SDL_Rect queue_box(const App *app)
-{ return (SDL_Rect){ app->width - 96, app->height - FOOT + 25, 83, 35 }; }
+{
+  int h = app->editor_fraction > 0 ? (int)fmax(35, composer_box(app).h / 2) : 35;
+  return (SDL_Rect){ app->width - 96, app->height - FOOT + 60 - h, 83, h };
+}
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
 /* LINE pack picker overlay geometry. The open button sits in the footer band
@@ -1785,6 +1818,9 @@ static void activate_control(App *app, int id)
         app->pane->notice = "Sticker cleared";
         draft_flush(app);
       } else {
+#ifdef __IPHONEOS__
+        stop_text(app);
+#endif
         picker_open(app);
       }
       app->dirty = 1;
@@ -2013,6 +2049,13 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->pressed = ELEM_NONE;
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
+#ifdef __IPHONEOS__
+      if (app->pane->writing && app->pane->screen == DETAIL &&
+          y >= detail_top(app) && y < composer_box(app).y && id != ELEM_PICKER) {
+        stop_text(app);
+        return;
+      }
+#endif
       if (activate) activate_control(app, id);
     } else if (app->pane->tier_open) {
       return;
@@ -2144,17 +2187,19 @@ static void layout(App *app, SDL_Window *window)
   /* Scale down only when the window is smaller than the basic controls. */
   int shorter = w < h ? w : h;
   double scale = shorter < 320 ? 320.0 / shorter : 1.0;
-  int width = (int)(w * scale + 0.5), height = (int)(h * scale + 0.5);
+  int width = (int)(w * scale + 0.5), full = (int)(h * scale + 0.5);
+  int height = full - (int)(full * app->keyboard_fraction + 0.5);
   int multi = w >= 2 * MIN_PANE;
-  if (width == app->viewport_w && height == app->height && multi == app->multi) return;
+  if (width == app->viewport_w && full == app->viewport_h && height == app->height && multi == app->multi) return;
   cancel_pointer(app);
   clear_hover(app);
   int old_height = app->height;
   app->multi = multi;
   app->viewport_w = width;
+  app->viewport_h = full;
   app->width = multi ? width / 2 : width;
   if (multi && app->width > MAX_PANE) app->width = MAX_PANE;
-  (void)SDL_RenderSetLogicalSize(app->renderer, width, height);
+  (void)SDL_RenderSetLogicalSize(app->renderer, width, full);
   app->slide = 0;
   ghost_clear(&app->ghost);
   for (int i = HOME; i <= (int)app->leaf; ++i) {
@@ -2195,6 +2240,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
     case SDL_APP_LOWMEMORY: release_textures(app); break;
+#ifdef __IPHONEOS__
+    case SDL_USEREVENT:
+      if (event->user.data1 == app) layout(app, window);
+      break;
+#endif
     case SDL_APP_WILLENTERBACKGROUND:
       app->background = 1;
       draft_flush(app);
@@ -2222,14 +2272,14 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
         route_pointer(app, 0, (int)(event->tfinger.x * app->viewport_w),
-                      (int)(event->tfinger.y * app->height), 0);
+                      (int)(event->tfinger.y * app->viewport_h), 0);
       }
       break;
     case SDL_FINGERMOTION:
     case SDL_FINGERUP:
       if (app->finger_active && event->tfinger.fingerId == app->finger) {
         route_pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
-                      (int)(event->tfinger.x * app->viewport_w), (int)(event->tfinger.y * app->height), 0);
+                      (int)(event->tfinger.x * app->viewport_w), (int)(event->tfinger.y * app->viewport_h), 0);
         if (event->type == SDL_FINGERUP) app->finger_active = 0;
       }
       break;
@@ -2550,14 +2600,8 @@ static int render_frame(App *app, const char *snapshot)
   return 0;
 }
 
-#if defined(__EMSCRIPTEN__)
-static App *browser_app;
-extern void rf_web_observe_viewport(void);
-
-extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
-                          int viewport_w, int viewport_h, int color, int limit);
-
-static int browser_editable(App *app)
+#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__) || defined(RF_TEST_PLATFORM_EDITOR)
+static int editor_visible(App *app)
 {
   Pane *p = &app->panes[DETAIL];
   return app->leaf == DETAIL && app->text_pane == p && p->writing &&
@@ -2566,38 +2610,77 @@ static int browser_editable(App *app)
     (!app->networked || (app->writable && p->can_queue));
 }
 
-/* The browser owns native selection and undo. Only committed edits cross
- * into the shared draft, never intermediate IME conversion text. */
-static char browser_text[RF_TEXT_SIZE];
-EMSCRIPTEN_KEEPALIVE char *rf_browser_buffer(void) { return browser_text; }
-
-EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
+/* Platform editors own selection and undo. Only committed edits enter the
+ * durable draft; marked IME text disables sending until confirmed. */
+static int editor_input(App *app, const char *text, size_t length, int preedit)
 {
-  App *app = browser_app;
-  if (!app || !browser_editable(app)) return 0;
+  if (!app || !editor_visible(app)) return 0;
   Pane *p = app->text_pane;
   app->dirty = 1;
   p->composition[0] = preedit ? ' ' : 0;
   if (preedit) return 1;
   static const char full[] = "Draft full";
-  if (length < 0 || length > TEXT_LIMIT || memchr(browser_text, 0, (size_t)length)) {
+  if (!text || length > TEXT_LIMIT || memchr(text, 0, length)) {
     p->notice = full;
     return 0;
   }
   if (p->notice == full) p->notice = NULL;
-  browser_text[length] = 0;
-  if (strcmp(p->draft, browser_text)) {
-    memcpy(p->draft, browser_text, (size_t)length + 1);
-    p->edit.caret = p->edit.anchor = (size_t)length;
+  if (length != strlen(p->draft) || memcmp(p->draft, text, length)) {
+    memcpy(p->draft, text, length);
+    p->draft[length] = 0;
+    p->edit.caret = p->edit.anchor = length;
     draft_flush(app);
   }
   return 1;
 }
 
+#endif
+
+#ifdef __IPHONEOS__
+/* UIKit callbacks run in SDL's main-thread run loop. Wake an idle wait
+ * without recursively drawing or moving views inside a notification. */
+static void ios_wake(App *app)
+{
+  SDL_Event event = {.type = SDL_USEREVENT};
+  event.user.data1 = app;
+  SDL_PushEvent(&event);
+}
+
+int rf_ios_edit(void *context, const char *text, size_t bytes, int marked)
+{
+  int ok = editor_input(context, text, bytes, marked);
+  ios_wake(context);
+  return ok;
+}
+
+void rf_ios_keyboard(void *context, double fraction, double editor)
+{
+  App *app = context;
+  if (fraction < 0 || fraction >= 1 ||
+      (app->keyboard_fraction == fraction && app->editor_fraction == editor)) return;
+  app->keyboard_fraction = fraction;
+  app->editor_fraction = editor;
+  app->dirty = 1;
+  ios_wake(app);
+}
+#endif
+
+#if defined(__EMSCRIPTEN__)
+static App *browser_app;
+extern void rf_web_observe_viewport(void);
+extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
+                          int viewport_w, int viewport_h, int color, int limit);
+static char browser_text[RF_TEXT_SIZE];
+EMSCRIPTEN_KEEPALIVE char *rf_browser_buffer(void) { return browser_text; }
+EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
+{
+  return editor_input(browser_app, browser_text, (size_t)length, preedit);
+}
+
 EMSCRIPTEN_KEEPALIVE void rf_browser_submit(void)
 {
   App *app = browser_app;
-  if (app && browser_editable(app) && compose_ready(app)) activate_control(app, ELEM_QUEUE);
+  if (app && editor_visible(app) && compose_ready(app)) activate_control(app, ELEM_QUEUE);
 }
 
 EMSCRIPTEN_KEEPALIVE void rf_browser_resize(int w, int h)
@@ -2617,7 +2700,7 @@ static void browser_frame(void *data)
     (void)render_frame(app, NULL);
     SDL_Rect box = composer_box(app);
     SDL_Color ink = app->theme->ink;
-    rf_web_editor(browser_editable(app) ? app->text_pane->draft : NULL,
+    rf_web_editor(editor_visible(app) ? app->text_pane->draft : NULL,
                   pane_x(app, DETAIL) + box.x, box.y, box.w, box.h,
                   app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b, TEXT_LIMIT);
   }
@@ -2909,6 +2992,18 @@ int main(int argc, char **argv)
         ? snapshot : NULL;
       int result = render_frame(app, capture);
       if (result) { status = result < 0; break; }
+#ifdef __IPHONEOS__
+      if (editor_visible(app)) {
+        SDL_Rect box = composer_box(app);
+        box.x += pane_x(app, DETAIL);
+        if (!rf_ios_editor_show(window, app, box, app->viewport_w, app->viewport_h,
+                                app->theme->ink, app->text_pane->draft)) {
+          stop_text(app);
+          app->pane->notice = "Cannot open keyboard";
+          app->dirty = 1;
+        }
+      } else rf_ios_editor_close();
+#endif
 #ifdef RF_TRACE_FRAMES
       ++presents;
 #endif
@@ -2945,6 +3040,9 @@ int main(int argc, char **argv)
     if (wait && SDL_WaitEventTimeout(&event, wait) && !input(app, window, &event)) break;
   }
 cleanup:
+#ifdef __IPHONEOS__
+  rf_ios_editor_close();
+#endif
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {
     ghost_clear(&app->ghost);

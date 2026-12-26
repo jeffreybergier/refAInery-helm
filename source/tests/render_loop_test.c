@@ -1,5 +1,6 @@
 /* Exercise the app's update and render steps with SDL's dummy software renderer. */
 #define SDL_MAIN_HANDLED
+#define RF_TEST_PLATFORM_EDITOR
 #include <SDL.h>
 
 static unsigned presents, draws_at_last_present;
@@ -398,6 +399,25 @@ int main(void)
   SDL_SetWindowSize(app->window, 390, 740);
   layout(app, app->window);
   CHECK(!app->multi && app->leaf == DETAIL && !strcmp(app->pane->draft, "keep this on resize"));
+  /* A docked native keyboard reduces usable height, not the SDL surface or
+   * the coordinate system of the touch events coming from that surface. */
+  app->keyboard_fraction = 260.0 / 740;
+  app->editor_fraction = 148.0 / 740;
+  layout(app, app->window);
+  CHECK(app->viewport_h == 740 && app->height == 480);
+  CHECK(editor_input(app, NULL, 0, 1) && !compose_ready(app));
+  CHECK(!strcmp(app->pane->draft, "keep this on resize"));
+  const char *native = "first\n日本語";
+  CHECK(editor_input(app, native, strlen(native), 0) && compose_ready(app));
+  CHECK(!strcmp(app->pane->draft, native));
+  CHECK(!editor_input(app, native, TEXT_LIMIT + 1, 0) && !strcmp(app->pane->draft, native));
+  SDL_Rect raised = composer_box(app), button = queue_box(app);
+  CHECK(raised.h == 148 && button.h >= 70);
+  CHECK(raised.y + raised.h <= 480 && button.y + button.h <= 480);
+  CHECK(hit(app, button.x + 2, button.y + 2) == ELEM_QUEUE);
+  app->keyboard_fraction = 0;
+  layout(app, app->window);
+  CHECK(app->height == 740 && composer_box(app).y + composer_box(app).h == raised.y + raised.h + 260);
   route_pointer(app, 0, 30, 27, 1);
   route_pointer(app, 2, 30, 27, 1);
   CHECK(app->leaf == LIST && app->pane->lv.pos == list_pos);

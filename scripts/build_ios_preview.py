@@ -162,7 +162,7 @@ def build():
                   'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model')]
-    sources.append(ROOT / 'source' / 'iOS' / 'text_coretext.c')
+    sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m'))
     sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 

@@ -526,6 +526,7 @@ typedef struct {
   char author[RF_TITLE_SIZE];
   char body[RF_TEXT_SIZE];
   int64_t time;
+  int from_me;
 } RFReplyPending;
 
 /* Fetch the thread replies under one root event into pending. Returns 1
@@ -570,6 +571,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
           !utf8_copy(slot->id, sizeof slot->id, rid) ||
           !utf8_copy(slot->author, sizeof slot->author, sender) ||
           !utf8_copy(slot->body, sizeof slot->body, body)) continue;
+      slot->from_me = cJSON_IsTrue(get(item, "fromMe"));
       slot->time = epoch(number(item, "timestamp"));
       ++*pending_n; ++added;
     }
@@ -723,6 +725,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     free(joined);
     if (!ok) break;
     if (module == RF_MESS && ok) {
+      ok = rf_store_owner(db, thread, NULL, id, cJSON_IsTrue(get(item, "fromMe"))) == SQLITE_OK;
+      if (!ok) break;
       const cJSON *media = get(item, "media");
       const cJSON *parts = get(item, "parts");
       int edited = cJSON_IsTrue(get(item, "edited"));
@@ -786,7 +790,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     for (size_t i = 0; ok && i < replies_n; ++i)
       ok = rf_store_thread_reply(db, RF_MESS, thread, replies[i].root,
                                  replies[i].id, replies[i].time,
-                                 replies[i].author, replies[i].body) == SQLITE_OK;
+                                 replies[i].author, replies[i].body) == SQLITE_OK &&
+           rf_store_owner(db, thread, replies[i].root, replies[i].id, replies[i].from_me) == SQLITE_OK;
   }
   if (module == RF_FLOOR) {
     ok = ok && transcript_set(db, thread, str(document, "cursor"), older, tier);

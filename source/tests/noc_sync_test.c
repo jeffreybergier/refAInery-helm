@@ -84,6 +84,7 @@ int main(int argc, char **argv)
     CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, entries, 3, &n) == SQLITE_OK && n == 3);
     /* Newest first: multi-part, denied media, then the original message. */
     CHECK(!strcmp(entries[0].id, "$helm-multi"));
+    CHECK(!entries[0].from_me && entries[2].from_me);
     CHECK(!strcmp(entries[1].id, "$helm-denied"));
     CHECK(!strcmp(entries[2].id, "$helm-test"));
     CHECK(!strcmp(entries[2].reply_to, "$helm-root"));
@@ -167,6 +168,7 @@ int main(int argc, char **argv)
     /* Newest first: the second page's reply, then the first page's. */
     CHECK(!strcmp(replies[0].id, "$helm-reply-two"));
     CHECK(replies[0].key.time == 520);
+    CHECK(!replies[0].from_me && replies[1].from_me);
     CHECK(!strcmp(replies[0].author, "Fixture replier"));
     CHECK(!strcmp(replies[0].text, "Second thread reply under the root"));
     CHECK(!strcmp(replies[1].id, "$helm-reply-one"));

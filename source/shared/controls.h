@@ -42,13 +42,13 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   if (live && p->composition[0]) prompt = p->composition;
   else if (live && p->artwork[0]) prompt = "Sticker attached";
   else if (live && p->writing) {
-    edit_preview(&p->edit, p->draft, composer_box(app).w, preview);
+    edit_preview(&p->edit, p->draft, composer_box(app).w, composer_extra(app), preview);
     prompt = preview;
   } else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = "Queue", .disabled = !live || !compose_ready(app) });
+    .title = module == RF_MESS ? "Send" : "Queue", .disabled = !live || !compose_ready(app) });
 }
 
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
@@ -91,7 +91,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     }
   }
   if (p->view_root[0]) return;
-  if (!app->networked || (app->fixture_write && p->can_queue))
+  if (!app->networked || ((app->fixture_write || (module == RF_MESS && app->mess_text)) && p->can_queue))
     composer_controls(app, pass, module, 1);
   if (app->fixture_write && module == RF_MESS && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,

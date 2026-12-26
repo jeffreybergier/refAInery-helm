@@ -161,6 +161,7 @@ static int work(void *opaque)
     int before = sqlite3_total_changes(db.db);
     if (poll) {
       if (w->profile.fixture) (void)rf_noc_dispatch(&noc, &db);
+      else if (w->profile.mess_text) (void)rf_noc_dispatch_text(&noc, &db);
       int floor_ok = !SDL_AtomicGet(&w->stop) && rf_noc_floor(&noc, &db);
       int mess_ok = !SDL_AtomicGet(&w->stop) && rf_noc_mess(&noc, &db);
       backlog = floor_ok || mess_ok;
@@ -273,35 +274,33 @@ static int work(void *opaque)
             response.data = rf_asset_read(&db, &key, now, &response.length);
         }
         int cached = response.data != NULL;
+        unsigned char *rgba = NULL;
+        int rw = 0, rh = 0;
         if (cached || (rf_noc_request(&noc, path, NULL, &response) &&
                        response.status == 200 && response.data)) {
-          unsigned char *rgba = NULL;
-          int rw = 0, rh = 0;
           if (rf_media_decode((const unsigned char *)response.data, response.length,
                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
             if (!cached) {
               (void)rf_asset_save(&db, &key, response.data, response.length, now,
                                   key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES);
             }
-            SDL_LockMutex(w->lock);
-            if (w->m_ready_n < (int)(sizeof w->m_ready / sizeof w->m_ready[0])) {
-              snprintf(w->m_ready[w->m_ready_n].thread, sizeof w->m_ready[0].thread,
-                       "%s", req_thread);
-              snprintf(w->m_ready[w->m_ready_n].event, sizeof w->m_ready[0].event,
-                       "%s", req_event);
-              w->m_ready[w->m_ready_n].part = req_part;
-              w->m_ready[w->m_ready_n].rgba = rgba;
-              w->m_ready[w->m_ready_n].w = rw;
-              w->m_ready[w->m_ready_n].h = rh;
-              w->m_ready_n++;
-              rgba = NULL;
-            }
-            SDL_UnlockMutex(w->lock);
-            if (!rgba) wake_ui(w);
           }
-          free(rgba);
         }
         rf_noc_response_free(&response);
+        /* A failed photo must leave the loading state too. The worker only
+         * starts a fetch with an empty ready ring; it is the sole producer. */
+        if (rgba || req_part == -1) {
+          SDL_LockMutex(w->lock);
+          int i = w->m_ready_n++;
+          snprintf(w->m_ready[i].thread, sizeof w->m_ready[i].thread, "%s", req_thread);
+          snprintf(w->m_ready[i].event, sizeof w->m_ready[i].event, "%s", req_event);
+          w->m_ready[i].part = req_part;
+          w->m_ready[i].rgba = rgba;
+          w->m_ready[i].w = rw;
+          w->m_ready[i].h = rh;
+          SDL_UnlockMutex(w->lock);
+          wake_ui(w);
+        }
       }
     }
     /* One background operation per turn. Give visible artwork first use
@@ -344,6 +343,7 @@ int rf_noc_worker_start(RFNocWorker *w)
   return w->thread != NULL;
 }
 
+int rf_noc_worker_text(const RFNocWorker *w) { return w && w->profile.mess_text; }
 int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->profile.fixture; }
 
 int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,

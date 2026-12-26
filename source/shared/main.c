@@ -98,6 +98,9 @@ typedef struct {
   size_t pending_n;
   RFThread win_threads[WIN_ROWS];
   RFEntry win_entries[WIN_ROWS];
+  char *full[WIN_ROWS];
+  char reactions[WIN_ROWS][128];
+  int chat_width;
   RFSend win_pending[OUTBOX_MAX];
   char thread[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
@@ -168,7 +171,8 @@ typedef struct {
   RFNocWorker *noc;
   unsigned noc_revision;
 #endif
-  int networked, fixture_write;
+  int networked, fixture_write, mess_text;
+  char photo[RF_ID_SIZE];
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
    * dispatch/draw/update it always points at the navigation leaf. */
@@ -195,6 +199,8 @@ typedef struct {
   int media_w[MEDIA_CACHE], media_h[MEDIA_CACHE];
   unsigned media_tick[MEDIA_CACHE];
   unsigned media_clock;
+  char failed_media[16][MEDIA_KEY_SIZE];
+  unsigned failed_next;
 #ifdef RF_BENCHMARK
   RFBench bench;
 #endif
@@ -347,6 +353,7 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
 #ifdef RF_TRACE_FRAMES
   boot("media: uploaded %dx%d\n", w, h);
 #endif
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
   app->media_tex[slot] = tex;
   app->dirty = 1;
   (void)snprintf(app->media_key[slot], sizeof app->media_key[0], "%s", key);
@@ -420,18 +427,26 @@ static int pf_part(const RFPart *p, void *ctx)
 
 /* Prefetch artwork for the visible window only; the worker owns fetching and
  * decoding so the render loop stays free of network I/O. */
-static void prefetch_entries(App *app)
+static int media_failed(App *app, const char *key)
+{
+  for (int i = 0; i < 16; ++i) if (!strcmp(app->failed_media[i], key)) return 1;
+  return 0;
+}
+
+static void prefetch_entries(App *app, RFRange visible)
 {
   if (!app->networked || !app->noc) return;
   for (int i = 0; i < app->pane->win_n; ++i) {
+    size_t row = (size_t)(app->pane->count - 1 - app->pane->win_first - i);
+    if (row < visible.first || row >= visible.end) continue;
     const RFEntry *item = &app->pane->win_entries[i];
-    if (!item->id[0]) continue;
+    if (!item->id[0] || item->redacted) continue;
     PfCtx pc = { app, item, 0 };
     if (item->parts[0]) (void)rf_parts_walk(item->parts, pf_part, &pc);
-    if (item->media_available) {
+    if (item->media_available && (!strcmp(item->media_kind, "image") || !strcmp(item->media_kind, "sticker"))) {
       char key[MEDIA_KEY_SIZE];
       (void)rf_media_key_of(key, sizeof key, app->pane->thread, item->id, -1);
-      if (media_cache_find(app, key) < 0)
+      if (media_cache_find(app, key) < 0 && !media_failed(app, key))
         rf_noc_worker_media_request(app->noc, app->pane->thread, item->id, -1);
     }
   }
@@ -457,7 +472,10 @@ static void reap_media(App *app)
       continue;
     }
     (void)rf_media_key_of(key, sizeof key, thread, event, part);
-    if (media_cache_find(app, key) >= 0) free(rgba);
+    if (!rgba) {
+      snprintf(app->failed_media[app->failed_next++ % 16], MEDIA_KEY_SIZE, "%s", key);
+      app->dirty = 1;
+    } else if (media_cache_find(app, key) >= 0) free(rgba);
     else media_cache_put(app, key, rgba, w, h);
   }
 }
@@ -485,7 +503,14 @@ static int detail_top(const App *app)
   return tools_visible(app) ? (app->fixture_write ? 172 : 136) : HEAD;
 }
 
-static int area_height(const App *app) { return app->height - detail_top(app) - FOOT; }
+static int composer_extra(const App *app)
+{
+  const Pane *p = app->pane;
+  return p->screen == DETAIL && p->module == RF_MESS && p->writing &&
+    (strchr(p->draft, '\n') || strlen(p->draft) > (size_t)(app->width - 143)/16) ? 42 : 0;
+}
+
+static int area_height(const App *app) { return app->height - detail_top(app) - FOOT - composer_extra(app); }
 
 /* NOC-connected FLOOR lists render the session run model instead of raw
  * threads; the control strip and search field shift the list window down. */
@@ -512,7 +537,7 @@ static int list_top(const App *app)
 }
 static int list_height(const App *app)
 {
-  return app->height - FOOT - list_top(app);
+  return app->height - FOOT - list_top(app) - composer_extra(app);
 }
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
@@ -545,7 +570,7 @@ static SDL_Rect card_box(const App *app, int i)
 static SDL_Rect stats_close_box(const App *app)
 { return (SDL_Rect){ (app->width - 80) / 2, app->height - 92, 80, 30 }; }
 static SDL_Rect composer_box(const App *app)
-{ return (SDL_Rect){ 15, app->height - FOOT + 25, app->width - 119, 35 }; }
+{ int extra = composer_extra(app); return (SDL_Rect){ 15, app->height - FOOT + 25 - extra, app->width - 119, 35 + extra }; }
 static SDL_Rect queue_box(const App *app)
 { return (SDL_Rect){ app->width - 96, app->height - FOOT + 25, 83, 35 }; }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
@@ -653,16 +678,24 @@ static RFRowSource row_source(const App *app)
     .pending_n = app->pane->pending_n };
 }
 
+static void chat_measure(App *app, int area);
+
 /* Preparation runs after input and physics, never during a draw. */
-static void prepare_rows(App *app)
+static void prepare_window(App *app)
 {
   RFRowSource source = row_source(app);
   if (source.kind != RF_ROWS_THREADS && source.kind != RF_ROWS_ENTRIES) return;
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
-  RFRange visible = rf_visible((int)app->pane->lv.pos, area, row_height(app), total_rows(app));
+  int chat = source.kind == RF_ROWS_ENTRIES && app->pane->module == RF_MESS;
+  RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
+  if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
   if (span.first >= span.end || (rf_rows_slot(source, (long)span.first) >= 0 &&
-                                 rf_rows_slot(source, (long)span.end - 1) >= 0)) return;
+                                 rf_rows_slot(source, (long)span.end - 1) >= 0)) {
+    if (chat && (app->pane->chat_width != app->width || (!app->pane->win_n &&
+        app->pane->lv.measured != (int)app->pane->pending_n))) chat_measure(app, area);
+    return;
+  }
   /* Keep visible rows in the page; trim overscan first on tall displays. */
   int visible_rows = (int)(span.end - span.first);
   int over = visible_rows >= WIN_ROWS ? 0 : (WIN_ROWS - visible_rows) / 2;
@@ -693,12 +726,19 @@ static void prepare_rows(App *app)
   if (rc2 == SQLITE_OK) {
     app->pane->win_first = (int)want;
     app->pane->win_n = (int)got;
-#ifdef RF_NOC_CLIENT
-    if (app->pane->screen == DETAIL && app->pane->module == RF_MESS) prefetch_entries(app);
-#endif
+    if (chat) chat_measure(app, area);
   } else {
     app->pane->notice = "Local database error";
   }
+}
+
+static void prepare_rows(App *app)
+{
+  prepare_window(app);
+#ifdef RF_NOC_CLIENT
+  if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
+    prefetch_entries(app, rf_list_range(&app->pane->lv, area_height(app), 86, total_rows(app)));
+#endif
 }
 
 static RFState row_state(void *ctx, int row)
@@ -757,6 +797,8 @@ static const char *outbox_label(RFSendState status)
   return "QUEUED";
 }
 
+#include "chat.h"
+
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
 {
@@ -765,6 +807,10 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   App *app = rc->app;
   int height = row_h(ctx);
   const RFRowSource rows = rc->view->rows;
+  if (rows.kind == RF_ROWS_ENTRIES && rc->view->module == RF_MESS) {
+    chat_draw(rc, row, y, width, dx, theme);
+    return;
+  }
   if (rows.kind == RF_ROWS_SESSIONS) {
     int idx = rf_rows_slot(rows, row);
     if (idx < 0) return;
@@ -837,46 +883,10 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
         (void)snprintf(body + used, sizeof body - used, " · reply");
       if (item->thread_root[0])
         (void)snprintf(body, sizeof body, "↳ %s", text);
-      /* Append committed reactions (MESS only): a bounded, index-local SQLite
-       * read, so the render loop still performs no reaction fetch or parse.
-       * Thread-browsing rows carry no reactions and skip the read. */
-      if (app->pane->module == RF_MESS && !app->pane->view_root[0]) {
-        char summary[256];
-        size_t len = strlen(body);
-        if (reactions_summary(&app->store, app->pane->module, app->pane->thread, item->id,
-                              summary, sizeof summary) &&
-            len + strlen(summary) + 2 < sizeof body)
-          (void)snprintf(body + len, sizeof body - len, " %s", summary);
-      }
       text = body;
     }
     rf_label(&app->ui, item->author, 32 + dx, y + 10, 270 + extra, 1, RF_ACCENT);
     rf_label(&app->ui, text, 32 + dx, y + 31, 293 + extra, 2, item->redacted ? RF_BODY_MUTED : RF_BODY);
-#ifdef RF_NOC_CLIENT
-    {
-      int matches = 0, drawn = 0, tx = 32 + dx;
-      for (int i = 0; i < MEDIA_CACHE; ++i) {
-        if (!app->media_tex[i] || !rf_media_key_match(app->media_key[i], rc->view->thread, item->id))
-          continue;
-        ++matches;
-        if (drawn == 6) continue;
-        int th = 20;
-        int tw = app->media_w[i] * th / (app->media_h[i] ? app->media_h[i] : 1);
-        if (tw < 8) tw = 8;
-        if (tw > 96) tw = 96;
-        if (tx + tw > dx + width - 24) break;
-        SDL_Rect dst = { tx, y + 61, tw, th };
-        SDL_RenderCopy(renderer, app->media_tex[i], NULL, &dst);
-        tx += tw + 6;
-        ++drawn;
-      }
-      if (matches > drawn) {
-        char more[16];
-        (void)snprintf(more, sizeof more, "+%d", matches - drawn);
-        rf_label(&app->ui, more, tx, y + 63, 40, 1, RF_CAPTION);
-      }
-    }
-#endif
   } else {
     long q = (long)row - rc->view->count;
     if (q < 0 || (size_t)q >= rows.pending_n) return;
@@ -1166,7 +1176,7 @@ static int compose_ready(const App *app)
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
   return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-    (!app->networked || (app->fixture_write && app->pane->can_queue)) &&
+    (!app->networked || ((app->fixture_write || (app->mess_text && app->pane->module == RF_MESS)) && app->pane->can_queue)) &&
     (!app->pane->steer || app->pane->can_cancel) &&
     !app->pane->composition[0] &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
@@ -1239,6 +1249,14 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
+  if (app->photo[0]) {
+    SDL_Rect frame = {0, 0, app->viewport_w, app->height};
+    rf_fill(app->renderer, frame, app->theme->soot);
+    frame.y = 42; frame.h -= 48;
+    int loaded = chat_image(app, app->panes[DETAIL].thread, app->photo, -1, frame);
+    if (loaded <= 0) rf_label(&app->ui, loaded ? "Image unavailable" : "Loading image…", 24, app->height/2, 260, 1, RF_NOTE);
+    rf_label(&app->ui, "‹ Close photo", 16, 12, 200, 1, RF_ACCENT);
+  }
 #ifdef RF_BENCHMARK
   app->bench.misses += app->ui.misses;
 #endif
@@ -1250,7 +1268,10 @@ static int queue_draft(App *app)
 {
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
-    if (!app->fixture_write) return 0;
+    if (!app->fixture_write) {
+      if (!app->mess_text || app->pane->module != RF_MESS || app->pane->artwork[0]) return 0;
+      return rf_noc_queue(&app->store, RF_MESS, app->pane->thread, app->pane->draft, NULL);
+    }
     if (app->pane->module == RF_FLOOR && app->pane->session_detail) {
       RFNocCompose action = app->pane->steer ? RF_NOC_STEER :
         app->pane->session_managed ? RF_NOC_REPLY : RF_NOC_PROMPT;
@@ -1333,7 +1354,7 @@ static void refresh_detail(App *app)
     if (p->request_only) p->notice = active && state.status[0] ? "Waiting for session" : "Request no longer active";
   }
 #ifdef RF_NOC_CLIENT
-  app->pane->can_queue = app->fixture_write && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
+  app->pane->can_queue = (app->fixture_write || (app->mess_text && app->pane->module == RF_MESS)) && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
 #endif
   long count = 0;
   /* Thread browsing counts the committed replies under view_root; the
@@ -1356,14 +1377,15 @@ static void refresh_detail(App *app)
     n = 0;
   }
   app->pane->pending_n = n;
-  app->pane->win_first = -1;
+  app->pane->chat_width = 0;
+  app->pane->win_first = 0;
   app->pane->win_n = 0;
   app->dirty = 1;
 }
 
 static void save_anchor(Pane *p, char *id)
 {
-  long index = p->count - 1 - (long)(p->lv.pos / 86) - p->win_first;
+  long index = p->count - 1 - rf_list_index(&p->lv, (int)p->lv.pos, 86) - p->win_first;
   id[0] = 0;
   if (index >= 0 && index < p->win_n)
     snprintf(id, RF_ID_SIZE, "%s", p->win_entries[index].id);
@@ -1373,7 +1395,13 @@ static void restore_anchor(App *app, const char *id, double pos)
 {
   Pane *p = app->pane;
   long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id, p->newest) : -1;
-  p->lv.pos = row < 0 ? pos : row * 86.0 + (pos - (long)(pos / 86) * 86.0);
+  long old = rf_list_index(&p->lv, (int)pos, 86);
+  double inset = pos - rf_list_y(&p->lv, old, 86);
+  if (row >= 0) {
+    p->lv.first += row - old;
+    if (p->lv.first < 0) p->lv.first = p->lv.measured = 0;
+  }
+  p->lv.pos = row < 0 ? pos : rf_list_y(&p->lv, row, 86) + inset;
 }
 
 static void refresh_visible_detail(App *app)
@@ -1454,7 +1482,7 @@ static void freeze_outgoing(App *app)
 {
   Ghost *g = &app->ghost;
   g->view = live_view(app);
-  RFRange visible = rf_visible((int)app->pane->lv.pos, g->view.height, row_height(app), total_rows(app));
+  RFRange visible = rf_list_range(&app->pane->lv, g->view.height, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(g->view.rows.kind, (size_t)g->view.count, visible);
   g->view.rows = rf_rows_freeze(&g->rows, g->view.rows, span);
   (void)snprintf(g->title, sizeof g->title, "%s", app->pane->title);
@@ -1489,6 +1517,7 @@ static void go(App *app, Screen next)
   app->pane = &app->panes[next];
   if (push) {
     rf_session_clear(&app->pane->smodel);
+    chat_clear(app->pane);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next;
     app->pane->module = origin->module;
@@ -1707,6 +1736,12 @@ static void activate_control(App *app, int id)
         (void)rf_store_outbox(&app->store, app->pane->module, app->pane->thread,
                               app->pane->win_pending, OUTBOX_MAX, &n);
         app->pane->pending_n = n;
+        if (app->pane->module == RF_MESS) {
+          app->pane->win_n = app->pane->chat_width = 0;
+          RowCtx context = {.app = app};
+          RFListModel model = make_model(&context);
+          rf_list_scroll_to(&app->pane->lv, &model, area_height(app), INT_MAX);
+        }
         /* A standalone sticker never consumes the text/inline emoji draft. */
         if (!app->pane->artwork[0]) {
           app->pane->draft[0] = '\0';
@@ -1730,7 +1765,7 @@ static void activate_control(App *app, int id)
        * status lookup and re-dispatches the SAME operationId and payload
        * only if the lookup says it never landed; the UI thread performs no
        * network I/O and never creates a second operation. */
-      if (app->fixture_write && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
+      if ((app->fixture_write || app->mess_text) && app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
         long q = (long)i - app->pane->count;
         if (q >= 0 && (size_t)q < app->pane->pending_n) {
           const RFSend *item = &app->pane->win_pending[app->pane->pending_n - (size_t)q - 1];
@@ -1755,6 +1790,15 @@ static void activate_control(App *app, int id)
       if (slot < 0 || slot >= p->win_n) return;
       const RFEntry *item = &p->win_entries[slot];
       if (item->redacted) return;
+      if (p->module == RF_MESS && item->media_available && chat_art(item)) {
+        stop_text(app);
+        snprintf(app->photo, sizeof app->photo, "%s", item->id);
+#ifdef RF_NOC_CLIENT
+        if (app->noc) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
+#endif
+        app->dirty = 1;
+        return;
+      }
       reader->text = rf_store_body(&app->store, p->module, p->thread, p->view_root, item->id);
       if (!reader->text) p->notice = "Message unavailable";
       else {
@@ -2055,6 +2099,15 @@ static void layout(App *app, SDL_Window *window)
 
 static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
+  if (app->photo[0]) {
+    if (event->type == SDL_MOUSEBUTTONUP || event->type == SDL_FINGERUP ||
+        (event->type == SDL_KEYDOWN && event->key.keysym.sym == SDLK_ESCAPE)) {
+      app->photo[0] = 0; app->dirty = 1;
+      return 1;
+    }
+    if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_FINGERDOWN ||
+        event->type == SDL_MOUSEWHEEL || event->type == SDL_KEYDOWN) return 1;
+  }
   if (app->text_pane && (event->type == SDL_TEXTINPUT || event->type == SDL_TEXTEDITING ||
       (event->type == SDL_KEYDOWN && event->key.keysym.sym != SDLK_ESCAPE)))
     app->pane = app->text_pane;
@@ -2161,6 +2214,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
                                         event->key.keysym.sym == SDLK_2)) {
         SDL_Rect card = card_box(app, event->key.keysym.sym == SDLK_2);
         click(app, card.x + 1, card.y + 1);
+      }
+      else if (event->key.keysym.sym == SDLK_TAB && app->pane->screen == DETAIL &&
+               app->pane->module == RF_MESS && !app->pane->writing) {
+        SDL_Rect field = composer_box(app);
+        click(app, field.x + 5, field.y + 5);
       }
       else if (event->key.keysym.sym == SDLK_RETURN && app->pane->screen == LIST &&
                app->text_pane != app->pane)
@@ -2485,6 +2543,8 @@ static int seed(RFStore *store)
           (j % 2 ? "Coordinator" : "Worker");
         rc = rf_store_entry(store, (RFModule)module, thread, event, j, author,
                             (module == RF_MESS ? chat : floor)[j % 5]);
+        if (rc == SQLITE_OK && module == RF_MESS && j % 2)
+          rc = rf_store_owner(store, thread, NULL, event, 1);
       }
     }
   }
@@ -2651,6 +2711,7 @@ int main(int argc, char **argv)
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
     app->fixture_write = rf_noc_worker_writable(app->noc);
+    app->mess_text = rf_noc_worker_text(app->noc);
     if (!rf_noc_worker_start(app->noc)) app->pane->notice = "NOC worker unavailable";
     boot("boot: worker-started\n");
   }
@@ -2755,6 +2816,7 @@ cleanup:
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     reader_close(&app->panes[DETAIL].reader);
     rf_session_clear(&app->panes[LIST].smodel);
+    chat_clear(&app->panes[DETAIL]);
     free(app);
   }
   if (window) SDL_DestroyWindow(window);

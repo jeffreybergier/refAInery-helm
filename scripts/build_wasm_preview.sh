@@ -30,9 +30,9 @@ emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
 emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \
   -c source/web/noc_platform.c -o "$src/noc_platform.o"
-emcc -O2 -std=c11 -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
+emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
-  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8 \
+  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,addRunDependency,removeRunDependency \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
   source/shared/main.c source/shared/ui.c source/shared/store.c \

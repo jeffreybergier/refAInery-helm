@@ -2,12 +2,12 @@ import { readNoc } from './noc-protocol.mjs';
 
 // Deliver HTTP bytes to the shared C transport worker's mailbox. The main
 // browser thread does not interpret MESS or FLOOR responses.
-export async function request(module, path, body, limit, mailbox) {
+export async function request(module, path, body, limit, mailbox, json) {
   const slot = mailbox >>> 2;
   let result;
   try {
     if (!module.nocRevoked) {
-      result = await readNoc(path, limit, (chunk, offset) => module.HEAPU8.set(chunk, body + offset));
+      result = await readNoc(path, limit, (chunk, offset) => module.HEAPU8.set(chunk, body + offset), module.nocContext, json);
       if (result.status === 401) module.nocUnauthorized();
     }
   } finally {

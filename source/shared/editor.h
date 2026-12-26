@@ -65,18 +65,24 @@ static int edit_key(RFEdit *e, char *text, SDL_Keysym key)
 }
 
 /* Keep the caret visible in the compact field, including after long pastes. */
-static void edit_preview(const RFEdit *e, const char *text, int width, char *out)
+static void edit_preview(const RFEdit *e, const char *text, int width, int multiline, char *out)
 {
   size_t len = strlen(text), pos = e->caret > len ? len : e->caret, start = pos;
   int columns = width / 16 - 2;
   if (columns > 100) columns = 100;
-  for (int i = 0; i < columns * 2 / 3 && start; ++i) start = edit_step(text, start, 0);
+  if (multiline) columns *= 3;
+  int breaks = 0;
+  for (int i = 0; i < columns * 2 / 3 && start; ++i) {
+    size_t prev = edit_step(text, start, 0);
+    if (multiline && text[prev] == '\n' && ++breaks > 2) break;
+    start = prev;
+  }
   for (int i = 0; i < columns && start <= len; ++i) {
     if (start == pos) *out++ = '|';
     else if (start == e->anchor) *out++ = ':';
     if (start == len) break;
     size_t next = edit_step(text, start, 1);
-    if (text[start] == '\n' || text[start] == '\r' || text[start] == '\t') *out++ = ' ';
+    if ((!multiline && text[start] == '\n') || text[start] == '\r' || text[start] == '\t') *out++ = ' ';
     else { memcpy(out, text + start, next - start); out += next - start; }
     start = next;
   }

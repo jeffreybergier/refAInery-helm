@@ -121,7 +121,7 @@ const fixtureImported = new Set(['emoji-helmtest']);
 // the worker's bounded page-following is exercised; stateless, keyed only
 // on the incoming cursor.
 const threadItems = [
-  { id: '$helm-reply-one', sender: 'Fixture replier', timestamp: 510,
+  { id: '$helm-reply-one', fromMe: true, sender: 'Fixture replier', timestamp: 510,
     text: 'First thread reply under the root' },
   { id: '$helm-reply-two', sender: 'Fixture replier', timestamp: 520,
     text: 'Second thread reply under the root' },
@@ -225,7 +225,7 @@ const hub = {
         text: 'The quoted root message',
         parts: [{ text: 'The quoted root message' }] },
       // --- end reply-inspector fixture ---
-      { id: '$helm-test', sender: 'Fixture sender', timestamp: 600,
+      { id: '$helm-test', fromMe: true, sender: 'Fixture sender', timestamp: 600,
         text: 'A cached MESS message',
         parts: [{ text: 'A cached ' }, { emoji: '🎉', available: true },
           { text: 'MESS message' }],

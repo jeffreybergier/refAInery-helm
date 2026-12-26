@@ -35,6 +35,16 @@ int main(void)
   rf_list_reset(&view);
   CHECK(rf_list_max(&view, &model, area) == max);
 
+  view.first = 2;
+  view.measured = 2;
+  view.offset[1] = 220;
+  view.offset[2] = 240;
+  CHECK(rf_list_max(&view, &model, area) == max + 160);
+  CHECK(rf_list_row_at(&view, &model, 0, 299, area) == 2);
+  CHECK(rf_list_row_at(&view, &model, 0, 300, area) == 3);
+  CHECK(rf_list_row_at(&view, &model, 0, 320, area) == 4);
+  rf_list_reset(&view);
+
   /* Dragging past the bottom stretches with diminishing resistance. */
   rf_list_press(&view, 0, 0);
   rf_list_move(&view, 4000, &model, area, 100);

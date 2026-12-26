@@ -102,8 +102,8 @@ static void draw_pane(App *app)
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, &bounds);
-  int y = app->height - FOOT;
-  rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, FOOT }, theme->dark);
+  int y = app->height - FOOT - composer_extra(app);
+  rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
   if (app->slide > 0) {
     /* Push/pop: both screens move with a gentle ease. */
     double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
@@ -138,6 +138,10 @@ static void draw_pane(App *app)
 #ifdef RF_NOC_CLIENT
   if (app->networked && !app->pane->notice) {
     int health = rf_noc_worker_health(app->noc, app->pane->screen == HOME ? 0 : app->pane->module);
+    if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
+      status = app->pane->view_root[0] ? "Thread · read only" : app->pane->can_queue ?
+        "Enter to send · Shift+Enter for a new line" : app->mess_text || app->fixture_write ?
+        "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
     if (!health) status = "Connecting to NOC…";
     if (health < 0) status = "List refresh failed · cached data may be stale";
     if (app->pane->screen == LIST && !app->pane->count && health > 0)

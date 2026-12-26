@@ -35,6 +35,7 @@ typedef struct {
 typedef struct {
   RFKey key;
   char id[RF_ID_SIZE];
+  int from_me;
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
   int edited;
@@ -136,6 +137,7 @@ char *rf_store_body(RFStore *store, RFModule module, const char *thread,
                     const char *root, const char *id);
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
                        const char *root, const char *id, int newest);
+int rf_store_owner(RFStore *store, const char *thread, const char *root, const char *id, int mine);
 int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
                    const char *text);

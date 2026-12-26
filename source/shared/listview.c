@@ -41,10 +41,40 @@ static double rubber(double pos, double max)
   return pos;
 }
 
-static double list_max(const RFListModel *model, int area)
+int rf_list_y(const RFListView *v, long row, int h)
 {
-  double total = (double)model->count(model->ctx) *
-                 (double)model->row_height(model->ctx);
+  long n = row - v->first;
+  if (n < 0) n = 0;
+  if (n > v->measured) n = v->measured;
+  double y = (double)(row - n) * h + v->offset[n];
+  return y > INT_MAX ? INT_MAX : (int)y;
+}
+
+long rf_list_index(const RFListView *v, int y, int h)
+{
+  if (y <= 0 || h <= 0) return 0;
+  int delta = y - rf_list_y(v, v->first, h);
+  if (delta < 0) return y / h;
+  int lo = 0, hi = v->measured;
+  if (delta >= v->offset[hi]) return v->first + hi + (delta - v->offset[hi]) / h;
+  while (hi - lo > 1) {
+    int mid = (hi + lo) / 2;
+    if (v->offset[mid] > delta) hi = mid; else lo = mid;
+  }
+  return v->first + lo;
+}
+
+RFRange rf_list_range(const RFListView *v, int area, int h, size_t count)
+{
+  if (!v->measured) return rf_visible((int)v->pos, area, h, count);
+  size_t first = (size_t)rf_list_index(v, (int)v->pos, h);
+  size_t end = (size_t)rf_list_index(v, (int)fmin(INT_MAX, v->pos + area), h) + 1;
+  return (RFRange){first < count ? first : count, end < count ? end : count};
+}
+
+static double list_max(const RFListView *view, const RFListModel *model, int area)
+{
+  double total = rf_list_y(view, model->count(model->ctx), model->row_height(model->ctx));
   double max = total - area;
   return max > 0 ? max : 0;
 }
@@ -56,14 +86,12 @@ void rf_list_reset(RFListView *view)
 
 double rf_list_max(const RFListView *view, const RFListModel *model, int area)
 {
-  (void)view;
-  return list_max(model, area);
+  return list_max(view, model, area);
 }
 
 static int clamp_pos(const RFListView *view, const RFListModel *model, int area)
 {
-  return rf_scroll_clamp((int)view->pos, area, model->row_height(model->ctx),
-                         (size_t)model->count(model->ctx));
+  return (int)fmax(0, fmin(view->pos, list_max(view, model, area)));
 }
 
 void rf_list_scroll_to(RFListView *view, const RFListModel *model, int area,
@@ -73,9 +101,7 @@ void rf_list_scroll_to(RFListView *view, const RFListModel *model, int area,
   if (y < 0) y = 0;
   view->velocity = 0;
   view->fling = 0;
-  view->pos = (double)rf_scroll_clamp((int)y, area,
-                                      model->row_height(model->ctx),
-                                      (size_t)model->count(model->ctx));
+  view->pos = fmin(y, list_max(view, model, area));
 }
 
 void rf_list_press(RFListView *view, double pos, unsigned now)
@@ -92,7 +118,7 @@ void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
 {
   view->drag_total += dy;
   view->pos = rubber(view->drag_anchor + view->drag_total,
-                     list_max(model, area));
+                     list_max(view, model, area));
   unsigned dt = now - view->last_move;
   if (dt > 0) {
     double inst = (double)dy * 1000.0 / dt;
@@ -103,7 +129,7 @@ void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
 
 void rf_list_release(RFListView *view, const RFListModel *model, int area)
 {
-  double max = list_max(model, area);
+  double max = list_max(view, model, area);
   view->fling = view->pos < 0.0 || view->pos > max ||
     fabs(view->velocity) >= FLING_MIN;
   if (!view->fling) view->velocity = 0;
@@ -113,7 +139,7 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
                     double dt)
 {
   if (!view->fling) return 0;
-  double max = list_max(model, area);
+  double max = list_max(view, model, area);
   double pos = view->pos;
   double v = view->velocity;
   if (pos < 0.0 || pos > max) {
@@ -172,9 +198,9 @@ void rf_list_draw(const RFListView *view, const RFListModel *model,
   int rh = model->row_height(model->ctx);
   SDL_Rect clip = { 0, top, width, area };
   (void)SDL_RenderSetClipRect(renderer, &clip);
-  RFRange range = rf_visible((int)view->pos, area, rh, (size_t)total);
+  RFRange range = rf_list_range(view, area, rh, (size_t)total);
   for (long i = (long)range.first; i < (long)range.end; ++i) {
-    int y = top + (int)i * rh - (int)view->pos;
+    int y = top + rf_list_y(view, i, rh) - (int)view->pos;
     if (anim >= 0) {
       y += rf_list_drop(anim - (int)i * ROW_STAGGER);
     } else if (exitp >= 0.0) {
@@ -195,11 +221,10 @@ void rf_list_bar(const RFListView *view, const RFListModel *model,
 {
   long total = model->count(model->ctx);
   if (!view->bar || total <= 0) return;
-  int rh = model->row_height(model->ctx);
-  double max = list_max(model, area);
+  double max = list_max(view, model, area);
   if (max <= 0) return;
   int track = area - 8;
-  int len = (int)((double)area / ((double)total * rh) * track);
+  int len = (int)((double)area / (max + area) * track);
   if (len < BAR_MIN) len = BAR_MIN;
   if (len > track) len = track;
   double p = view->pos;
@@ -222,6 +247,6 @@ int rf_list_row_at(const RFListView *view, const RFListModel *model, int top,
   if (rh <= 0) return -1;
   long i = (long)clamp_pos(view, model, area) + y - top;
   if (i < 0) return -1;
-  i /= rh;
+  i = rf_list_index(view, (int)i, rh);
   return i < model->count(model->ctx) ? (int)i : -1;
 }

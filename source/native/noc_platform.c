@@ -43,9 +43,19 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
   FILE *file = fdopen(fd, "r");
   if (!file) { close(fd); return -1; }
   int ok = line(file, w->origin, sizeof w->origin) &&
-    line(file, w->pat, sizeof w->pat) && fgetc(file) == EOF &&
+    line(file, w->pat, sizeof w->pat) &&
     rf_noc_origin_valid(w->origin) && strlen(w->pat) == 68 &&
     !strncmp(w->pat, "rfn_", 4) && strspn(w->pat + 4, "0123456789abcdef") == 64;
+  char mode[32];
+  if (ok && !feof(file)) {
+    int c = fgetc(file);
+    if (c != EOF) {
+      ungetc(c, file);
+      ok = line(file, mode, sizeof mode) && !strcmp(mode, "mess-text") && fgetc(file) == EOF;
+      w->mess_text = ok;
+    }
+  }
+  if (ferror(file)) ok = 0;
   fclose(file);
   if (ok) {
     char auth_scope[sizeof w->origin + sizeof w->pat + 1], name[80];

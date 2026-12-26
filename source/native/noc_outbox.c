@@ -184,7 +184,7 @@ static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
 }
 
 static int record(RFStore *db, const char *op, const char *wire, const char *receipt,
-                  RFSendState previous, RFSendState next)
+                  RFSendState previous, RFSendState next, const char *event)
 {
   if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *q = NULL;
@@ -196,14 +196,19 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
     sqlite3_bind_int64(q, 4, (sqlite3_int64)time(NULL)) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(q);
   ok = ok && rf_store_send_state(db, op, previous, next) == SQLITE_OK;
+  if (ok && event && *event) {
+    ok = sqlite3_prepare_v2(db->db, "UPDATE outbox SET echo=?1 WHERE operation=?2", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_text(q, 1, event, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(q, 2, op, -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
+    sqlite3_finalize(q);
+  }
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
   (void)rf_store_rollback(db);
   return 0;
 }
 
-int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
+static int dispatch(const RFNoc *noc, RFStore *db, int text_only)
 {
-  if (strncmp(noc->origin, "https://127.0.0.1:", 18)) return 0;
   sqlite3_stmt *q = NULL;
   char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "";
   RFModule module = 0;
@@ -213,7 +218,11 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path,o.artwork "
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
+      "AND (?2=0 OR (o.module=1 AND o.artwork='' AND a.kind IS NULL AND EXISTS "
+      "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
+      "AND t.provider=n.provider AND t.account=n.account))) "
       "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_int(q, 2, text_only) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
@@ -229,17 +238,17 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   }
   sqlite3_finalize(q);
   /* A prompt has no server-side replay key. After a crash or lost ACK, never repeat it. */
-  if (prompt && state == RF_SENDING) return record(db, op, NULL, NULL, state, RF_UNKNOWN);
+  if (prompt && state == RF_SENDING) return record(db, op, NULL, NULL, state, RF_UNKNOWN, NULL);
   if (!wire) return 0;
   // The exact immutable JSON and sending state are committed before any POST.
-  if (!record(db, op, wire, NULL, state, RF_SENDING)) { cJSON_free(wire); return 0; }
+  if (!record(db, op, wire, NULL, state, RF_SENDING, NULL)) { cJSON_free(wire); return 0; }
   RFResponse r = {0};
   int send = 1, ok = 0;
   if (module == RF_MESS && state != RF_QUEUED) {
     snprintf(path, sizeof path, "/api/mess/send-status?operationId=%s", op);
     ok = rf_noc_request(noc, path, NULL, &r);
     send = ok && r.status == 404;
-    if (send) rf_noc_response_free(&r);
+    if (send) { rf_noc_response_free(&r); path[0] = 0; }
   }
   if (send) {
     if (!*path) {
@@ -276,9 +285,21 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
     }
   } else if (ok && send && (r.status == 400 || r.status == 401 || r.status == 403 || r.status == 409))
     next = RF_FAILED;
-  int committed = record(db, op, NULL, receipt, RF_SENDING, next);
+  const char *event = module == RF_MESS && next == RF_ACCEPTED ?
+    cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "eventId")) : NULL;
+  int committed = record(db, op, NULL, receipt, RF_SENDING, next, event);
   cJSON_Delete(value);
   rf_noc_response_free(&r);
   cJSON_free(wire);
   return committed;
+}
+
+int rf_noc_dispatch_text(const RFNoc *noc, RFStore *db)
+{
+  return dispatch(noc, db, 1);
+}
+
+int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
+{
+  return !strncmp(noc->origin, "https://127.0.0.1:", 18) && dispatch(noc, db, 0);
 }

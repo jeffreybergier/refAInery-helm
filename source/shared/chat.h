@@ -1,0 +1,234 @@
+#ifndef RF_CHAT_H
+#define RF_CHAT_H
+
+/* Shared line breaker for measurement and painting. Keep UTF-8 intact and
+ * reserve one inline cell per custom emoji, even before its texture arrives. */
+typedef struct {
+  App *app;
+  const char *room, *event;
+  int x, y, limit, used, widest, line, index;
+} ChatFlow;
+
+static void chat_break(ChatFlow *f)
+{
+  if (f->used > f->widest) f->widest = f->used;
+  f->used = 0;
+  ++f->line;
+}
+
+static void chat_text(ChatFlow *f, const char *s, size_t len)
+{
+  while (len) {
+    char run[512];
+    size_t n = 0, space = 0;
+    int w = 0, before_space = 0;
+    while (n < len && s[n] != '\n' && n + 4 < sizeof run) {
+      unsigned char c = (unsigned char)s[n];
+      int advance = c >= 128 || strchr("WM@%", c) ? 16 : strchr(" .,:;il!", c) ? 5 : 10;
+      if (f->used + w + advance > f->limit) {
+        if (space) { n = space; w = before_space; }
+        break;
+      }
+      w += advance;
+      ++n;
+      while (n < len && ((unsigned char)s[n] & 192) == 128) ++n;
+      if (c == ' ') { space = n; before_space = w; }
+    }
+    int y = f->y + f->line * 23;
+    if (n && f->app && y > -24 && y < f->app->height) {
+      memcpy(run, s, n); run[n] = 0;
+      rf_label(&f->app->ui, run, f->x + f->used, y, f->limit - f->used, 1, RF_BODY);
+    }
+    f->used += w;
+    s += n; len -= n;
+    if (len) {
+      if (*s == '\n') { ++s; --len; }
+      chat_break(f);
+    }
+  }
+}
+
+static SDL_Rect chat_fit(SDL_Rect box, int w, int h)
+{
+  if (w <= 0 || h <= 0) return (SDL_Rect){0};
+  double scale = fmin((double)box.w / w, (double)box.h / h);
+  int dw = (int)fmax(1, w * scale), dh = (int)fmax(1, h * scale);
+  return (SDL_Rect){box.x + (box.w - dw)/2, box.y + (box.h - dh)/2, dw, dh};
+}
+
+static int chat_image(App *app, const char *room, const char *event, int part, SDL_Rect box)
+{
+#ifdef RF_NOC_CLIENT
+  char key[MEDIA_KEY_SIZE];
+  if (rf_media_key_of(key, sizeof key, room, event, part)) return 0;
+  int i = media_cache_find(app, key);
+  if (i < 0) return media_failed(app, key) ? -1 : 0;
+  SDL_Rect dest = chat_fit(box, app->media_w[i], app->media_h[i]);
+  app->media_tick[i] = ++app->media_clock;
+  return SDL_RenderCopy(app->renderer, app->media_tex[i], NULL, &dest) == 0;
+#else
+  (void)app; (void)room; (void)event; (void)part; (void)box; (void)chat_fit;
+  return 0;
+#endif
+}
+
+static int chat_part(const RFPart *part, void *context)
+{
+  ChatFlow *f = context;
+  int i = f->index++;
+  if (part->kind != 'e' || !part->avail) chat_text(f, part->data, part->len);
+  else {
+    if (f->used + 23 > f->limit) chat_break(f);
+    SDL_Rect box = {f->x + f->used, f->y + f->line * 23, 21, 21};
+    if (f->app && !chat_image(f->app, f->room, f->event, i, box))
+      rf_label(&f->app->ui, "◇", box.x, box.y, 21, 1, RF_ACCENT);
+    f->used += 23;
+  }
+  return 0;
+}
+
+static int chat_art(const RFEntry *e)
+{
+  return !e || e->redacted ? 0 : !strcmp(e->media_kind, "image") ? 196 :
+    !strcmp(e->media_kind, "sticker") ? 132 : 0;
+}
+
+static void chat_flow(ChatFlow *f, const RFEntry *e, const char *text)
+{
+  if (e && e->redacted) text = "[Message redacted]";
+  else if (e && e->parts[0] && text == e->text) { rf_parts_walk(e->parts, chat_part, f); return; }
+  else if (e && chat_art(e) && (!strcmp(text, e->media_name) || !strcmp(text, "[Non-text message]") ||
+                                !strcmp(text, "[Image]") || !strcmp(text, "[Sticker]"))) return;
+  chat_text(f, text, strlen(text));
+}
+
+static struct tm chat_time(int64_t stamp)
+{
+  time_t t = (time_t)(stamp > 100000000000LL ? stamp / 1000 : stamp);
+  struct tm tm = {0};
+  (void)localtime_r(&t, &tm);
+  return tm;
+}
+
+static void chat_clear(Pane *p)
+{
+  for (size_t i = 0; i < WIN_ROWS; ++i) {
+    sqlite3_free(p->full[i]); p->full[i] = NULL;
+  }
+}
+
+static void chat_measure(App *app, int area)
+{
+  Pane *p = app->pane;
+  RFListView *v = &p->lv;
+  long total = p->count + (long)p->pending_n;
+  int old_max = rf_list_y(v, total, 86) - area;
+  long anchor = rf_list_index(v, (int)v->pos, 86);
+  int old_y = rf_list_y(v, anchor, 86);
+  int pinned = !p->down && v->pos >= old_max - 2;
+  chat_clear(p);
+  v->first = p->count - p->win_first - p->win_n;
+  v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
+  p->chat_width = app->width;
+  int limit = app->width * 4 / 5 - 24;
+  if (limit < 24) limit = 24;
+  for (int i = 0; i < v->measured; ++i) {
+    int k = p->win_n - 1 - i;
+    RFEntry *e = k >= 0 ? &p->win_entries[k] : NULL;
+    RFSend *send = e ? NULL : &p->win_pending[(int)p->pending_n + k];
+    const char *text = e ? e->text : send->text;
+    if (e) {
+      p->reactions[k][0] = 0;
+      if (!e->redacted && !p->view_root[0])
+        (void)reactions_summary(&app->store, RF_MESS, p->thread, e->id, p->reactions[k], sizeof p->reactions[k]);
+    }
+    if (e && !e->redacted && strlen(text) >= RF_TEXT_SIZE - 4) {
+      p->full[k] = rf_store_body(&app->store, RF_MESS, p->thread, p->view_root, e->id);
+      if (p->full[k]) text = p->full[k];
+    }
+    ChatFlow f = {.limit = limit};
+    chat_flow(&f, e, text);
+    int art = chat_art(e);
+    int w = f.widest > f.used ? f.widest : f.used;
+    if (art > w) w = art;
+    if (w < 110) w = 110;
+    if (w > limit) w = limit;
+    v->bubble[i] = w + 24;
+    struct tm tm = chat_time(e ? e->key.time : send->created);
+    int day = (tm.tm_year % 1000000) * 366 + tm.tm_yday;
+    v->date[i] = (!i && !v->first) || (i && day != v->day[i-1]);
+    v->day[i] = day;
+    v->name[i] = e && !e->from_me && (!i || v->date[i] || p->win_entries[k+1].from_me ||
+      strcmp(e->author, p->win_entries[k+1].author));
+    int lines = f.line + (f.used || !art);
+    int h = 35 + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
+    v->offset[i+1] = v->offset[i] + h;
+  }
+  double prior = v->pos;
+  if (pinned) v->pos = fmax(0, rf_list_y(v, total, 86) - area);
+  else v->pos += rf_list_y(v, anchor, 86) - old_y;
+  v->drag_anchor += v->pos - prior;
+}
+
+static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFTheme *theme)
+{
+  App *app = rc->app;
+  const View *view = rc->view;
+  const RFListView *v = view->lv;
+  int i = (int)(row - v->first);
+  if (i < 0 || i >= v->measured) return;
+  int k = rf_rows_slot(view->rows, view->count - 1 - row);
+  if (row < view->count && k < 0) return;
+  const RFEntry *e = row < view->count ? &view->rows.entries[k] : NULL;
+  const RFSend *send = e ? NULL : &view->rows.pending[view->pending_n - 1 - (row - view->count)];
+  int mine = !e || e->from_me, w = v->bubble[i], art = chat_art(e);
+  int x = dx + (mine ? width - 14 - w : 14);
+  int bottom = y + v->offset[i+1] - v->offset[i] - 4;
+  struct tm tm = chat_time(e ? e->key.time : send->created);
+  char label[128] = "";
+  if (v->date[i]) {
+    strftime(label, sizeof label, "%a, %b %d, %Y", &tm);
+    rf_label(&app->ui, label, dx + width/2 - 56, y + 4, 145, 1, RF_CAPTION);
+    y += 25;
+  }
+  if (art != 132) {
+    SDL_Color tint = theme->plate;
+    if (mine) {
+      tint.r = (3*tint.r + theme->brass.r)/4;
+      tint.g = (3*tint.g + theme->brass.g)/4;
+      tint.b = (3*tint.b + theme->brass.b)/4;
+    }
+    rf_fill(app->renderer, (SDL_Rect){x, y+7, w, bottom-y-14}, tint);
+    for (int j = 0; j < 7; ++j) {
+      int inset = (int[]){6,4,3,2,1,1,0}[j];
+      rf_fill(app->renderer, (SDL_Rect){x+inset,y+j,w-2*inset,1}, tint);
+      rf_fill(app->renderer, (SDL_Rect){x+inset,bottom-1-j,w-2*inset,1}, tint);
+    }
+  }
+  x += 12; y += 6;
+  if (v->name[i]) {
+    rf_label(&app->ui, e->author, x, y, w-24, 1, RF_ACCENT);
+    y += 19;
+  }
+  if (art) {
+    SDL_Rect box = {x, y, w-24, art-4};
+    int loaded = e->media_available ? chat_image(app, view->thread, e->id, -1, box) : -1;
+    if (loaded <= 0)
+      rf_label(&app->ui, !loaded ? "Loading image…" : "Image unavailable", x, y+art/2, w-24, 1, RF_NOTE_MUTED);
+    y += art;
+  }
+  const char *text = e ? e->text : send->text;
+  if (e && !rc->outgoing && app->pane->full[k]) text = app->pane->full[k];
+  ChatFlow flow = {.app=app, .room=view->thread, .event=e ? e->id : NULL, .x=x, .y=y, .limit=width*4/5-24};
+  if (flow.limit < 24) flow.limit = 24;
+  chat_flow(&flow, e, text);
+  if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
+  else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
+  if (e && !rc->outgoing && app->pane->reactions[k][0]) {
+    size_t used = strlen(label);
+    if (used + strlen(app->pane->reactions[k]) + 2 <= sizeof label)
+      snprintf(label + used, sizeof label - used, " %s", app->pane->reactions[k]);
+  }
+  rf_label(&app->ui, label, x, bottom-19, w-24, 1, send && send->status == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION);
+}
+#endif

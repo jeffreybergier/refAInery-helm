@@ -13,7 +13,20 @@ static RFStore db;
 
 int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
 {
-  (void)noc;
+  if (noc->origin) {
+    if (!body) {
+      assert(strstr(path, "/api/mess/send-status?operationId=") == path);
+      r->status = 404;
+    } else {
+      assert(!strcmp(path, "/api/mess/send"));
+      const char *op = strstr(body, "\"operationId\":\"");
+      assert(op);
+      char reply[256];
+      snprintf(reply, sizeof reply, "{\"operationId\":\"%.50s\",\"id\":\"room\",\"status\":\"matrix-accepted\",\"eventId\":\"$echo\"}", op + 15);
+      r->status = 200; r->data = strdup(reply); r->length = strlen(reply);
+    }
+    return 1;
+  }
   assert(!body && sqlite3_get_autocommit(db.db));
   const char *json = NULL;
   static char response[80000];
@@ -96,6 +109,17 @@ int main(void)
   assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
     "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_outbox_init(&db));
+  RFNoc remote = {.origin="https://fixture.invalid"};
+  assert(sqlite3_exec(db.db, "INSERT INTO noc_targets VALUES(1,'room','matrix','test',1)", NULL, NULL, NULL) == SQLITE_OK);
+  assert(rf_noc_queue(&db, RF_MESS, "room", "hello", NULL));
+  assert(sqlite3_exec(db.db, "UPDATE outbox SET state=2", NULL, NULL, NULL) == SQLITE_OK);
+  assert(!rf_noc_dispatch(&remote, &db));
+  assert(rf_noc_dispatch_text(&remote, &db));
+  RFSend sent[1]; size_t sent_n;
+  assert(rf_store_outbox(&db, RF_MESS, "room", sent, 1, &sent_n) == SQLITE_OK && sent_n == 1 && sent[0].status == RF_ACCEPTED);
+  assert(rf_store_entry(&db, RF_MESS, "room", "$echo", 1, "Me", "hello") == SQLITE_OK);
+  assert(rf_store_outbox(&db, RF_MESS, "room", sent, 1, &sent_n) == SQLITE_OK && !sent_n);
+  assert(sqlite3_exec(db.db, "DELETE FROM entries; DELETE FROM outbox; DELETE FROM noc_intents; DELETE FROM noc_targets", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_tier(&db, "old") == 1 && count("SELECT older FROM noc_transcripts WHERE cursor='saved'") == 12);
   assert(rf_noc_mess(&noc, &db));
   RFHistoryChange change;

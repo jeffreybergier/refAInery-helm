@@ -29,7 +29,7 @@ async function waitFor(predicate, description) {
 
 for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS and FLOOR on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
   { timeout: 60_000 }, async t => {
-  const seen = { list: 0, history: [], media: [], stats: 0, tiers: [] };
+  const seen = { sent: [], list: 0, history: [], media: [], stats: 0, tiers: [] };
   let tokenValid = true;
   const pats = createPatStore(() => tokenValid ? [pat] : []);
   await pats.refresh();
@@ -68,18 +68,23 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
         seen.history.push(params.id);
         return { result: { messages: [{ id: '$welcome', sender: 'Fixture correspondent',
           timestamp: 1_750_000_000_000, text: 'Shared MESS history',
+          media: { kind: 'image', name: 'photo.png', available: true },
           parts: [{ text: 'Shared MESS ' }, { emoji: '🎉', available: true }, { text: 'history' }],
         }], next: null } };
       }
+      if (method === 'mess.send') {
+        seen.sent.push(params);
+        return { result: { status: 'matrix-accepted', operationId: params.operationId, id: room, eventId: '$sent' } };
+      }
       if (method === 'mess.media') {
-        seen.media.push([params.id, params.event]);
+        seen.media.push([params.id, params.event, params.part]);
         return { result: { data: artwork, mime: 'image/png', kind: 'emoji', name: 'fixture artwork' } };
       }
       return { status: 404 };
     },
   };
   const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats,
-    helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
+    helmWrites: true, helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
   t.after(listeners.close);
   const origin = `http://localhost:${listeners.web.port}`;
   assert.equal((await fetch(`${origin}/helm/context`)).status, 401);
@@ -108,8 +113,14 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 'Enter');
   await waitFor(() => seen.history.includes(room), 'opening the SDL row did not request matching MESS history');
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Fixture MESS', 'SDL did not open the real row');
-  await waitFor(() => seen.media.some(([id, event]) => id === room && event === '$welcome'),
-    'the shared visual pipeline did not request artwork for the visible MESS event');
+  await waitFor(() => seen.media.some(([id, event, part]) => id === room && event === '$welcome' && part == null),
+    'the shared visual pipeline did not request the photo');
+  await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
+  if (!trustedLocal) {
+    for (const key of ['Tab', 'h', 'i', 'Enter']) await pw('press', tab, key);
+    await waitFor(() => seen.sent.length, 'the authorized SDL composer did not send');
+    assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi']]);
+  }
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
   await pw('press', tab, 'Escape');
   await waitFor(() => titleIs('MESS'), 'SDL did not return to conversations');

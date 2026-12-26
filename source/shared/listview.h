@@ -27,7 +27,15 @@ typedef struct {
   unsigned bar_released;
   double drag_anchor, drag_total;
   unsigned last_move;
+  /* Measured prefix sums for the bounded chat window only. Outside this
+   * interval use the model estimate; snapshots copy the geometry by value. */
+  long first;
+  int measured, offset[73], bubble[72], day[72], date[72], name[72];
 } RFListView;
+
+int rf_list_y(const RFListView *view, long row, int estimate);
+long rf_list_index(const RFListView *view, int y, int estimate);
+RFRange rf_list_range(const RFListView *view, int area, int estimate, size_t count);
 
 void rf_list_reset(RFListView *view);
 double rf_list_max(const RFListView *view, const RFListModel *model, int area);

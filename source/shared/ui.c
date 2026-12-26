@@ -98,7 +98,7 @@ RFState rf_control(RFControls *pass, RFControl c)
   SDL_Color color = c.disabled || c.placeholder ? t->dim :
     c.style == RF_NAVIGATION || !m.bold ? t->ink : t->brass;
   rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
-               box.w - m.left - m.right, m.size, 1, m.bold, color);
+               box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
   return state;
 }
 

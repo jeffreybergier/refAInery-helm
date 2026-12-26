@@ -1,5 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readNoc } from '../web/noc-protocol.mjs';
+
+test('browser transport limits writes to authorized scoped MESS text', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push([url, init]); return new Response('{}'); });
+  const context = { cacheScope: 'a'.repeat(64), writes: true };
+  const send = (path, ctx) => readNoc(path, 100, () => {}, ctx, '{}');
+  assert.equal((await send('/api/requests', context)).ok, false);
+  assert.equal((await send('/api/mess/send', { ...context, writes: false })).ok, false);
+  assert.equal((await send('/api/mess/send', context)).ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].method, 'POST');
+  assert.equal(calls[0][1].headers['X-RefAInery-Cache-Scope'], context.cacheScope);
+  assert.equal(calls[0][1].headers['X-RefAInery-Request'], 'mess-send');
+});
 import { feedFrames, applyFloor, transcriptRows, mergeTranscript } from '../web/workspace-protocol.mjs';
 
 const epoch = 'c2294811-ffde-4901-9d21-1c53e5397aa1';

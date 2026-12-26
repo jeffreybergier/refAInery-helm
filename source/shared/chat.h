@@ -29,7 +29,7 @@ static void chat_text(ChatFlow *f, const char *s, size_t len)
         if (space) { n = space; w = before_space; }
         break;
       }
-      size_t bytes = edit_cluster(s + n, len - n);
+      size_t bytes = text_cluster(s + n, len - n);
       if (n + bytes >= sizeof run) {
         if (n) break;
         /* Pathological combining runs must still make progress. */

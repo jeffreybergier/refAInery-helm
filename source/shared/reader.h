@@ -30,7 +30,7 @@ static size_t reader_page(const RFReader *r, int width, int height, RFUIContext 
     size_t start = offset, space = start;
     for (int i = 0; i < columns && s[offset] && s[offset] != '\n'; ++i) {
       if (s[offset] == ' ') space = offset + 1;
-      size_t bytes = edit_cluster(s + offset, sizeof line);
+      size_t bytes = text_cluster(s + offset, sizeof line);
       if (offset - start + bytes >= sizeof line) {
         if (offset > start) break;
         /* Even an unusually long chain must advance at a UTF-8 boundary. */

@@ -142,7 +142,7 @@ static void draw_pane(App *app)
   const char *send_hint = "Return: new line · Tap history to hide keyboard";
   if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
 #elif defined(RF_NOC_CLIENT)
-  const char *send_hint = "Enter to send · Shift+Enter for a new line";
+  const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
 #endif
 #ifdef RF_NOC_CLIENT
   if (app->networked && !app->pane->notice) {

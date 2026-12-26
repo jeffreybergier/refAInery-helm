@@ -38,18 +38,11 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   const char *prompt = module == RF_MESS ? "Write a message" :
     app->networked && !p->thread[0] ? "Write a goal" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
-#if !defined(__EMSCRIPTEN__) && !defined(__IPHONEOS__)
-  char preview[RF_TEXT_SIZE];
-#endif
   if (live && p->artwork[0]) prompt = "Sticker attached";
-  else if (live && p->writing) {
-#if defined(__EMSCRIPTEN__) || defined(__IPHONEOS__)
-    prompt = ""; /* The platform editor paints inside the SDL plate. */
-#else
-    edit_preview(&p->edit, p->draft, composer_box(app).w, p->composition, preview);
-    prompt = preview;
+#ifdef RF_PLATFORM_EDITOR
+  else if (live && p->writing) prompt = ""; /* Native text inside the SDL plate. */
 #endif
-  } else if (live && p->draft[0]) prompt = p->draft;
+  else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),

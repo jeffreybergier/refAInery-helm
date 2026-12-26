@@ -31,8 +31,8 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 ## 3. Dependable composition and actions
 
 - [x] Use the same server and target authorization on both platforms. Supply JSON for cancel and wrap-up.
-- [x] Add keyboard cursor movement, selection, clipboard commands and Shift+Return. Preserve text when selecting a sticker.
-- [x] Share multiline layout and touch hit testing. Keep common combining, kana, flag and joined emoji sequences together. Exercise synthetic IME cancellation/commit and paste through Chromium and clipboard commands through host SDL.
+- [x] Use native multiline editing, selection, clipboard and IME in the browser and on iOS. Return inserts a newline; Ctrl/⌘+Enter sends in the browser. Preserve text when selecting a sticker.
+- [x] Keep common combining, kana, flag and joined emoji sequences together when wrapping messages. Exercise synthetic IME cancellation/commit and paste through Chromium, and reject duplicate SDL composer input.
 - [ ] Verify Japanese conversion, touch selection, keyboard placement and clipboard with real platform input on both targets.
 - [x] Persist sticker and emoji bindings with per-conversation drafts. Block navigation and queueing when a draft write fails.
 - [x] Exit the host process during dispatch and reopen SQLite for MESS, goals, replies, steering and ad-hoc prompts. Reconcile chat by status; reuse durable FLOOR payloads; leave uncertain prompts unknown without replay.

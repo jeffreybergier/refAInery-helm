@@ -47,7 +47,10 @@
 #define PICKER_MEDIA_CACHE 24
 #define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
-#include "editor.h"
+#include "text_cluster.h"
+#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__) || defined(RF_TEST_PLATFORM_EDITOR)
+#define RF_PLATFORM_EDITOR 1
+#endif
 #ifdef __IPHONEOS__
 #include "../iOS/composer.h"
 #endif
@@ -109,8 +112,7 @@ typedef struct {
   char thread[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
-  RFEdit edit;
-  char composition[RF_TEXT_SIZE];
+  int composing;
   /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
    * pack picker; empty for a plain send. Validated and cleared on queue. */
   char artwork[RF_ART_SIZE];
@@ -257,6 +259,23 @@ static void reveal_leaf(App *app)
   pan_to(app, strip_width(app) - app->viewport_w);
 }
 
+static int draft_flush(App *app);
+
+#ifndef RF_PLATFORM_EDITOR
+/* Linux smoke preview only. Shipping targets supply complete drafts. */
+static void host_append(App *app, const char *text)
+{
+  Pane *p = app->pane;
+  size_t used = strlen(p->draft), n = strlen(text);
+  if (used + n <= TEXT_LIMIT) {
+    memcpy(p->draft + used, text, n + 1);
+    draft_flush(app);
+  } else p->notice = "Draft full";
+  p->composing = 0;
+  app->dirty = 1;
+}
+#endif
+
 static void stop_text(App *app)
 {
 #ifdef __IPHONEOS__
@@ -264,7 +283,7 @@ static void stop_text(App *app)
 #endif
   if (app->text_pane) {
     app->text_pane->writing = 0;
-    app->text_pane->composition[0] = '\0';
+    app->text_pane->composing = 0;
     app->text_pane = NULL;
   }
   SDL_StopTextInput();
@@ -272,7 +291,7 @@ static void stop_text(App *app)
 
 static void place_text_input(const App *app, SDL_Rect box)
 {
-#ifdef __IPHONEOS__
+#ifdef RF_PLATFORM_EDITOR
   if (app->text_pane->screen == DETAIL) return;
 #endif
   int w = 0, h = 0;
@@ -289,12 +308,14 @@ static void start_text(App *app, SDL_Rect box)
 {
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
-#ifdef __IPHONEOS__
+#ifdef RF_PLATFORM_EDITOR
   if (app->pane->screen == DETAIL) {
+#ifdef __IPHONEOS__
     /* UIKit owns this keyboard. Neutralize SDL 2.0.3's automatic pan and
      * never focus its hidden UITextField alongside our UITextView. */
     SDL_Rect zero = {0};
     SDL_SetTextInputRect(&zero);
+#endif
     app->dirty = 1;
     return;
   }
@@ -536,7 +557,7 @@ static int composer_extra(const App *app)
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
 #else
-  return p->composition[0] || strchr(p->draft, '\n') ||
+  return p->composing || strchr(p->draft, '\n') ||
     strlen(p->draft) > (size_t)(app->width - 143)/16 ? 42 : 0;
 #endif
 }
@@ -1134,7 +1155,6 @@ static void picker_select_pack(App *app, size_t index)
 /* Attach the highlighted asset, then close the overlay so the composer shows
  * the result. A sticker replaces the composition and is sent alone; an inline
  * emoji is appended as a placeholder. */
-static int draft_flush(App *app);
 
 static void picker_attach(App *app, size_t index)
 {
@@ -1165,7 +1185,6 @@ static void picker_attach(App *app, size_t index)
       return;
     }
     memcpy(app->pane->draft + used, token, (size_t)tn + 1);
-    app->pane->edit.caret = app->pane->edit.anchor = used + (size_t)tn;
     (void)snprintf(app->pane->emoji_tokens[app->pane->emoji_n].pack,
                    sizeof app->pane->emoji_tokens[app->pane->emoji_n].pack, "%s",
                    app->pane->picker_pack);
@@ -1217,7 +1236,7 @@ static int compose_ready(const App *app)
   return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
     (!app->networked || (app->writable && app->pane->can_queue)) &&
     (!app->pane->steer || app->pane->can_cancel) &&
-    !app->pane->composition[0] &&
+    !app->pane->composing &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
      app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
 }
@@ -1487,7 +1506,6 @@ static void draft_load(App *app)
     strcpy(p->emoji_tokens[p->emoji_n++].asset, mid + 1);
     s = end + 1;
   }
-  p->edit.caret = p->edit.anchor = strlen(p->draft);
 }
 
 /* Persist the current draft whenever the composer closes or the conversation
@@ -1827,8 +1845,6 @@ static void activate_control(App *app, int id)
       return;
     }
     if (id == ELEM_COMPOSER) {
-      if (!app->pane->writing)
-        app->pane->edit.caret = app->pane->edit.anchor = strlen(app->pane->draft);
       start_text(app, composer_box(app));
       app->pane->writing = 1;
     } else if (id == ELEM_QUEUE && compose_ready(app)) {
@@ -1849,10 +1865,9 @@ static void activate_control(App *app, int id)
         /* A standalone sticker never consumes the text/inline emoji draft. */
         if (!app->pane->artwork[0]) {
           app->pane->draft[0] = '\0';
-          app->pane->edit = (RFEdit){0};
           app->pane->emoji_n = 0;
         }
-        app->pane->composition[0] = '\0';
+        app->pane->composing = 0;
         app->pane->artwork[0] = '\0';
         draft_flush(app);
       } else {
@@ -2118,18 +2133,6 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_offset = app->offset;
     app->gesture = 0;
     pointer(app, event, local_x, y, mouse);
-  } else if (app->captured && target->pressed == ELEM_COMPOSER &&
-             target->writing && !target->composition[0]) {
-    SDL_Rect box = composer_box(app);
-    int left = pane_x(app, DETAIL) + box.x + 12;
-    if (!app->gesture) {
-      target->edit.anchor = edit_hit(&target->edit, target->draft, box.w,
-                                     app->down_x - left, target->y_down - box.y - 8);
-      app->gesture = -1;
-    }
-    target->edit.caret = edit_hit(&target->edit, target->draft, box.w, x - left, y - box.y - 8);
-    if (event == 2) cancel_pointer(app);
-    app->dirty = 1;
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
@@ -2300,21 +2303,15 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         }
         break;
       }
-      if (app->pane->writing && app->pane->screen == DETAIL) {
-        if (!edit_insert(&app->pane->edit, app->pane->draft, event->text.text))
-          app->pane->notice = "Draft full";
-        else draft_flush(app);
-        app->pane->composition[0] = '\0';
-        if (app->text_pane) place_text_input(app, composer_box(app));
-        app->dirty = 1;
-      }
+#ifndef RF_PLATFORM_EDITOR
+      if (app->pane->writing) host_append(app, event->text.text);
       break;
     case SDL_TEXTEDITING:
       if (app->pane->writing) {
-        (void)snprintf(app->pane->composition, sizeof app->pane->composition, "%s", event->edit.text);
-        if (app->text_pane) place_text_input(app, composer_box(app));
+        app->pane->composing = !!event->edit.text[0];
         app->dirty = 1;
       }
+#endif
       break;
     case SDL_KEYDOWN:
       if (app->pane->tier_open) {
@@ -2326,13 +2323,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         if (key == SDLK_ESCAPE) activate_control(app, app->pane->stats_open ? ELEM_STATCLOSE : ELEM_CLOSE_TEXT);
         if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN) activate_control(app, ELEM_NEXT);
         if (key == SDLK_LEFT || key == SDLK_PAGEUP) activate_control(app, ELEM_PREV);
-      } else if (app->pane->writing && app->pane->composition[0]) {
+      } else if (app->pane->writing && app->pane->composing) {
         /* Let the IME handle navigation, confirmation and cancellation. */
         break;
-      } else if (app->pane->writing && edit_key(&app->pane->edit, app->pane->draft, event->key.keysym)) {
-        draft_flush(app);
-        if (app->text_pane) place_text_input(app, composer_box(app));
-        app->dirty = 1;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
         click(app, 30, 27);
       } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
@@ -2362,18 +2355,28 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       else if (event->key.keysym.sym == SDLK_RETURN && app->pane->screen == LIST &&
                app->text_pane != app->pane)
         click(app, 40, list_top(app) + 12);
-      else if (event->key.keysym.sym == SDLK_BACKSPACE &&
-               sessions_mode(app) && app->pane->search_on) {
-        size_t n = strlen(app->pane->search);
-        if (n && !app->pane->composition[0]) {
-          while (--n > 0 && ((unsigned char)app->pane->search[n] & 0xc0) == 0x80) {}
-          app->pane->search[n] = '\0';
-          sessions_rebuild(app);
+      else if (event->key.keysym.sym == SDLK_BACKSPACE && app->text_pane == app->pane) {
+        Pane *p = app->pane;
+        char *text = sessions_mode(app) && p->search_on ? p->search : NULL;
+#ifndef RF_PLATFORM_EDITOR
+        if (p->writing) text = p->draft;
+#endif
+        size_t n = text ? strlen(text) : 0;
+        if (n && !p->composing) {
+          while (--n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80) {}
+          text[n] = '\0';
+          if (text == p->search) sessions_rebuild(app);
+          else draft_flush(app);
           app->dirty = 1;
         }
       }
-#ifndef __EMSCRIPTEN__
-      else if (event->key.keysym.sym == SDLK_RETURN && compose_ready(app)) {
+#ifndef RF_PLATFORM_EDITOR
+      else if (event->key.keysym.sym == SDLK_RETURN && app->pane->writing &&
+               !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) {
+        host_append(app, "\n");
+      }
+      else if (event->key.keysym.sym == SDLK_RETURN && compose_ready(app) &&
+               (event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) {
         /* Queue via the same path as the button. */
         SDL_Rect queue = queue_box(app);
         click(app, queue.x + queue.w / 2, queue.y + queue.h / 2);
@@ -2600,7 +2603,7 @@ static int render_frame(App *app, const char *snapshot)
   return 0;
 }
 
-#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__) || defined(RF_TEST_PLATFORM_EDITOR)
+#ifdef RF_PLATFORM_EDITOR
 static int editor_visible(App *app)
 {
   Pane *p = &app->panes[DETAIL];
@@ -2617,7 +2620,7 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
   if (!app || !editor_visible(app)) return 0;
   Pane *p = app->text_pane;
   app->dirty = 1;
-  p->composition[0] = preedit ? ' ' : 0;
+  p->composing = preedit;
   if (preedit) return 1;
   static const char full[] = "Draft full";
   if (!text || length > TEXT_LIMIT || memchr(text, 0, length)) {
@@ -2628,7 +2631,6 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
   if (length != strlen(p->draft) || memcmp(p->draft, text, length)) {
     memcpy(p->draft, text, length);
     p->draft[length] = 0;
-    p->edit.caret = p->edit.anchor = length;
     draft_flush(app);
   }
   return 1;

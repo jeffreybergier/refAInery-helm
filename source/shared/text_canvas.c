@@ -19,6 +19,7 @@ EM_JS(int, bake_rgba, (const char *text, int size, int w, int h, int lines,
   let row = "";
   let line = 0;
   let used = 1;
+  const boundaries = [];
   const paint = () => {
     const metrics = context.measureText(row);
     used = Math.max(used, Math.ceil(metrics.actualBoundingBoxRight || metrics.width) + 1);
@@ -27,11 +28,17 @@ EM_JS(int, bake_rgba, (const char *text, int size, int w, int h, int lines,
   for (const segment of segments) {
     const glyph = typeof segment === "string" ? segment : segment.segment;
     if (glyph === "\n" || (row && context.measureText(row + glyph).width > w)) {
+      if (line + 1 === lines && glyph !== "\n") {
+        while (boundaries.length && context.measureText(row + "…").width > w)
+          row = row.slice(0, boundaries.pop());
+        row += "…";
+      }
       paint();
       row = "";
+      boundaries.length = 0;
       if (++line === lines) break;
     }
-    if (glyph !== "\n") row += glyph;
+    if (glyph !== "\n") { boundaries.push(row.length); row += glyph; }
   }
   if (line < lines) paint();
   // Avoid caching a full pane of transparent pixels for a short label.

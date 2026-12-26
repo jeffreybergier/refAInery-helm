@@ -40,8 +40,15 @@ static void paint(CGContextRef context, CTTypesetterRef type, int size,
     CFIndex length = CTTypesetterSuggestLineBreak(type, offset, width);
     if (!length) length = CTTypesetterSuggestClusterBreak(type, offset, width);
     if (length <= 0) break;
-    CTLineRef line = CTTypesetterCreateLine(type, CFRangeMake(offset, length));
+    /* Core Text uses the remaining text for a zero-length range. On the
+     * final line let it shape the ellipsis rather than cutting a cluster. */
+    int last = i + 1 == lines;
+    CTLineRef line = CTTypesetterCreateLine(type, CFRangeMake(offset, last ? 0 : length));
     if (!line) break;
+    if (last && CTLineGetTypographicBounds(line, NULL, NULL, NULL) > width) {
+      CTLineRef shorter = CTLineCreateTruncatedLine(line, width, kCTLineTruncationEnd, NULL);
+      if (shorter) { CFRelease(line); line = shorter; }
+    }
     CGContextSetTextPosition(context, 0, height - pad - size - i * step);
     CTLineDraw(line, context);
     CFRelease(line);

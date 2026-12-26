@@ -14,7 +14,7 @@ int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path
 int rf_noc_worker_busy(const RFNocWorker *worker);
 typedef struct {
   char session[RF_ID_SIZE];
-  char lines[14][128];
+  RFStatistics stats;
   size_t count;
 } RFNocReport;
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);

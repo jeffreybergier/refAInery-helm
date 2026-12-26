@@ -1,3 +1,5 @@
+import { sampleCards, sampleStats } from './sample-cards.mjs';
+
 // Opt-in design review data only. No access to coordinator state or Pi history.
 // Minutes since submission and last activity are deliberately independent.
 const importTasks = ['CSV', 'TSV', 'JSON', 'XML', 'SQLite', 'ZIP', 'Legacy text', 'Clipboard', 'Camera', 'Mail',
@@ -60,8 +62,14 @@ export function floorSample(now = Date.now()) {
       const nested = i === 0 && j === 2; // Also exercise a second level of delegation.
       const state = j === count - 1 ? outcome : 'complete';
       run[{complete:'done',running:'active'}[state] ?? state]++;
-      const key = add(task, `${task}\n\n${brief}`, state === 'complete' ? `${task}: checks passed.` : report,
-        ago(age - j - 1), ago(i === 0 ? 4 - j : last + j), i === 0 && j === 3, {
+      const reply = i === 0 ? [
+        'Confirmed on a cold start. Both drafts are intact after selecting the room first.',
+        'The quota warning now appears before a draft can be overwritten.',
+        'The last write succeeded. It was the restore that picked the wrong room.',
+        'Both rooms recovered offline. I’m checking the Japanese keyboard after reconnecting.'
+      ][j] : state === 'complete' ? `${task}: checks passed.` : report;
+      const key = add(task, `${task}\n\n${brief}`, reply,
+        ago(i === 0 ? [32,16,30,10][j] : age-j-1), ago(i === 0 ? [22,6,26,1][j] : last+j), i === 0 && j === 3, {
           requestId, runId, agentId:`agent-${String(j+2).padStart(3,'0')}`, kind:j % 2 ? 'reviewer' : 'researcher',
           title:task, status:state, isRoot:false, parentKey:nested ? first : root, depth:nested ? 2 : 1,
         }, job);
@@ -74,13 +82,8 @@ export function floorSample(now = Date.now()) {
     if (method === 'floor.sessionSnapshot') return {result:{rows,requests}};
     const s = byKey.get(input?.key);
     if (method !== 'floor.sessionOperation' || !s) return {status:404};
-    if (input.op === 'statistics') return {result:{usage:{records:2},spanMs:s.modified-Date.parse(s.digest.firstActivity)}};
-    if (input.op !== 'detail') return {status:403};
-    const after = new URLSearchParams(input.query).get('after');
-    const cursor = `2.2.${s.key}.${s.key}`;
-    const entries = [s.promptPreview, s.answerPreview].map((text,i) => ({line:i+1,
-      title:i ? s.managed?.kind ?? 'Pi' : 'Operator', body:[{format:'plain',text}]}));
-    return {result:{entries:after === cursor ? [] : entries, cursor, nextOffset:null, canReply:false,
-      ...(after && {reset:after !== cursor, deltaMore:false})}};
+    if (input.op === 'statistics') return {result:sampleStats(s, byKey)};
+    if (input.op === 'detail') return {result:sampleCards(s, new URLSearchParams(input.query))};
+    return {status:403};
   };
 }

@@ -8,7 +8,7 @@ const stopped = new Promise(resolve => {
 });
 await withBrowser(async ({driver}) => {
   await driver.click('FLOOR');
-  await driver.label('Show subagents (4)');
+  await driver.label('Restore offline drafts after a cold start');
   console.log(`FLOOR sample in tab ${driver.tab}. Static data; Ctrl+C closes the preview.`);
   await stopped;
 }, {floor:floorSample()});

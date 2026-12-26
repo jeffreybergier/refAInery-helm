@@ -44,7 +44,7 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = floor_list(p) ? "GOAL" : module == RF_MESS ? "Send" : "Queue", .disabled = !live || !compose_ready(app) });
+    .title = floor_list(p) ? "GOAL" : p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
 }
 
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
@@ -67,25 +67,11 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     return;
   }
   if (tools_visible(app)) {
-    if (!p->request_only) {
-      int w = (app->width - 28) / 4;
-      char tier[32];
-      snprintf(tier, sizeof tier, p->tier_pending ? "Tier %d…" : "Tier %d", p->tier_pending ? p->tier_pending : p->tier);
-      rf_control(pass, (RFControl){ .id = ELEM_TIER, .frame = {16, 96, w - 4, 34},
-        .style = RF_COMPACT, .title = tier, .disabled = !!p->tier_pending });
-      rf_button(pass, ELEM_ORDER, (SDL_Rect){16 + w, 96, 2*w - 4, 34}, p->newest ? "Newest first" : "Oldest first");
-      rf_button(pass, ELEM_TOOL0 + 3, (SDL_Rect){16 + 3*w, 96, w - 4, 34}, "Stats");
-    }
-    static const char *const names[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
-    for (int i = 0; app->writable && i < 5; ++i) {
-      if (i == 3 || (p->request_only && i != 1 && i != 2)) continue;
-      if ((i == 1 && !p->can_wrap) || (i == 2 && !p->can_cancel) ||
-          (i == 4 && !p->steer && (!p->can_queue || !p->can_cancel ||
-                                   strncmp(p->agent_id, "agent-", 6)))) continue;
-      rf_control(pass, (RFControl){ .id = ELEM_TOOL0 + i, .frame = tool_box(app, i),
-        .title = i == 2 && p->cancel_armed ? "CONFIRM" : names[i],
-        .style = RF_TOOL, .selected = i == 4 && p->steer });
-    }
+    const char *labels[] = {p->tier_pending ? "View…" : "View", "Agents", "Stats", "More"};
+    const int ids[] = {ELEM_TIER, ELEM_AGENTS, ELEM_TOOL0+3, ELEM_MORE};
+    for (int i=0;i<4;++i)
+      rf_control(pass,(RFControl){.id=ids[i], .frame=chip_box(app,i), .title=labels[i],
+        .disabled=(i!=3 && p->request_only) || (i==0 && p->tier_pending)});
   }
   if (p->view_root[0]) return;
   if (composer_allowed(app, p))
@@ -93,6 +79,61 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   if (packs_toolbar(app) && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
               toolbar_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
+}
+
+#include "dashboard.h"
+
+static int agent_capacity(const App *app)
+{ return (int)fmax(1, (app->height-144)/58); }
+
+static void session_menu(App *app, RFControls *pass)
+{
+  Pane *p = app->pane;
+  int w = app->width, bottom = app->height-54;
+  if (pass->paint) {
+    rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
+    rf_label(&app->ui,p->agents_open ? "Agents" : "Conversation",20,16,w-40,1,RF_NAV_TITLE);
+    rf_label(&app->ui,p->title,20,51,w-40,1,RF_CAPTION);
+  }
+  if (p->agents_open) {
+    int cap = agent_capacity(app);
+    if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",22,90,w-44,1,RF_DETAIL);
+    for (int i=0;i<cap && i+p->agent_first<p->agent_count;++i) {
+      int n = i+p->agent_first;
+      const RFUnit *root = &p->smodel.units[p->agent_root];
+      const RFUnitChild *child = n ? &p->smodel.children[p->agent_begin+n-1] : NULL;
+      int indent = child ? (int)fmin(3,child->depth)*12 : 0;
+      const char *key = child ? child->key : root->session_key;
+      int selected = !strcmp(key,p->thread);
+      SDL_Rect box = {16+indent,78+i*58,w-32-indent,52};
+      RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
+      if (!pass->paint) continue;
+      rf_plate(app->renderer,box,app->theme,state);
+      const char *name = child ? child->participant : root->participant;
+      char label[196];
+      snprintf(label,sizeof label,"%s  ·  %s%s",*name ? name : "Agent",child ? child->agent : "Lead",selected ? "  ·  Viewing" : "");
+      rf_label(&app->ui,label,box.x+12,box.y+6,box.w-24,1,selected ? RF_SIGNAL : RF_ACCENT);
+      rf_label(&app->ui,child ? child->title : root->title,box.x+12,box.y+26,box.w-24,1,RF_DETAIL);
+    }
+    if (p->agent_first) rf_button(pass,ELEM_PREV,(SDL_Rect){16,bottom,80,36},"Prev");
+    if (p->agent_first+cap<p->agent_count) rf_button(pass,ELEM_NEXT,(SDL_Rect){w-96,bottom,80,36},"Next");
+  } else {
+    int y = 78, step = (int)fmin(50,(bottom-y)/5);
+    if (!p->request_only) {
+      rf_button(pass,ELEM_ORDER,(SDL_Rect){20,y,w-40,step-4},p->newest ? "Newest first" : "Oldest first");
+      y += step;
+    }
+    const char *names[] = {"Mark as read", "Wrap up", "Cancel goal", "", "Steer agent"};
+    for (int i=0;app->writable && i<5;++i) {
+      if (i==3 || (p->request_only && i!=1 && i!=2)) continue;
+      if ((i==1 && !p->can_wrap) || (i==2 && !p->can_cancel) ||
+          (i==4 && !p->steer && (!p->can_queue || !p->can_cancel || strncmp(p->agent_id,"agent-",6)))) continue;
+      const char *title = i==2 && p->cancel_armed ? "Confirm cancellation" : i==4 && p->steer ? "Return to reply" : names[i];
+      rf_button(pass,ELEM_TOOL0+i,(SDL_Rect){20,y,w-40,step-4},title);
+      y += step;
+    }
+  }
+  rf_button(pass,ELEM_MENU_CLOSE,(SDL_Rect){w/2-44,bottom,88,36},"Close");
 }
 
 static int modal_controls(App *app, RFControls *pass)
@@ -112,11 +153,9 @@ static int modal_controls(App *app, RFControls *pass)
         .style = RF_BUTTON, .title = labels[i], .selected = p->tier == i + 1 });
     rf_button(pass, ELEM_TIER_CLOSE, (SDL_Rect){28, 250, app->width - 56, 36}, "Close");
   } else if (p->stats_open) {
-    SDL_Rect close = stats_close_box(app);
-    rf_button(pass, ELEM_STATCLOSE, close, "CLOSE");
-    if (p->stats_first) rf_button(pass, ELEM_PREV, (SDL_Rect){24, close.y, 72, 30}, "Prev");
-    if (p->stats_first + stats_capacity(app) < (int)p->stats_n)
-      rf_button(pass, ELEM_NEXT, (SDL_Rect){app->width - 96, close.y, 72, 30}, "Next");
+    dashboard(app,pass);
+  } else if (p->agents_open || p->more_open) {
+    session_menu(app,pass);
   } else if (p->reply_open) {
     rf_button(pass, ELEM_REPLYCLOSE, reply_close_box(), "CLOSE");
     long replies = reply_thread_count(app);

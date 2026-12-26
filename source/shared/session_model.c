@@ -58,25 +58,14 @@ static int lower_contains(const char *hay, const char *needle)
   return 0;
 }
 
-static int64_t iso_ms(const char *s)
+static void update_preview(RFUnit *u, const RFSession *s)
 {
-  int y, mo, d, hh, mm, ss;
-  if (!s || sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &hh, &mm, &ss) != 6)
-    return 0;
-  int yy = y - (mo <= 2);
-  int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
-  int yoe = yy - (int)(era * 400);
-  int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  int64_t days = era * 146097 + doe - 719468;
-  int64_t ms = (days * 86400 + hh * 3600 + mm * 60 + ss) * 1000;
-  const char *fraction = strchr(s, '.');
-  if (fraction) {
-    ++fraction;
-    for (int scale = 100; scale && *fraction >= '0' && *fraction <= '9'; scale /= 10)
-      ms += (*fraction++ - '0') * scale;
+  const char *text = s->answer[0] ? s->answer : s->prompt;
+  if (*text && (!u->preview[0] || s->modified > u->updated)) {
+    snprintf(u->preview, sizeof u->preview, "%s", text);
+    for (char *ch = u->preview; *ch; ++ch) if (*ch == '\n' || *ch == '\r') *ch = ' ';
   }
-  return ms;
+  if (s->modified > u->updated) u->updated = s->modified;
 }
 
 static int match_session(const RFSession *s, const char *q)
@@ -182,7 +171,7 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     it->unit.managed = 1;
     it->unit.cancel = requests[i].cancel;
     it->unit.has_request = 1;
-    it->unit.created_ms = iso_ms(requests[i].received);
+    it->unit.created_ms = rf_iso_ms(requests[i].received);
     it->unit.updated = it->unit.created_ms / 1000;
     Lookup *slot = lookup(keys, capacity_keys, it->unit.key);
     if (!slot->key) *slot = (Lookup){it->unit.key, (int)count - 1};
@@ -274,9 +263,13 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     }
     it->unit.has_session = !!s;
     if (s) {
-      it->unit.updated = s->modified;
-      if (!it->unit.created_ms) it->unit.created_ms = iso_ms(s->j_received);
-      if (!it->unit.created_ms) it->unit.created_ms = iso_ms(s->d_first);
+      it->unit.updated = 0;
+      update_preview(&it->unit, s);
+      snprintf(it->unit.participant, sizeof it->unit.participant, "%s",
+               s->m_kind[0] ? s->m_kind : s->j_root[0] ? s->j_root : "Pi");
+      if (!r && s->j_status[0]) snprintf(it->unit.status, sizeof it->unit.status, "%s", s->j_status);
+      if (!it->unit.created_ms) it->unit.created_ms = rf_iso_ms(s->j_received);
+      if (!it->unit.created_ms) it->unit.created_ms = rf_iso_ms(s->d_first);
     }
     if (r && r->goal[0])
       (void)snprintf(it->unit.title, sizeof it->unit.title, "%s", r->goal);
@@ -321,6 +314,10 @@ int rf_session_build(const RFSession *sessions, size_t ns,
       row->depth = pending[c].depth;
       row->unread = pending[c].unread;
       row->modified = pending[c].modified;
+      const RFSession *child_session = &sessions[pending[c].session_ix];
+      snprintf(row->participant, sizeof row->participant, "%s", child_session->m_kind);
+      snprintf(row->agent, sizeof row->agent, "%s", child_session->m_agent);
+      update_preview(&model->units[row->unit], child_session);
       (void)snprintf(row->key, sizeof row->key, "%s", pending[c].key);
       (void)snprintf(row->title, sizeof row->title, "%s", pending[c].title);
       (void)snprintf(row->status, sizeof row->status, "%s", pending[c].status);

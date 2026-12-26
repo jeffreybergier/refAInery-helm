@@ -11,6 +11,7 @@
 #include "parts.h"
 #include "screen_rows.h"
 #include "session_model.h"
+#include "statistics.h"
 #include "text.h"
 #include "ui.h"
 #include "viewport.h"
@@ -138,7 +139,8 @@ typedef struct {
   size_t emoji_n;
   RFSessionQuery q;
   RFSessionModel smodel;
-  char expanded[RF_OPERATION_SIZE];
+  char group[RF_OPERATION_SIZE], participant[RF_SMALL_SIZE];
+  int agents_open, more_open, agent_first, agent_root, agent_begin, agent_count;
   int search_on;
   char search[RF_SMALL_SIZE];
   int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
@@ -149,9 +151,8 @@ typedef struct {
   char request_id[RF_OPERATION_SIZE];
   char agent_id[RF_SMALL_SIZE];
   char notice_buf[96];
-  char stats_lines[14][128];
-  size_t stats_n;
-  int stats_open, stats_loading, stats_first;
+  RFStatistics stats;
+  int stats_open, stats_loading, stats_ready, stats_scroll, stats_scope, bucket, span;
   int tier, tier_open, tier_pending, newest;
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
@@ -196,6 +197,9 @@ typedef struct {
   int fade, animate_feedback;
   Uint32 fade_started, enter_started;
   char outcome_buf[96];
+#ifdef RF_NOC_CLIENT
+  RFNocReport outcome_report;
+#endif
   Ghost ghost;
   int slide, dir, entering;
   unsigned enter_t;
@@ -571,7 +575,8 @@ static int tools_visible(const App *app)
 
 static int detail_top(const App *app)
 {
-  return tools_visible(app) ? (app->writable ? 172 : 136) : HEAD;
+  (void)app;
+  return HEAD;
 }
 
 static int packs_toolbar(const App *app)
@@ -583,7 +588,7 @@ static int packs_toolbar(const App *app)
 
 /* The MESS list has no composer, so its filters fit in the base footer. */
 static int toolbar_height(const App *app)
-{ return (floor_list(app->pane) && app->networked) || packs_toolbar(app) ? CTRL_H : 0; }
+{ return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0; }
 
 static int composer_extra(const App *app)
 {
@@ -670,7 +675,7 @@ static SDL_Rect card_box(const App *app, int i)
   return (SDL_Rect){ 23, top + i * (h + gap), app->width - 46, h };
 }
 static SDL_Rect stats_close_box(const App *app)
-{ return (SDL_Rect){ (app->width - 80) / 2, app->height - 92, 80, 30 }; }
+{ return (SDL_Rect){ app->width - 90, 12, 76, 34 }; }
 enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 static SDL_Rect composer_box(const App *app)
 {
@@ -742,6 +747,8 @@ typedef enum {
    * 1036 to 1041 because the compose-rich picker now owns 1036-1040. */
   ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
   ELEM_ORDER, ELEM_TIER, ELEM_TIER_CLOSE, ELEM_TIER1, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
+  ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
+  ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -786,6 +793,16 @@ static RFRowSource row_source(const App *app)
     .pending_n = app->pane->pending_n };
 }
 
+static int group_view(const Pane *p)
+{ return p->session_detail && p->session_managed && !p->request_only && p->tier >= 3; }
+
+static long reading_position(App *app, const char *id)
+{
+  Pane *p = app->pane;
+  return group_view(p) ? rf_group_position(&app->store,p->thread,p->tier,id,p->newest) :
+    rf_store_position(&app->store,p->module,p->thread,p->view_root,id,p->newest);
+}
+
 static void chat_measure(App *app, int area);
 
 /* Preparation runs after input and physics, never during a draw. */
@@ -794,7 +811,7 @@ static void prepare_window(App *app)
   RFRowSource source = row_source(app);
   if (source.kind != RF_ROWS_THREADS && source.kind != RF_ROWS_ENTRIES) return;
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
-  int chat = source.kind == RF_ROWS_ENTRIES && app->pane->module == RF_MESS;
+  int chat = source.kind == RF_ROWS_ENTRIES && (app->pane->module == RF_MESS || app->pane->session_detail);
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
   if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
@@ -825,6 +842,9 @@ static void prepare_window(App *app)
       rf_store_thread_replies_at(&app->store, app->pane->module, app->pane->thread,
                                  app->pane->view_root, want, app->pane->win_entries,
                                  (size_t)need, &got) :
+    group_view(app->pane) ?
+      rf_group_window(&app->store,app->pane->thread,app->pane->tier,app->pane->newest,
+                      want,app->pane->win_entries,(size_t)need,&got) :
       rf_store_entries_ordered(&app->store, app->pane->module, app->pane->thread, want,
                                app->pane->win_entries, (size_t)need, &got, app->pane->newest);
 #ifdef RF_BENCHMARK
@@ -915,7 +935,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   App *app = rc->app;
   int height = row_h(ctx);
   const RFRowSource rows = rc->view->rows;
-  if (rows.kind == RF_ROWS_ENTRIES && rc->view->module == RF_MESS) {
+  if (rows.kind == RF_ROWS_ENTRIES && (rc->view->module == RF_MESS || app->networked)) {
     chat_draw(rc, row, y, width, dx, theme);
     return;
   }
@@ -925,18 +945,17 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const RFUnit *u = &rows.units[idx];
     rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
              theme, row_state(ctx, row));
-    if (u->disclosure) {
-      rf_label(&app->ui, u->title, 46 + dx, y + 18, width - 80, 1, RF_ACCENT);
-      return;
-    }
-    if (u->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 12, 6, 6 }, theme->signal);
-    char age[32];
-    fmt_age(age, sizeof age, u->updated);
-    int indent = u->child ? 18 : 0;
-    rf_label(&app->ui, u->title, 36 + dx + indent, y + 10, 196 + extra - indent, 1, RF_HEADLINE);
-    rf_label(&app->ui, u->status[0] ? u->status : "idle", width - 120 + dx, y + 12, 96, 1, RF_STATUS);
-    rf_label(&app->ui, u->agent[0] ? u->agent : "adhoc", 36 + dx, y + 34, 180 + extra, 1, RF_CAPTION);
-    rf_label(&app->ui, age, width - 120 + dx, y + 34, 96, 1, RF_CAPTION);
+    if (u->unread) rf_fill(renderer, (SDL_Rect){22 + dx, y + 23, 6, 6}, theme->signal);
+    char age[32] = "";
+    if (u->updated) fmt_age(age, sizeof age, u->updated);
+    int right = width - 104 + dx;
+    rf_label(&app->ui, u->title, 33 + dx, y + 9, width - 145, 1, RF_HEADLINE);
+    rf_label(&app->ui, age, right, y + 11, 82, 1, RF_CAPTION);
+    const char *preview = u->preview[0] ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session";
+    rf_label(&app->ui, preview, 33 + dx, y + 33, width - 145, 1, RF_CAPTION);
+    int alert = !strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
+    rf_label(&app->ui, u->status[0] ? u->status : "Pi", right, y + 33, 84, 1,
+             alert ? RF_CAPTION_ALERT : !strcmp(u->status,"running") ? RF_STATUS : RF_CAPTION);
     return;
   }
   if (rows.kind == RF_ROWS_THREADS) {
@@ -1023,17 +1042,6 @@ static RFListModel make_model(RowCtx *ctx)
   model.row_height = row_h;
   model.draw_row = draw_row;
   return model;
-}
-static SDL_Rect tool_box(const App *app, int i)
-{
-  int step = (app->width - 28) / 4;
-  return (SDL_Rect){ 16 + (i == 4 ? 3 : i) * step, 134, step - 4, 32 };
-}
-
-static int stats_capacity(const App *app)
-{
-  int n = (app->height - 218) / 24;
-  return n > 0 ? n : 1;
 }
 
 #ifdef RF_NOC_CLIENT
@@ -1412,7 +1420,7 @@ static void sessions_rebuild(App *app)
 {
   Pane *p = app->pane;
   p->q.search = p->search;
-  p->q.expanded = p->expanded;
+  p->q.expanded = NULL; /* Agent navigation lives inside the conversation. */
   int rc = rf_session_refresh(&app->store, &p->q, &p->smodel);
   p->count = rc == SQLITE_OK ? (long)p->smodel.count : 0;
   p->notice = rc == SQLITE_OK ? NULL : "Could not load sessions";
@@ -1491,6 +1499,7 @@ static void refresh_detail(App *app)
   int ok = app->pane->view_root[0] ?
     rf_store_thread_reply_count(&app->store, app->pane->module, app->pane->thread,
                                 app->pane->view_root, &count) :
+    group_view(p) ? rf_group_count(&app->store,p->thread,p->tier,&count) :
     rf_store_entry_count(&app->store, app->pane->module, app->pane->thread, &count);
   if (ok == SQLITE_OK)
     app->pane->count = count;
@@ -1516,7 +1525,7 @@ static void save_anchor(Pane *p, char *id)
 static int restore_anchor(App *app, const char *id, double pos)
 {
   Pane *p = app->pane;
-  long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id, p->newest) : -1;
+  long row = *id ? reading_position(app,id) : -1;
   long old = rf_list_index(&p->lv, (int)pos, 86);
   double inset = pos - rf_list_y(&p->lv, old, 86);
   if (row >= 0) {
@@ -1624,7 +1633,7 @@ static void open_detail(App *app)
   refresh_visible_detail(app);
   Pane *p = app->pane;
   if (p->count && rf_store_reading(&app->store, p->module, p->thread, &p->reading, 0) == SQLITE_OK && p->reading.id[0]) {
-    long row = rf_store_position(&app->store, p->module, p->thread, "", p->reading.id, p->newest);
+    long row = reading_position(app,p->reading.id);
     if (row < 0) return;
     p->lv.pos = rf_list_y(&p->lv, row, 86);
     prepare_rows(app);
@@ -1695,7 +1704,8 @@ static int go(App *app, Screen next)
     app->pane = active;
   }
   Pane *origin = app->pane;
-  int push = next > origin->screen;
+  RFModule module = origin->module;
+  int push = next > origin->screen || (next == DETAIL && origin->screen == DETAIL);
   boot("nav: %d->%d dir=%d\n", origin->screen, next, push ? 1 : -1);
   if (!app->multi) freeze_outgoing(app);
   stop_text(app);
@@ -1708,7 +1718,7 @@ static int go(App *app, Screen next)
     chat_clear(app->pane);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next;
-    app->pane->module = origin->module;
+    app->pane->module = module;
   }
   reveal_leaf(app);
   app->dir = push ? 1 : -1;
@@ -1771,6 +1781,9 @@ static void show_quote(App *app, const char *id)
   app->dirty = 1;
 }
 
+static void activate_control(App *app, int id);
+#include "participants.h"
+
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
@@ -1799,15 +1812,19 @@ static void activate_control(App *app, int id)
     app->dirty = 1;
     return;
   }
-  if (app->pane->stats_open) {
-    int cap = stats_capacity(app);
-    if (id == ELEM_NEXT && detail->stats_first + cap < (int)detail->stats_n) detail->stats_first += cap;
-    if (id == ELEM_PREV) detail->stats_first = detail->stats_first > cap ? detail->stats_first - cap : 0;
+  if (detail->stats_open) { dashboard_action(app,id); return; }
+  if (id == ELEM_MENU_CLOSE) {
+    detail->more_open = detail->agents_open = detail->cancel_armed = 0;
+    rf_session_clear(&detail->smodel);
     app->dirty = 1;
-    if (id == ELEM_STATCLOSE) {
-      app->pane->stats_open = 0;
-      app->dirty = 1;
-    }
+    return;
+  }
+  if (detail->agents_open) {
+    int cap = agent_capacity(app);
+    if (id == ELEM_NEXT && detail->agent_first+cap < detail->agent_count) detail->agent_first += cap;
+    else if (id == ELEM_PREV) detail->agent_first = (int)fmax(0,detail->agent_first-cap);
+    else if (id >= ELEM_AGENT) select_agent(app,detail->agent_first+id-ELEM_AGENT,0);
+    app->dirty = 1;
     return;
   }
   if (app->pane->reply_open) {
@@ -1876,6 +1893,14 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == DETAIL) {
+    if (id == ELEM_MORE || id == ELEM_AGENTS) {
+      stop_text(app);
+      detail->more_open = id == ELEM_MORE;
+      detail->agents_open = id == ELEM_AGENTS;
+      if (detail->agents_open) load_agents(app);
+      app->dirty = 1;
+      return;
+    }
     if (id == ELEM_TIER || id == ELEM_ORDER || id == ELEM_TOOL0 + 3) {
       stop_text(app);
       if (id == ELEM_TIER) detail->tier_open = 1;
@@ -1889,8 +1914,8 @@ static void activate_control(App *app, int id)
         rf_list_scroll_to(&detail->lv, &model, area_height(app), detail->newest ? 0 : INT_MAX);
       } else {
         detail->stats_open = 1;
-        detail->stats_first = 0;
-        detail->stats_n = 0;
+        detail->stats_scroll = detail->stats_scope = detail->stats_ready = 0;
+        detail->bucket = detail->span = -1;
 #ifdef RF_NOC_CLIENT
         detail->stats_loading = rf_noc_worker_action(app->noc, "statistics", detail->thread, NULL);
 #endif
@@ -1900,6 +1925,7 @@ static void activate_control(App *app, int id)
     }
     if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
       tool_action(app, id - ELEM_TOOL0);
+      if (!detail->cancel_armed) detail->more_open = 0;
       return;
     }
     if (id == ELEM_PICKER || id == ELEM_PICKERCLEAR) {
@@ -1927,7 +1953,7 @@ static void activate_control(App *app, int id)
         stop_text(app);
         app->pane->writing = 0;
         if (floor_list(app->pane)) app->pane->notice = "Goal queued locally";
-        else refresh_pending(app);
+        else { refresh_pending(app); app->pane->chat_width = 0; }
         if (app->pane->module == RF_MESS) {
           app->pane->win_n = app->pane->chat_width = 0;
           RowCtx context = {.app = app};
@@ -1977,6 +2003,15 @@ static void activate_control(App *app, int id)
         }
       }
       Pane *p = app->pane;
+      if (p->module == RF_FLOOR && (long)i >= p->count) {
+        size_t q = (size_t)(i-p->count);
+        if (q < p->pending_n) {
+          stop_text(app);
+          reader->text = sqlite3_mprintf("%s",p->win_pending[p->pending_n-1-q].text);
+          app->dirty = 1;
+        }
+        return;
+      }
       long slot = p->count - 1 - i - p->win_first;
       if (slot < 0 || slot >= p->win_n) return;
       const RFEntry *item = &p->win_entries[slot];
@@ -1990,7 +2025,13 @@ static void activate_control(App *app, int id)
         app->dirty = 1;
         return;
       }
-      reader->text = rf_store_body(&app->store, p->module, p->thread, p->view_root, item->id);
+      const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
+      reader->text = rf_store_body(&app->store,p->module,split ? item->origin : p->thread,
+                                   p->view_root,split ? split+1 : item->id);
+      if (reader->text && !*reader->text && p->module == RF_FLOOR) {
+        sqlite3_free(reader->text);
+        reader->text = sqlite3_mprintf("%s\n%s",item->author,item->context);
+      }
       if (!reader->text) p->notice = "Message unavailable";
       else {
         stop_text(app);
@@ -2039,18 +2080,13 @@ static void activate_control(App *app, int id)
     if (sessions_mode(app)) {
       if (i < 0 || (size_t)i >= app->pane->smodel.count) return;
       const RFUnit *u = &app->pane->smodel.units[i];
-      if (u->disclosure) {
-        Pane *p = app->pane;
-        snprintf(p->expanded, sizeof p->expanded, "%s", strcmp(p->expanded, u->key) ? u->key : "");
-        sessions_rebuild(app);
-        app->dirty = 1;
-        return;
-      }
       const char *thread = u->session_key[0] ? u->session_key : u->key;
       if (reveal_existing(app, DETAIL, app->pane->module, thread)) return;
       if (!go(app, DETAIL)) return;
       (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", thread);
       (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", u->title);
+      snprintf(app->pane->group, sizeof app->pane->group, "%s", u->key);
+      snprintf(app->pane->participant, sizeof app->pane->participant, "%s", u->participant);
       app->pane->session_detail = 1;
       app->pane->session_managed = u->managed;
       app->pane->request_only = !u->has_session;
@@ -2094,7 +2130,8 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     }
   } else if (event == 1) {
     if (app->pane->down && app->pane->screen != HOME &&
-        app->pane->y_down >= list_top(app) && app->pane->y_down < footer_top(app)) {
+        (app->pane->stats_open || app->pane->agents_open ||
+         (app->pane->y_down >= list_top(app) && app->pane->y_down < footer_top(app)))) {
       if (!app->pane->dragged && abs(y - app->pane->y_down) > 5) {
         app->pane->dragged = 1;
         if (app->pane->pressed != ELEM_NONE) {
@@ -2102,7 +2139,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
           app->dirty = 1;
         }
       }
-      if (app->pane->dragged && !app->pane->reader.text && !app->pane->tier_open && !app->pane->stats_open) {
+      if (app->pane->dragged && app->pane->stats_open) stats_move(app,app->pane->y_last-y);
+      else if (app->pane->dragged && !app->pane->reader.text && !app->pane->tier_open &&
+               !app->pane->agents_open && !app->pane->more_open) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
@@ -2138,9 +2177,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       }
 #endif
       if (activate) activate_control(app, id);
-    } else if (app->pane->tier_open) {
+    } else if (app->pane->tier_open || app->pane->stats_open || app->pane->more_open) {
       return;
-    } else if (app->pane->reader.text || app->pane->stats_open) {
+    } else if (app->pane->reader.text || app->pane->agents_open) {
       if (abs(y - app->pane->y_down) > 36)
         activate_control(app, y < app->pane->y_down ? ELEM_NEXT : ELEM_PREV);
     } else {
@@ -2234,9 +2273,14 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   }
   if (!vertical) return;
   Pane *target = pane_at(app, x);
-  if (!target || target->screen == HOME || target->tier_open) return;
+  if (!target || target->screen == HOME || target->tier_open || target->more_open) return;
   app->pane = target;
-  if (target->reader.text || target->stats_open) {
+  if (target->stats_open) {
+    stats_move(app,-vertical*44);
+    app->pane = &app->panes[app->leaf];
+    return;
+  }
+  if (target->reader.text || target->agents_open) {
     activate_control(app, vertical < 0 ? ELEM_NEXT : ELEM_PREV);
     app->pane = &app->panes[app->leaf];
     return;
@@ -2394,9 +2438,10 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         SDL_Keycode key = event->key.keysym.sym;
         if (key == SDLK_ESCAPE) activate_control(app, ELEM_TIER_CLOSE);
         if (key >= SDLK_1 && key <= SDLK_4) activate_control(app, ELEM_TIER1 + key - SDLK_1);
-      } else if (app->pane->reader.text || app->pane->stats_open) {
+      } else if (app->pane->reader.text || app->pane->stats_open || app->pane->agents_open || app->pane->more_open) {
         SDL_Keycode key = event->key.keysym.sym;
-        if (key == SDLK_ESCAPE) activate_control(app, app->pane->stats_open ? ELEM_STATCLOSE : ELEM_CLOSE_TEXT);
+        if (key == SDLK_ESCAPE) activate_control(app, app->pane->stats_open ? ELEM_STATCLOSE :
+          app->pane->reader.text ? ELEM_CLOSE_TEXT : ELEM_MENU_CLOSE);
         if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN) activate_control(app, ELEM_NEXT);
         if (key == SDLK_LEFT || key == SDLK_PAGEUP) activate_control(app, ELEM_PREV);
       } else if (app->pane->writing && app->pane->composing) {
@@ -2411,7 +2456,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         int command = event->key.keysym.sym == SDLK_t ? ELEM_TIER :
                       event->key.keysym.sym == SDLK_o ? ELEM_ORDER : ELEM_TOOL0 + 3;
         SDL_Rect frame;
-        if (box_for(app, command, &frame)) activate_control(app, command);
+        if ((command == ELEM_ORDER && !app->pane->request_only) || box_for(app, command, &frame)) activate_control(app, command);
       }
       else if (app->multi && !app->text_pane &&
                (event->key.keysym.sym == SDLK_LEFT || event->key.keysym.sym == SDLK_RIGHT)) {
@@ -2424,7 +2469,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         click(app, card.x + 1, card.y + 1);
       }
       else if (event->key.keysym.sym == SDLK_TAB && has_composer(app->pane) &&
-               (app->pane->module == RF_MESS || floor_list(app->pane)) && !app->pane->writing) {
+               composer_allowed(app,app->pane) && !app->pane->writing) {
         SDL_Rect field = composer_box(app);
         click(app, field.x + 5, field.y + 5);
       }
@@ -2523,16 +2568,16 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
-  RFNocReport report;
+  RFNocReport *report = &app->outcome_report;
   if (app->networked &&
-      rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, &report)) {
-    if (report.session[0]) {
+      rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
+    if (report->session[0]) {
       Pane *p = app->pane;
-      if (tools_visible(app) && !strcmp(report.session, p->thread)) {
+      if (tools_visible(app) && !strcmp(report->session, p->thread)) {
         if (!strncmp(app->outcome_buf, "STATISTICS ", 11)) {
           p->stats_loading = 0;
-          p->stats_n = report.count;
-          memcpy(p->stats_lines, report.lines, sizeof p->stats_lines);
+          p->stats_ready = !!report->count;
+          p->stats = report->stats;
         } else {
           p->tier_pending = 0;
           p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "Tier change failed — previous view kept";
@@ -3153,6 +3198,7 @@ cleanup:
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     reader_close(&app->panes[DETAIL].reader);
     rf_session_clear(&app->panes[LIST].smodel);
+    rf_session_clear(&app->panes[DETAIL].smodel);
     chat_clear(&app->panes[DETAIL]);
     free(app);
   }

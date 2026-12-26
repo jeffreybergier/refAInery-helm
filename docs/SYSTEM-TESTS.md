@@ -31,7 +31,7 @@ Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumen
 
 ## Interactive FLOOR design review
 
-After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try expanding the first goal, searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.
+After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. Open the first running goal, switch View to Thinking, inspect a tool result, and switch participants with Agents. Under Stats compare This agent and All agents, tap a bar and a delegation span, then scroll to the token and tool breakdown. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.
 
 ## What a run proves
 

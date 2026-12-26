@@ -15,6 +15,8 @@ GUI = source/shared/main.c source/shared/ui.c source/shared/theme.c source/share
   source/shared/viewport.c source/shared/store.c source/shared/listview.c \
   source/shared/session_model.c
 HEADERS = $(wildcard source/shared/*.h)
+GFX = build/SDL2_gfxPrimitives.o build/SDL2_rotozoom.o
+CPPFLAGS += -isystem source/deps/SDL2_gfx
 NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c
 NOC_HEADERS = $(wildcard source/native/*.h)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
@@ -31,8 +33,12 @@ source/deps/stb/stb_image.h:
 build:
 	mkdir -p $@
 
+$(GFX): build/%.o: source/deps/SDL2_gfx/%.c $(wildcard source/deps/SDL2_gfx/*.h) | build
+	$(CC) -O2 $(SDL_FLAGS) -c $< -o $@
+
+build/refainery-preview build/render-loop-test build/helm-benchmark: $(GFX)
 build/refainery-preview: $(GUI) $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 build/store-test: source/tests/store_test.c source/shared/store.c source/shared/store.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/store_test.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
@@ -62,7 +68,7 @@ build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
 build/render-loop-test: source/tests/render_loop_test.c $(GUI) $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $< $(LDFLAGS) -o $@
@@ -97,7 +103,7 @@ demo: all
 	build/refainery-preview
 
 build/helm-benchmark: $(GUI) $(HEADERS) | build
-	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -o $@
+	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 bench: build/helm-benchmark
 	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1

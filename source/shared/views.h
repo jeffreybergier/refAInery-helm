@@ -106,6 +106,11 @@ static void draw_pane(App *app)
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, &bounds);
+  if (app->pane->stats_open || app->pane->agents_open || app->pane->more_open) {
+    RFControls overlay = paint_pass(app,0);
+    modal_controls(app,&overlay);
+    return;
+  }
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
   if (app->slide > 0) {
@@ -125,16 +130,6 @@ static void draw_pane(App *app)
     RFListModel model = make_model(&rc);
     rf_list_bar(&app->pane->lv, &model, app->renderer, theme, list_top(app),
                 app->width, list_height(app));
-  }
-  if (app->pane->stats_open) {
-    rf_plate(app->renderer, (SDL_Rect){ 12, 70, app->width - 24, app->height - 140 },
-             theme, RF_STATE_NORMAL);
-    rf_label(&app->ui, "SESSION STATISTICS", 28, 86, app->width - 60, 1, RF_PANEL_TITLE);
-    if (!app->pane->stats_n)
-      rf_label(&app->ui, app->pane->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",
-               28, 118, app->width - 56, 2, RF_DETAIL);
-    for (int i = 0; i < stats_capacity(app) && app->pane->stats_first + i < (int)app->pane->stats_n; ++i)
-      rf_label(&app->ui, app->pane->stats_lines[app->pane->stats_first + i], 28, 118 + i * 24, app->width - 56, 1, RF_DETAIL);
   }
   const char *status = app->pane->notice ? app->pane->notice : app->networked ?
     (app->writable ? "NOC  /  LOCAL CACHE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
@@ -172,6 +167,14 @@ static void draw_pane(App *app)
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
   }
 #endif
+  if (tools_visible(app) && !app->pane->notice && !app->pane->writing && !strncmp(status,"NOC  /",6)) {
+    const char *tiers[] = {"", "Goal & reports", "Conversation", "Activity", "Thinking"};
+    if (app->pane->tier >= 1 && app->pane->tier <= 4) {
+      snprintf(app->pane->notice_buf,sizeof app->pane->notice_buf,"%s  ·  %s",tiers[app->pane->tier],
+               app->pane->steer ? "Steering" : app->pane->can_queue ? "Connected" : "Read only");
+      status = app->pane->notice_buf;
+    }
+  }
   rf_label(&app->ui, status, 17, y + 5, app->width - 43, 1, RF_FOOTER);
   if (app->pane->reply_open && app->pane->screen == DETAIL) {
     rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);

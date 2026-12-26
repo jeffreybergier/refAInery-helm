@@ -79,7 +79,13 @@ int rf_noc_outbox_init(RFStore *db)
     "AND id IN (SELECT id FROM noc_history_jobs WHERE module=2);"
     "UPDATE noc_history_jobs SET page='',head='',newest='',due=0,dirty=0 "
     "WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration);"
-    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(1)", NULL, NULL, NULL) == SQLITE_OK;
+    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(1);"
+    /* Refresh cached FLOOR cards once to collect typed authorship and wall times. */
+    "UPDATE noc_transcripts SET cursor='',older=0 WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=2) "
+    "AND id IN (SELECT id FROM noc_history_jobs WHERE module=2);"
+    "UPDATE noc_history_jobs SET page='',head='',newest='',due=0,dirty=0 WHERE module=2 AND "
+    "NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=2);"
+    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(2)", NULL, NULL, NULL) == SQLITE_OK;
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
   (void)rf_store_rollback(db);
   return 0;

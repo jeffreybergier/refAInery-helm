@@ -2,6 +2,8 @@
 #define RF_NOC_SYNC_H
 #include "noc_transport.h"
 #include "store.h"
+#include "statistics.h"
+int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
 
 typedef enum {
   RF_ACTION_FAILED = 0, RF_ACTION_ACCEPTED, RF_ACTION_UNKNOWN, RF_ACTION_REJECTED

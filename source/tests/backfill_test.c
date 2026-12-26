@@ -85,10 +85,12 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
         "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "/statistics")) {
-      snprintf(response, sizeof response, "{\"spanMs\":123,\"usage\":{\"records\":42},\"extra\":\"%070000d\"}", 1);
+      snprintf(response, sizeof response, "{\"spanMs\":123,\"usage\":{\"records\":42,\"metrics\":{\"input\":{\"recorded\":40,\"value\":210}}},"
+        "\"activity\":{\"widthMs\":1000,\"buckets\":[{\"responses\":2,\"toolCalls\":4}]},"
+        "\"rollup\":{\"usage\":{\"records\":55}},\"extra\":\"%070000d\"}", 1);
       json = response;
     } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&offset=0"))
-      json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"title\":\"Thought\",\"body\":[{\"text\":\"expanded\"}]}]}";
+      json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"kind\":\"thinking\",\"timestamp\":\"2026-01-01T00:00:00.123Z\",\"title\":\"Thought\",\"body\":[{\"text\":\"expanded\"}]}]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&after=thinking"))
       json = "{\"cursor\":\"thinking\",\"entries\":[]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=3&order=desc&offset=0"))
@@ -243,10 +245,14 @@ int main(void)
   char lines[14][128];
   assert(rf_noc_statistics(&noc, &db, KEY));
   assert(rf_noc_statistics_render(&db, KEY, lines, 14) >= 2 && !strcmp(lines[1], "Records: 42"));
+  RFStatistics stats;
+  assert(rf_noc_dashboard(&db, KEY, &stats));
+  assert(stats.combined && stats.scope[1].records == 55 && stats.scope[0].activity[0].calls == 4);
+  assert(stats.scope[0].tokens[0] == 210 && stats.scope[0].partial[0] && stats.scope[0].cost < 0);
   assert(rf_noc_tier(&db, KEY) == 2);
   assert(rf_noc_change_tier(&noc, &db, KEY, 4));
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 1);
-  assert(count("SELECT count(*) FROM entries WHERE body='expanded'") == 1);
+  assert(count("SELECT count(*) FROM entries WHERE body='expanded' AND card='thinking' AND occurred_ms=1767225600123") == 1);
   assert(!rf_noc_change_tier(&noc, &db, KEY, 3));
   assert(rf_noc_tier(&db, KEY) == 4 && rf_noc_refresh_head(&noc, &db, RF_FLOOR, KEY));
   calls = prior_calls;

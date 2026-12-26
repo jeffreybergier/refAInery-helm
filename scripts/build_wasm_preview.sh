@@ -27,7 +27,11 @@ emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
 emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \
   -c source/web/noc_platform.c -o "$src/noc_platform.o"
-emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
+gfx=source/deps/SDL2_gfx
+for unit in SDL2_gfxPrimitives SDL2_rotozoom; do
+  emcc -O2 -pthread -sUSE_SDL=2 -c "$gfx/$unit.c" -o "$src/$unit.o"
+done
+emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
@@ -37,7 +41,7 @@ emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE
   source/shared/session_model.c source/shared/text_canvas.c \
   source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \
   source/native/noc_media.c \
-  "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/foundry.js"
+  "$src/SDL2_gfxPrimitives.o" "$src/SDL2_rotozoom.o" "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/foundry.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers
 # so the full host Clang can analyze the WASM translation units separately.
 sysroot="$(em-config CACHE)/sysroot"

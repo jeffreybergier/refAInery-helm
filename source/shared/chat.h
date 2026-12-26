@@ -6,7 +6,7 @@
 typedef struct {
   App *app;
   const char *room, *event;
-  int x, y, limit, used, widest, line, index;
+  int x, y, limit, used, widest, line, index, max_lines, clipped, muted;
 } ChatFlow;
 
 static void chat_break(ChatFlow *f)
@@ -19,6 +19,7 @@ static void chat_break(ChatFlow *f)
 static void chat_text(ChatFlow *f, const char *s, size_t len)
 {
   while (len) {
+    if (f->max_lines && f->line >= f->max_lines) { f->clipped = 1; break; }
     char run[512];
     size_t n = 0, space = 0;
     int w = 0, before_space = 0;
@@ -44,7 +45,7 @@ static void chat_text(ChatFlow *f, const char *s, size_t len)
     int y = f->y + f->line * 23;
     if (n && f->app && y > -24 && y < f->app->height) {
       memcpy(run, s, n); run[n] = 0;
-      rf_label(&f->app->ui, run, f->x + f->used, y, f->limit - f->used, 1, RF_BODY);
+      rf_label(&f->app->ui, run, f->x + f->used, y, f->limit - f->used, 1, f->muted ? RF_BODY_MUTED : RF_BODY);
     }
     f->used += w;
     s += n; len -= n;
@@ -160,6 +161,18 @@ static void chat_clear(Pane *p)
   }
 }
 
+static int floor_mine(const RFEntry *e)
+{
+  return !strcmp(e->card, "goal") || !strcmp(e->card, "prompt") ||
+    (!strcmp(e->card, "steering") && !strcmp(e->author, "Operator steering"));
+}
+
+static int compact_card(const RFEntry *e)
+{
+  return e && (!strcmp(e->card,"call") || !strcmp(e->card,"result") ||
+    !strcmp(e->card,"spawn") || !strcmp(e->card,"activity") || !strcmp(e->card,"usage"));
+}
+
 static void chat_measure(App *app, int area)
 {
   Pane *p = app->pane;
@@ -173,6 +186,7 @@ static void chat_measure(App *app, int area)
   v->first = p->count - p->win_first - p->win_n;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
   p->chat_width = app->width;
+  int floor = p->module == RF_FLOOR;
   int limit = app->width * 4 / 5 - 24;
   if (limit < 24) limit = 24;
   for (int i = 0; i < v->measured; ++i) {
@@ -182,29 +196,33 @@ static void chat_measure(App *app, int area)
     const char *text = e ? e->text : send->text;
     if (e) {
       p->reactions[k][0] = 0;
-      if (!e->redacted && !p->view_root[0])
+      if (!floor && !e->redacted && !p->view_root[0])
         (void)reactions_summary(&app->store, RF_MESS, p->thread, e->id, p->reactions[k], sizeof p->reactions[k]);
     }
-    if (e && !e->redacted && strlen(text) >= RF_TEXT_SIZE - 4) {
+    if (!floor && e && !e->redacted && strlen(text) >= RF_TEXT_SIZE - 4) {
       p->full[k] = rf_store_body(&app->store, RF_MESS, p->thread, p->view_root, e->id);
       if (p->full[k]) text = p->full[k];
     }
-    ChatFlow f = {.limit = limit};
+    ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 0};
     chat_flow(&f, e, send, text);
     int art = chat_art_height(e, send);
     int w = f.widest > f.used ? f.widest : f.used;
     if (art > w) w = art;
     if (w < 110) w = 110;
+    if (floor && w < 172) w = 172;
     if (w > limit) w = limit;
     v->bubble[i] = w + 24;
-    struct tm tm = chat_time(e ? e->key.time : send->created);
+    int64_t stamp = e ? (floor ? e->occurred_ms : e->key.time) : send->created;
+    struct tm tm = chat_time(stamp);
     int day = (tm.tm_year % 1000000) * 366 + tm.tm_yday;
-    v->date[i] = (!i && !v->first) || (i && day != v->day[i-1]);
+    v->date[i] = (!floor || stamp) && ((!i && !v->first) || (i && day != v->day[i-1]));
     v->day[i] = day;
     v->name[i] = e && !e->from_me && (!i || v->date[i] || p->win_entries[k+1].from_me ||
       strcmp(e->author, p->win_entries[k+1].author));
-    int lines = f.line + (f.used || !art);
+    if (floor) v->name[i] = e && !compact_card(e) && (!floor_mine(e) || !strcmp(e->card, "steering"));
+    int lines = f.clipped ? 4 : f.line + (f.used || !art);
     int h = 35 + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
+    if (floor && compact_card(e)) h = 52 + v->date[i] * 25;
     v->offset[i+1] = v->offset[i] + h;
   }
   double prior = v->pos;
@@ -224,18 +242,32 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (row < view->count && k < 0) return;
   const RFEntry *e = row < view->count ? &view->rows.entries[k] : NULL;
   const RFSend *send = e ? NULL : &view->rows.pending[view->pending_n - 1 - (row - view->count)];
-  int mine = !e || e->from_me, w = v->bubble[i], art = chat_art_height(e, send);
+  int floor = view->module == RF_FLOOR;
+  int mine = !e || (floor ? floor_mine(e) : e->from_me), w = v->bubble[i], art = chat_art_height(e, send);
   int x = dx + (mine ? width - 14 - w : 14);
   int bottom = y + v->offset[i+1] - v->offset[i] - 4;
-  struct tm tm = chat_time(e ? e->key.time : send->created);
+  struct tm tm = chat_time(e ? (floor ? e->occurred_ms : e->key.time) : send->created);
   char label[128] = "";
   if (v->date[i]) {
     strftime(label, sizeof label, "%a, %b %d, %Y", &tm);
     rf_label(&app->ui, label, dx + width/2 - 56, y + 4, 145, 1, RF_CAPTION);
     y += 25;
   }
+  if (floor && compact_card(e)) {
+    int spawn = !strcmp(e->card, "spawn");
+    int left = dx + (spawn ? 36 : 22), span = width - (spawn ? 72 : 44);
+    rf_fill(app->renderer, (SDL_Rect){left, y+1, span, 45}, theme->dark);
+    rf_fill(app->renderer, (SDL_Rect){left, y+4, 3, 38}, e->failed ? theme->brass : theme->signal);
+    char caption[RF_TITLE_SIZE * 3];
+    snprintf(caption, sizeof caption, "%s%s%s%s%s",e->speaker,*e->speaker ? " · " : "", e->author, *e->context ? " · " : "", e->context);
+    rf_label(&app->ui, caption, left+11, y+5, span-34, 1, e->failed ? RF_ACCENT : RF_SIGNAL);
+    rf_label(&app->ui, *e->text ? e->text : "No additional details", left+11, y+24, span-34, 1, RF_CAPTION);
+    rf_label(&app->ui, "›", left+span-18, y+12, 15, 1, RF_ACCENT);
+    return;
+  }
+  int thinking = floor && e && !strcmp(e->card,"thinking");
   if (art != 132) {
-    SDL_Color tint = theme->plate;
+    SDL_Color tint = thinking ? theme->dark : theme->plate;
     if (mine) {
       tint.r = (3*tint.r + theme->brass.r)/4;
       tint.g = (3*tint.g + theme->brass.g)/4;
@@ -250,7 +282,20 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   }
   x += 12; y += 6;
   if (v->name[i]) {
-    rf_label(&app->ui, e->author, x, y, w-24, 1, RF_ACCENT);
+    const char *who = e->author;
+    char caption[RF_TITLE_SIZE * 2 + 8];
+    if (floor) {
+      if (*e->speaker) {
+        snprintf(caption,sizeof caption,"%s%s%s",e->speaker,!strcmp(e->card,"answer") ? "" : " · ",
+                 !strcmp(e->card,"answer") ? "" : e->author);
+        who = caption;
+      } else if (!strcmp(e->card,"answer")) who = *app->pane->participant ? app->pane->participant : "Agent";
+      else if (*e->context) {
+        snprintf(caption, sizeof caption, "%s · %s", e->author, e->context);
+        who = !strcmp(e->card,"report") && !strcmp(e->author,"Agent returned") ? e->context : caption;
+      }
+    }
+    rf_label(&app->ui, who, x, y, w-24, 1, floor && !e->failed ? RF_SIGNAL : RF_ACCENT);
     y += 19;
   }
   if (art) {
@@ -265,8 +310,17 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (e && !rc->outgoing && app->pane->full[k]) text = app->pane->full[k];
   ChatFlow flow = {.app=app, .room=view->thread, .event=e ? e->id : NULL, .x=x, .y=y, .limit=width*4/5-24};
   if (flow.limit < 24) flow.limit = 24;
+  if (floor) { flow.max_lines = 4; flow.muted = thinking; }
   chat_flow(&flow, e, send, text);
-  if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
+  if (floor) {
+    label[0] = 0;
+    if (send) snprintf(label, sizeof label, "%s", send->status == RF_UNKNOWN ? "Unknown · check before retry" : outbox_label(send->status));
+    else if (e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
+    if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
+      size_t used = strlen(label);
+      snprintf(label+used, sizeof label-used, "%sRead more ›", used ? "   ·   " : "");
+    }
+  } else if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
   if (e && !rc->outgoing && app->pane->reactions[k][0]) {
     size_t used = strlen(label);

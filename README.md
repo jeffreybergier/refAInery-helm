@@ -28,7 +28,7 @@ git submodule update --init --recursive
 
 - `stb` supplies `stb_image.h` for media decoding on all targets.
 - `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
-- `SDL2_gfx` v1.0.4 is pinned for the planned chart renderer, not yet linked into the client. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
+- `SDL2_gfx` v1.0.4 is pinned and linked for the shared FLOOR charts. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
 
 The patched iOS SDL release and WASM SQLite amalgamation remain checksum-verified build inputs under `build/`.
 
@@ -44,7 +44,7 @@ Disconnected desktop and browser previews use an in-memory SQLite database by de
 
 In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
 
-Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe vertically, scroll the wheel, or press **Page Up / Page Down**. **Quote** opens reply context. **Close** or **Esc** returns to the timeline. On FLOOR, use **Show subagents** to reveal child transcripts. In an editable composer, use arrows, Shift-selection, Home/End, standard clipboard shortcuts and Shift+Return for a newline. In MESS, tap a photo to enlarge it and tap again or press Escape to close. Tap the message field or press Tab to compose; Enter sends. A failed bubble can be tapped to recheck the same operation. Sent means accepted by Matrix, not read by the recipient.
+Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe vertically, scroll the wheel, or press **Page Up / Page Down**. **Quote** opens reply context. **Close** or **Esc** returns to the timeline. On FLOOR, open a goal and use **Agents** to switch transcripts. **View** changes transcript detail; Activity and Thinking also show available timestamped child output from the local cache. **Stats** opens an interactive dashboard. **More** contains ordering and available session actions. In an editable composer, use arrows, Shift-selection, Home/End, standard clipboard shortcuts and Shift+Return for a newline. In MESS, tap a photo to enlarge it and tap again or press Escape to close. Tap the message field or press Tab to compose; Enter sends. A failed bubble can be tapped to recheck the same operation. Sent means accepted by Matrix, not read by the recipient.
 
 In a connected FLOOR transcript, use **Tier** (`T`, then `1`–`4`) for Goal & reports, Conversation, Activity or Thinking. Goal & reports applies to managed sessions. New transcripts start at Conversation; older cached tier-1 transcripts retain their tier until changed. A tier switch replaces that session’s cached view only after the new first page succeeds. **Oldest first / Newest first** (`O`) toggles local message order without changing the session-list sort. **Stats** (`S`) requests a fresh summary; use Prev/Next on shorter screens and Escape to close. These controls work in read-only mode.
 

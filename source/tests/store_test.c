@@ -220,6 +220,11 @@ static void test_sessions(RFStore *store)
   OK(rf_store_session(store, &a));
   OK(rf_store_sessions_all(store, rows, 4, &n));
   assert(n == 2 && rows[0].modified == 10);
+  a.unread = 0;
+  strcpy(a.answer,"New preview at the same timestamp");
+  OK(rf_store_session(store,&a));
+  OK(rf_store_sessions_all(store,rows,4,&n));
+  assert(!rows[0].unread && !strcmp(rows[0].answer,a.answer));
   OK(rf_store_session_drop(store, "s2"));
   OK(rf_store_sessions_all(store, rows, 4, &n));
   assert(n == 1 && !strcmp(rows[0].key, "s1"));

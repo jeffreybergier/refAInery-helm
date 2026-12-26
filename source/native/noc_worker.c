@@ -24,7 +24,7 @@ struct RFNocWorker {
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   char a_kind[16], a_path[512], a_body[2048], outcome[96];
   int a_pending, a_running;
-  RFNocReport report;
+  RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
   /* Bounded artwork rings: UI enqueues visible-window keys, the worker
    * fetches and decodes, the render loop reaps ready RGBA buffers. */
   struct { char thread[RF_ID_SIZE]; char event[512]; int part; } m_req[16];
@@ -210,17 +210,18 @@ static int work(void *opaque)
         "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
         "ACTION REJECTED"
       };
-      RFNocReport report = {0};
+      RFNocReport *report = &w->staging;
+      memset(report, 0, sizeof *report);
       if (!strcmp(kind, "tier")) {
-        snprintf(report.session, sizeof report.session, "%s", path);
+        snprintf(report->session, sizeof report->session, "%s", path);
         int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
         snprintf(result, sizeof result, "%s", ok ? "TIER UPDATED" : "TIER FAILED");
         if (ok) publish_revision(w);
       } else if (!strcmp(kind, "statistics")) {
-        snprintf(report.session, sizeof report.session, "%s", path);
+        snprintf(report->session, sizeof report->session, "%s", path);
         if (rf_noc_statistics(&noc, &db, path))
-          report.count = (size_t)rf_noc_statistics_render(&db, path, report.lines, 14);
-        snprintf(result, sizeof result, "%s", report.count ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+          report->count = (size_t)rf_noc_dashboard(&db, path, &report->stats);
+        snprintf(result, sizeof result, "%s", report->count ? "STATISTICS UPDATED" : "STATISTICS FAILED");
       } else if (!strcmp(kind, "packs")) {
         /* path carries the room; stage the catalog off-thread. */
         int ok = rf_noc_packs(&noc, &db, path);
@@ -248,7 +249,7 @@ static int work(void *opaque)
       }
       SDL_LockMutex(w->lock);
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
-      w->report = report;
+      w->report = *report;
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
       if (packs_changed) publish_revision(w);
@@ -326,9 +327,12 @@ static int work(void *opaque)
       backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
       /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
       SDL_LockMutex(w->lock);
-      int visible = *change.id && change.module == w->module && !strcmp(change.id, w->selected);
+      int relevant = *change.id && change.module == w->module && *w->selected;
+      char current[RF_ID_SIZE];
+      snprintf(current,sizeof current,"%s",w->selected);
       SDL_UnlockMutex(w->lock);
-      if (visible) publish_revision(w);
+      if (relevant && (!strcmp(change.id,current) || (change.module == RF_FLOOR &&
+          rf_noc_tier(&db,current) >= 3 && rf_group_contains(&db,current,change.id)))) publish_revision(w);
     }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);

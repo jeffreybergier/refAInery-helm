@@ -36,6 +36,10 @@ typedef struct {
   RFKey key;
   char id[RF_ID_SIZE];
   int from_me;
+  int64_t occurred_ms; /* FLOOR chronology is still keyed by line and ordinal. */
+  char card[24], context[RF_TITLE_SIZE];
+  char origin[RF_SMALL_SIZE], speaker[2*RF_SMALL_SIZE+4];
+  int failed;
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
   int edited;
@@ -84,6 +88,7 @@ typedef struct {
   char m_status[RF_SMALL_SIZE];
   char m_kind[RF_SMALL_SIZE];
   char m_agent[RF_SMALL_SIZE];
+  char m_parent[RF_SMALL_SIZE];
   char m_run[RF_OPERATION_SIZE];
   char m_request[RF_OPERATION_SIZE];
   int is_root;
@@ -147,6 +152,9 @@ char *rf_store_body(RFStore *store, RFModule module, const char *thread,
                     const char *root, const char *id);
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
                        const char *root, const char *id, int newest);
+int64_t rf_iso_ms(const char *text);
+int rf_store_floor_card(RFStore *store, const char *thread, const char *id,
+                        const char *kind, const char *context, int64_t ms, int failed);
 int rf_store_owner(RFStore *store, const char *thread, const char *root, const char *id, int mine);
 int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
@@ -154,6 +162,11 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
 /* Row counts are immediate; windows are virtualized fetches (OFFSET/LIMIT)
  * so the UI can load only the cells it is about to show, UITableView-style. */
 int rf_store_thread_count(RFStore *store, RFModule module, long *count);
+int rf_group_contains(RFStore *store, const char *thread, const char *child);
+int rf_group_count(RFStore *store, const char *thread, int tier, long *out);
+long rf_group_position(RFStore *store, const char *thread, int tier, const char *id, int newest);
+int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
+                    long offset, RFEntry *rows, size_t limit, size_t *count);
 int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
                          long *count);
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
@@ -241,6 +254,7 @@ int rf_store_thread_reply_count(RFStore *store, RFModule module,
                                 long *count);
 int rf_store_session(RFStore *store, const RFSession *session);
 int rf_store_session_drop(RFStore *store, const char *key);
+int rf_store_roster(RFStore *store, const char *thread, RFSession **rows, size_t *count);
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,
                           size_t *count);
 int rf_store_request(RFStore *store, const RFRequest *request);

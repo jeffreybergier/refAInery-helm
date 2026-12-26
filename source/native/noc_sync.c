@@ -152,6 +152,7 @@ static void fill_session(RFSession *s, const cJSON *session)
     (void)utf8_copy(s->m_status, sizeof s->m_status, str(managed, "status"));
     (void)utf8_copy(s->m_kind, sizeof s->m_kind, str(managed, "kind"));
     (void)utf8_copy(s->m_agent, sizeof s->m_agent, str(managed, "agentId"));
+    (void)utf8_copy(s->m_parent, sizeof s->m_parent, str(managed, "parentKey"));
     (void)utf8_copy(s->m_run, sizeof s->m_run, str(managed, "runId"));
     (void)utf8_copy(s->m_request, sizeof s->m_request, str(managed, "requestId"));
     s->depth = (int)number(managed, "depth");
@@ -754,6 +755,13 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       rf_store_entry(db, module, thread, id, time, author,
                      body ? body : "[Non-text message]") == SQLITE_OK;
     free(joined);
+    if (ok && module == RF_FLOOR) {
+      char kind[24] = "", context[RF_TITLE_SIZE] = "";
+      (void)utf8_copy(kind, sizeof kind, str(item, "kind"));
+      (void)utf8_copy(context, sizeof context, str(item, "context"));
+      ok = rf_store_floor_card(db, thread, id, kind, context, rf_iso_ms(str(item, "timestamp")),
+                               cJSON_IsTrue(get(item, "failed"))) == SQLITE_OK;
+    }
     if (!ok) break;
     if (module == RF_MESS && ok) {
       ok = rf_store_owner(db, thread, NULL, id, cJSON_IsTrue(get(item, "fromMe"))) == SQLITE_OK;
@@ -1035,7 +1043,7 @@ static double metric_value(const cJSON *usage, const char *name)
   const cJSON *field = metrics ? get(metrics, name) : NULL;
   if (!field) return -1.0;
   const cJSON *value = get(field, "value");
-  return value && cJSON_IsNumber(value) ? value->valuedouble : -1.0;
+  return value && cJSON_IsNumber(value) && value->valuedouble >= 0 && value->valuedouble < 9e15 ? value->valuedouble : -1.0;
 }
 
 static int metric_recorded(const cJSON *usage, const char *name)
@@ -1045,6 +1053,8 @@ static int metric_recorded(const cJSON *usage, const char *name)
   const cJSON *field = metrics ? get(metrics, name) : NULL;
   return field ? (int)number(field, "recorded") : 0;
 }
+
+#include "noc_dashboard.h"
 
 static void put_metric(char *line, size_t size, const char *label,
                        const cJSON *usage, const char *name)

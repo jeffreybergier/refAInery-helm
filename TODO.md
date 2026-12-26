@@ -26,7 +26,7 @@ See [TODO2.md](TODO2.md) for MESS results by platform. Checked implementation an
 - [x] Track list and selected history refreshes independently. Distinguish offline, authorization failure, empty transcripts and stale detail data.
 
 - [x] Add FLOOR transcript tier and order controls. Open Stats immediately and handle large responses off the render thread.
-- [ ] Verify the FLOOR toolbar and statistics paging on small iOS screens and compare mixed-card transcripts with legacy NOC.
+- [ ] Verify the FLOOR chat toolbar, participant switching and chart scrolling on small iOS screens and compare mixed-card transcripts with legacy NOC.
 
 ## 2. Trustworthy lists
 
@@ -34,7 +34,7 @@ See [TODO2.md](TODO2.md) for MESS results by platform. Checked implementation an
 - [x] Profile a 6,000-session SQLite refresh. Index run and parent lookups, link matching children once and sort the visible units with qsort.
 - [ ] Measure on devices. The session projection is still materialized on the UI thread.
 - [x] Reconcile replacement request sets, including removals. Refresh open cancel and wrap eligibility when status changes.
-- [x] Disclose grouped subagents and open their transcripts, including children newer than the root.
+- [x] Keep one inbox row per goal and open grouped transcripts through Agents, including children newer than the root.
 - [ ] Verify queued-to-running transitions without reopening, sort options, unread filters and receipts against legacy NOC.
 
 ## 3. Dependable composition and actions

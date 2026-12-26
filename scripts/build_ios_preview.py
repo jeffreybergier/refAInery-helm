@@ -183,10 +183,14 @@ def build():
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             vendor = list(pool.map(lambda s: compile_source(s, external), sdl_sources(sdl)))
+        gfx = ROOT / 'source/deps/SDL2_gfx'
+        for name in ('SDL2_gfxPrimitives.c', 'SDL2_rotozoom.c'):
+            # Upstream 1.0.4 has unused temporary assignments; keep strict flags on HELM.
+            vendor.append(compile_source(gfx / name, [*external, '-Wno-unused-but-set-variable']))
         archive = OUT / f'libSDL2-{arch}.a'
         archive.unlink(missing_ok=True)
         run(TOOLS / 'ar', 'rcs', archive, *vendor)
-        flags = [*external, '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
+        flags = [*external, '-isystem', str(gfx), '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
                  '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
             flags.append('-DRF_TRACE_FRAMES')

@@ -42,7 +42,7 @@ static void fixture(const char *prefs)
   for (int i = 0; i < 150 && !rf_noc_worker_outcome(worker, outcome, sizeof outcome, &report); ++i)
     SDL_Delay(100);
   assert(!strcmp(outcome, "STATISTICS UPDATED") && !strcmp(report.session, session));
-  assert(report.count >= 2 && !strcmp(report.lines[1], "Records: 42"));
+  assert(report.count && report.stats.scope[0].records == 42);
   rf_noc_worker_close(worker);
   assert(complete);
   rf_store_close(&db);

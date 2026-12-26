@@ -19,7 +19,7 @@ typedef struct {
   char title[RF_TITLE_SIZE];
   char status[RF_SMALL_SIZE];
   char agent[RF_SMALL_SIZE];
-  char goal[RF_TITLE_SIZE];
+  char goal[RF_TITLE_SIZE], preview[RF_TITLE_SIZE], participant[RF_SMALL_SIZE];
   char session_key[RF_ID_SIZE];
   int managed, disclosure, child;
   int cancel;
@@ -32,6 +32,7 @@ typedef struct {
 
 typedef struct {
   int unit;
+  char participant[RF_SMALL_SIZE], agent[RF_SMALL_SIZE];
   char key[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char status[RF_SMALL_SIZE];

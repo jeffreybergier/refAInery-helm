@@ -314,23 +314,24 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
 });
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);
-  for (const t of ['Tier 2','Oldest first','Stats','Write a reply','Queue']) {
+  assert.ok(control(s,'View').y >= control(s,'Send').y + control(s,'Send').h);
+  for (const t of ['View','Agents','Stats','More','Write a reply','Send']) {
     const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
   }
 });
 add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f})=>{
-  await transcript(d); await d.click('Tier 2'); await d.click('4 · Thinking');
-  await d.wait(s=>has(s,'Tier 4') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
-  await d.click('Oldest first'); await d.label('Newest first');
+  await transcript(d); await d.click('View'); await d.click('4 · Thinking');
+  await d.wait(s=>has(s,'View') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
+  await d.click('More'); await d.click('Oldest first'); await d.label('Newest first');
 });
 add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');
-  assert.ok(has(stats,'Span: 5000 ms recorded') && has(stats,'Cost: not recorded'));
+  assert.ok(has(stats,'5s') && has(stats,'Cost: not recorded'));
   await capture('stats'); await d.click('CLOSE'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
   assert.deepEqual(f.events.filter(e=>e.op && e.op!=='detail').map(e=>e.op),['statistics']);
 });
 add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic session',detail,async ({driver:d,fixture:f})=>{
-  await transcript(d); await d.click('Write a reply'); await d.fill('Synthetic reply'); await d.click('Queue');
+  await transcript(d); await d.click('Write a reply'); await d.fill('Synthetic reply'); await d.click('Send');
   await d.wait(s=>!s.editor && f.events.some(e=>e.op==='reply'),'reply reaches synthetic FLOOR');
   const actions=f.events.filter(e=>e.op && e.op!=='detail'); assert.equal(actions.length,1);
   assert.equal(actions[0].key,f.session); assert.equal(actions[0].message,'Synthetic reply');

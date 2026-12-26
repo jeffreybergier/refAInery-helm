@@ -1,6 +1,7 @@
 #include "store.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define BIND_TEXT(stmt, index, text) \
@@ -11,7 +12,8 @@
 #define ENTRY_COLUMNS \
   "SELECT e.time,e.id,e.author,e.body,m.edited,m.redacted,m.thread_root,"
 #define ENTRY_COLUMNS2 \
-  "m.media_kind,m.media_name,m.media_available,m.parts,m.reply_to,e.from_me FROM entries e"
+  "m.media_kind,m.media_name,m.media_available,m.parts,m.reply_to,e.from_me," \
+  "e.card,e.context,e.occurred_ms,e.failed FROM entries e"
 #define ENTRY_COLUMNS3 \
   " LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread " \
   "AND m.id=e.id WHERE e.module=?1 AND e.thread=?2"
@@ -56,6 +58,7 @@ static const char *const schema =
   "j_received TEXT NOT NULL DEFAULT '',d_first TEXT NOT NULL DEFAULT '',"
   "d_last TEXT NOT NULL DEFAULT '');"
   "CREATE INDEX IF NOT EXISTS sessions_mod ON sessions(modified DESC,key);"
+  "CREATE INDEX IF NOT EXISTS sessions_group ON sessions(m_request,m_run,is_root);"
   "CREATE TABLE IF NOT EXISTS requests("
   "id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT '',"
   "j_cancel INTEGER NOT NULL DEFAULT 0,received TEXT NOT NULL DEFAULT '',"
@@ -149,6 +152,8 @@ static int migrate(RFStore *store)
     { "unread", "INTEGER NOT NULL DEFAULT 0" },
   };
   static const char *const entry_cols[][2] = {
+    { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
+    { "occurred_ms", "INTEGER NOT NULL DEFAULT 0" }, { "failed", "INTEGER NOT NULL DEFAULT 0" },
     { "edited", "INTEGER NOT NULL DEFAULT 0" },
     { "redacted", "INTEGER NOT NULL DEFAULT 0" },
     { "thread_root", "TEXT NOT NULL DEFAULT ''" },
@@ -157,6 +162,7 @@ static int migrate(RFStore *store)
     { "media_available", "INTEGER NOT NULL DEFAULT 0" },
   };
   int rc = add_column(store, "entries", "from_me", "INTEGER NOT NULL DEFAULT 0");
+  if (rc == SQLITE_OK) rc = add_column(store, "sessions", "m_parent", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "thread_replies", "from_me", "INTEGER NOT NULL DEFAULT 0");
   static const char *const meta_cols[][2] = {
     { "parts", "TEXT NOT NULL DEFAULT ''" },
@@ -228,6 +234,42 @@ int rf_store_thread(RFStore *store, RFModule module, const char *id,
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, time);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, title);
   return write_and_finish(stmt, rc);
+}
+
+int64_t rf_iso_ms(const char *s)
+{
+  int y, mo, d, hh, mm, ss;
+  if (!s || sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &hh, &mm, &ss) != 6 ||
+      mo < 1 || mo > 12 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return 0;
+  int yy = y - (mo <= 2);
+  int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+  int yoe = yy - (int)(era * 400);
+  int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  int64_t days = era * 146097 + doe - 719468;
+  int64_t ms = (days * 86400 + hh * 3600 + mm * 60 + ss) * 1000;
+  const char *fraction = strchr(s, '.');
+  if (fraction) {
+    ++fraction;
+    for (int scale = 100; scale && *fraction >= '0' && *fraction <= '9'; scale /= 10)
+      ms += (*fraction++ - '0') * scale;
+  }
+  return ms;
+}
+
+int rf_store_floor_card(RFStore *store, const char *thread, const char *id,
+                        const char *kind, const char *context, int64_t ms, int failed)
+{
+  sqlite3_stmt *q = NULL;
+  int rc = sqlite3_prepare_v2(store->db, "UPDATE entries SET card=?3,context=?4,occurred_ms=?5,failed=?6 "
+    "WHERE module=2 AND thread=?1 AND id=?2 AND (card!=?3 OR context!=?4 OR occurred_ms!=?5 OR failed!=?6)", -1, &q, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 1, thread);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 2, id);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 3, kind);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 4, context);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(q, 5, ms);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(q, 6, failed);
+  return write_and_finish(q, rc);
 }
 
 int rf_store_owner(RFStore *store, const char *thread, const char *root, const char *id, int mine)
@@ -383,9 +425,9 @@ int rf_store_session(RFStore *store, const RFSession *s)
   int rc = sqlite3_prepare_v2(store->db,
     "INSERT INTO sessions(key,title,modified,unread,cwd,goal,prompt,answer,"
     "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,j_status,j_root,"
-    "j_priority,j_cancel,j_received,d_first,d_last) "
+    "j_priority,j_cancel,j_received,d_first,d_last,m_parent) "
     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,"
-    "?19,?20,?21,?22) ON CONFLICT(key) DO UPDATE SET title=excluded.title,"
+    "?19,?20,?21,?22,?23) ON CONFLICT(key) DO UPDATE SET title=excluded.title,"
     "modified=excluded.modified,unread=excluded.unread,cwd=excluded.cwd,"
     "goal=excluded.goal,prompt=excluded.prompt,answer=excluded.answer,"
     "m_status=excluded.m_status,m_kind=excluded.m_kind,m_agent=excluded.m_agent,"
@@ -393,7 +435,10 @@ int rf_store_session(RFStore *store, const RFSession *s)
     "depth=excluded.depth,j_status=excluded.j_status,j_root=excluded.j_root,"
     "j_priority=excluded.j_priority,j_cancel=excluded.j_cancel,"
     "j_received=excluded.j_received,d_first=excluded.d_first,"
-    "d_last=excluded.d_last WHERE modified!=excluded.modified", -1, &stmt, NULL);
+    "d_last=excluded.d_last,m_parent=excluded.m_parent WHERE "
+    "(modified,title,unread,cwd,goal,prompt,answer,m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
+    "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent) != "
+    "(?3,?2,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, s->key);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, s->title);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, s->modified);
@@ -416,6 +461,7 @@ int rf_store_session(RFStore *store, const RFSession *s)
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 20, s->j_received);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 21, s->d_first);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 22, s->d_last);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 23, s->m_parent);
   return write_and_finish(stmt, rc);
 }
 
@@ -431,7 +477,7 @@ int rf_store_session_drop(RFStore *store, const char *key)
 
 #define SESSION_COLUMNS "SELECT key,title,modified,unread,cwd,goal,prompt,answer,"
 #define SESSION_COLUMNS2 "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
-#define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last FROM sessions"
+#define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent FROM sessions"
 
 static int read_session(sqlite3_stmt *stmt, RFSession *row)
 {
@@ -457,7 +503,39 @@ static int read_session(sqlite3_stmt *stmt, RFSession *row)
   if (rc == SQLITE_OK) rc = copy_column(stmt, 19, row->j_received, sizeof row->j_received);
   if (rc == SQLITE_OK) rc = copy_column(stmt, 20, row->d_first, sizeof row->d_first);
   if (rc == SQLITE_OK) rc = copy_column(stmt, 21, row->d_last, sizeof row->d_last);
+  if (rc == SQLITE_OK) rc = copy_column(stmt, 22, row->m_parent, sizeof row->m_parent);
   return rc;
+}
+
+/* Select one run, not a second copy of the whole inbox. Pi is a singleton.
+ * Order parents before their descendants, even when a child was updated last. */
+int rf_store_roster(RFStore *store, const char *thread, RFSession **rows, size_t *count)
+{
+  *rows = NULL;
+  *count = 0;
+  sqlite3_stmt *q = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "WITH RECURSIVE members AS (SELECT * FROM sessions WHERE key=?1 OR "
+    "(m_request,m_run) IN (SELECT m_request,m_run FROM sessions WHERE key=?1 AND (m_request!='' OR m_run!=''))),"
+    "tree(k,path) AS (SELECT key,m_agent FROM members WHERE is_root=1 UNION ALL "
+    "SELECT m.key,t.path||'/'||m.m_agent FROM members m JOIN tree t ON t.k=m.m_parent WHERE m.is_root=0) "
+    SESSION_COLUMNS SESSION_COLUMNS2 SESSION_COLUMNS3
+    " WHERE key IN (SELECT key FROM members) ORDER BY is_root DESC,coalesce((SELECT path FROM tree WHERE k=key),m_agent),key",
+    -1,&q,NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q,1,thread);
+  size_t capacity = 0;
+  while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
+    if (*count==capacity) {
+      capacity = capacity ? capacity*2 : 4;
+      if (capacity > SIZE_MAX/sizeof **rows) { rc=SQLITE_TOOBIG; break; }
+      RFSession *grown = realloc(*rows,capacity*sizeof **rows);
+      if (!grown) { rc=SQLITE_NOMEM; break; }
+      *rows = grown;
+    }
+    rc = read_session(q,*rows+*count);
+    if (rc==SQLITE_OK) ++*count;
+  }
+  return finish(q,rc);
 }
 
 int rf_store_sessions_all(RFStore *store, RFSession *rows, size_t limit,
@@ -1104,6 +1182,19 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
   return finish(stmt, rc);
 }
 
+#include "group_history.h"
+
+static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
+{
+  row->origin[0] = row->speaker[0] = 0;
+  row->from_me = sqlite3_column_int(stmt, 12);
+  row->occurred_ms = sqlite3_column_int64(stmt, 15);
+  row->failed = sqlite3_column_int(stmt, 16);
+  int rc = copy_column(stmt, 13, row->card, sizeof row->card);
+  if (rc == SQLITE_OK) rc = copy_column(stmt, 14, row->context, sizeof row->context);
+  return rc;
+}
+
 int rf_store_entries_at(RFStore *store, RFModule module, const char *thread,
                         long offset, RFEntry *rows, size_t limit, size_t *count)
 {
@@ -1135,7 +1226,7 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     if (rc == SQLITE_OK) row->media_available = sqlite3_column_int(stmt, 9);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 10, row->parts, sizeof row->parts);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 11, row->reply_to, sizeof row->reply_to);
-    if (rc == SQLITE_OK) row->from_me = sqlite3_column_int(stmt, 12);
+    if (rc == SQLITE_OK) rc = card_columns(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);
@@ -1307,7 +1398,7 @@ int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
     if (rc == SQLITE_OK) row->media_available = sqlite3_column_int(stmt, 9);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 10, row->parts, sizeof row->parts);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 11, row->reply_to, sizeof row->reply_to);
-    if (rc == SQLITE_OK) row->from_me = sqlite3_column_int(stmt, 12);
+    if (rc == SQLITE_OK) rc = card_columns(stmt, row);
     if (rc == SQLITE_OK) *found = 1;
   }
   return finish(stmt, rc);

@@ -133,14 +133,14 @@ static void draw_pane(App *app)
       rf_label(&app->ui, app->pane->stats_lines[app->pane->stats_first + i], 28, 118 + i * 24, app->width - 56, 1, RF_DETAIL);
   }
   const char *status = app->pane->notice ? app->pane->notice : app->networked ?
-    (app->fixture_write ? "NOC  /  FIXTURE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
+    (app->writable ? "NOC  /  LOCAL CACHE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
     "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
 #ifdef RF_NOC_CLIENT
   if (app->networked && !app->pane->notice) {
     int health = rf_noc_worker_health(app->noc, app->pane->screen == HOME ? 0 : app->pane->module);
     if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
       status = app->pane->view_root[0] ? "Thread · read only" : app->pane->can_queue ?
-        "Enter to send · Shift+Enter for a new line" : app->mess_text || app->fixture_write ?
+        "Enter to send · Shift+Enter for a new line" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
     if (!health) status = "Connecting to NOC…";
     if (health < 0) status = "List refresh failed · cached data may be stale";

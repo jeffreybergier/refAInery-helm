@@ -101,6 +101,7 @@ typedef struct {
   char *full[WIN_ROWS];
   char reactions[WIN_ROWS][128];
   int chat_width;
+  RFReading reading;
   RFSend win_pending[OUTBOX_MAX];
   char thread[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
@@ -171,7 +172,7 @@ typedef struct {
   RFNocWorker *noc;
   unsigned noc_revision;
 #endif
-  int networked, fixture_write, mess_text;
+  int networked, writable;
   char photo[RF_ID_SIZE];
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
@@ -500,7 +501,7 @@ static int tools_visible(const App *app)
 
 static int detail_top(const App *app)
 {
-  return tools_visible(app) ? (app->fixture_write ? 172 : 136) : HEAD;
+  return tools_visible(app) ? (app->writable ? 172 : 136) : HEAD;
 }
 
 static int composer_extra(const App *app)
@@ -930,7 +931,7 @@ static int stats_capacity(const App *app)
 static void tool_action(App *app, int tool)
 {
   char path[512];
-  if (!app->fixture_write) return;
+  if (!app->writable) return;
   if (rf_noc_worker_busy(app->noc)) {
     app->pane->notice = "Action in flight";
     return;
@@ -1176,7 +1177,7 @@ static int compose_ready(const App *app)
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
   return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-    (!app->networked || ((app->fixture_write || (app->mess_text && app->pane->module == RF_MESS)) && app->pane->can_queue)) &&
+    (!app->networked || (app->writable && app->pane->can_queue)) &&
     (!app->pane->steer || app->pane->can_cancel) &&
     !app->pane->composition[0] &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
@@ -1268,10 +1269,7 @@ static int queue_draft(App *app)
 {
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
-    if (!app->fixture_write) {
-      if (!app->mess_text || app->pane->module != RF_MESS || app->pane->artwork[0]) return 0;
-      return rf_noc_queue(&app->store, RF_MESS, app->pane->thread, app->pane->draft, NULL);
-    }
+    if (!app->writable) return 0;
     if (app->pane->module == RF_FLOOR && app->pane->session_detail) {
       RFNocCompose action = app->pane->steer ? RF_NOC_STEER :
         app->pane->session_managed ? RF_NOC_REPLY : RF_NOC_PROMPT;
@@ -1354,7 +1352,7 @@ static void refresh_detail(App *app)
     if (p->request_only) p->notice = active && state.status[0] ? "Waiting for session" : "Request no longer active";
   }
 #ifdef RF_NOC_CLIENT
-  app->pane->can_queue = (app->fixture_write || (app->mess_text && app->pane->module == RF_MESS)) && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
+  app->pane->can_queue = app->writable && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
 #endif
   long count = 0;
   /* Thread browsing counts the committed replies under view_root; the
@@ -1442,6 +1440,23 @@ static void draft_flush(App *app)
     (void)rf_store_draft_clear(&app->store, app->pane->module, app->pane->thread);
 }
 
+static void remember_reading(App *app)
+{
+  Pane *p = app->pane;
+  if (p->screen != DETAIL || !p->thread[0] || p->view_root[0] || !p->win_n || p->down || p->lv.fling) return;
+  RFReading next = {0};
+  RowCtx rc = {.app = app};
+  RFListModel model = make_model(&rc);
+  if (p->newest ? p->lv.pos > 2 : p->lv.pos < rf_list_max(&p->lv, &model, area_height(app)) - 2) {
+    save_anchor(p, next.id);
+    if (!next.id[0]) return;
+    int y = (int)p->lv.pos;
+    next.inset = y - rf_list_y(&p->lv, rf_list_index(&p->lv, y, 86), 86);
+  }
+  if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
+  if (rf_store_reading(&app->store, p->module, p->thread, &next, 1) == SQLITE_OK) p->reading = next;
+}
+
 static void open_detail(App *app)
 {
   if (tools_visible(app)) {
@@ -1453,6 +1468,17 @@ static void open_detail(App *app)
   select_screen(app);
   draft_load(app);
   refresh_visible_detail(app);
+  Pane *p = app->pane;
+  if (p->count && rf_store_reading(&app->store, p->module, p->thread, &p->reading, 0) == SQLITE_OK && p->reading.id[0]) {
+    long row = rf_store_position(&app->store, p->module, p->thread, "", p->reading.id, p->newest);
+    if (row < 0) return;
+    p->lv.pos = rf_list_y(&p->lv, row, 86);
+    prepare_rows(app);
+    int h = rf_list_y(&p->lv, row + 1, 86) - rf_list_y(&p->lv, row, 86);
+    RowCtx rc = {.app = app};
+    RFListModel model = make_model(&rc);
+    rf_list_scroll_to(&p->lv, &model, area_height(app), rf_list_y(&p->lv, row, 86) + fmin(h - 1, p->reading.inset));
+  }
 }
 
 /* Thread browsing: swap the detail list to the committed replies under the
@@ -1503,6 +1529,7 @@ static void go(App *app, Screen next)
     Pane *active = app->pane;
     app->pane = &app->panes[DETAIL];
     reader_close(&app->pane->reader);
+    remember_reading(app);
     draft_flush(app);
     app->pane = active;
   }
@@ -1765,7 +1792,7 @@ static void activate_control(App *app, int id)
        * status lookup and re-dispatches the SAME operationId and payload
        * only if the lookup says it never landed; the UI thread performs no
        * network I/O and never creates a second operation. */
-      if ((app->fixture_write || app->mess_text) && app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
+      if (app->writable && app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
         long q = (long)i - app->pane->count;
         if (q >= 0 && (size_t)q < app->pane->pending_n) {
           const RFSend *item = &app->pane->win_pending[app->pane->pending_n - (size_t)q - 1];
@@ -2169,6 +2196,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       if (app->pane->writing && app->pane->screen == DETAIL) {
         if (!edit_insert(&app->pane->edit, app->pane->draft, event->text.text))
           app->pane->notice = "Draft full";
+        else draft_flush(app);
         app->pane->composition[0] = '\0';
         app->dirty = 1;
       }
@@ -2193,6 +2221,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         /* Let the IME handle navigation, confirmation and cancellation. */
         break;
       } else if (app->pane->writing && edit_key(&app->pane->edit, app->pane->draft, event->key.keysym)) {
+        draft_flush(app);
         app->dirty = 1;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
         click(app, 30, 27);
@@ -2382,6 +2411,7 @@ static int advance(App *app, int snapshot_chat)
       if (x + app->width <= 0 || x >= app->viewport_w) continue;
       app->pane = &app->panes[i];
       prepare_rows(app);
+      if (!app->slide) remember_reading(app);
     }
     app->pane = &app->panes[app->leaf];
     return 1;
@@ -2710,8 +2740,7 @@ int main(int argc, char **argv)
 #ifdef RF_NOC_CLIENT
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
-    app->fixture_write = rf_noc_worker_writable(app->noc);
-    app->mess_text = rf_noc_worker_text(app->noc);
+    app->writable = rf_noc_worker_writable(app->noc);
     if (!rf_noc_worker_start(app->noc)) app->pane->notice = "NOC worker unavailable";
     boot("boot: worker-started\n");
   }

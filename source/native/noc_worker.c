@@ -160,8 +160,7 @@ static int work(void *opaque)
     int poll = SDL_GetTicks() - last_poll >= 2000u;
     int before = sqlite3_total_changes(db.db);
     if (poll) {
-      if (w->profile.fixture) (void)rf_noc_dispatch(&noc, &db);
-      else if (w->profile.mess_text) (void)rf_noc_dispatch_text(&noc, &db);
+      if (w->profile.writable) (void)rf_noc_dispatch(&noc, &db);
       int floor_ok = !SDL_AtomicGet(&w->stop) && rf_noc_floor(&noc, &db);
       int mess_ok = !SDL_AtomicGet(&w->stop) && rf_noc_mess(&noc, &db);
       backlog = floor_ok || mess_ok;
@@ -224,7 +223,7 @@ static int work(void *opaque)
                        ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
       } else if (!strcmp(kind, "import-pack")) {
         /* path carries the room, body the pack id; gated private import. */
-        int outcome = w->profile.fixture ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
+        int outcome = w->profile.writable ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
                          ? names[outcome] : "ACTION FAILED");
@@ -343,15 +342,14 @@ int rf_noc_worker_start(RFNocWorker *w)
   return w->thread != NULL;
 }
 
-int rf_noc_worker_text(const RFNocWorker *w) { return w && w->profile.mess_text; }
-int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->profile.fixture; }
+int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->profile.writable; }
 
 int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path,
                          const char *json)
 {
   if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
       strlen(path) >= sizeof w->a_path) return 0;
-  if (!w->profile.fixture && strcmp(kind, "tier") && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
+  if (!w->profile.writable && strcmp(kind, "tier") && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
       strcmp(kind, "pack-assets")) return 0;
   int ok = 0;
   SDL_LockMutex(w->lock);

@@ -32,7 +32,7 @@ emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \
   -c source/web/noc_platform.c -o "$src/noc_platform.o"
 emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
-  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,addRunDependency,removeRunDependency \
+  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
@@ -46,6 +46,7 @@ emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE
 sysroot="$(em-config CACHE)/sysroot"
 mkdir -p "$src/analyzer-sysroot"
 cp -R "$sysroot/include" "$src/analyzer-sysroot/"
-cp source/web/index.html source/web/foundry.css source/web/boot.js source/web/noc-*.mjs \
-  source/web/workspace.html source/web/workspace.css source/web/*workspace*.mjs "$out/"
+rm -f "$out"/*workspace*.mjs "$out"/workspace.html "$out"/workspace.css "$out"/noc-actions.mjs
+cp source/web/index.html source/web/foundry.css source/web/boot.js \
+  source/web/noc-protocol.mjs source/web/noc-worker.mjs source/web/noc-storage.mjs "$out/"
 ls "$out"

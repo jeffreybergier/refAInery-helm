@@ -78,6 +78,8 @@ static const char *const schema =
   "CREATE TABLE IF NOT EXISTS noc_pack_assets("
   "room TEXT NOT NULL,pack TEXT NOT NULL,asset TEXT NOT NULL,"
   "name TEXT NOT NULL DEFAULT '',PRIMARY KEY(room,pack,asset));"
+  "CREATE TABLE IF NOT EXISTS reading(module INTEGER,thread TEXT,event TEXT NOT NULL,"
+  "inset INTEGER NOT NULL,PRIMARY KEY(module,thread));"
   "CREATE TABLE IF NOT EXISTS prefs("
   "key TEXT PRIMARY KEY,value TEXT NOT NULL);"
   "CREATE TABLE IF NOT EXISTS drafts("
@@ -940,6 +942,27 @@ int rf_store_thread_count_service(RFStore *store, RFModule module,
   return count_rows(store,
                     "SELECT COUNT(*) FROM threads WHERE module=?1 AND provider=?2",
                     module, provider, count);
+}
+
+/* An empty event means follow the latest message, even after new arrivals. */
+int rf_store_reading(RFStore *store, RFModule module, const char *thread, RFReading *reading, int save)
+{
+  sqlite3_stmt *q = NULL;
+  if (!save) *reading = (RFReading){0};
+  int rc = sqlite3_prepare_v2(store->db, save ?
+    "INSERT INTO reading VALUES(?1,?2,?3,?4) ON CONFLICT(module,thread) DO UPDATE SET "
+    "event=excluded.event,inset=excluded.inset WHERE event!=excluded.event OR inset!=excluded.inset" :
+    "SELECT event,inset FROM reading WHERE module=?1 AND thread=?2", -1, &q, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(q, 1, module);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(q, 2, thread);
+  if (save && rc == SQLITE_OK) rc = BIND_TEXT(q, 3, reading->id);
+  if (save && rc == SQLITE_OK) rc = sqlite3_bind_int(q, 4, reading->inset);
+  if (rc == SQLITE_OK) rc = sqlite3_step(q);
+  if (rc == SQLITE_ROW) {
+    reading->inset = sqlite3_column_int(q, 1);
+    rc = copy_column(q, 0, reading->id, sizeof reading->id);
+  }
+  return finish(q, rc);
 }
 
 int rf_store_pref_set(RFStore *store, const char *key, const char *value)

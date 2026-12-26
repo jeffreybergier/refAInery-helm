@@ -51,8 +51,8 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
     int c = fgetc(file);
     if (c != EOF) {
       ungetc(c, file);
+      /* Accept the previous optional marker for existing profiles. */
       ok = line(file, mode, sizeof mode) && !strcmp(mode, "mess-text") && fgetc(file) == EOF;
-      w->mess_text = ok;
     }
   }
   if (ferror(file)) ok = 0;
@@ -73,9 +73,9 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
     if (ok && !strncmp(w->origin, "https://127.0.0.1:", 18) &&
         append(ca, sizeof ca, prefs, "fixture-ca.pem") && !access(ca, R_OK)) {
       ok = append(w->ca, sizeof w->ca, ca, "");
-      w->fixture = ok;
     }
   }
+  w->writable = ok;
   return ok ? 1 : -1;
 }
 

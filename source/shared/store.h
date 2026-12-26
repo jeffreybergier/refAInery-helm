@@ -159,6 +159,8 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
                                 RFThread *rows, size_t limit, size_t *count);
 /* Additive user preferences (key/value), durable across restarts. Keys are
  * short names such as "mess.service"; a missing key reads back empty. */
+typedef struct { char id[RF_ID_SIZE]; int inset; } RFReading;
+int rf_store_reading(RFStore *store, RFModule module, const char *thread, RFReading *reading, int save);
 int rf_store_pref_set(RFStore *store, const char *key, const char *value);
 int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap);
 /* Per-conversation compose drafts: local client state keyed by

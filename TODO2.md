@@ -10,11 +10,11 @@ Acceptance: open a conversation at its newest message, read both sides and recei
 Verified with the host SDL snapshot, measured-row hit testing, long-body and anchor tests, Matrix identity tests and isolated history/thread fixture. Unverified send identities do not infer ownership.
 
 ## 2. Two-way text
-- [x] Allow authorized MESS text only; explain read-only rooms. Keep other write gates intact.
+- [x] Allow authorized MESS text; explain read-only rooms. Both platforms use the same NOC permissions.
 - [x] Multiline composer, keyboard handling and independent drafts.
 - [x] Optimistic outgoing messages, pending/failure states, durable reconciliation and safe retry.
 
-Native: opt in via a third `mess-text` profile line. Browser: protected listener with `/helm/context` writes enabled and matching credential scope. Both require room permission; no production configuration changed. Native SQLite survives restart; browser SQLite remains session-only. A lost ACK uses send-status first; exact event IDs retire local bubbles. Tests cover the status-404 retry path and scoped browser transport.
+Native and WASM share the same workflow (including both browser listeners). Room permissions still apply. Browser SQLite files persist in credential-scoped IndexedDB after context verification. One tab owns the database. A storage failure blocks dispatch. A lost ACK uses send-status first; exact event IDs retire local bubbles. Tests cover the status-404 retry path and scoped browser transport.
 
 ## 3. Received media
 - [x] Request visible photos and stickers, aspect-fit textures, preserve captions, show loading and failure placeholders.
@@ -25,6 +25,6 @@ The existing 4 MiB decoded-RGBA limit still applies. Oversized originals without
 ## Verification
 - [x] MESS: 48 provider tests. HELM: `make -j4 test analyze`, including multi-height hit testing, viewport anchoring, viewer controls and echo reconciliation.
 - [x] Isolated HTTPS NOC fixture, including interrupted sends, status lookups and retry.
-- [x] WASM build; 10 browser model/transport tests and two Chromium SDL tests. Both listeners requested a photo and an inline emoji. The protected listener sent one synthetic reply through Tab → type → Enter.
+- [x] WASM build, shared-intent and durability-barrier tests, two Chromium SDL tests. Both listeners fetched photo and inline emoji, reopened a cached room with history offline, and sent the restored draft once. The loopback test also reloaded after a lost ACK and verified status reconciliation. The protected test verified revocation.
 - [x] Podman iOS preview build and analysis (`build/ios-preview/RefAIneryPreview.ipa`).
-- [ ] Device acceptance: verify native IME and keyboard placement, media appearance and scrolling under memory pressure on iOS. Browser reload persistence and oversized-photo derivatives are follow-up work. No deployment or real sends.
+- [ ] Device acceptance: verify native IME and keyboard placement, media appearance and scrolling under memory pressure on iOS. Oversized-photo derivatives and large browser cache pressure remain follow-up work. No real sends during verification.

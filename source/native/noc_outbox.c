@@ -115,6 +115,16 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
       sqlite3_step(q) == SQLITE_DONE;
     sqlite3_finalize(q);
   }
+  /* A reload must not resurrect a draft already consumed by this operation.
+   * A standalone sticker leaves the unrelated text draft intact. */
+  if (ok && *text) {
+    q = NULL;
+    ok = sqlite3_prepare_v2(db->db, "DELETE FROM drafts WHERE module=?1 AND thread=?2 AND body=?3", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_int(q, 1, module) == SQLITE_OK &&
+      sqlite3_bind_text(q, 2, thread, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(q, 3, text, -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
+    sqlite3_finalize(q);
+  }
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
   (void)rf_store_rollback(db);
   return 0;
@@ -207,7 +217,7 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
   return 0;
 }
 
-static int dispatch(const RFNoc *noc, RFStore *db, int text_only)
+int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
 {
   sqlite3_stmt *q = NULL;
   char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "";
@@ -218,11 +228,10 @@ static int dispatch(const RFNoc *noc, RFStore *db, int text_only)
   if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path,o.artwork "
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
-      "AND (?2=0 OR (o.module=1 AND o.artwork='' AND a.kind IS NULL AND EXISTS "
+      "AND (o.module=2 OR (o.module=1 AND a.kind IS NULL AND EXISTS "
       "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
       "AND t.provider=n.provider AND t.account=n.account))) "
       "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
-      sqlite3_bind_int(q, 2, text_only) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
@@ -292,14 +301,4 @@ static int dispatch(const RFNoc *noc, RFStore *db, int text_only)
   rf_noc_response_free(&r);
   cJSON_free(wire);
   return committed;
-}
-
-int rf_noc_dispatch_text(const RFNoc *noc, RFStore *db)
-{
-  return dispatch(noc, db, 1);
-}
-
-int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
-{
-  return !strncmp(noc->origin, "https://127.0.0.1:", 18) && dispatch(noc, db, 0);
 }

@@ -18,8 +18,9 @@ int rf_noc_profile_load(RFNocProfile *profile, const char *prefs)
 {
   (void)prefs;
   if (!EM_ASM_INT({ return Module.nocEnabled ? 1 : 0; })) return 0;
-  profile->mess_text = EM_ASM_INT({ return Module.nocContext && Module.nocContext.writes === true ? 1 : 0; });
-  memcpy(profile->db, "/helm.sqlite", sizeof "/helm.sqlite");
+  if (!EM_ASM_INT({ return Module.nocContext ? 1 : 0; })) return -1;
+  profile->writable = EM_ASM_INT({ return Module.nocContext.writes === true ? 1 : 0; });
+  memcpy(profile->db, "/cache/helm.sqlite", sizeof "/cache/helm.sqlite");
   return 1;
 }
 
@@ -36,16 +37,14 @@ void rf_noc_response_free(RFResponse *response)
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {
-  return rf_noc_request_kind(noc, path, NULL, json, response);
+  return rf_noc_request_kind(noc, path, rf_noc_intent(path), json, response);
 }
 
 int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
                         const char *json, RFResponse *response)
 {
   (void)noc;
-  (void)kind;
-  /* Only the scoped MESS text dispatcher can write. */
-  if ((json && strcmp(path, "/api/mess/send")) || strncmp(path, "/api/", 5) || strpbrk(path, "\r\n #\\") ||
+  if ((json && !kind) || strncmp(path, "/api/", 5) || strpbrk(path, "\r\n #\\") ||
       emscripten_is_main_runtime_thread()) return 0;
 
   char *body = malloc(RF_BODY_MAX + 1);
@@ -54,8 +53,8 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
    * bounded bytes and wakes this mailbox; JSON and SQLite stay in shared C. */
   uint32_t result[4] = {0}; /* done, HTTP status, byte count, transport OK */
   MAIN_THREAD_EM_ASM({
-    Module.nocRequest(UTF8ToString($0), $1, $2, $3, $4 ? UTF8ToString($4) : null);
-  }, path, body, RF_BODY_MAX, result, json);
+    Module.nocRequest(UTF8ToString($0), $1, $2, $3, $4 ? UTF8ToString($4) : null, $5 ? UTF8ToString($5) : null);
+  }, path, body, RF_BODY_MAX, result, json, kind);
   while (!emscripten_atomic_load_u32(result)) emscripten_futex_wait(result, 0, 1000);
   response->status = result[1];
   response->length = result[2];

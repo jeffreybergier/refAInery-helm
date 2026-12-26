@@ -51,9 +51,7 @@ static int header(struct curl_slist **list, const char *value)
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {
-  return rf_noc_request_kind(noc, path,
-    !strcmp(path, "/api/mess/send") ? "mess-send" :
-    !strcmp(path, "/api/requests") ? "submit" : "reply", json, response);
+  return rf_noc_request_kind(noc, path, rf_noc_intent(path), json, response);
 }
 
 int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,

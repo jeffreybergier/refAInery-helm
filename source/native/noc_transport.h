@@ -2,6 +2,13 @@
 #define RF_NOC_TRANSPORT_H
 
 #include <stddef.h>
+#include <string.h>
+
+static inline const char *rf_noc_intent(const char *path)
+{
+  return !strcmp(path, "/api/mess/send") ? "mess-send" :
+         !strcmp(path, "/api/requests") ? "submit" : "reply";
+}
 
 typedef struct { const char *origin, *pat, *ca; } RFNoc;
 typedef struct { long status; char *data; size_t length; } RFResponse;

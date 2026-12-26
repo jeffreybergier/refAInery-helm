@@ -6,7 +6,7 @@
 /* Platform configuration only. The SDL client and worker own NOC workflows. */
 typedef struct {
   char origin[280], pat[69], ca[2048], db[2048];
-  int fixture, mess_text;
+  int writable;
 } RFNocProfile;
 
 /* 1 connected, 0 standalone, -1 invalid configuration. */

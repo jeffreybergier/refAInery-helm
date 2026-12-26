@@ -111,10 +111,11 @@ int main(void)
   assert(rf_noc_outbox_init(&db));
   RFNoc remote = {.origin="https://fixture.invalid"};
   assert(sqlite3_exec(db.db, "INSERT INTO noc_targets VALUES(1,'room','matrix','test',1)", NULL, NULL, NULL) == SQLITE_OK);
+  assert(rf_store_draft_set(&db, RF_MESS, "room", "hello") == SQLITE_OK);
   assert(rf_noc_queue(&db, RF_MESS, "room", "hello", NULL));
+  assert(count("SELECT count(*) FROM drafts WHERE thread='room'") == 0);
   assert(sqlite3_exec(db.db, "UPDATE outbox SET state=2", NULL, NULL, NULL) == SQLITE_OK);
-  assert(!rf_noc_dispatch(&remote, &db));
-  assert(rf_noc_dispatch_text(&remote, &db));
+  assert(rf_noc_dispatch(&remote, &db));
   RFSend sent[1]; size_t sent_n;
   assert(rf_store_outbox(&db, RF_MESS, "room", sent, 1, &sent_n) == SQLITE_OK && sent_n == 1 && sent[0].status == RF_ACCEPTED);
   assert(rf_store_entry(&db, RF_MESS, "room", "$echo", 1, "Me", "hello") == SQLITE_OK);

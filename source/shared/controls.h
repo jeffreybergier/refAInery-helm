@@ -28,7 +28,7 @@ static void list_controls(App *app, RFControls *pass)
         .title = service_labels[i], .style = RF_COMPACT,
         .selected = !strcmp(p->service, service_values[i]) });
   }
-  if (app->fixture_write && p->module == RF_FLOOR)
+  if (app->writable && p->module == RF_FLOOR)
     rf_button(pass, ELEM_GOAL, (SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, "New goal");
 }
 
@@ -80,7 +80,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
       rf_button(pass, ELEM_TOOL0 + 3, (SDL_Rect){16 + 3*w, 96, w - 4, 34}, "Stats");
     }
     static const char *const names[] = { "READ", "WRAP", "CANCEL", "STATS", "STEER" };
-    for (int i = 0; app->fixture_write && i < 5; ++i) {
+    for (int i = 0; app->writable && i < 5; ++i) {
       if (i == 3 || (p->request_only && i != 1 && i != 2)) continue;
       if ((i == 1 && !p->can_wrap) || (i == 2 && !p->can_cancel) ||
           (i == 4 && !p->steer && (!p->can_queue || !p->can_cancel ||
@@ -91,9 +91,9 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     }
   }
   if (p->view_root[0]) return;
-  if (!app->networked || ((app->fixture_write || (module == RF_MESS && app->mess_text)) && p->can_queue))
+  if (!app->networked || (app->writable && p->can_queue))
     composer_controls(app, pass, module, 1);
-  if (app->fixture_write && module == RF_MESS && !p->picker_view)
+  if (app->writable && p->can_queue && module == RF_MESS && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
               picker_open_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
 }

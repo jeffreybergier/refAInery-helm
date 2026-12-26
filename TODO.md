@@ -1,6 +1,6 @@
 # HELM 1.0 — finish existing workflows
 
-Freeze new features until the shared SDL client is dependable. Legacy NOC is the behavior reference, not a pixel template. The optional HTML workspace is not evidence of SDL parity. Keep production routing and write restrictions unchanged. Use isolated fixtures only. See `docs/SPEC.md` for the release contract.
+Freeze new features until the shared SDL client is dependable. Legacy NOC is the behavior reference, not a pixel template. WASM and iOS ship the same SDL workflows. Retain legacy routing until cutover acceptance. Use isolated fixtures only. See `docs/SPEC.md` for the release contract.
 
 ## 1. Reading first
 
@@ -8,7 +8,8 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 - [ ] Recover previously truncated cached entries. Verify oversized rich parts, quoted roots, separately fetched thread replies and mixed-script wrapping on both targets.
 - [x] Anchor a scrolled timeline on prepend/append, follow the pinned tail and restore the parent position after thread browsing.
 - [ ] Test same-count replacements, removals during scrolling and resize during reading.
-- [ ] Restore browser reading position after reload; verify durable, identity-scoped browser storage and quota recovery.
+- [x] Persist timeline event/inset per conversation in shared SQLite. Verify scope checks, cached rooms, draft reload and lost-ack recovery on browser fixtures.
+- [ ] Stress large browser caches, quota recovery and reading restoration after deletion or resizing.
 - [x] Show initial connection, empty lists, read-only state and failed list refreshes.
 - [ ] Distinguish offline, authentication failure, empty transcripts and stale detail data.
 
@@ -25,7 +26,7 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 
 ## 3. Dependable composition and actions
 
-- [x] Hide write controls and reject write dispatch outside fixtures. Supply JSON for cancel and wrap-up.
+- [x] Use the same server and target authorization on both platforms. Supply JSON for cancel and wrap-up.
 - [x] Add keyboard cursor movement, selection, clipboard commands and Shift+Return. Preserve text when selecting a sticker.
 - [ ] Verify native clipboard and Japanese IME confirmation/cancellation. Improve multiline display, touch selection and grapheme editing.
 - [ ] Persist sticker and emoji bindings with per-conversation drafts across navigation, backgrounding and failed commits.
@@ -33,7 +34,7 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 
 ## 4. Acceptance before lifting the freeze
 
-- [ ] Regression tests for every fix. Exercise every visible control against isolated NOC, not just the model or HTML workspace.
+- [ ] Regression tests for every fix. Exercise every visible control against isolated NOC, not just the model.
 - [ ] Compare narrow phone, tablet and desktop workflows with legacy NOC. Test iOS VM and WASM independently, including live updates during composition.
 - [ ] Exercise long histories, large lists, cold caches, slow connections, disconnects, credential expiry and storage pressure.
 - [ ] Verify bounded memory, artwork caches, background replication, old-event invalidation, and scroll/frame latency on supported targets. Do not infer physical-device performance from a VM.

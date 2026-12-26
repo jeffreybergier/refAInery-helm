@@ -1,6 +1,6 @@
 # refAInery Foundry
 
-Foundry is the mobile-first SDL2 client preview. The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
 ## Adding a control
 
@@ -16,7 +16,7 @@ Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in 
 
 ## Previews
 
-**Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted browser candidate attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
+**Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted WASM build attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -28,7 +28,7 @@ make demo
 build/refainery-preview --preview-db build/local-fixture.sqlite
 ```
 
-The desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
+Disconnected desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
 
 In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
 
@@ -55,15 +55,12 @@ WASM links the same SQLite source version as the pinned Altivec image. NOC hosts
 
 ```sh
 node --test source/tests/browser-mess.test.mjs
-node --test source/tests/{workspace_test,noc_browser_test}.mjs
-node scripts/test_browser_noc.mjs ../refAInery-noc build/wasm-preview
+node --test source/tests/noc_browser_test.mjs
 ```
 
-This is a candidate check, not permission to replace the deployed bundle. Browser cache and full cross-platform workflow verification remain open.
+NOC loads `build/noc-helm/` at startup. To update `/helm/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. Do not redirect legacy routes yet.
 
 ## Frame pacing and diagnostics
-
-The optional HTML [browser workspace](docs/browser-cutover.md) lives at `/helm/workspace.html`. It provides Sessions, Messages, Mail and Config alongside the shared SDL client, with its own credential-scoped IndexedDB cache and explicit retry of uncertain operations. It is read-only by default. The workspace smoke test uses synthetic writes only.
 
 Foundry draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
 
@@ -79,9 +76,11 @@ Export `Documents/rf-boot.log` and run `python3 scripts/summarize_benchmark.py B
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
 
-**MESS text opt-in:** Two-line remote profiles are read-only. An optional third newline-terminated line `mess-text` enables real plain-text sending in rooms advertising `sendText`. Browser `/helm/` uses the authenticated `/helm/context` permission (`REFAINERY_NOC_FOUNDRY_WRITES=1` on the protected NOC listener; this also enables workspace writes). The trusted-local browser listener stays read-only. Browser drafts and queued sends live in session memory; don't reload during an uncertain send. Native profiles retain their SQLite queue across restarts.
+**Connected clients can perform real actions.** Native profiles (including existing two-line profiles) and both browser listeners use server authorization and per-target capabilities. The old optional `mess-text` line is accepted but unnecessary. The browser verifies `/helm/context` before opening the cache. A different browser, origin or authenticated identity has a separate cache.
 
-For fixture testing, start `scripts/noc_fixture.mjs` as shown in `scripts/test_noc_fixture.sh`: Node runs the real NOC HTTPS handler with synthetic backends on host loopback. Forward only that port to the guest via SSH reverse forwarding and add the fixture CA as `fixture-ca.pem` alongside the profile. Only profiles using `https://127.0.0.1:<port>` and that explicit test CA can use fixture-only writes (including FLOOR and artwork). The host-only trusted-local NOC port 8000 is not used. To test deployed HTTPS, use a separate read-only profile and dedicated VM PAT, with the public NOC origin and built-in CA bundle; the fixture must never forward to deployment.
+The WASM adapter requests persistent storage and mirrors SQLite files in IndexedDB, including history, media, drafts, reading anchors and pending sends. On reload it restores the local files before starting incremental sync. One active tab per scope owns the database. Use a secure context (HTTPS or loopback) with Web Locks and IndexedDB. Private sessions, eviction and clearing site data can remove local state. Storage errors block sends rather than silently falling back to a temporary database.
+
+For fixture testing, start `scripts/noc_fixture.mjs` as shown in `scripts/test_noc_fixture.sh`: Node runs the real NOC HTTPS handler with synthetic backends on host loopback. Forward only that port to the guest via SSH reverse forwarding and add the fixture CA as `fixture-ca.pem` alongside the profile. Only loopback profiles use the explicit fixture CA. The host-only trusted-local NOC port 8000 is not used. To test deployed HTTPS, use a separate profile and dedicated VM PAT for read checks only, with the public NOC origin and built-in CA bundle; the fixture must never forward to deployment.
 
 ```sh
 make -j4 test analyze
@@ -92,7 +91,7 @@ The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `
 
 ## Still to do before real use
 
-- Keychain-backed provisioning and account lifecycle UI; persistent cache and reload restoration in the shared client; MESS live invalidation and richer projections. Deployment defaults remain read-only.
+- Keychain-backed provisioning and account lifecycle UI; large-cache memory and quota testing; MESS live invalidation and richer projections.
 - Mobile IME and full-body reader acceptance on both targets. Timeline rows remain bounded excerpts; previously truncated cache entries need a new fetch to recover missing text.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 

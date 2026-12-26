@@ -108,7 +108,7 @@ int main(void)
   app->pane = &app->panes[LIST];
   app->pane->screen = LIST;
   app->pane->module = RF_FLOOR;
-  app->networked = app->fixture_write = 1;
+  app->networked = app->writable = 1;
   int goal = hit(app, 17, app->height - FOOT + 25);
   CHECK(goal == ELEM_GOAL);
   SDL_Rect frame;
@@ -124,7 +124,7 @@ int main(void)
   pointer(app, 2, find_button.x, find_button.y, 1);
   CHECK(app->pane->search_on && app->pane->pop_id == ELEM_NONE);
   app->pane->search_on = 0;
-  app->fixture_write = 0;
+  app->writable = 0;
   app->pane = &app->panes[DETAIL];
   app->pane->screen = DETAIL;
   app->pane->module = RF_MESS;
@@ -261,6 +261,15 @@ int main(void)
   refresh_visible_detail(app);
   prepare_rows(app);
   CHECK(app->pane->lv.pos == anchored);
+  char reading[RF_ID_SIZE], reopened[RF_ID_SIZE];
+  save_anchor(app->pane, reading);
+  CHECK(*reading);
+  remember_reading(app);
+  rf_list_reset(&app->pane->lv);
+  open_detail(app);
+  prepare_rows(app);
+  save_anchor(app->pane, reopened);
+  CHECK(!strcmp(reading, reopened) && app->pane->lv.pos == anchored);
   int list_y = HEAD + 15;
   wheel_at(app, 40, 0, -2);
   CHECK(app->panes[LIST].lv.pos > 0);
@@ -314,7 +323,7 @@ int main(void)
   route_pointer(app, 0, 30, 27, 1);
   route_pointer(app, 2, 30, 27, 1);
   CHECK(app->leaf == LIST && app->pane->lv.pos == list_pos);
-  app->networked = app->fixture_write = 1;
+  app->networked = app->writable = 1;
   app->pane->module = RF_FLOOR;
   app->pane->q = (RFSessionQuery){0};
   RFRequest job = { .status = "running" };

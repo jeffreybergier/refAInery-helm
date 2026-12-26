@@ -2,7 +2,7 @@
 
 ## Decision for this increment
 
-Keep the NOC legacy UI as the production default. The `/helm/` SDL client and `/helm/workspace.html` share a bundle but use separate workers. The workspace uses native HTML controls for keyboard, assistive-technology and platform text input. NOC is the only service endpoint. Stage the complete bundle under `build/noc-helm/` to serve both clients. The trusted loopback workspace is always read-only. Leave `REFAINERY_NOC_FOUNDRY_WRITES` unset except on an explicitly approved test or canary listener. The isolated browser fixture does not call production providers or services.
+The permanent desktop client is `/helm/`, the WASM build of the iOS SDL application. The standalone HTML workspace is retired. Keep the legacy NOC interface as the default until the acceptance gates below pass. Stage the tested bundle under `build/noc-helm/` and restart NOC when idle. NOC remains the only endpoint and applies normal authorization on both listeners. Never use live providers for write tests.
 
 ## Proposed compatibility contract (not installed)
 
@@ -20,8 +20,8 @@ The redirects are deferred until deep links are implemented and verified. Rollba
 ## Acceptance gates
 
 - Verify FLOOR intake, read receipts, managed/ordinary continuity, branches, paging and status, and each command against real module code with isolated fixtures, including lost responses and revocation. Verify MESS rich content and mail actions the same way. Do not infer delivery from a Matrix acceptance or a queued mail receipt.
-- Run `node --test source/tests/browser-mess.test.mjs` and `node scripts/test_browser_noc.mjs ../refAInery-noc build/wasm-preview`. The latter uses isolated fixture writes and checks keyboard submission, synthetic composition suppression, durable retry after reload, chat, inert mail, review/queue, Config, and revocation. Synthetic composition is **not** native IME acceptance.
+- Run `node --test source/tests/{browser-mess.test,noc_browser_test}.mjs` with isolated data. Verify shared Mail, Config and review/queue workflows before retiring their legacy equivalents. Synthetic composition is **not** native IME acceptance.
 - Manually test native Japanese IME candidate confirmation, editing and cancellation in every composer, including during live updates. Test keyboard/focus and spoken labels/statuses with actual screen readers; test at narrow and zoomed widths and verify the composer does not obscure content.
-- Verify two-tab credential changes, storage/cursor recovery, client state retention, URL compatibility, and rollback. The browser projection still uses IndexedDB; it is not the planned persistent SQLite backend. Native parity, full workflow verification, and requirements trace enrollment are separate open items.
+- Verify two-tab credential changes, storage/cursor recovery, client state retention, URL compatibility, and rollback. The browser mirrors SQLite files in IndexedDB. Test cold and warm startup with realistic databases: MEMFS currently holds the entire local file image in memory. Native parity, full workflow verification, and requirements trace enrollment are separate open items.
 
 No default-route switch or legacy-page retirement is authorized by the fixture checks alone.

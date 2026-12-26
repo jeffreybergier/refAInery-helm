@@ -5,7 +5,7 @@ sysroot="$src/analyzer-sysroot"
 sqlite="$src/sqlite-amalgamation-3430200"
 for unit in main ui store viewport listview theme text_canvas; do
   clang --analyze --target=wasm32-unknown-emscripten --sysroot="$sysroot" \
-    -Xanalyzer -analyzer-werror -std=c11 -Wall -Wextra -Werror -pthread \
+    -Xanalyzer -analyzer-werror -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread \
     -isystem "$sysroot/include/SDL2" -isystem "$sysroot/include/compat" \
     -isystem "$sqlite" -DRF_NOC_CLIENT -Isource/native -Isource/shared \
     "source/shared/$unit.c" -o "$src/$unit.plist"

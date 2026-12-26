@@ -30,7 +30,7 @@ async function waitFor(predicate, description) {
 for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS and FLOOR on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
   { timeout: 60_000 }, async t => {
   const seen = { sent: [], list: 0, history: [], media: [], stats: 0, tiers: [] };
-  let tokenValid = true;
+  let tokenValid = true, cachedOnly = false, reconciled = false;
   const pats = createPatStore(() => tokenValid ? [pat] : []);
   await pats.refresh();
   t.after(pats.close);
@@ -61,11 +61,13 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
       assert.equal(role, 'mess');
       if (method === 'mess.conversations') {
         seen.list++;
+        if (cachedOnly) return {status: 503};
         return { result: { conversations: [{ id: room, title: 'Fixture MESS', timestamp: 1_750_000_000_000,
           provider: 'matrix', account: 'fixture', sendText: true }], next: null } };
       }
       if (method === 'mess.history') {
         seen.history.push(params.id);
+        if (cachedOnly) return {status: 503};
         return { result: { messages: [{ id: '$welcome', sender: 'Fixture correspondent',
           timestamp: 1_750_000_000_000, text: 'Shared MESS history',
           media: { kind: 'image', name: 'photo.png', available: true },
@@ -74,7 +76,13 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
       }
       if (method === 'mess.send') {
         seen.sent.push(params);
+        if (trustedLocal) return {status: 503}; // lost acknowledgement
         return { result: { status: 'matrix-accepted', operationId: params.operationId, id: room, eventId: '$sent' } };
+      }
+      if (method === 'mess.sendStatus') {
+        assert.equal(params.operationId, seen.sent[0].operationId);
+        reconciled = true;
+        return {result: {status: 'matrix-accepted', operationId: params.operationId, id: room, eventId: '$sent'}};
       }
       if (method === 'mess.media') {
         seen.media.push([params.id, params.event, params.part]);
@@ -84,7 +92,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     },
   };
   const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats,
-    helmWrites: true, helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
+    helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
   t.after(listeners.close);
   const origin = `http://localhost:${listeners.web.port}`;
   assert.equal((await fetch(`${origin}/helm/context`)).status, 401);
@@ -116,15 +124,32 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => seen.media.some(([id, event, part]) => id === room && event === '$welcome' && part == null),
     'the shared visual pipeline did not request the photo');
   await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
-  if (!trustedLocal) {
-    for (const key of ['Tab', 'h', 'i', 'Enter']) await pw('press', tab, key);
-    await waitFor(() => seen.sent.length, 'the authorized SDL composer did not send');
-    assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi']]);
-  }
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
-  await pw('press', tab, 'Escape');
-  await waitFor(() => titleIs('MESS'), 'SDL did not return to conversations');
-  await pw('press', tab, 'Escape');
+  for (const key of ['Tab', 'h', 'i']) await pw('press', tab, key);
+  await delay(750);
+  cachedOnly = true;
+  const before = seen.list;
+  await pw('goto', tab, `${trustedLocal ? `http://127.0.0.1:${listeners.local.port}` : origin}/helm/`);
+  await waitFor(() => seen.list > before, 'client did not reconnect after reload');
+  await pw('click', tab, '--selector', 'canvas');
+  await pw('press', tab, '1');
+  await waitFor(() => titleIs('MESS'), 'cached list unavailable');
+  await pw('press', tab, 'Enter');
+  await waitFor(() => titleIs('Fixture MESS'), 'cached thread unavailable');
+  cachedOnly = false;
+  for (const key of ['Tab', 'Enter']) await pw('press', tab, key);
+  await waitFor(() => seen.sent.length, 'the restored draft did not send');
+  assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi']]);
+  if (trustedLocal) {
+    await pw('goto', tab, `http://127.0.0.1:${listeners.local.port}/helm/`);
+    await waitFor(() => reconciled, 'lost ACK was not reconciled after reload');
+    assert.equal(seen.sent.length, 1);
+    await pw('click', tab, '--selector', 'canvas');
+  } else {
+    await pw('press', tab, 'Escape');
+    await waitFor(() => titleIs('MESS'), 'SDL did not return to conversations');
+    await pw('press', tab, 'Escape');
+  }
   await waitFor(() => titleIs('refAInery / Foundry'), 'SDL did not return home');
   await pw('press', tab, '2');
   await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');

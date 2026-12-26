@@ -279,18 +279,22 @@ const list=['RF-SYS-091','RF-SW-HELM-009'];
 const detail=['RF-SYS-090','RF-SW-HELM-003'];
 async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'); }
 async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
-add('HELM-FLOOR-001','Switch managed scope, sort and unread filter',list,async ({driver:d})=>{
-  const s=await floor(d); assert.ok(has(s,'RUNS') && has(s,'NEWEST') && !has(s,'Standalone Pi'));
-  await d.click('NEWEST'); await d.label('UPDATED'); await d.click('RUNS'); await d.label('Standalone Pi');
-  await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && !has(s,'Standalone Pi'),'exclude read session');
-  await d.click('UNREAD'); await d.label('Standalone Pi');
+add('HELM-FLOOR-001','Cycle Goals, Pi and All with sort and unread filters',list,async ({driver:d})=>{
+  const s=await floor(d); assert.ok(has(s,'Goals') && has(s,'NEWEST') && !has(s,'Standalone Pi'));
+  await d.click('NEWEST'); await d.label('UPDATED'); await d.click('Goals');
+  const pi=await d.label('Standalone Pi'); assert.ok(has(pi,'Pi') && !has(pi,'Fixture FLOOR'));
+  await d.click('Pi');
+  const all=await d.label('All'); assert.ok(has(all,'Fixture FLOOR') && has(all,'Standalone Pi'));
+  await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && has(s,'Fixture FLOOR') && !has(s,'Standalone Pi'),'exclude read session');
+  await d.click('UNREAD'); await d.label('Standalone Pi'); await d.click('All');
+  const goals=await d.label('Goals'); assert.ok(has(goals,'UPDATED') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
   await floor(d); await d.click('FIND'); await d.label('Search sessions'); await d.press('z');
   await d.label('No matching sessions'); await d.press('Backspace'); await d.label('Fixture FLOOR');
 });
 add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
-  const s=await floor(d), goal=control(s,'GOAL'), toolbar=control(s,'RUNS');
+  const s=await floor(d), goal=control(s,'GOAL'), toolbar=control(s,'Goals');
   assert.ok(goal.disabled && goal.y+goal.h<=toolbar.y && toolbar.y+toolbar.h<=s.height);
   const draft='Synthetic goal\nSecond line';
   await d.click('Describe a new goal…'); await d.fill(draft);

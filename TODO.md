@@ -8,7 +8,7 @@ See [TODO2.md](TODO2.md) for MESS results by platform. Checked implementation an
 
 - [x] Firefox and iOS 6 VM, standalone: draft persistence, multiline queueing, reading position and fading scroll indicators. Standalone queueing does not test delivery.
 - [x] Chromium, isolated NOC: outgoing LINE artwork, permanent rejection and retry, offline queue drain and lost-ack recovery. Server records confirmed no duplicate effects in these runs.
-- [ ] **Next: interactive FLOOR walkthrough.** Start with RUNS/PI, sorting, unread filtering and FIND. Open Fixture FLOOR, test transcript controls and Stats, then exercise authorized actions against synthetic targets only.
+- [ ] **Next: interactive FLOOR walkthrough.** Start with Goals/Pi/All, sorting, unread filtering and FIND. Open Fixture FLOOR, test transcript controls and Stats, then exercise authorized actions against synthetic targets only.
 - [ ] Complete the remaining MESS checks in TODO2.md and repeat connected workflows on iOS. The iOS 6 standalone preview is not a connected test; iOS 15 ARM64 acceptance is still open.
 
 ## 1. Reading first

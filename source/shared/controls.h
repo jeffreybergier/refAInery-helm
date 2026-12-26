@@ -13,7 +13,8 @@ static void list_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
   if (sessions_mode(app)) {
-    rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "RUNS" : "PI");
+    rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "Goals" :
+              p->q.scope == RF_SCOPE_PI ? "Pi" : "All");
     rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "NEWEST" :
               p->q.sort == RF_SORT_UPDATED ? "UPDATED" : "OLDEST");
     rf_button(pass, ELEM_UNREAD, chip_box(app, 2), p->q.unread ? "UNREAD" : "ALL");

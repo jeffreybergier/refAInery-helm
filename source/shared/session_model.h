@@ -3,7 +3,7 @@
 
 #include "store.h"
 
-typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI } RFSessionScope;
+typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI, RF_SCOPE_ALL } RFSessionScope;
 typedef enum { RF_SORT_SUBMITTED, RF_SORT_UPDATED, RF_SORT_UPDATED_ASC } RFSessionSort;
 
 typedef struct {

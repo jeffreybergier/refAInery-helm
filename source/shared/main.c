@@ -2004,7 +2004,7 @@ static void activate_control(App *app, int id)
     if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
       int i = id - ELEM_SCOPE;
       if (i == 0) app->pane->q.scope = app->pane->q.scope == RF_SCOPE_MANAGED ?
-        RF_SCOPE_PI : RF_SCOPE_MANAGED;
+        RF_SCOPE_PI : app->pane->q.scope == RF_SCOPE_PI ? RF_SCOPE_ALL : RF_SCOPE_MANAGED;
       else if (i == 1) app->pane->q.sort = app->pane->q.sort == RF_SORT_SUBMITTED ?
         RF_SORT_UPDATED : app->pane->q.sort == RF_SORT_UPDATED ? RF_SORT_UPDATED_ASC : RF_SORT_SUBMITTED;
       else if (i == 2) app->pane->q.unread = !app->pane->q.unread;

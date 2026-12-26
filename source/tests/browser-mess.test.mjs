@@ -127,6 +127,16 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
   for (const key of ['Tab', 'h', 'i']) await pw('press', tab, key);
   await waitFor(async () => (await pw('evaljs', tab, '({ active: document.activeElement.tagName })')).active === 'TEXTAREA', 'no input adapter');
+  const imePosition = () => pw('evaljs', tab, `(() => {
+    const {left, top, bottom} = document.activeElement.getBoundingClientRect();
+    return {left, top, bottom, height: innerHeight};
+  })()`);
+  const end = await imePosition();
+  assert.ok(end.top > end.height / 2 && end.bottom <= end.height);
+  await pw('press', tab, 'Home');
+  await waitFor(async () => (await imePosition()).left < end.left, 'IME target did not follow Home');
+  await pw('press', tab, 'End');
+  await waitFor(async () => (await imePosition()).left === end.left, 'IME target did not follow End');
   await pw('evaljs', tab, `(() => {
     const field = document.activeElement;
     for (const [type, data] of [['compositionstart', ''], ['compositionupdate', 'か'], ['compositionend', ''],

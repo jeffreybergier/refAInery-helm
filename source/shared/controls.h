@@ -41,7 +41,15 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   char preview[RF_TEXT_SIZE];
   if (live && p->artwork[0]) prompt = "Sticker attached";
   else if (live && p->writing) {
-    edit_preview(&p->edit, p->draft, composer_box(app).w, p->composition, preview);
+    SDL_Rect box = composer_box(app);
+    size_t caret = edit_preview(&p->edit, p->draft, box.w, p->composition, preview);
+#ifdef __EMSCRIPTEN__
+    if (pass->paint && app->text_pane == p)
+      rf_web_ime_rect(preview, caret, pane_x(app, DETAIL) + box.x, box.y,
+                      box.w, app->viewport_w, app->height);
+#else
+    (void)caret;
+#endif
     prompt = preview;
   } else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),

@@ -254,6 +254,8 @@ static void reveal_leaf(App *app)
 
 #ifdef __EMSCRIPTEN__
 extern void rf_web_editing(int active);
+extern void rf_web_ime_rect(const char *preview, size_t caret, int x, int y,
+                            int width, int viewport_w, int viewport_h);
 #endif
 
 static void stop_text(App *app)

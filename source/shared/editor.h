@@ -141,8 +141,11 @@ static size_t edit_hit(const RFEdit *e, const char *s, int width, int x, int y)
   return i;
 }
 
-static void edit_preview(const RFEdit *e, const char *text, int width, const char *ime, char *out)
+/* Return the byte offset before preedit text, not the first literal '|'. */
+static size_t edit_preview(const RFEdit *e, const char *text, int width, const char *ime, char *out)
 {
+  char *start = out;
+  size_t caret = 0;
   size_t n = strlen(text), i = edit_top(e, text, n, width);
   char *limit = out + RF_TEXT_SIZE - 1;
   for (int row = 0; row < 3; ++row) {
@@ -150,11 +153,12 @@ static void edit_preview(const RFEdit *e, const char *text, int width, const cha
     while (i <= end) {
       if (i == end && end < n && text[i] != '\n') break;
       if (i == e->caret && limit - out > (ptrdiff_t)strlen(ime)) {
+        caret = (size_t)(out - start);
         memcpy(out, ime, strlen(ime)); out += strlen(ime); *out++ = '|';
       } else if (i == e->anchor && out < limit) *out++ = ':';
       if (i == end) break;
       size_t bytes = edit_cluster(text + i, end - i);
-      if (bytes > (size_t)(limit - out)) { *out = 0; return; }
+      if (bytes > (size_t)(limit - out)) { *out = 0; return caret; }
       memcpy(out, text + i, bytes); out += bytes; i += bytes;
     }
     if (end == n || row == 2 || out == limit) break;
@@ -162,5 +166,6 @@ static void edit_preview(const RFEdit *e, const char *text, int width, const cha
     i = end + (text[end] == '\n');
   }
   *out = 0;
+  return caret;
 }
 #endif

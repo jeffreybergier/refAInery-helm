@@ -109,7 +109,7 @@ var Module = {
       e.clipboardData.setData('text/plain', new TextDecoder().decode(bytes));
       if (e.type === 'cut') send('');
     };
-    document.body.append(field);
+    this.canvas.parentElement.append(field);
     field.focus({preventScroll: true});
   },
   observeViewport() {

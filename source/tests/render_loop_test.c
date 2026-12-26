@@ -387,6 +387,16 @@ int main(void)
   CHECK(input(app, app->window, &key) && !strcmp(app->pane->draft, draft));
   RFReader reader = {.text = "か\u3099👩‍💻A"};
   CHECK(reader_page(&reader, 80, 110, NULL) == strlen("か\u3099👩‍💻"));
+  RFSend outgoing = {.art_n = 1, .art = {{.sticker = 1}}};
+  CHECK(chat_art_height(NULL, &outgoing) == 132);
+  outgoing.art[0].sticker = 0;
+  ChatFlow inline_only = {.limit = 100};
+  chat_flow(&inline_only, NULL, &outgoing, "");
+  CHECK(inline_only.used == 23 && !chat_art_height(NULL, &outgoing));
+  outgoing.art[0].byte = 4;
+  ChatFlow embedded = {.limit = 40};
+  chat_flow(&embedded, NULL, &outgoing, "🎉雪");
+  CHECK(embedded.line == 1 && embedded.widest == 39 && embedded.used == 16);
   ChatFlow mixed = {.limit = 32};
   chat_text(&mixed, "ABか\u3099雪", strlen("ABか\u3099雪"));
   CHECK(mixed.line == 1 && mixed.used == 32);

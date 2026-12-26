@@ -427,6 +427,7 @@ static void picker_cache_put(App *app, const char *key, unsigned char *rgba,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
   if (!tex) { free(rgba); return; }
   SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4);
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
   free(rgba);
   app->picker_tex[slot] = tex;
   (void)snprintf(app->picker_key[slot], sizeof app->picker_key[0], "%s", key);
@@ -476,9 +477,28 @@ static int media_failed(App *app, const char *key)
   return 0;
 }
 
+static int pack_texture(App *app, const char *room, const char *pack, const char *asset, int fetch)
+{
+  char event[RF_PACK_MEDIA_EVENT_SIZE], key[MEDIA_KEY_SIZE];
+  if (rf_pack_media_event_of(event, sizeof event, pack, asset) ||
+      rf_media_key_of(key, sizeof key, room, event, 0)) return -1;
+  int i = picker_cache_find(app, key);
+  if (i < 0 && fetch && !media_failed(app, key))
+    (void)rf_noc_worker_pack_media_request(app->noc, room, pack, asset);
+  return i;
+}
+
 static void prefetch_entries(App *app, RFRange visible)
 {
   if (!app->networked || !app->noc) return;
+  Pane *p = app->pane;
+  for (size_t i = 0; i < p->pending_n; ++i) {
+    size_t row = (size_t)p->count + p->pending_n - 1 - i;
+    if (row < visible.first || row >= visible.end) continue;
+    const RFSend *send = &p->win_pending[i];
+    for (size_t j = 0; j < send->art_n; ++j)
+      pack_texture(app, p->thread, send->art[j].pack, send->art[j].asset, 1);
+  }
   for (int i = 0; i < app->pane->win_n; ++i) {
     size_t row = (size_t)(app->pane->count - 1 - app->pane->win_first - i);
     if (row < visible.first || row >= visible.end) continue;
@@ -507,7 +527,10 @@ static void reap_media(App *app)
      * artwork keeps its existing reap path untouched. */
     if (rf_pack_media_event_is(event)) {
       (void)rf_media_key_of(key, sizeof key, thread, event, part);
-      if (picker_cache_find(app, key) >= 0) free(rgba);
+      if (!rgba) {
+        snprintf(app->failed_media[app->failed_next++ % 16], MEDIA_KEY_SIZE, "%s", key);
+        app->dirty = 1;
+      } else if (picker_cache_find(app, key) >= 0) free(rgba);
       else {
         picker_cache_put(app, key, rgba, w, h);
         app->dirty = 1; /* redraw the picker row with the fresh thumbnail */
@@ -1062,15 +1085,8 @@ static void picker_prefetch(App *app)
   size_t n = app->pane->picker_assets_n < (size_t)cap
     ? app->pane->picker_assets_n : (size_t)cap;
   for (size_t i = 0; i < n; ++i) {
-    char event[RF_PACK_MEDIA_EVENT_SIZE], key[MEDIA_KEY_SIZE];
-    if (rf_pack_media_event_of(event, sizeof event, app->pane->picker_pack,
-                               app->pane->picker_assets[i].id) != 0)
-      continue;
-    (void)rf_media_key_of(key, sizeof key, app->pane->thread, event, 0);
-    if (picker_cache_find(app, key) < 0)
-      (void)rf_noc_worker_pack_media_request(app->noc, app->pane->thread,
-                                             app->pane->picker_pack,
-                                             app->pane->picker_assets[i].id);
+    pack_texture(app, app->pane->thread, app->pane->picker_pack,
+                 app->pane->picker_assets[i].id, 1);
   }
 #else
   (void)app;
@@ -1399,6 +1415,20 @@ static void select_screen(App *app)
                      pane->screen == LIST ? module_name(pane->module) : "refAInery / Foundry");
 }
 
+static void refresh_pending(App *app)
+{
+  Pane *p = app->pane;
+  p->pending_n = 0;
+  if (p->view_root[0]) return; /* Replies only, no outbox. */
+  size_t n = 0;
+  if (rf_store_outbox(&app->store, p->module, p->thread, p->win_pending, OUTBOX_MAX, &n) != SQLITE_OK) return;
+#ifdef RF_NOC_CLIENT
+  if (p->module == RF_MESS)
+    for (size_t i = 0; i < n; ++i) rf_noc_project_art(&p->win_pending[i]);
+#endif
+  p->pending_n = n;
+}
+
 static void refresh_detail(App *app)
 {
   Pane *p = app->pane;
@@ -1427,14 +1457,7 @@ static void refresh_detail(App *app)
     app->pane->count = 0;
     app->pane->notice = "Local database error";
   }
-  size_t n = 0;
-  if (app->pane->view_root[0]) {
-    n = 0; /* Thread browsing shows replies only; the outbox stays hidden. */
-  } else if (rf_store_outbox(&app->store, app->pane->module, app->pane->thread,
-                             app->pane->win_pending, OUTBOX_MAX, &n) != SQLITE_OK) {
-    n = 0;
-  }
-  app->pane->pending_n = n;
+  refresh_pending(app);
   app->pane->chat_width = 0;
   app->pane->win_first = 0;
   app->pane->win_n = 0;
@@ -1852,10 +1875,7 @@ static void activate_control(App *app, int id)
         app->pane->notice = NULL;
         stop_text(app);
         app->pane->writing = 0;
-        size_t n = 0;
-        (void)rf_store_outbox(&app->store, app->pane->module, app->pane->thread,
-                              app->pane->win_pending, OUTBOX_MAX, &n);
-        app->pane->pending_n = n;
+        refresh_pending(app);
         if (app->pane->module == RF_MESS) {
           app->pane->win_n = app->pane->chat_width = 0;
           RowCtx context = {.app = app};
@@ -1891,10 +1911,7 @@ static void activate_control(App *app, int id)
           if (item->status == RF_FAILED) {
             if (rf_store_send_state(&app->store, item->operation,
                                     RF_FAILED, RF_UNKNOWN) == SQLITE_OK) {
-              size_t n = 0;
-              (void)rf_store_outbox(&app->store, app->pane->module, app->pane->thread,
-                                    app->pane->win_pending, OUTBOX_MAX, &n);
-              app->pane->pending_n = n;
+              refresh_pending(app);
               app->pane->notice = "Retry queued; status lookup first";
             } else {
               app->pane->notice = "Could not retry send";

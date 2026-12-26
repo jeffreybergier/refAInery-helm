@@ -7,6 +7,39 @@
 #include <string.h>
 #include <time.h>
 
+/* Decode the persisted wire selection once when loading the bounded outbox.
+ * Keep the exact request intact even if its preview cannot be reconstructed. */
+void rf_noc_project_art(RFSend *send)
+{
+  send->art_n = 0;
+  if (!send->artwork[0]) return;
+  cJSON *array = cJSON_Parse(send->artwork), *item;
+  int count = cJSON_IsArray(array) ? cJSON_GetArraySize(array) : 0;
+  size_t n = 0, len = strlen(send->text);
+  if (count <= 0 || (size_t)count > sizeof send->art / sizeof send->art[0]) goto done;
+  cJSON_ArrayForEach(item, array) {
+    const char *pack = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "pack"));
+    const char *asset = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "asset"));
+    const cJSON *at = cJSON_GetObjectItemCaseSensitive(item, "at");
+    if (!pack || !asset || !rf_art_pack_ok(pack, strlen(pack)) ||
+        !rf_art_asset_ok(asset, strlen(asset))) goto done;
+    RFSendArt *art = &send->art[n];
+    art->sticker = !strncmp(pack, "sticker-", 8);
+    art->byte = 0;
+    if (art->sticker) {
+      if (count != 1 || len || at) goto done;
+    } else if (!cJSON_IsNumber(at) || at->valueint < 0 || at->valuedouble != at->valueint ||
+               !rf_utf16_position(send->text, len, (size_t)at->valueint, &art->byte) ||
+               (n && art->byte < send->art[n-1].byte)) goto done;
+    snprintf(art->pack, sizeof art->pack, "%s", pack);
+    snprintf(art->asset, sizeof art->asset, "%s", asset);
+    ++n;
+  }
+  send->art_n = n;
+done:
+  cJSON_Delete(array);
+}
+
 int rf_noc_outbox_init(RFStore *db)
 {
   int ok = rf_assets_init(db) && sqlite3_exec(db->db,

@@ -1234,6 +1234,7 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, (int)limit);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFSend *row = &rows[*count];
+    row->art_n = 0;
     row->module = module;
     row->created = sqlite3_column_int64(stmt, 2);
     row->status = (RFSendState)sqlite3_column_int(stmt, 3);

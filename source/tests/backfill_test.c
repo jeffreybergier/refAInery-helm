@@ -127,6 +127,16 @@ static int count(const char *query)
 
 int main(void)
 {
+  RFSend preview = { .artwork = "[{\"pack\":\"sticker-42\",\"asset\":\"heart\"}]" };
+  rf_noc_project_art(&preview);
+  assert(preview.art_n == 1 && preview.art[0].sticker && !strcmp(preview.art[0].asset, "heart"));
+  strcpy(preview.text, "🎉雪");
+  strcpy(preview.artwork, "[{\"pack\":\"emoji-test\",\"asset\":\"grin\",\"at\":2}]");
+  rf_noc_project_art(&preview);
+  assert(preview.art_n == 1 && !preview.art[0].sticker && preview.art[0].byte == 4);
+  strcpy(preview.artwork, "[{\"pack\":\"emoji-test\",\"asset\":\"grin\",\"at\":1}]");
+  rf_noc_project_art(&preview);
+  assert(!preview.art_n);
   char file[] = "/tmp/helm-backfill-XXXXXX";
   int fd = mkstemp(file);
   assert(fd >= 0); close(fd);

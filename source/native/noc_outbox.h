@@ -4,6 +4,7 @@
 
 /* Shared by authenticated NOC clients. Targets and server policy govern actions. */
 int rf_noc_outbox_init(RFStore *db);
+void rf_noc_project_art(RFSend *send);
 int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread);
 /* `artwork` is a flat-encoded selection (see parts.h) or NULL/"" for a plain
  * send. A MESS selection is validated against the exact `text` before the

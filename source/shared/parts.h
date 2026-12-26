@@ -359,11 +359,11 @@ static inline size_t rf_utf16_len(const char *s, size_t len)
 
 /* 1 when a UTF-16 offset lands on a UTF-8 character boundary within the text
  * (or equals its total UTF-16 length), else 0. Malformed UTF-8 returns 0. */
-static inline int rf_utf16_boundary(const char *s, size_t len, size_t offset)
+static inline int rf_utf16_position(const char *s, size_t len, size_t offset, size_t *byte)
 {
   size_t units = 0;
   for (size_t i = 0; i < len;) {
-    if (units == offset) return 1;
+    if (units == offset) { *byte = i; return 1; }
     unsigned char c = (unsigned char)s[i];
     size_t adv, add;
     if (c < 0x80) { adv = 1; add = 1; }
@@ -376,7 +376,14 @@ static inline int rf_utf16_boundary(const char *s, size_t len, size_t offset)
       if (((unsigned char)s[i + k] & 0xC0) != 0x80) return 0;
     i += adv; units += add;
   }
+  *byte = len;
   return units == offset;
+}
+
+static inline int rf_utf16_boundary(const char *s, size_t len, size_t offset)
+{
+  size_t byte;
+  return rf_utf16_position(s, len, offset, &byte);
 }
 
 /* Validate an encoded selection against the /api/mess/send artwork contract:

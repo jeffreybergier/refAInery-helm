@@ -107,6 +107,13 @@ typedef struct {
   char root[RF_SMALL_SIZE];
   char priority[RF_SMALL_SIZE];
 } RFRequest;
+
+typedef struct {
+  char pack[RF_PACK_ID_SIZE], asset[RF_ASSET_ID_SIZE];
+  size_t byte;
+  int sticker;
+} RFSendArt;
+
 typedef struct {
   RFModule module;
   RFSendState status;
@@ -118,6 +125,9 @@ typedef struct {
    * are JSON-safe), empty for a plain send. A MESS send with artwork may carry
    * empty text (a standalone sticker). */
   char artwork[RF_ART_SIZE];
+  /* Display-only projection; never used for dispatch or reconciliation. */
+  RFSendArt art[16];
+  size_t art_n;
 } RFSend;
 
 /* Own this connection from one worker. Inputs are borrowed through return.

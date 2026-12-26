@@ -948,7 +948,17 @@ static int save_pack_assets(RFStore *db, const char *room, const char *pack,
   const cJSON *rows = get(document, "assets");
   if (!cJSON_IsArray(rows)) return 0;
   if (rf_store_begin(db) != SQLITE_OK) return 0;
-  int ok = rf_store_pack_assets_clear(db, room, pack) == SQLITE_OK;
+  /* Only imported manifests grant background download and permanent pinning.
+   * Picker previews otherwise use the ordinary on-demand visual cache. */
+  sqlite3_stmt *q = NULL;
+  int ok = sqlite3_prepare_v2(db->db, "SELECT imported FROM noc_packs WHERE room=?1 AND pack=?2",
+                              -1, &q, NULL) == SQLITE_OK &&
+    sqlite3_bind_text(q, 1, room, -1, SQLITE_STATIC) == SQLITE_OK &&
+    sqlite3_bind_text(q, 2, pack, -1, SQLITE_STATIC) == SQLITE_OK;
+  int rc = ok ? sqlite3_step(q) : SQLITE_ERROR;
+  int owned = rc == SQLITE_ROW && sqlite3_column_int(q, 0);
+  sqlite3_finalize(q);
+  ok = (rc == SQLITE_ROW || rc == SQLITE_DONE) && rf_store_pack_assets_clear(db, room, pack) == SQLITE_OK;
   const cJSON *item;
   cJSON_ArrayForEach(item, rows) {
     const char *id = str(item, "id"), *name = str(item, "name");
@@ -962,7 +972,7 @@ static int save_pack_assets(RFStore *db, const char *room, const char *pack,
     char event[RF_PACK_MEDIA_EVENT_SIZE];
     if (rf_store_pack_asset(db, room, pack, &asset) != SQLITE_OK ||
         rf_pack_media_event_of(event, sizeof event, pack, id) ||
-        !rf_asset_schedule(db, room, event, 0, RF_OWNED)) { ok = 0; break; }
+        (owned && !rf_asset_schedule(db, room, event, 0, RF_OWNED))) { ok = 0; break; }
   }
   return finish(db, ok);
 }

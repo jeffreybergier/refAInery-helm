@@ -62,8 +62,9 @@ static void wake_ui(RFNocWorker *w)
   (void)SDL_PushEvent(&event);
 }
 
-static void publish_revision(RFNocWorker *w)
+static void publish_revision(void *context)
 {
+  RFNocWorker *w = context;
   SDL_AtomicIncRef(&w->revision);
   wake_ui(w);
 }
@@ -160,7 +161,7 @@ static int work(void *opaque)
     int poll = SDL_GetTicks() - last_poll >= 2000u;
     int before = sqlite3_total_changes(db.db);
     if (poll) {
-      if (w->profile.writable) (void)rf_noc_dispatch(&noc, &db);
+      if (w->profile.writable) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
       if (SDL_AtomicGet(&w->stop)) break;
       int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
       if (SDL_AtomicGet(&w->stop)) break;
@@ -204,6 +205,7 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     if (pending) {
       char result[96];
+      int packs_changed = 0;
       static const char *const names[] = {
         "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
         "ACTION REJECTED"
@@ -222,16 +224,19 @@ static int work(void *opaque)
       } else if (!strcmp(kind, "packs")) {
         /* path carries the room; stage the catalog off-thread. */
         int ok = rf_noc_packs(&noc, &db, path);
+        packs_changed = ok;
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "PACKS UPDATED" : "PACKS FAILED");
       } else if (!strcmp(kind, "pack-assets")) {
         /* path carries the room, body the pack id; stage its assets. */
         int ok = rf_noc_pack_assets(&noc, &db, path, body);
+        packs_changed = ok;
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
       } else if (!strcmp(kind, "import-pack")) {
         /* path carries the room, body the pack id; gated private import. */
         int outcome = w->profile.writable ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
+        packs_changed = outcome == RF_ACTION_ACCEPTED;
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
                          ? names[outcome] : "ACTION FAILED");
@@ -246,7 +251,8 @@ static int work(void *opaque)
       w->report = report;
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
-      wake_ui(w);
+      if (packs_changed) publish_revision(w);
+      else wake_ui(w);
     }
     /* One artwork fetch per iteration: the UI prefetched the visible window,
      * the worker downloads and decodes off-thread, the render loop reaps. */

@@ -1,4 +1,5 @@
 #include "noc_outbox.h"
+#include "noc_assets.h"
 #include "noc_media.h"
 #include "parts.h"
 #include <curl/curl.h>
@@ -328,6 +329,9 @@ int main(int argc, char **argv)
     CHECK(rf_noc_pack_assets(&noc, &store, room, "sticker-42"));
     CHECK(rf_store_pack_asset_count(&store, room, "sticker-42", &asset_count) == SQLITE_OK);
     CHECK(asset_count == 2);
+    RFAsset preview = { .event = "pack:sticker-42/sticker_heart" };
+    snprintf(preview.room, sizeof preview.room, "%s", room);
+    CHECK(rf_asset_kind(&store, &preview) == RF_VISUAL);
     CHECK(rf_store_pack_assets_at(&store, room, "sticker-42", 0, assets, 4, &an) ==
           SQLITE_OK && an == 2);
     CHECK(!strcmp(assets[0].id, "sticker_heart") && !strcmp(assets[0].name, "Heart"));
@@ -363,6 +367,8 @@ int main(int argc, char **argv)
     /* Importing an owned pack privately succeeds and refreshes the catalog's
      * imported flags, so the sticker pack now reads back imported. */
     CHECK(rf_noc_import_pack(&noc, &store, room, "sticker-42") == RF_ACTION_ACCEPTED);
+    CHECK(rf_noc_pack_assets(&noc, &store, room, "sticker-42"));
+    CHECK(rf_asset_kind(&store, &preview) == RF_OWNED);
     RFPack refreshed[4];
     size_t rn = 0;
     CHECK(rf_store_packs_at(&store, room, 0, refreshed, 4, &rn) == SQLITE_OK && rn == 2);

@@ -40,7 +40,7 @@ The existing 4 MiB decoded-RGBA limit still applies. Oversized originals without
 - [x] Lost acknowledgement: delay the response for 9.5 s with an 8 s client timeout. Verify one accepted operation, one delivery, a status lookup and final SENT without manual retry.
 - [ ] Confirm Quote → original → both replies → Back restores the parent position. Compare oversized bodies and mixed-script wrapping on both targets.
 - [ ] Check successful photo viewing and dismissal, service filters, unread markers, pack emoji inside mixed text and reconciliation when history echoes the artwork.
-- [ ] Verify imported packs offline after a cold start and media clear. Investigate whether browsing an unimported pack incorrectly pins its assets as owned.
+- [ ] Verify imported packs offline after a cold start and media clear on each platform. The host fixture covers the ownership classification and clear separately.
 - [ ] Repeat connected artwork and recovery tests on iOS; kill/restart both clients during dispatch and check server effect counts.
 
 ### Usability follow-ups (deferred)
@@ -48,6 +48,8 @@ The existing 4 MiB decoded-RGBA limit still applies. Oversized originals without
 - [ ] Simplify quote/thread navigation, separate PACKS from the composer border, and distinguish a retry status check from an unknown delivery outcome.
 
 ## Automated verification
+- [x] Add [isolated Chromium system tests](docs/SYSTEM-TESTS.md) with StrictDoc links and per-run evidence. These include draft recovery, send outcomes, pre-echo artwork, exact text echo, quote → both replies → Back, oversized bodies, photos, filters, arrival anchoring and synthetic FLOOR actions. These are not manual or iOS results.
+- [x] Regress same-second insertion order and show in-flight sends before the HTTP response. Refresh the open picker after worker commits. Browsing an unimported pack no longer schedules its assets as permanently owned; explicit import promotes them.
 - [x] MESS: 48 provider tests. HELM: `make -j4 test analyze`, including multi-height hit testing, viewport anchoring, viewer controls and echo reconciliation.
 - [x] Isolated HTTPS NOC fixture, including interrupted sends, status lookups and retry.
 - [x] WASM build, shared-intent and durability-barrier tests, two Chromium SDL tests. Both listeners fetched photo and inline emoji, reopened a cached room with history offline, and sent the restored draft once. The loopback test also reloaded after a lost ACK and verified status reconciliation. The protected test verified revocation.

@@ -1,0 +1,48 @@
+# HELM system tests — browser first
+
+## Scope and acceptance contract
+
+| Capability | Boundary | Depends on |
+|---|---|---|
+| synthetic services | real NOC listeners and MESS ledger; throwaway modules, no provider, Pi or live account | sibling NOC and MESS |
+| presentation probe | observe labels, controls, bounds, scroll state and actual canvas pixels; no commands or storage access | separate instrumented WASM build |
+| browser driver | `pw` on one owned tab; exercise the normal browser → SDL input path | probe, services |
+| scenarios | platform-neutral workflow assertions plus browser-specific cases | driver |
+| evidence | link scenario IDs to existing requirements and save per-run observations, not just link counts | scenarios, StrictDoc |
+
+Run the harness tests first to check pixel and delivery oracles, then exercise MESS and FLOOR against disposable data. A case passes only if its assertions run. Timeouts, missing evidence, wrong targets and duplicate effects are failures. Missing native verification is not a browser pass. Never accept a result based solely on a mocked server response, an input echo, or an internal store write.
+
+Use a distinct build directory. Do not add a test command API to HELM, change application permissions, modify the browser profile settings, use the deployed NOC or overwrite a user tab. Keep diagnostics local under `build/`. Stable IDs describe scenarios, not steps or implementation files. Requirements may have multiple partial tests; neither a passed scenario nor a source marker closes an entire requirement. The cross-platform gate RF-SYS-HELM-002 needs independent iOS evidence. Real IME candidate placement, clipboard integration, touch ergonomics, physical-device performance and subjective appearance remain manual.
+
+## Run from the HELM checkout
+
+Use the sibling `refAInery-noc`, `refAInery-mess` and `refAInery-spec` checkouts, the project's Node runtime and `~/.local/bin/pw` in a graphical session. Keep Chromium visible and at least 390 × 640 CSS pixels inside the window. The suite opens and closes its own foreground tabs. Do not run other browser suites or interact with the test tabs concurrently.
+
+```sh
+node --test source/tests/system/harness.test.mjs
+podman compose run --rm wasm-preview system-test
+node --test source/tests/system/smoke.test.mjs
+node source/tests/system/run.mjs --list
+node source/tests/system/run.mjs                      # all cases, sequential
+node source/tests/system/run.mjs HELM-MESS-017 HELM-FLOOR-004
+```
+
+Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumented `build/wasm-system/` must **never** be staged in `build/noc-helm/`. The normal `wasm-preview` build has neither test hook. The test build uses a per-tab IndexedDB and Web Lock name to isolate reused loopback ports, without requesting persistent storage. It retains the NOC context, shared SQLite code, durability path and authorization checks. Closing the tab ends the session; Chromium may retain synthetic origin data. The fixture closes listeners and removes its temporary server directory. No shared preview, service restart, clipboard mutation, real provider, or agent execution is required.
+
+## What a run proves
+
+| Stable cases | Observations | StrictDoc test pair suffix |
+|---|---|---|
+| MESS 001–010 | Browser native edits, Return and send shortcuts, synthetic composition, selection, drafts, overflow, byte limit | 001 |
+| MESS 011–019 | Accepted, ordered, rejected, retried, disconnected, lost ACK, interrupted and echoed sends | 002 |
+| MESS 020 | Read-only chat | 003 |
+| MESS 021–023 | Color emoji, density and received artwork pixels | 004 |
+| MESS 024–028 | Pack import, exact outgoing artwork, reload, unselected prefetch and offline picker | 005 |
+| MESS 030–040 | Service filter, history anchors, arrivals, quote and thread, reactions, oversized body, image viewer, refusal and wheel indicator | 006 |
+| FLOOR 001–006 | Scope, sort, unread, find, compact controls, tier request, order toggle, statistics and synthetic managed reply | 007 |
+
+`source/tests/system/scenarios.mjs` marks the corresponding `RF-SYST-HELM-*` and `RF-SWT-HELM-*` ranges in `refAInery-spec/requirements/helm-verification.sdoc`. Each case names its narrower requirement subset. The runner rejects missing requirement IDs and invalid selections. StrictDoc `./check` resolves the source links independently and does not execute tests. Case 029 is intentionally unassigned: cache clear and unowned pin classification are host tests, not browser workflows. Run `make -j4 test analyze` **before** `bash scripts/test_noc_fixture.sh` to refresh those binaries.
+
+Each case has a new loopback fixture and a fresh tab. The driver selects rendered text or control bounds and checks that `pw` produced a trusted canvas click there. Only geometry, synthetic wheel and synthetic composition use the test page's fragment adapter. No adapter calls an application command. Real key input and native field filling use `pw`. The probe records SDL draw submissions, not proof that each label is unobscured. PNGs are actual SDL canvas frames, not OS screenshots: the separate native textarea's value, selection and geometry are in the matching JSON, not the PNG. Pixel assertions cover selected regions, not general visual quality. A reload interrupts the page, not the machine. The delayed ACK case holds the HTTP reply past the real timeout after the synthetic provider effect and requires a lookup of that same operation. This is not an exactly-once guarantee for arbitrary providers or FLOOR prompts.
+
+`build/system-tests/<timestamp>/report.html` links to paired PNG/JSON frames and client and server event logs. `results.json`, `environment.json` and `junit.xml` record case status, timings, build hashes, browser, repository heads and dirty flags. The runner exits nonzero on failure, saves failure observations when possible, and marks unfinished cases not-run. A filtered run reports only selected cases. Inspect the recorded heads and hashes before comparing runs. Artifacts stay local. For another platform implement the presentation, input, capture and fixture boundary used by the cases; browser-specific keys, composition, reload and pixels require independent native equivalents.

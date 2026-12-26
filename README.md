@@ -58,6 +58,8 @@ node --test source/tests/browser-mess.test.mjs
 node --test source/tests/noc_browser_test.mjs
 ```
 
+For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only.
+
 NOC loads `build/noc-helm/` at startup. To update `/helm/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. Do not redirect legacy routes yet.
 
 ## Frame pacing and diagnostics

@@ -3,6 +3,11 @@
 set -eu
 src=build/wasm-src
 out=build/wasm-preview
+flags=
+if [ "${1:-}" = system-test ]; then
+  out=build/wasm-system
+  flags=-DRF_SYSTEM_TEST
+fi
 version=3430200
 hash=a17ac8792f57266847d57651c5259001d1e4e4b46be96ec0d985c953925b2a1c
 mkdir -p "$src" "$out"
@@ -34,7 +39,7 @@ emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE
   -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=67108864 \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
-  -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
+  $flags -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \
@@ -49,4 +54,12 @@ cp -R "$sysroot/include" "$src/analyzer-sysroot/"
 rm -f "$out"/*workspace*.mjs "$out"/workspace.html "$out"/workspace.css "$out"/noc-actions.mjs
 cp source/web/index.html source/web/foundry.css source/web/boot.js \
   source/web/noc-protocol.mjs source/web/noc-worker.mjs source/web/noc-storage.mjs "$out/"
+if [ -n "$flags" ]; then
+  # The observer and input adapter must never be served by ordinary HELM.
+  cat source/tests/system/observe.js source/tests/system/input.js >> "$out/boot.js"
+  # Loopback ports can recur in pw's persistent profile. Give each tab a
+  # separate database/lock namespace, stable through document reloads only.
+  sed -i 's/helm-sqlite-v1-/helm-system-${sessionStorage.helmRun || (sessionStorage.helmRun = crypto.randomUUID())}-/; /navigator.storage?.persist/d' "$out/noc-storage.mjs"
+  grep -q 'helm-system-' "$out/noc-storage.mjs"
+fi
 ls "$out"

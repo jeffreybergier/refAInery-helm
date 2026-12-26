@@ -98,6 +98,10 @@ static View live_view(App *app)
 
 static void draw_pane(App *app)
 {
+#ifdef RF_SYSTEM_TEST
+  rf_observe_pane(app->pane->screen, pane_x(app, app->pane->screen), app->width,
+                  list_top(app), list_height(app), app->pane->lv.pos, app->pane->lv.bar);
+#endif
   const RFTheme *theme = app->theme;
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);

@@ -1,0 +1,315 @@
+// Assertions concern presented state and independent fixture observations. Never
+// call C actions, poke the application database or locate controls by private IDs.
+import assert from 'node:assert/strict';
+import { oneEffect } from './evidence.mjs';
+
+export const scenarios = [];
+const add = (id,title,requirements,run) => scenarios.push({id,title,requirements,run});
+const mess = (n,...args) => add('HELM-MESS-'+String(n).padStart(3,'0'),...args);
+const text = ['RF-SYS-061','RF-SW-HELM-005'];
+const draft = ['RF-SYS-HELM-001','RF-SW-HELM-016'];
+const delivery = ['RF-SYS-063','RF-SW-HELM-017'];
+const rich = ['RF-SYS-061','RF-SW-HELM-013'];
+const room = 'Fixture MESS', line = 'Fixture LINE';
+const pane = s => s.panes.find(p=>p.screen===s.leaf);
+const matches = (l,re) => typeof re === 'string' ? l.text === re : re.test(l.text);
+const labels = (s,re) => s.labels.filter(l=>l.screen===s.leaf && matches(l,re));
+const has = (s,re) => labels(s,re).length > 0;
+const control = (s,re) => s.controls.findLast(l=>l.screen===s.leaf && matches(l,re));
+const sends = f => f.events.filter(e=>e.kind==='send');
+const compose = async (d,value) => { await d.edit(); return d.fill(value); };
+const submit = async (d,value) => { await compose(d,value); await d.press('Control+Enter'); };
+const settled = (d, value) => d.wait(s=>has(s,value) && has(s,'SENT') && !s.editor,'outgoing text and SENT',21000);
+const back = async d => { await d.click('< Back'); await d.wait(s=>s.leaf===1,'back to list'); };
+
+// @relation(RF-SYST-HELM-001, RF-SWT-HELM-001, scope=range_start, role=Test)
+mess(1,'Compose in the selected room',text,async ({driver:d,fixture:f})=>{
+  await d.open(room);
+  const s = await compose(d,'Hello HELM');
+  assert.equal(s.title,room);
+  assert.ok(!control(s,'Send').disabled);
+  assert.equal(sends(f).length,0);
+});
+mess(2,'Return inserts a newline without sending',text,async ({driver:d,fixture:f})=>{
+  await d.open(room); await compose(d,'First'); await d.press('Enter'); await d.press('x');
+  await d.wait(s=>s.editor?.value==='First\nx','newline followed by text');
+  assert.equal(sends(f).length,0);
+});
+mess(3,'Command+Return submits one exact message',text,async ({driver:d,fixture:f})=>{
+  await d.open(room); const value='Hello 🌍'; await compose(d,value); await d.press('Meta+Enter');
+  await settled(d,value); assert.equal(oneEffect(f.events,value).room,f.room);
+});
+for (const cancel of [false,true]) mess(cancel?5:4, `Synthetic IME ${cancel?'cancel':'commit'}`,draft,async ({driver:d,fixture:f,capture})=>{
+  await d.open(room); await compose(d,'雪');
+  await d.raw({ime:'start',value:'雪にほん'});
+  await d.wait(s=>s.editor?.value==='雪にほん' && control(s,'Send').disabled,'preedit blocks send');
+  await d.press('Control+Enter');
+  assert.equal(sends(f).length,0); await capture('preedit');
+  const value=cancel?'雪':'雪日本';
+  await d.raw({ime:'end',value});
+  await d.wait(s=>s.editor?.value===value && !control(s,'Send').disabled,'composition settled');
+  await d.reload(); await d.open(room); assert.equal((await d.edit()).editor.value,value);
+  assert.equal(sends(f).length,0);
+});
+mess(6,'Select and replace native text without touching the host clipboard',text,async ({driver:d})=>{
+  await d.open(room); await compose(d,'Hello雪'); await d.press('Shift+ArrowLeft');
+  await d.wait(s=>s.editor?.selection==='雪','selection'); await d.press('x');
+  await d.wait(s=>s.editor?.value==='Hellox','replacement');
+});
+mess(7,'Independent drafts survive room switches',draft,async ({driver:d})=>{
+  await d.open(room); await compose(d,'First draft'); await back(d);
+  await d.click(line); await d.label('Write a message'); await compose(d,'Second draft'); await back(d);
+  await d.click(room); await d.label('First draft'); assert.equal((await d.edit()).editor.value,'First draft');
+  await back(d); await d.click(line); await d.label('Second draft');
+});
+mess(8,'Restore an unsent multiline draft after full reload',draft,async ({driver:d,fixture:f,capture})=>{
+  const value='こんにちは\nHello 😆'; await d.open(room); await compose(d,value); await capture('draft');
+  await d.reload(); await d.open(room); assert.equal((await d.edit()).editor.value,value);
+  assert.equal(sends(f).length,0);
+});
+mess(9,'Long native draft scrolls within its field',text,async ({driver:d})=>{
+  await d.open(room); await compose(d,'one\ntwo\nthree\nfour\nfive');
+  const {editor:e,height} = await d.wait(s=>s.editor?.scrollable,'textarea overflow');
+  assert.ok(e.y+e.h <= height); await d.press('Control+Home'); await d.press('Shift+ArrowRight');
+  await d.wait(s=>s.editor?.selection==='o','navigate to first character');
+});
+mess(10,'Enforce the UTF-8 byte limit without splitting a character',draft,async ({driver:d})=>{
+  const value='雪'.repeat(1000); await d.open(room); await compose(d,value); await d.press('x');
+  await d.wait(s=>s.editor?.value===value && has(s,'Draft full'),'reject byte 3001');
+});
+// @relation(RF-SYST-HELM-001, RF-SWT-HELM-001, scope=range_end)
+
+// @relation(RF-SYST-HELM-002, RF-SWT-HELM-002, scope=range_start, role=Test)
+mess(11,'Click Send and clear the accepted draft',delivery,async ({driver:d,fixture:f})=>{
+  const value='First delivery'; await d.open(room); await compose(d,value); await d.click('Send');
+  await settled(d,value); assert.equal(oneEffect(f.events,value).room,f.room);
+  assert.equal((await d.edit()).editor.value,'');
+});
+async function pair(d,f) {
+  await d.wait(s=>labels(s,'SENT').length===2 && has(s,'First') && has(s,'Second'),'both accepted',24000);
+  const ops = ['First','Second'].map(v=>oneEffect(f.events,v).op);
+  assert.deepEqual(f.events.filter(e=>e.kind==='effect').map(e=>e.op),ops);
+}
+mess(12,'Sequential sends preserve order',delivery,async ({driver:d,fixture:f})=>{
+  await d.open(room); await submit(d,'First'); await submit(d,'Second'); await pair(d,f);
+});
+for (const retry of [false,true]) mess(retry?14:13,retry?'Retry checks the original operation':'Permanent rejection remains visible',delivery,
+  async ({driver:d,fixture:f,capture})=>{
+    await d.open(room); await submit(d,'!fail synthetic'); await d.label('Failed · Retry');
+    const op = sends(f)[0].op;
+    if (retry) {
+      await capture('before-retry'); await d.click('Failed · Retry');
+      await d.wait(s=>f.events.some(e=>e.kind==='lookup' && e.op===op) && has(s,'Failed · Retry'),'terminal receipt after retry');
+    }
+    assert.equal(sends(f).length,1);
+    assert.deepEqual(f.events.filter(e=>e.kind==='reject').map(e=>e.op),[op]);
+    assert.ok(!f.events.some(e=>e.kind==='effect'));
+  });
+for (const reconnect of [false,true]) mess(reconnect?16:15,reconnect?'Reconnect and drain the queue in order':'Queue while disconnected',delivery,
+  async ({driver:d,fixture:f,capture})=>{
+    await d.open(room); await d.label('Refused attachment'); await f.offline(); await d.label(/^Offline/);
+    await submit(d,'First'); await d.wait(s=>has(s,'First') && has(s,/QUEUED|OUTCOME UNKNOWN/),'offline bubble');
+    if (reconnect) await submit(d,'Second');
+    await capture('offline'); assert.equal(sends(f).length,0);
+    if (reconnect) {
+      await f.online(); await pair(d,f); assert.ok(!has(await d.state(),/^Offline/));
+    }
+  });
+for (const reload of [false,true]) mess(reload?18:17,reload?'Reload with a send in flight':'Recover a lost acknowledgement',delivery,
+  async ({driver:d,fixture:f,capture})=>{
+    f.state.slowAck = true;
+    await d.open(room); const value='Lost acknowledgement'; await submit(d,value);
+    await d.wait(s=>has(s,'SENDING') && f.events.some(e=>e.kind==='effect'),'server accepted before reply');
+    await capture('sending');
+    if (reload) { await d.reload(); await d.open(room); }
+    else { await d.label('OUTCOME UNKNOWN'); await capture('unknown'); }
+    await settled(d,value); oneEffect(f.events,value,true);
+  });
+mess(19,'Retire the outbox bubble only after an exact history echo',[...delivery,'RF-SYS-064'],async ({driver:d,fixture:f,capture})=>{
+  const value='Echo me'; await d.open(room); await submit(d,value); await settled(d,value);
+  const {op} = oneEffect(f.events,value); await capture('accepted'); f.echo(op);
+  await d.wait(s=>f.events.some(e=>e.kind==='echo') && labels(s,value).length===1 && !has(s,'SENT'),'one history row replaces local bubble');
+  oneEffect(f.events,value);
+});
+// @relation(RF-SYST-HELM-002, RF-SWT-HELM-002, scope=range_end)
+
+// @relation(RF-SYST-HELM-003, RF-SWT-HELM-003, scope=line, role=Test)
+mess(20,'Read-only history cannot send',['RF-SYS-060','RF-SW-HELM-005'],async ({driver:d,fixture:f})=>{
+  await d.open('Archive'); await d.label(/^Read only/); await d.press('Tab'); await d.press('Control+Enter');
+  const s=await d.state(); assert.ok(!s.editor && !control(s,'Send') && !control(s,'PACKS'));
+  assert.equal(sends(f).length,0);
+});
+
+const red=[196,48,43], green=[56,160,76], blue=[43,108,196], gold=[232,186,44];
+async function painted(d,rgb,area,box) {
+  return d.wait(async s=>(await d.count(rgb,box)) >= area*s.ratio*s.ratio, `painted RGB ${rgb}, area >= ${area}`);
+}
+const sticker = async d => {
+  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await d.click('IMPORT');
+  await d.wait(s=>!has(s,'IMPORT') && has(s,'Heart'),'private import reflected in picker'); await d.click('Heart');
+  await d.label(/^Sticker attached/); await d.click('Send'); await d.label('SENT');
+};
+const packRequest = e => e.kind==='mess.packs' && e.action==='media' && e.asset==='emoji_grin';
+
+// @relation(RF-SYST-HELM-004, RF-SWT-HELM-004, scope=range_start, role=Test)
+mess(21,'Retina density and full-color face pixels',text,async ({driver:d})=>{
+  await d.open(line); const value='😆😆😆'; await submit(d,value);
+  const s=await settled(d,value), label=labels(s,value)[0];
+  assert.equal(label.pixels,Math.round(label.size*s.ratio));
+  assert.ok(Math.abs(s.ratio-s.dpr)<0.03);
+  const ink=await d.emojiInk(label);
+  assert.ok(ink.yellow>100*s.ratio*s.ratio && ink.dark>5 && ink.top>0 && ink.bottom<ink.height-1,JSON.stringify(ink));
+});
+mess(22,'Received sticker occupies an aspect-fit image region',text,async ({driver:d})=>{
+  await d.open('Photos'); await d.wheel(-4000); await painted(d,red,12000);
+});
+mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d})=>{
+  await d.open(room); const s=await d.label('❤');
+  for (const [word,rgb] of [['check ',red],['cool ',blue]]) {
+    const l=labels(s,word)[0]; assert.ok(l,word);
+    await painted(d,rgb,210,{x:l.x-25,y:l.y,w:25,h:l.h});
+  }
+  const before=labels(s,'break ')[0];
+  await painted(d,green,210,{x:before.x+before.w-6,y:before.y,w:32,h:before.h});
+});
+// @relation(RF-SYST-HELM-004, RF-SWT-HELM-004, scope=range_end)
+
+// @relation(RF-SYST-HELM-005, RF-SWT-HELM-005, scope=range_start, role=Test)
+for (const reload of [false,true]) mess(reload?26:24,reload?'Restore outgoing artwork after reload':'Standalone sticker preserves an unrelated draft',rich,
+  async ({driver:d,fixture:f,capture})=>{
+    await d.open(line); if (!reload) await compose(d,'Keep me');
+    await sticker(d); await painted(d,red,12000);
+    if (reload) { await capture('sent'); await d.reload(); await d.open(line); await d.label('SENT'); await painted(d,red,12000); }
+    else assert.equal((await d.edit()).editor.value,'Keep me');
+    const send=oneEffect(f.events,''); assert.equal(send.room,f.lineRoom);
+    assert.deepEqual(send.artwork,[{pack:'sticker-42',asset:'sticker_heart'}]);
+  });
+mess(25,'Insert a pack emoji between mixed-script text at a UTF-16 boundary',rich,async ({driver:d,fixture:f})=>{
+  await d.open(line); await compose(d,'雪🎉'); await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.click('Grin');
+  if (!(await d.state()).editor) await d.edit();
+  await d.wait(s=>s.editor?.value==='雪🎉 [LINE emoji 1]','inline binding');
+  await d.press('Control+End'); await d.press('x'); await d.press('Control+Enter'); await d.label('SENT');
+  const send=oneEffect(f.events,'雪🎉 x');
+  assert.deepEqual(send.artwork,[{pack:'emoji-helmtest',asset:'emoji_grin',at:4}]);
+  const s=await d.label('雪🎉 '), left=labels(s,'雪🎉 ')[0], right=labels(s,'x')[0];
+  assert.ok(right.x>left.x+23 && right.y===left.y);
+  await painted(d,green,250,{x:right.x-24,y:right.y,w:24,h:right.h});
+});
+for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched pack offline after a cold reload':'Prefetch owned artwork before selecting a room',rich,
+  async ({driver:d,fixture:f})=>{
+    await d.wait(s=>s.leaf===0 && f.events.some(packRequest),'unselected owned media request',24000);
+    assert.ok(!f.events.some(e=>e.kind==='mess.packs' && e.action==='media' && e.pack==='sticker-42'));
+    if (offline) {
+      await d.reload(); await d.open(line); await d.label(/^A cached message/);
+      await f.offline(); await d.label(/^Offline/);
+    } else await d.open(line);
+    await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
+    assert.equal(f.events.filter(packRequest).length,1);
+  });
+// @relation(RF-SYST-HELM-005, RF-SWT-HELM-005, scope=range_end)
+
+// @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_start, role=Test)
+mess(30,'Persist LINE filter without retargeting sends',['RF-SYS-059','RF-SW-HELM-015'],async ({driver:d,fixture:f})=>{
+  await d.click('MESS'); await d.label(room); await d.click('LINE');
+  const filtered=s=>has(s,line) && !has(s,room) && !has(s,'Archive');
+  await d.wait(filtered,'only LINE'); await d.reload(); await d.click('MESS'); await d.wait(filtered,'restored LINE');
+  await d.click(line); await d.label('Write a message'); await submit(d,'Filtered'); await settled(d,'Filtered');
+  assert.equal(oneEffect(f.events,'Filtered').room,f.lineRoom);
+});
+const reading=['RF-SYS-064','RF-SW-HELM-005'];
+async function scrollBack(d) {
+  await d.open('Archive'); const latest=await d.label('Reading row 31');
+  await d.wheel(-840);
+  return d.wait(s=>pane(s).pos>0 && pane(s).pos<pane(latest).pos && !has(s,'Reading row 31'),'earlier history');
+}
+const anchor=s=>labels(s,/^Reading row/).find(l=>l.y>=pane(s).top);
+const preserved=(s,l)=>labels(s,l.text).some(a=>a.y===l.y);
+mess(31,'Open at newest and scroll to oldest',reading,async ({driver:d})=>{
+  await d.open('Archive'); const s=await d.label('Reading row 31'); assert.ok(pane(s).pos>0);
+  await d.wheel(-4000); await d.wait(s=>pane(s).pos===0 && has(s,'Reading row 00'),'oldest entry');
+});
+mess(32,'Restore a reading anchor after reload',reading,async ({driver:d,capture})=>{
+  const l=anchor(await scrollBack(d)); await capture('anchor'); await back(d); await d.reload(); await d.open('Archive');
+  await d.wait(s=>preserved(s,l),'same row at same height');
+});
+mess(33,'Do not jump on arrival while reading history',reading,async ({driver:d,fixture:f,capture})=>{
+  const l=anchor(await scrollBack(d)); await capture('anchor'); f.append();
+  await d.wait(s=>f.events.some(e=>e.kind==='history' && e.count===33) && preserved(s,l),'new page requested with stable anchor');
+  await d.label(/^Read only/); await capture('after-arrival'); assert.ok(preserved(await d.state(),l));
+  await d.wheel(4000); await d.label('New arrival 32');
+});
+mess(34,'Follow arrivals at the bottom',reading,async ({driver:d,fixture:f})=>{
+  await d.open('Archive'); const s=await d.label('Reading row 31'); f.append();
+  await d.wait(t=>has(t,'New arrival 32') && pane(t).pos>pane(s).pos,'follow newest');
+});
+mess(35,'Quote, inspect both replies and restore parent position',['RF-SYS-059','RF-SW-HELM-011','RF-SW-HELM-014'],async ({driver:d,capture})=>{
+  await d.open(room); const before=await d.label('MESS message'); await d.click('MESS message'); await d.click('Quote');
+  const quote=await d.label('REPLIES 2'); assert.ok(has(quote,'QUOTED MESSAGE') && labels(quote,'The quoted root message').length===2);
+  await capture('quote'); await d.click('REPLIES 2'); await d.label('Thread · read only'); await d.wheel(-4000);
+  await d.wait(s=>has(s,/^First thread/) && has(s,/^Second thread/) && !control(s,'Send'),'two distinct replies');
+  await capture('thread'); await d.click('< Back'); await d.wait(s=>has(s,'MESS message') && pane(s).pos===pane(before).pos,'parent position');
+});
+mess(36,'Aggregate reactions beside their message',['RF-SYS-062','RF-SW-HELM-012'],async ({driver:d})=>{
+  await d.open(room); const s=await d.label(/👍×2 🎉/); const tag=labels(s,/👍×2 🎉/)[0];
+  assert.ok(tag.y>labels(s,'MESS message')[0].y && tag.y<labels(s,'Refused attachment')[0].y);
+});
+mess(37,'Page through an oversized Unicode body',reading,async ({driver:d,capture})=>{
+  await d.open('Photos'); await d.label(/雪 END$/); await d.at(110,300); await d.label('Next'); await capture('first-page');
+  for(let i=0;i<16 && control(await d.state(),'Next');++i) await d.click('Next');
+  const last=await d.label('Prev'); assert.ok(!control(last,'Next') && labels(last,/END$/).length>=2);
+  await capture('last-page'); await d.click('Close'); await d.wait(s=>!control(s,'Close'),'reader dismissed');
+});
+mess(38,'Expand an image and dismiss it',text,async ({driver:d,capture})=>{
+  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
+  await painted(d,gold,12000); await d.click('A photo'); await d.wait(s=>s.photo,'expanded');
+  await painted(d,gold,60000); await capture('fullscreen'); await d.at(185,285); await d.wait(s=>!s.photo && has(s,'A photo'),'dismissed');
+});
+mess(39,'Refused media retains message text',text,async ({driver:d,fixture:f})=>{
+  await d.open(room); await d.wait(s=>has(s,'Image unavailable') && has(s,'Refused attachment') && f.events.some(e=>e.event==='$helm-denied'),'refused media fallback');
+});
+mess(40,'Synthetic wheel shows then fades its scrollbar',reading,async ({driver:d,capture})=>{
+  await d.open('Archive'); await d.label('Reading row 31'); await d.wheel(-120);
+  const s=await d.wait(s=>pane(s).bar>0,'visible scrollbar'); await capture('scroll');
+  await d.wait(t=>!pane(t).bar && pane(t).pos===pane(s).pos,'faded without movement');
+});
+// @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_end)
+
+// @relation(RF-SYST-HELM-007, RF-SWT-HELM-007, scope=range_start, role=Test)
+const list=['RF-SYS-091','RF-SW-HELM-009'];
+const detail=['RF-SYS-090','RF-SW-HELM-003'];
+async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'); }
+async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
+add('HELM-FLOOR-001','Switch managed scope, sort and unread filter',list,async ({driver:d})=>{
+  const s=await floor(d); assert.ok(has(s,'RUNS') && has(s,'SUBMIT') && !has(s,'Standalone Pi'));
+  await d.click('SUBMIT'); await d.label('UPDATED'); await d.click('RUNS'); await d.label('Standalone Pi');
+  await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && !has(s,'Standalone Pi'),'exclude read session');
+  await d.click('UNREAD'); await d.label('Standalone Pi');
+});
+add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
+  await floor(d); await d.click('FIND'); await d.label('Search sessions'); await d.press('z');
+  await d.label('No matching sessions'); await d.press('Backspace'); await d.label('Fixture FLOOR');
+});
+add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
+  await d.resize(375); const s=await transcript(d);
+  for (const t of ['Tier 2','Oldest first','Stats','Write a reply','Queue']) {
+    const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
+  }
+});
+add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f})=>{
+  await transcript(d); await d.click('Tier 2'); await d.click('4 · Thinking');
+  await d.wait(s=>has(s,'Tier 4') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
+  await d.click('Oldest first'); await d.label('Newest first');
+});
+add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
+  await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');
+  assert.ok(has(stats,'Span: 5000 ms recorded') && has(stats,'Cost: not recorded'));
+  await capture('stats'); await d.click('CLOSE'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
+  assert.deepEqual(f.events.filter(e=>e.op && e.op!=='detail').map(e=>e.op),['statistics']);
+});
+add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic session',detail,async ({driver:d,fixture:f})=>{
+  await transcript(d); await d.click('Write a reply'); await d.fill('Synthetic reply'); await d.click('Queue');
+  await d.wait(s=>!s.editor && f.events.some(e=>e.op==='reply'),'reply reaches synthetic FLOOR');
+  const actions=f.events.filter(e=>e.op && e.op!=='detail'); assert.equal(actions.length,1);
+  assert.equal(actions[0].key,f.session); assert.equal(actions[0].message,'Synthetic reply');
+});
+// @relation(RF-SYST-HELM-007, RF-SWT-HELM-007, scope=range_end)

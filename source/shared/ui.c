@@ -2,6 +2,10 @@
 #include "text.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef RF_SYSTEM_TEST
+extern void rf_observe_control(RFControl c, int dx);
+extern void rf_observe_text(const char *text, SDL_Rect r, int size, int pixels);
+#endif
 
 void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
                  unsigned frame, int budget)
@@ -83,6 +87,9 @@ RFState rf_control(RFControls *pass, RFControl c)
     }
     return RF_STATE_NORMAL;
   }
+#ifdef RF_SYSTEM_TEST
+  rf_observe_control(c, pass->dx);
+#endif
   RFState state = c.disabled ? RF_STATE_NORMAL :
     c.selected || pass->pressed == c.id ? RF_STATE_PRESSED :
     pass->hover == c.id ? RF_STATE_HOVER : RF_STATE_NORMAL;
@@ -179,6 +186,9 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
   if (SDL_QueryTexture(hit->texture, NULL, NULL, &tw, &th) == 0) {
     SDL_Rect where = { x, y - RF_TEXT_PAD, (int)(tw / hit->scale + 0.5f),
                        (int)(th / hit->scale + 0.5f) };
-    (void)SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where);
+    if (SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where) != 0) return;
+#ifdef RF_SYSTEM_TEST
+    rf_observe_text(text, where, size, rf_text_px(size, hit->scale));
+#endif
   }
 }

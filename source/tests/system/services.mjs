@@ -1,0 +1,97 @@
+// Never discover a service or use a caller-supplied origin. Only the listeners
+// created here can receive test requests. The provider boundary is synthetic.
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { listenForWebListeners } from '../../../../refAInery-noc/source/web.js';
+import { createPatStore } from '../../../../refAInery-noc/source/pats.js';
+import { syntheticHub, room, lineRoom, session } from '../../../scripts/synthetic-hub.mjs';
+
+export const root = resolve(import.meta.dirname, '../../..');
+export const build = join(root, 'build/wasm-system');
+const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
+const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
+
+export async function services() {
+  const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
+  const events = [];
+  const record = e => events.push({time:Date.now(), ...e});
+  let echo = null;
+  const pats = createPatStore(() => []);
+  let fixture, listeners, port = 0;
+  const history = Array.from({length:32}, (_,i) => event(i, `Reading row ${String(i).padStart(2,'0')}`));
+  const extra = [event(50, 'A photo'), event(51, 'A sticker'), event(52, 'A long message ' + '雪'.repeat(1200) + ' END')];
+  extra[0].media = {kind:'image', name:'image.png', available:true};
+  extra[1].media = {kind:'sticker', name:'sticker.png', available:true};
+  const close = async () => {
+    try { await listeners?.close(); }
+    finally { fixture?.close(); pats.close(); await rm(directory, {recursive:true,force:true}); }
+  };
+  try {
+    await pats.refresh();
+    fixture = await syntheticHub({noc:resolve(root,'../refAInery-noc'), directory, browser:true, record});
+    const base = fixture.hub;
+    const hub = {...base,
+      async callModule(role, method, input) {
+        if (role !== 'mess') throw new Error('Unexpected module');
+        if (method === 'mess.packs' || method === 'mess.media') record({...input, kind:method});
+        if (method === 'mess.media' && input.id === photos) {
+          const image = input.event === extra[0].id;
+          const preview = await base.callModule(role,'mess.packs',{action:'media', id:lineRoom,
+            pack:'sticker-42',asset:image?'sticker-star':'sticker_heart'});
+          preview.result.kind = image ? 'image' : 'sticker';
+          return preview;
+        }
+        if (method === 'mess.history' && [archive,photos].includes(input.id)) {
+          const messages = input.id === archive ? history : extra;
+          record({kind:'history', count:messages.length});
+          return {result:{messages:[...messages].reverse(), next:null}};
+        }
+        const response = await base.callModule(role, method, input);
+        if (method === 'mess.history' && input.id === room && echo) {
+          response.result.messages.unshift(echo);
+          record({kind:'echo', id:echo.id});
+        }
+        if (method === 'mess.conversations') {
+          const conversations = response.result.conversations;
+          conversations.find(r => r.id === room).timestamp = echo ? 901 : 900;
+          conversations.push(...[ [archive,'Archive',history.length], [photos,'Photos',1] ].map(([id,title,revision]) =>
+            ({id,title,provider:'matrix',account:'fixture',timestamp:500+revision,historyRevision:revision,sendText:false})));
+        }
+        return response;
+      },
+      async call(method, input) {
+        if (method === 'floor.sessionOperation') record({kind:method, op:input.op, key:input.key, message:input.message,
+          tier:new URLSearchParams(input.query).get('tier')});
+        const response = await base.call(method,input);
+        if (method === 'floor.sessionSnapshot') {
+          const row = response.result.rows[0].session;
+          row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', agentId:'agent-001'};
+          row.unread = true;
+          response.result.rows.push({revision:'1',session:{key:'2'.repeat(64),title:'Standalone Pi',modified:400}});
+        }
+        return response;
+      },
+    };
+    async function online() {
+      if (listeners) return;
+      listeners = await listenForWebListeners({port:0, localPort:port, hub, pats, helmDirectory:build});
+      port = listeners.local.port;
+      record({kind:'online'});
+    }
+    await online();
+    return { events, state:fixture.state, room, lineRoom, session, close, online,
+      url:`http://127.0.0.1:${port}/helm/`,
+      async offline() {
+        await listeners.close(); listeners = null;
+        record({kind:'offline'});
+      },
+      append() { history.push(event(history.length,`New arrival ${history.length}`)); },
+      echo(op) {
+        const {event:id} = events.find(e=>e.kind==='effect' && e.op===op);
+        const {text} = events.find(e=>e.kind==='send' && e.op===op);
+        echo = {id, text, fromMe:true, timestamp:901, sender:'Fixture self'};
+      },
+    };
+  } catch (e) { await close(); throw e; }
+}

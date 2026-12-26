@@ -1295,11 +1295,17 @@ static int box_for(App *app, int id, SDL_Rect *out)
   return 0;
 }
 
+#ifdef RF_SYSTEM_TEST
+#include "../tests/system/observe.h"
+#endif
 #include "views.h"
 
 static void draw(App *app)
 {
   ++app->frame;
+#ifdef RF_SYSTEM_TEST
+  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->photo[0]);
+#endif
   rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
   if (app->multi) {
     SDL_Rect surface = { 0, 0, app->viewport_w, app->height };
@@ -2611,6 +2617,9 @@ static int render_frame(App *app, const char *snapshot)
   Uint64 ready = SDL_GetPerformanceCounter();
 #endif
   SDL_RenderPresent(app->renderer);
+#ifdef RF_SYSTEM_TEST
+  rf_observe_present(app->slide || app->entering || app->dirty);
+#endif
 #ifdef RF_BENCHMARK
   RFBench *b = &app->bench;
   if (!app->networked && b->step && b->step < RF_BENCH_STEPS && b->n < RF_BENCH_SAMPLES) {

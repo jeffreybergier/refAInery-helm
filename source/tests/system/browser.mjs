@@ -141,8 +141,8 @@ class Browser {
   }
 }
 
-export async function withBrowser(fn) {
-  const fixture = await services();
+export async function withBrowser(fn, options) {
+  const fixture = await services(options);
   let tab;
   try {
     tab = String((await pw('open',fixture.url)).tabId);

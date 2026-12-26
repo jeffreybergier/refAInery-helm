@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services() {
+export async function services({floor} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -63,6 +63,7 @@ export async function services() {
       async call(method, input) {
         if (method === 'floor.sessionOperation') record({kind:method, op:input.op, key:input.key, message:input.message,
           tier:new URLSearchParams(input.query).get('tier')});
+        if (floor && method.startsWith('floor.')) return floor(method,input);
         const response = await base.call(method,input);
         if (method === 'floor.submit' && response.result?.requestId)
           record({kind:method, goal:input.goal, operationId:input.operationId});

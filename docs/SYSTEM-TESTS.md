@@ -19,7 +19,7 @@ Use a distinct build directory. Do not add a test command API to HELM, change ap
 Use the sibling `refAInery-noc`, `refAInery-mess` and `refAInery-spec` checkouts, the project's Node runtime and `~/.local/bin/pw` in a graphical session. Keep Chromium visible and at least 390 × 640 CSS pixels inside the window. The suite opens and closes its own foreground tabs. Do not run other browser suites or interact with the test tabs concurrently.
 
 ```sh
-node --test source/tests/system/harness.test.mjs
+node --test source/tests/system/{harness,floor-sample}.test.mjs
 podman compose run --rm wasm-preview system-test
 node --test source/tests/system/smoke.test.mjs
 node source/tests/system/run.mjs --list
@@ -28,6 +28,10 @@ node source/tests/system/run.mjs HELM-MESS-017 HELM-FLOOR-004
 ```
 
 Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumented `build/wasm-system/` must **never** be staged in `build/noc-helm/`. The normal `wasm-preview` build has neither test hook. The test build uses a per-tab IndexedDB and Web Lock name to isolate reused loopback ports, without requesting persistent storage. It retains the NOC context, shared SQLite code, durability path and authorization checks. Closing the tab ends the session; Chromium may retain synthetic origin data. The fixture closes listeners and removes its temporary server directory. No shared preview, service restart, clipboard mutation, real provider, or agent execution is required.
+
+## Interactive FLOOR design review
+
+After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try expanding the first goal, searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.
 
 ## What a run proves
 

@@ -9,15 +9,24 @@ static RFControls paint_pass(App *app, int dx)
     .pressed = app->pane->pressed, .hover = app->pane->hover };
 }
 
+static const char *const scope_titles[] = {
+  [RF_SCOPE_MANAGED] = "Goals", [RF_SCOPE_PI] = "Pi", [RF_SCOPE_ALL] = "All"
+};
+static const char *const sort_titles[] = { [RF_SORT_NEWEST] = "Newest", [RF_SORT_OLDEST] = "Oldest" };
+
 static void list_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
   if (sessions_mode(app)) {
-    rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "Goals" :
-              p->q.scope == RF_SCOPE_PI ? "Pi" : "All");
-    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_NEWEST ? "NEWEST" : "OLDEST");
-    rf_button(pass, ELEM_UNREAD, chip_box(app, 2), p->q.unread ? "UNREAD" : "ALL");
-    rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "CLOSE" : "FIND");
+    rf_control(pass, (RFControl){ .id = ELEM_SCOPE, .frame = chip_box(app, 0),
+      .style = RF_SELECTOR, .selected = p->list_menu == ELEM_SCOPE,
+      .title = scope_titles[p->q.scope] });
+    rf_control(pass, (RFControl){ .id = ELEM_SORT, .frame = chip_box(app, 1),
+      .style = RF_SELECTOR, .selected = p->list_menu == ELEM_SORT,
+      .title = sort_titles[p->q.sort] });
+    rf_control(pass, (RFControl){ .id = ELEM_UNREAD, .frame = chip_box(app, 2),
+      .style = RF_CHECKBOX, .selected = p->q.unread, .title = "Unread" });
+    rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "Close" : "Find");
     if (p->search_on)
       rf_control(pass, (RFControl){ .id = ELEM_SEARCH, .frame = search_box(app),
         .style = RF_SEARCH, .placeholder = !p->search[0],
@@ -44,7 +53,7 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = floor_list(p) ? "GOAL" : p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
+    .title = floor_list(p) ? "Goal" : p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
 }
 
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
@@ -136,10 +145,35 @@ static void session_menu(App *app, RFControls *pass)
   rf_button(pass,ELEM_MENU_CLOSE,(SDL_Rect){w/2-44,bottom,88,36},"Close");
 }
 
+static void list_choices(App *app, RFControls *pass)
+{
+  Pane *p = app->pane;
+  int scope = p->list_menu == ELEM_SCOPE;
+  SDL_Rect anchor = chip_box(app, scope ? 0 : 1);
+  int count = scope ? 3 : 2;
+  int width = anchor.w < 126 ? 126 : anchor.w;
+  int top = anchor.y - 6 - count * 42;
+  /* The backdrop consumes taps before any underlying row or composer. */
+  if (!pass->paint) {
+    rf_control(pass, (RFControl){ .id = ELEM_LIST_DISMISS,
+      .frame = {0, 0, app->width, app->height}, .style = RF_CUSTOM });
+  } else {
+    rf_fill(app->renderer, (SDL_Rect){anchor.x-3, top-3, width+6, count*42+5}, app->theme->soot);
+  }
+  int current = scope ? (int)p->q.scope : (int)p->q.sort;
+  int base = scope ? ELEM_SCOPE_OPTION : ELEM_SORT_OPTION;
+  for (int i = 0; i < count; ++i) {
+    rf_control(pass, (RFControl){ .id = base + i, .title = scope ? scope_titles[i] : sort_titles[i],
+      .frame = {anchor.x, top + i*42, width, 40}, .selected = i == current });
+  }
+}
+
 static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
-  if (p->reader.text) {
+  if (p->list_menu) {
+    list_choices(app, pass);
+  } else if (p->reader.text) {
     int w = (app->width - 24) / 4, y = app->height - 50;
     if (p->reader.page) rf_button(pass, ELEM_PREV, (SDL_Rect){ 12, y, w - 4, 34 }, "Prev");
     size_t next = reader_page(&p->reader, app->width, app->height, NULL);

@@ -70,7 +70,9 @@ static const Metrics metrics[] = {
   [RF_NAVIGATION] = { 15, 16, 1, 13, 1 },
   [RF_TOOL]       = { 4, 2, 4, 11, 1 },
   [RF_FIELD]      = { 12, 8, 15, 14, 0 },
-  [RF_SEARCH]     = { 12, 8, 16, 13, 0 }
+  [RF_SEARCH]     = { 12, 8, 16, 13, 0 },
+  [RF_SELECTOR]   = { 7, 8, 17, 12, 1 },
+  [RF_CHECKBOX]   = { 21, 8, 4, 12, 1 }
 };
 
 RFState rf_control(RFControls *pass, RFControl c)
@@ -110,6 +112,27 @@ RFState rf_control(RFControls *pass, RFControl c)
   Metrics m = metrics[c.style];
   SDL_Color color = c.disabled || c.placeholder ? t->dim :
     c.style == RF_NAVIGATION || !m.bold ? t->ink : t->brass;
+  if (c.style == RF_SELECTOR || c.style == RF_CHECKBOX) {
+    int cy = box.y + box.h / 2;
+    if (box.w < 78) m.size = 11;
+    if (c.style == RF_SELECTOR) {
+      int cx = box.x + box.w - 10;
+      for (int i = 0; i < 5; ++i)
+        rf_fill(ui->renderer, (SDL_Rect){cx-4+i, cy-2+i, 9-2*i, 1}, color);
+    } else {
+      int x = box.x + 6;
+      cy += 2; /* Clear the plate rivet above the checkbox. */
+      if (c.selected) color = t->signal;
+      rf_fill(ui->renderer, (SDL_Rect){x, cy-6, 12, 12}, color);
+      rf_fill(ui->renderer, (SDL_Rect){x+1, cy-5, 10, 10}, t->dark);
+      if (c.selected) {
+        for (int i = 0; i < 8; ++i) {
+          int y = i < 2 ? cy+i : cy+4-i;
+          rf_fill(ui->renderer, (SDL_Rect){x+2+i, y-1, 1, 2}, color);
+        }
+      }
+    }
+  }
   rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
                box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
   return state;

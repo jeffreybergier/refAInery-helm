@@ -141,7 +141,7 @@ typedef struct {
   RFSessionModel smodel;
   char group[RF_OPERATION_SIZE], participant[RF_SMALL_SIZE];
   int agents_open, more_open, agent_first, agent_root, agent_begin, agent_count;
-  int search_on;
+  int search_on, list_menu;
   char search[RF_SMALL_SIZE];
   int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
   Uint32 cancel_until;
@@ -733,6 +733,7 @@ typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
+  ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* Service chips follow the reply-inspector close button; the service-filter
    * slice originally claimed 1031, renumbered here to keep both sets. */
@@ -1787,6 +1788,23 @@ static void activate_control(App *app, int id);
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
+  Pane *list = app->pane;
+  if (list->list_menu) {
+    list->list_menu = ELEM_NONE;
+    app->dirty = 1;
+    if (id >= ELEM_SCOPE_OPTION && id <= ELEM_SCOPE_OPTION + RF_SCOPE_ALL) {
+      RFSessionScope scope = (RFSessionScope)(id - ELEM_SCOPE_OPTION);
+      if (scope == list->q.scope) return;
+      list->q.scope = scope;
+    } else if (id >= ELEM_SORT_OPTION && id <= ELEM_SORT_OPTION + RF_SORT_OLDEST) {
+      RFSessionSort sort = (RFSessionSort)(id - ELEM_SORT_OPTION);
+      if (sort == list->q.sort) return;
+      list->q.sort = sort;
+    } else return;
+    sessions_rebuild(app);
+    rf_list_reset(&list->lv);
+    return;
+  }
   RFReader *reader = &app->pane->reader;
   if (reader->text) {
     if (id == ELEM_PREV && reader->page) --reader->page;
@@ -2043,12 +2061,13 @@ static void activate_control(App *app, int id)
   }
   if (sessions_mode(app)) {
     if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
-      int i = id - ELEM_SCOPE;
-      if (i == 0) app->pane->q.scope = app->pane->q.scope == RF_SCOPE_MANAGED ?
-        RF_SCOPE_PI : app->pane->q.scope == RF_SCOPE_PI ? RF_SCOPE_ALL : RF_SCOPE_MANAGED;
-      else if (i == 1) app->pane->q.sort = app->pane->q.sort == RF_SORT_NEWEST ?
-        RF_SORT_OLDEST : RF_SORT_NEWEST;
-      else if (i == 2) app->pane->q.unread = !app->pane->q.unread;
+      if (id == ELEM_SCOPE || id == ELEM_SORT) {
+        stop_text(app);
+        list->list_menu = id;
+        app->dirty = 1;
+        return;
+      }
+      if (id == ELEM_UNREAD) app->pane->q.unread = !app->pane->q.unread;
       else {
         stop_text(app);
         app->pane->search_on = !app->pane->search_on;
@@ -2056,6 +2075,7 @@ static void activate_control(App *app, int id)
         else app->pane->search[0] = '\0';
       }
       sessions_rebuild(app);
+      rf_list_reset(&list->lv);
       app->dirty = 1;
       return;
     }
@@ -2140,7 +2160,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
         }
       }
       if (app->pane->dragged && app->pane->stats_open) stats_move(app,app->pane->y_last-y);
-      else if (app->pane->dragged && !app->pane->reader.text && !app->pane->tier_open &&
+      else if (app->pane->dragged && !app->pane->list_menu && !app->pane->reader.text && !app->pane->tier_open &&
                !app->pane->agents_open && !app->pane->more_open) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
@@ -2177,7 +2197,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       }
 #endif
       if (activate) activate_control(app, id);
-    } else if (app->pane->tier_open || app->pane->stats_open || app->pane->more_open) {
+    } else if (app->pane->list_menu || app->pane->tier_open || app->pane->stats_open || app->pane->more_open) {
       return;
     } else if (app->pane->reader.text || app->pane->agents_open) {
       if (abs(y - app->pane->y_down) > 36)
@@ -2225,6 +2245,11 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
     ? pane_at(app, x) : app->captured;
+  if (event == 0 && app->panes[LIST].list_menu && target != &app->panes[LIST]) {
+    app->panes[LIST].list_menu = ELEM_NONE;
+    app->dirty = 1;
+    return;
+  }
   if (mouse && (event == 0 || (!app->captured && event == 1))) {
     if (target != app->hovered) clear_hover(app);
     app->hovered = target;
@@ -2273,7 +2298,7 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   }
   if (!vertical) return;
   Pane *target = pane_at(app, x);
-  if (!target || target->screen == HOME || target->tier_open || target->more_open) return;
+  if (!target || target->screen == HOME || target->list_menu || target->tier_open || target->more_open) return;
   app->pane = target;
   if (target->stats_open) {
     stats_move(app,-vertical*44);
@@ -2434,6 +2459,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 #endif
       break;
     case SDL_KEYDOWN:
+      if (app->panes[LIST].list_menu) {
+        if (event->key.keysym.sym == SDLK_ESCAPE) {
+          app->panes[LIST].list_menu = ELEM_NONE;
+          app->dirty = 1;
+        }
+        break;
+      }
       if (app->pane->tier_open) {
         SDL_Keycode key = event->key.keysym.sym;
         if (key == SDLK_ESCAPE) activate_control(app, ELEM_TIER_CLOSE);

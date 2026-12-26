@@ -42,7 +42,7 @@ void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
               int lines, RFTextStyle style);
 
 typedef enum {
-  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_TOOL, RF_FIELD, RF_SEARCH, RF_CUSTOM
+  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_TOOL, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM
 } RFStyle;
 typedef struct {
   int id;

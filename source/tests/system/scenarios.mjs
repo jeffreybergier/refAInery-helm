@@ -279,35 +279,44 @@ const list=['RF-SYS-091','RF-SW-HELM-009'];
 const detail=['RF-SYS-090','RF-SW-HELM-003'];
 async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'); }
 async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
-add('HELM-FLOOR-001','Cycle Goals, Pi and All with sort and unread filters',list,async ({driver:d})=>{
-  const s=await floor(d); assert.ok(has(s,'Goals') && has(s,'NEWEST') && !has(s,'Standalone Pi'));
-  await d.click('NEWEST'); await d.label('OLDEST'); await d.click('Goals');
+add('HELM-FLOOR-001','Select scope and sort, then toggle unread',list,async ({driver:d,capture})=>{
+  const s=await floor(d); assert.ok(has(s,'Goals') && has(s,'Newest') && !has(s,'Standalone Pi'));
+  assert.equal(control(s,'Unread').selected,false);
+  await d.click('Goals'); await d.label('All'); await capture('scope');
+  await d.press('Escape'); await d.wait(s=>!has(s,'All') && has(s,'Goals'),'dismiss scope');
+  await d.click('Newest'); await d.label('Oldest'); await d.click('Fixture FLOOR');
+  await d.wait(s=>!has(s,'Oldest') && has(s,'Newest'),'outside tap dismisses without opening row');
+  await d.click('Newest'); await d.click('Oldest');
+  await d.wait(s=>has(s,'Oldest') && !has(s,'Newest'),'oldest selected');
+  await d.click('Goals'); await d.click('Pi');
   const pi=await d.label('Standalone Pi'); assert.ok(has(pi,'Pi') && !has(pi,'Fixture FLOOR'));
-  await d.click('Pi');
-  const all=await d.label('All');
+  await d.click('Pi'); await d.click('All');
+  const all=await d.wait(s=>has(s,'Fixture FLOOR') && has(s,'Standalone Pi'),'both scopes');
   assert.ok(labels(all,'Fixture FLOOR')[0].y < labels(all,'Standalone Pi')[0].y);
-  await d.click('OLDEST');
-  const newest=await d.label('NEWEST');
+  await d.click('Oldest'); await d.click('Newest');
+  const newest=await d.wait(s=>has(s,'Newest') && !has(s,'Oldest'),'newest selected');
   assert.ok(labels(newest,'Standalone Pi')[0].y < labels(newest,'Fixture FLOOR')[0].y);
-  await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && has(s,'Fixture FLOOR') && !has(s,'Standalone Pi'),'exclude read session');
-  await d.click('UNREAD'); await d.label('Standalone Pi'); await d.click('All');
-  const goals=await d.label('Goals'); assert.ok(has(goals,'NEWEST') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
+  await d.click('Unread'); await d.wait(s=>control(s,'Unread')?.selected && has(s,'Fixture FLOOR') && !has(s,'Standalone Pi'),'exclude read session');
+  await capture('unread');
+  await d.click('Unread'); await d.label('Standalone Pi'); await d.click('All'); await d.click('Goals');
+  const goals=await d.wait(s=>!has(s,'All') && has(s,'Goals'),'managed scope');
+  assert.ok(has(goals,'Newest') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
-  await floor(d); await d.click('FIND'); await d.label('Search sessions'); await d.press('z');
+  await floor(d); await d.click('Find'); await d.label('Search sessions'); await d.press('z');
   await d.label('No matching sessions'); await d.press('Backspace'); await d.label('Fixture FLOOR');
 });
 add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
-  const s=await floor(d), goal=control(s,'GOAL'), toolbar=control(s,'Goals');
+  const s=await floor(d), goal=control(s,'Goal'), toolbar=control(s,'Goals');
   assert.ok(goal.disabled && goal.y+goal.h<=toolbar.y && toolbar.y+toolbar.h<=s.height);
   const draft='Synthetic goal\nSecond line';
   await d.click('Describe a new goal…'); await d.fill(draft);
   await d.wait(s=>s.editor?.y<goal.y,'multiline goal grows up');
-  await capture('goal'); await d.click('FIND'); await d.label('Search sessions');
-  await d.press('z'); await d.label('No matching sessions'); await d.click('CLOSE');
+  await capture('goal'); await d.click('Find'); await d.label('Search sessions');
+  await d.press('z'); await d.label('No matching sessions'); await d.click('Close');
   await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.edit();
   await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
-  await d.click('GOAL');
+  await d.click('Goal');
   await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'Describe a new goal…') &&
     f.events.some(e=>e.kind==='floor.submit'),'submitted without leaving list');
   assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>e.goal),[draft]);

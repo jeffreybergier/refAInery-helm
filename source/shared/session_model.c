@@ -77,9 +77,17 @@ static int match_session(const RFSession *s, const char *q)
          lower_contains(s->goal, q) || lower_contains(s->m_kind, q);
 }
 
+/* Standalone Pi rows can lack both job and digest. Match NOC's fallback
+ * without recording a modification time as a known creation date. */
+static int64_t sort_time_ms(const RFUnit *unit)
+{
+  if (unit->created_ms) return unit->created_ms;
+  return unit->updated > 0 && unit->updated <= INT64_MAX / 1000 ? unit->updated * 1000 : 0;
+}
+
 static int compare_items(const Item *a, const Item *b, RFSessionSort sort)
 {
-  int64_t x = a->unit.created_ms, y = b->unit.created_ms;
+  int64_t x = sort_time_ms(&a->unit), y = sort_time_ms(&b->unit);
   if (x != y) {
     if (!x || !y) return x ? -1 : 1; /* Undated rows follow dated rows in either order. */
     int ascending = x < y ? -1 : 1;

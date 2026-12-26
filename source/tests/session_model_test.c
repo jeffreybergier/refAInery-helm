@@ -123,9 +123,10 @@ int main(void)
   assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
   assert(!strcmp(model.units[0].key, "request-a"));
 
-  /* First activity orders Pi sessions, even within a second. Missing dates
-   * stay last rather than borrowing the modification date. */
+  /* First activity orders Pi sessions, even within a second. Sessions with
+   * neither first activity nor modification time stay last. */
   RFSession pi[3] = {sessions[3], sessions[3], sessions[3]};
+  pi[0].modified = 0;
   strcpy(pi[0].key, "a");
   strcpy(pi[1].key, "b");
   strcpy(pi[2].key, "c");
@@ -138,6 +139,18 @@ int main(void)
   q.scope = RF_SCOPE_PI;
   assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
   assert(model.count == 3 && !strcmp(model.units[0].key, "b") && !strcmp(model.units[2].key, "a"));
+
+  /* Standalone Pi projections often have only modified seconds. Neither
+   * direction should degrade to key order when all digests are absent. */
+  pi[1].d_first[0] = pi[2].d_first[0] = 0;
+  pi[0].modified = 200;
+  pi[1].modified = 300;
+  pi[2].modified = 100;
+  assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 3 && !strcmp(model.units[0].key, "b") && !strcmp(model.units[2].key, "c"));
+  q.sort = RF_SORT_OLDEST;
+  assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 3 && !strcmp(model.units[0].key, "c") && !strcmp(model.units[2].key, "b"));
 
   /* Action gates. */
   assert(rf_session_cancellable(&requests[0]));

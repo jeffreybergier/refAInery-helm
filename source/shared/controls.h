@@ -90,7 +90,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   if (p->view_root[0]) return;
   if (composer_allowed(app, p))
     composer_controls(app, pass, module, 1);
-  if (app->writable && p->can_queue && module == RF_MESS && !p->picker_view)
+  if (packs_toolbar(app) && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
               picker_open_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
 }

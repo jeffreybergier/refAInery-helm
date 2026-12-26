@@ -574,8 +574,16 @@ static int detail_top(const App *app)
   return tools_visible(app) ? (app->writable ? 172 : 136) : HEAD;
 }
 
+static int packs_toolbar(const App *app)
+{
+  const Pane *p = app->pane;
+  return p->screen == DETAIL && p->module == RF_MESS && !p->view_root[0] &&
+    app->writable && p->can_queue;
+}
+
+/* The MESS list has no composer, so its filters fit in the base footer. */
 static int toolbar_height(const App *app)
-{ return floor_list(app->pane) && app->networked ? CTRL_H : 0; }
+{ return (floor_list(app->pane) && app->networked) || packs_toolbar(app) ? CTRL_H : 0; }
 
 static int composer_extra(const App *app)
 {
@@ -593,17 +601,18 @@ static int composer_extra(const App *app)
 #endif
 }
 
-static int area_height(const App *app) { return (int)fmax(0, app->height - detail_top(app) - FOOT - composer_extra(app)); }
-
 static int footer_top(const App *app)
 { return app->height - FOOT - toolbar_height(app) - composer_extra(app); }
+
+static int area_height(const App *app)
+{ return (int)fmax(0, footer_top(app) - detail_top(app)); }
 
 /* NOC-connected FLOOR lists render the session run model instead of raw threads. */
 static int sessions_mode(const App *app)
 {
   return floor_list(app->pane) && app->networked;
 }
-/* MESS conversation service filter (NOC web parity): provider chips over
+/* MESS conversation service filter (NOC web parity): provider chips below
  * the committed conversation window. The synthetic preview has no
  * providers, so the control only appears with a NOC profile. Values are
  * the lowercase provider ids stored in threads.provider; "" means all. */
@@ -617,8 +626,7 @@ static int service_filter_on(const App *app)
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  if (floor_list(app->pane)) return 66;
-  return HEAD + (service_filter_on(app) ? CTRL_H : 0);
+  return floor_list(app->pane) || service_filter_on(app) ? 66 : HEAD;
 }
 static int list_height(const App *app)
 {
@@ -628,7 +636,7 @@ static int list_height(const App *app)
 static SDL_Rect chip_box(const App *app, int i)
 {
   int step = (app->width - 32) / 4;
-  int y = sessions_mode(app) ? app->height - CTRL_H - 4 : HEAD + 2;
+  int y = app->height - CTRL_H - 4;
   return (SDL_Rect){ 16 + i * step, y, step - 4, 30 };
 }
 static SDL_Rect search_box(const App *app)
@@ -664,13 +672,11 @@ static SDL_Rect queue_box(const App *app)
 }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
-/* LINE pack picker overlay geometry. The open button sits in the footer band
- * to the right of the status line so the composer box itself is untouched;
- * rows are a bounded window read from committed state, never fetched here. */
+/* LINE pack picker rows are a bounded window read from committed state. */
 #define PICKER_ROW_H 44
 #define PICKER_TOP 104
 static SDL_Rect picker_open_box(const App *app)
-{ return (SDL_Rect){ 272, app->height - 63, 72, 22 }; }
+{ return chip_box(app, 0); }
 static SDL_Rect picker_plate(const App *app)
 { return (SDL_Rect){ 12, 60, 336, app->height - 120 }; }
 static SDL_Rect picker_row_box(int i)

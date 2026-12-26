@@ -2,6 +2,15 @@
 
 Freeze new features until the shared SDL client is dependable. Legacy NOC is the behavior reference, not a pixel template. WASM and iOS ship the same SDL workflows. Retain legacy routing until cutover acceptance. Use isolated fixtures only. See `docs/SPEC.md` for the release contract.
 
+## Acceptance checkpoint — 2026-12-26
+
+See [TODO2.md](TODO2.md) for MESS results by platform. Checked implementation and automated tests below do not imply interactive acceptance on both targets. All sends used synthetic data. Legacy routing remains in place.
+
+- [x] Firefox and iOS 6 VM, standalone: draft persistence, multiline queueing, reading position and fading scroll indicators. Standalone queueing does not test delivery.
+- [x] Chromium, isolated NOC: outgoing LINE artwork, permanent rejection and retry, offline queue drain and lost-ack recovery. Server records confirmed no duplicate effects in these runs.
+- [ ] **Next: interactive FLOOR walkthrough.** Start with RUNS/PI, sorting, unread filtering and FIND. Open Fixture FLOOR, test transcript controls and Stats, then exercise authorized actions against synthetic targets only.
+- [ ] Complete the remaining MESS checks in TODO2.md and repeat connected workflows on iOS. The iOS 6 standalone preview is not a connected test; iOS 15 ARM64 acceptance is still open.
+
 ## 1. Reading first
 
 - [x] Store full incoming FLOOR text blocks and MESS message text separately from bounded previews. Tap a row to page through its body and use Quote for reply context.
@@ -33,10 +42,12 @@ Freeze new features until the shared SDL client is dependable. Legacy NOC is the
 - [x] Use the same server and target authorization on both platforms. Supply JSON for cancel and wrap-up.
 - [x] Use native multiline editing, selection, clipboard and IME in the browser and on iOS. Return inserts a newline; Ctrl/⌘+Enter sends in the browser. Preserve text when selecting a sticker.
 - [x] Keep common combining, kana, flag and joined emoji sequences together when wrapping messages. Exercise synthetic IME cancellation/commit and paste through Chromium, and reject duplicate SDL composer input.
-- [ ] Verify Japanese conversion, touch selection, keyboard placement and clipboard with real platform input on both targets.
+- [x] Firefox: confirm Japanese conversion and candidate placement. iOS 6 VM: verify native multiline scrolling, keyboard clearance and tap-history dismissal without losing the draft.
+- [ ] Finish real-input coverage: Japanese conversion and cancellation on iOS, native selection and clipboard on both targets, and edits during live updates.
 - [x] Persist sticker and emoji bindings with per-conversation drafts. Block navigation and queueing when a draft write fails.
 - [x] Exit the host process during dispatch and reopen SQLite for MESS, goals, replies, steering and ad-hoc prompts. Reconcile chat by status; reuse durable FLOOR payloads; leave uncertain prompts unknown without replay.
-- [ ] Repeat kill/restart and reconnect on both target runtimes with isolated data. Check actual server effect counts.
+- [x] Chromium MESS: reconnect with two queued messages and recover a delayed acknowledgement; verify order and server effect counts.
+- [ ] Kill and restart the client during dispatch on both targets. Repeat reconnect tests on iOS and exercise FLOOR recovery on both. Check actual server effect counts separately from UI status.
 
 ## 4. Acceptance before lifting the freeze
 

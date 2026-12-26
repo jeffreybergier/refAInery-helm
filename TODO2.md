@@ -22,9 +22,38 @@ Native and WASM share the same workflow (including both browser listeners). Room
 
 The existing 4 MiB decoded-RGBA limit still applies. Oversized originals without a suitable derivative and unsupported formats show an unavailable state, not an endless spinner.
 
-## Verification
+## Interactive acceptance — 2026-12-26
+
+### Standalone previews (local queue only)
+
+- [x] Firefox and iOS 6 VM: native multiline editing, draft persistence across conversations, scrolling and reading-position restoration. Queue English, multiline Japanese and emoji messages, including rapid sends and sending from older history.
+- [x] Firefox: Japanese conversion and candidate placement; wheel scrolling shows the fading indicator. iOS 6 VM: scrolling shows the indicator; Return adds a line, the keyboard leaves Send visible and tapping history dismisses it without sending.
+- [x] After the display fixes: verify full-color, unclipped faces in a 2× Chromium message bubble and point-sized layout, artwork color and Japanese keyboard clearance on the iOS 6 VM.
+- [ ] Recheck emoji edges and text sharpness in Firefox. Finish Japanese conversion/cancellation on iOS and native selection and clipboard checks on both targets.
+
+### Chromium with isolated NOC (synthetic server records)
+
+- [x] Fixture LINE: verify a standalone sticker and a pack emoji render in the original outgoing rows after reload, without resending. These were colored fixture squares, not a provider history echo.
+- [x] Fixture MESS: inspect inline artwork, reaction counts, text fallback and the refused attachment's unavailable state.
+- [x] Permanent rejection: Retry performed a status lookup and returned to Failed with one rejection and no delivery.
+- [x] Offline: two messages drained in order after reconnection, each delivered once. SENT and connectivity updated without a reload; the rejected message stayed failed.
+- [x] Lost acknowledgement: delay the response for 9.5 s with an 8 s client timeout. Verify one accepted operation, one delivery, a status lookup and final SENT without manual retry.
+- [ ] Confirm Quote → original → both replies → Back restores the parent position. Compare oversized bodies and mixed-script wrapping on both targets.
+- [ ] Check successful photo viewing and dismissal, service filters, unread markers, pack emoji inside mixed text and reconciliation when history echoes the artwork.
+- [ ] Verify imported packs offline after a cold start and media clear. Investigate whether browsing an unimported pack incorrectly pins its assets as owned.
+- [ ] Repeat connected artwork and recovery tests on iOS; kill/restart both clients during dispatch and check server effect counts.
+
+### Usability follow-ups (deferred)
+
+- [ ] Simplify quote/thread navigation, separate PACKS from the composer border, and distinguish a retry status check from an unknown delivery outcome.
+
+## Automated verification
 - [x] MESS: 48 provider tests. HELM: `make -j4 test analyze`, including multi-height hit testing, viewport anchoring, viewer controls and echo reconciliation.
 - [x] Isolated HTTPS NOC fixture, including interrupted sends, status lookups and retry.
 - [x] WASM build, shared-intent and durability-barrier tests, two Chromium SDL tests. Both listeners fetched photo and inline emoji, reopened a cached room with history offline, and sent the restored draft once. The loopback test also reloaded after a lost ACK and verified status reconciliation. The protected test verified revocation.
 - [x] Podman iOS preview build and analysis (`build/ios-preview/RefAIneryPreview.ipa`).
-- [ ] Device acceptance: verify native IME and keyboard placement, media appearance and scrolling under memory pressure on iOS. Oversized-photo derivatives and large browser cache pressure remain follow-up work. No real sends during verification.
+- [x] Host worker fixture: prefetch an imported pack without selecting its room; retain its bytes across database reopen and media clear. Host regressions cover outgoing artwork layout, UTF-16 offsets and scale-aware text caching.
+
+## Remaining stress and device checks
+
+- [ ] Exercise media and scrolling under memory pressure on iOS 6 and iOS 15. Verify oversized-photo derivatives, real browser storage pressure and cold-cache recovery. See [TODO.md](TODO.md) for the shared release gates.

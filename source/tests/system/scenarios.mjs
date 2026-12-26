@@ -303,8 +303,15 @@ add('HELM-FLOOR-001','Select scope and sort, then toggle unread',list,async ({dr
   assert.ok(has(goals,'Newest') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
-  await floor(d); await d.click('Find'); await d.label('Search sessions'); await d.press('z');
-  await d.label('No matching sessions'); await d.press('Backspace'); await d.label('Fixture FLOOR');
+  await floor(d); await d.click('Find');
+  await d.wait(s=>s.editor?.focused && s.editor.type==='text','native single-line Find');
+  await d.raw({ime:'start',value:'ゆき'});
+  await d.wait(s=>s.editor?.value==='ゆき' && has(s,'Fixture FLOOR'),'preedit leaves results alone');
+  await d.raw({ime:'end',value:'雪'}); await d.label('No matching sessions');
+  await d.press('Control+a'); await d.press('f');
+  await d.wait(s=>s.editor?.value==='f' && has(s,'Fixture FLOOR'),'replace selected query');
+  await d.press('Backspace'); await d.wait(s=>s.editor?.value==='' && has(s,'Fixture FLOOR'),'clear query');
+  await d.click('Close'); await d.wait(s=>!s.editor && has(s,'Find'),'dismiss native search');
 });
 add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
   const s=await floor(d), goal=control(s,'Goal'), toolbar=control(s,'Goals');
@@ -312,8 +319,10 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
   const draft='Synthetic goal\nSecond line';
   await d.click('Describe a new goal…'); await d.fill(draft);
   await d.wait(s=>s.editor?.y<goal.y,'multiline goal grows up');
-  await capture('goal'); await d.click('Find'); await d.label('Search sessions');
-  await d.press('z'); await d.label('No matching sessions'); await d.click('Close');
+  await capture('goal'); await d.click('Find'); await d.fill('z');
+  await d.press('Control+Enter'); await d.label('No matching sessions');
+  assert.ok(!f.events.some(e=>e.kind==='floor.submit'));
+  await d.click('Close');
   await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.edit();
   await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
   await d.click('Goal');

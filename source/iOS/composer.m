@@ -6,30 +6,49 @@
  * shrinks, so both UIKit selection handles and SDL buttons stay hittable. */
 @interface RFComposer : NSObject <UITextViewDelegate> {
   void *context_;
-  UITextView *field_;
+  UIView *field_;
+  UITextView *composer_; /* Non-owning aliases; field_ owns the active view. */
+  UITextField *search_;
   NSString *committed_;
   BOOL marked_;
 }
-- (id)initWithHost:(UIView *)host context:(void *)context ink:(SDL_Color)ink;
+- (id)initWithHost:(UIView *)host context:(void *)context ink:(SDL_Color)ink
+            search:(BOOL)search;
 - (BOOL)place:(CGRect)frame draft:(const char *)draft;
 - (void)close;
 @end
 
 @implementation RFComposer
 - (id)initWithHost:(UIView *)host context:(void *)context ink:(SDL_Color)ink
+            search:(BOOL)search
 {
   self = [super init];
   if (!self) return nil;
   context_ = context;
-  field_ = [[UITextView alloc] initWithFrame:CGRectZero];
+  UIColor *color = [UIColor colorWithRed:ink.r / 255.0 green:ink.g / 255.0
+                                   blue:ink.b / 255.0 alpha:1.0];
+  if (search) {
+    search_ = [[UITextField alloc] initWithFrame:CGRectZero];
+    field_ = search_;
+    [search_ setTextColor:color];
+    [search_ setFont:[UIFont systemFontOfSize:15]];
+    [search_ setAccessibilityLabel:@"Search sessions"];
+    [search_ setPlaceholder:@"Search sessions"];
+    [search_ setReturnKeyType:UIReturnKeySearch];
+    [search_ setContentVerticalAlignment:UIControlContentVerticalAlignmentCenter];
+    [search_ addTarget:self action:@selector(searchChanged:)
+      forControlEvents:UIControlEventEditingChanged];
+  } else {
+    composer_ = [[UITextView alloc] initWithFrame:CGRectZero];
+    field_ = composer_;
+    [composer_ setTextColor:color];
+    [composer_ setFont:[UIFont systemFontOfSize:15]];
+    [composer_ setAccessibilityLabel:@"Composer"];
+    [composer_ setReturnKeyType:UIReturnKeyDefault];
+    [composer_ setDelegate:self];
+  }
   [field_ setOpaque:NO];
   [field_ setBackgroundColor:[UIColor clearColor]];
-  [field_ setTextColor:[UIColor colorWithRed:ink.r / 255.0 green:ink.g / 255.0
-                                      blue:ink.b / 255.0 alpha:1.0]];
-  [field_ setFont:[UIFont systemFontOfSize:15]];
-  [field_ setAccessibilityLabel:@"Composer"];
-  [field_ setReturnKeyType:UIReturnKeyDefault];
-  [field_ setDelegate:self];
   [host addSubview:field_];
   NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
   [center addObserver:self selector:@selector(keyboardFrame:)
@@ -54,7 +73,7 @@
   CGRect overlap = CGRectIntersection([host bounds], local);
   double covered = CGRectIsNull(overlap) ? 0 : CGRectGetHeight(overlap);
   /* Three lines plus the native text container padding and SDL border. */
-  CGFloat preferred = 3 * [[field_ font] lineHeight] + 20;
+  CGFloat preferred = search_ ? 0 : 3 * [[composer_ font] lineHeight] + 20;
   rf_ios_keyboard(context_, covered / height, preferred / height);
 }
 
@@ -73,30 +92,44 @@
     if (!value) return NO;
     [committed_ release];
     committed_ = value;
-    [field_ setText:value];
-    NSRange tail = NSMakeRange([value length], 0);
-    [field_ setSelectedRange:tail];
-    [field_ scrollRangeToVisible:tail];
+    if (search_) {
+      [search_ setText:value];
+    } else {
+      [composer_ setText:value];
+      NSRange tail = NSMakeRange([value length], 0);
+      [composer_ setSelectedRange:tail];
+      [composer_ scrollRangeToVisible:tail];
+    }
   }
   return [field_ isFirstResponder] || [field_ becomeFirstResponder];
 }
 
-- (void)textViewDidChange:(UITextView *)view
+- (void)changed:(NSString *)value marked:(BOOL)marked
 {
-  marked_ = [view markedTextRange] != nil;
+  marked_ = marked;
   if (marked_) {
     rf_ios_edit(context_, NULL, 0, 1);
     return;
   }
-  NSString *value = [view text];
   if (rf_ios_edit(context_, [value UTF8String],
                   [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0)) {
     NSString *copy = [value copy];
     [committed_ release];
     committed_ = copy;
   } else {
-    [view setText:committed_];
+    if (search_) [search_ setText:committed_];
+    else [composer_ setText:committed_];
   }
+}
+
+- (void)searchChanged:(UITextField *)field
+{
+  [self changed:[field text] marked:[field markedTextRange] != nil];
+}
+
+- (void)textViewDidChange:(UITextView *)view
+{
+  [self changed:[view text] marked:[view markedTextRange] != nil];
 }
 
 - (void)textViewDidChangeSelection:(UITextView *)view
@@ -108,7 +141,9 @@
 - (void)close
 {
   [[NSNotificationCenter defaultCenter] removeObserver:self];
-  [field_ setDelegate:nil];
+  [composer_ setDelegate:nil];
+  [search_ removeTarget:self action:@selector(searchChanged:)
+       forControlEvents:UIControlEventEditingChanged];
   [field_ resignFirstResponder];
   [field_ removeFromSuperview];
   rf_ios_keyboard(context_, 0, 0);
@@ -142,16 +177,18 @@ void rf_ios_view_points(SDL_Window *window, int *width, int *height)
 }
 
 int rf_ios_editor_show(SDL_Window *window, void *context, SDL_Rect box,
-                       int width, int height, SDL_Color ink, const char *draft)
+                       int width, int height, SDL_Color ink, const char *draft,
+                       int search)
 {
   if (width <= 0 || height <= 0) return 0;
   UIView *host = host_view(window);
   if (!host) return 0;
-  if (!editor) editor = [[RFComposer alloc] initWithHost:host context:context ink:ink];
+  if (!editor) editor = [[RFComposer alloc] initWithHost:host context:context
+                                                     ink:ink search:!!search];
   CGFloat sx = CGRectGetWidth([host bounds]) / width;
   CGFloat sy = CGRectGetHeight([host bounds]) / height;
   CGRect frame = CGRectMake(box.x * sx, box.y * sy, box.w * sx, box.h * sy);
-  return [editor place:CGRectInset(frame, 3, 1) draft:draft];
+  return [editor place:CGRectInset(frame, search ? 10 : 3, 1) draft:draft];
 }
 
 void rf_ios_editor_close(void)

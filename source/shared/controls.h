@@ -27,10 +27,14 @@ static void list_controls(App *app, RFControls *pass)
     rf_control(pass, (RFControl){ .id = ELEM_UNREAD, .frame = chip_box(app, 2),
       .style = RF_CHECKBOX, .selected = p->q.unread, .title = "Unread" });
     rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "Close" : "Find");
-    if (p->search_on)
+    if (p->search_on) {
+      const char *title = p->search[0] ? p->search : "Search sessions";
+#ifdef RF_PLATFORM_EDITOR
+      if (app->text_pane == p) title = ""; /* The editor paints text and placeholder. */
+#endif
       rf_control(pass, (RFControl){ .id = ELEM_SEARCH, .frame = search_box(app),
-        .style = RF_SEARCH, .placeholder = !p->search[0],
-        .title = p->search[0] ? p->search : "Search sessions" });
+        .style = RF_SEARCH, .placeholder = !p->search[0], .title = title });
+    }
   } else if (service_filter_on(app)) {
     for (int i = 0; i < 4; ++i)
       rf_control(pass, (RFControl){ .id = ELEM_SERVICE0 + i, .frame = chip_box(app, i),

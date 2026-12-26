@@ -60,7 +60,7 @@ var Module = {
       },
     );
   },
-  editing(draft, x, y, w, h, viewportWidth, viewportHeight, color, limit) {
+  editing(draft, x, y, w, h, viewportWidth, viewportHeight, color, limit, search) {
     if (draft == null || this.nocRevoked) {
       if (this.field) {
         this.field.remove();
@@ -69,8 +69,14 @@ var Module = {
       }
       return;
     }
+    // A mode change needs a new undo stack, composition and byte limit.
+    if (this.field && this.field.searchMode !== search) {
+      const previous = this.field;
+      this.field = null;
+      previous.remove();
+    }
     const fresh = !this.field;
-    const field = this.field ??= this.createEditor(limit);
+    const field = this.field ??= this.createEditor(limit, search);
     const sx = 100 / viewportWidth, sy = 100 / viewportHeight;
     Object.assign(field.style, {
       left: `${(x + 3) * sx}%`, top: `${(y + 3) * sy}%`,
@@ -85,11 +91,16 @@ var Module = {
     }
     if (fresh) field.focus({preventScroll: true});
   },
-  createEditor(limit) {
-    const field = document.createElement('textarea');
+  createEditor(limit, search) {
+    const field = document.createElement(search ? 'input' : 'textarea');
+    field.searchMode = search;
+    if (search) {
+      field.placeholder = 'Search sessions';
+      field.enterKeyHint = 'search';
+    }
     field.committed = '';
     field.className = 'ime';
-    field.setAttribute('aria-label', 'Composer input');
+    field.setAttribute('aria-label', search ? field.placeholder : 'Composer input');
     field.autocomplete = 'off';
     field.spellcheck = false;
     const encoder = new TextEncoder();
@@ -135,6 +146,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) window.addEventListener(typ
   e.stopImmediatePropagation();
   if (!composing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
-    if (type === 'keydown' && !e.repeat && !Module.canvas.hidden) Module._rf_browser_submit();
+    if (type === 'keydown' && !Module.field.searchMode && !e.repeat && !Module.canvas.hidden) Module._rf_browser_submit();
   }
 }, true);

@@ -298,11 +298,9 @@ static void stop_text(App *app)
   SDL_StopTextInput();
 }
 
+#ifndef RF_PLATFORM_EDITOR
 static void place_text_input(const App *app, SDL_Rect box)
 {
-#ifdef RF_PLATFORM_EDITOR
-  if (has_composer(app->text_pane)) return;
-#endif
   int w = 0, h = 0;
   SDL_GetWindowSize(app->window, &w, &h);
   box.x += pane_x(app, app->text_pane->screen);
@@ -312,25 +310,24 @@ static void place_text_input(const App *app, SDL_Rect box)
                    (int)((double)box.h * h / app->height) };
   SDL_SetTextInputRect(&ime);
 }
+#endif
 
 static void start_text(App *app, SDL_Rect box)
 {
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
 #ifdef RF_PLATFORM_EDITOR
-  if (has_composer(app->pane)) {
+  (void)box;
 #ifdef __IPHONEOS__
-    /* UIKit owns this keyboard. Neutralize SDL 2.0.3's automatic pan and
-     * never focus its hidden UITextField alongside our UITextView. */
-    SDL_Rect zero = {0};
-    SDL_SetTextInputRect(&zero);
+  /* UIKit owns the keyboard. Avoid SDL 2.0.3's automatic pan and hidden field. */
+  SDL_Rect zero = {0};
+  SDL_SetTextInputRect(&zero);
 #endif
-    app->dirty = 1;
-    return;
-  }
-#endif
+  app->dirty = 1;
+#else
   place_text_input(app, box);
   SDL_StartTextInput();
+#endif
 }
 
 static const char *module_name(RFModule module)
@@ -2361,11 +2358,13 @@ static void layout(App *app, SDL_Window *window)
   reveal_leaf(app);
   if (app->text_pane) {
     if (!multi && app->text_pane != app->pane) stop_text(app);
+#ifndef RF_PLATFORM_EDITOR
     else {
       app->pane = app->text_pane;
       place_text_input(app, has_composer(app->pane) ? composer_box(app) : search_box(app));
       app->pane = &app->panes[app->leaf];
     }
+#endif
   }
   app->dirty = 1;
 }
@@ -2437,6 +2436,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       else
         wheel_at(app, app->mouse_x, event->wheel.x, event->wheel.y);
       break;
+#ifndef RF_PLATFORM_EDITOR
     case SDL_TEXTINPUT:
       if (sessions_mode(app) && app->pane->search_on) {
         size_t length = strlen(app->pane->search);
@@ -2448,7 +2448,6 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         }
         break;
       }
-#ifndef RF_PLATFORM_EDITOR
       if (app->pane->writing) host_append(app, event->text.text);
       break;
     case SDL_TEXTEDITING:
@@ -2456,8 +2455,8 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         app->pane->composing = !!event->edit.text[0];
         app->dirty = 1;
       }
-#endif
       break;
+#endif
     case SDL_KEYDOWN:
       if (app->panes[LIST].list_menu) {
         if (event->key.keysym.sym == SDLK_ESCAPE) {
@@ -2508,12 +2507,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       else if (event->key.keysym.sym == SDLK_RETURN && app->pane->screen == LIST &&
                app->text_pane != app->pane)
         click(app, 40, list_top(app) + 12);
+#ifndef RF_PLATFORM_EDITOR
       else if (event->key.keysym.sym == SDLK_BACKSPACE && app->text_pane == app->pane) {
         Pane *p = app->pane;
         char *text = sessions_mode(app) && p->search_on ? p->search : NULL;
-#ifndef RF_PLATFORM_EDITOR
         if (p->writing) text = p->draft;
-#endif
         size_t n = text ? strlen(text) : 0;
         if (n && !p->composing) {
           while (--n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80) {}
@@ -2523,7 +2521,6 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
           app->dirty = 1;
         }
       }
-#ifndef RF_PLATFORM_EDITOR
       else if (event->key.keysym.sym == SDLK_RETURN && app->pane->writing &&
                !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) {
         host_append(app, "\n");
@@ -2763,13 +2760,17 @@ static int render_frame(App *app, const char *snapshot)
 static int editor_visible(App *app)
 {
   Pane *p = app->text_pane;
+  if (p && floor_list(p) && p->search_on) return !p->list_menu;
   return p && composer_allowed(app, p) && p->writing &&
     !app->photo[0] && !p->reader.text && !p->reply_open && !p->picker_view &&
     !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0];
 }
 
-/* Platform editors own selection and undo. Only committed edits enter the
- * durable draft; marked IME text disables sending until confirmed. */
+static const char *editor_value(const Pane *p)
+{ return p->search_on ? p->search : p->draft; }
+
+/* Platform editors own selection and undo. Commit only settled IME text;
+ * search is local to the list and must never enter the durable draft. */
 static int editor_input(App *app, const char *text, size_t length, int preedit)
 {
   if (!app || !editor_visible(app)) return 0;
@@ -2777,6 +2778,19 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
   app->dirty = 1;
   p->composing = preedit;
   if (preedit) return 1;
+  if (p->search_on) {
+    if (!text || length >= sizeof p->search || memchr(text, 0, length) ||
+        memchr(text, '\n', length) || memchr(text, '\r', length)) return 0;
+    if (length == strlen(p->search) && !memcmp(p->search, text, length)) return 1;
+    memcpy(p->search, text, length);
+    p->search[length] = 0;
+    Pane *active = app->pane;
+    app->pane = p;
+    sessions_rebuild(app);
+    rf_list_reset(&p->lv);
+    app->pane = active;
+    return 1;
+  }
   static const char full[] = "Draft full";
   if (!text || length > TEXT_LIMIT || memchr(text, 0, length)) {
     p->notice = full;
@@ -2798,7 +2812,7 @@ static SDL_Rect editor_frame(App *app)
 {
   Pane *active = app->pane;
   app->pane = app->text_pane;
-  SDL_Rect box = composer_box(app);
+  SDL_Rect box = app->pane->search_on ? search_box(app) : composer_box(app);
   box.x += pane_x(app, app->pane->screen);
   app->pane = active;
   return box;
@@ -2838,7 +2852,7 @@ void rf_ios_keyboard(void *context, double fraction, double editor)
 static App *browser_app;
 extern void rf_web_observe_viewport(void);
 extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
-                          int viewport_w, int viewport_h, int color, int limit);
+                          int viewport_w, int viewport_h, int color, int limit, int search);
 static char browser_text[RF_TEXT_SIZE];
 EMSCRIPTEN_KEEPALIVE char *rf_browser_buffer(void) { return browser_text; }
 EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
@@ -2849,7 +2863,7 @@ EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
 EMSCRIPTEN_KEEPALIVE void rf_browser_submit(void)
 {
   App *app = browser_app;
-  if (!app || !editor_visible(app)) return;
+  if (!app || !editor_visible(app) || app->text_pane->search_on) return;
   Pane *active = app->pane;
   app->pane = app->text_pane;
   if (compose_ready(app)) activate_control(app, ELEM_QUEUE);
@@ -2871,11 +2885,13 @@ static void browser_frame(void *data)
   int drew = advance(app, 0);
   if (drew > 0) {
     (void)render_frame(app, NULL);
-    SDL_Rect box = editor_visible(app) ? editor_frame(app) : (SDL_Rect){0};
+    Pane *p = editor_visible(app) ? app->text_pane : NULL;
+    SDL_Rect box = p ? editor_frame(app) : (SDL_Rect){0};
     SDL_Color ink = app->theme->ink;
-    rf_web_editor(editor_visible(app) ? app->text_pane->draft : NULL,
-                  box.x, box.y, box.w, box.h,
-                  app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b, TEXT_LIMIT);
+    int search = p && p->search_on;
+    rf_web_editor(p ? editor_value(p) : NULL, box.x, box.y, box.w, box.h,
+                  app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b,
+                  search ? RF_SMALL_SIZE - 1 : TEXT_LIMIT, search);
   }
   /* No pthread join on the browser main thread. The page owns this process. */
   if (drew < 0) {
@@ -3169,7 +3185,7 @@ int main(int argc, char **argv)
       if (editor_visible(app)) {
         SDL_Rect box = editor_frame(app);
         if (!rf_ios_editor_show(window, app, box, app->viewport_w, app->viewport_h,
-                                app->theme->ink, app->text_pane->draft)) {
+                                app->theme->ink, editor_value(app->text_pane), app->text_pane->search_on)) {
           stop_text(app);
           app->pane->notice = "Cannot open keyboard";
           app->dirty = 1;

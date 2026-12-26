@@ -10,8 +10,8 @@
 #define RF_BODY_MAX (8u * 1024u * 1024u)
 
 EM_JS(void, rf_web_editor, (const char *draft, int x, int y, int w, int h,
-                            int viewport_w, int viewport_h, int color, int limit), {
-  Module.editing(draft ? UTF8ToString(draft) : null, x, y, w, h, viewport_w, viewport_h, color, limit);
+                            int viewport_w, int viewport_h, int color, int limit, int search), {
+  Module.editing(draft ? UTF8ToString(draft) : null, x, y, w, h, viewport_w, viewport_h, color, limit, !!search);
 });
 
 void rf_web_observe_viewport(void)

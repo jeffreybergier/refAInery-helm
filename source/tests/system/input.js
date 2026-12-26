@@ -30,7 +30,7 @@
       canvas.dispatchEvent(new WheelEvent('wheel', {...point, deltaY:Number(q.get('wheel'))}));
     }
     const field = document.activeElement;
-    if (field instanceof HTMLTextAreaElement && q.has('ime')) {
+    if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && q.has('ime')) {
       const data = q.get('value');
       if (q.get('ime') === 'start') field.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
       field.value = data;

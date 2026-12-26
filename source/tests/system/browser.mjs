@@ -14,14 +14,14 @@ async function pw(...args) {
 }
 const snapshot = `(() => {
   const frame = document.querySelector('#helm-frame');
-  const field = document.querySelector('textarea.ime');
+  const field = document.querySelector('.ime');
   const rect = field?.getBoundingClientRect();
   const aim = document.getElementById('helm-aim');
   return {...JSON.parse(frame?.dataset.state || '{"labels":[],"controls":[],"panes":[]}'),
     title:document.title, url:location.origin + location.pathname, status:document.querySelector('#status')?.textContent,
     trusted:aim?.dataset.trusted === 'true', point:aim?.dataset.click, step:aim?.dataset.step,
     dpr:devicePixelRatio, browser:navigator.userAgent,
-    editor:field ? {value:field.value, focused:document.activeElement===field,
+    editor:field ? {value:field.value, type:field.type, focused:document.activeElement===field,
       selection:field.value.slice(field.selectionStart,field.selectionEnd),
       scrollable:field.scrollHeight>field.clientHeight, x:rect.x,y:rect.y,w:rect.width,h:rect.height} : null};
 })()`;
@@ -76,7 +76,7 @@ class Browser {
   }
   async fill(value) {
     await this.wait(s=>s.editor?.focused,'focused native editor');
-    const {content} = await pw('snapshot',this.tab,'--selector','textarea.ime','--all');
+    const {content} = await pw('snapshot',this.tab,'--selector','.ime','--all');
     const id = content?.match(/\[(e[\w-]+)\]$/)?.[1];
     assert.ok(id, 'pw did not find the native text field');
     await pw('fill',this.tab,id,value);

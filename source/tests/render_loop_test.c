@@ -511,6 +511,28 @@ int main(void)
   CHECK(rf_store_session(&app->store, &child) == SQLITE_OK);
   sessions_rebuild(app);
   CHECK(app->pane->count == 70);
+  /* Find is a native editor even without permission to submit goals. */
+  app->writable = 0;
+  strcpy(app->pane->draft, "keep goal");
+  activate_control(app, ELEM_FIND);
+  CHECK(editor_visible(app) && !compose_ready(app));
+  frame = editor_frame(app);
+  search = search_box(app);
+  CHECK(SDL_RectEquals(&frame, &search));
+  CHECK(editor_input(app, NULL, 0, 1) && app->pane->count == 70);
+  CHECK(editor_input(app, "雪", strlen("雪"), 0) && !app->pane->count);
+  CHECK(!strcmp(editor_value(app->pane), "雪"));
+  CHECK(input(app, app->window, &echo) && !strcmp(app->pane->search, "雪"));
+  key.key.keysym.sym = SDLK_BACKSPACE;
+  CHECK(input(app, app->window, &key) && !strcmp(app->pane->search, "雪"));
+  char too_long[RF_SMALL_SIZE];
+  memset(too_long, 'x', sizeof too_long);
+  CHECK(!editor_input(app, too_long, sizeof too_long, 0) && !strcmp(app->pane->search, "雪"));
+  activate_control(app, ELEM_FIND);
+  CHECK(!editor_visible(app) && app->pane->count == 70 && !app->pane->search[0]);
+  CHECK(!strcmp(app->pane->draft, "keep goal"));
+  app->pane->draft[0] = 0;
+  app->writable = 1;
   int index = 0;
   while (index < app->pane->count && !app->pane->smodel.units[index].has_session) ++index;
   CHECK(index < app->pane->count);

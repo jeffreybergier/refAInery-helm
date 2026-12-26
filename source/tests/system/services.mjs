@@ -64,6 +64,8 @@ export async function services() {
         if (method === 'floor.sessionOperation') record({kind:method, op:input.op, key:input.key, message:input.message,
           tier:new URLSearchParams(input.query).get('tier')});
         const response = await base.call(method,input);
+        if (method === 'floor.submit' && response.result?.requestId)
+          record({kind:method, goal:input.goal, operationId:input.operationId});
         if (method === 'floor.sessionSnapshot') {
           const row = response.result.rows[0].session;
           row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', agentId:'agent-001'};

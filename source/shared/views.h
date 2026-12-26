@@ -33,7 +33,7 @@ static void home(App *app, int dx, int anim)
 /* The status dot is steady; only explicit interactions animate. */
 static void draw_feedback(App *app)
 {
-  rf_fill(app->renderer, (SDL_Rect){ app->width - 21, app->height - FOOT + 8, 4, 4 },
+  rf_fill(app->renderer, (SDL_Rect){ app->width - 21, footer_top(app) + 8, 4, 4 },
           app->theme->signal);
   if (app->pane->pop_id != ELEM_NONE) {
     SDL_Rect box = { 0, 0, 0, 0 };
@@ -106,7 +106,7 @@ static void draw_pane(App *app)
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);
   if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, &bounds);
-  int y = app->height - FOOT - composer_extra(app);
+  int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
   if (app->slide > 0) {
     /* Push/pop: both screens move with a gentle ease. */
@@ -141,10 +141,10 @@ static void draw_pane(App *app)
     "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
 #ifdef __EMSCRIPTEN__
   const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
-  if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
+  if (app->pane->writing && !app->pane->notice) status = send_hint;
 #elif defined(__IPHONEOS__)
   const char *send_hint = "Return: new line · Tap history to hide keyboard";
-  if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
+  if (app->pane->writing && !app->pane->notice) status = send_hint;
 #elif defined(RF_NOC_CLIENT)
   const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
 #endif

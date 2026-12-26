@@ -65,7 +65,6 @@
 #define WIN_OVER 24
 #define OUTBOX_MAX RF_PENDING_ROWS
 #define CTRL_H 34
-#define SRCH_H 30
 
 
 typedef enum { HOME, LIST, DETAIL } Screen;
@@ -276,6 +275,12 @@ static void host_append(App *app, const char *text)
 }
 #endif
 
+static int floor_list(const Pane *p)
+{ return p->screen == LIST && p->module == RF_FLOOR; }
+
+static int has_composer(const Pane *p)
+{ return p->screen == DETAIL || (floor_list(p) && !p->search_on); }
+
 static void stop_text(App *app)
 {
 #ifdef __IPHONEOS__
@@ -292,7 +297,7 @@ static void stop_text(App *app)
 static void place_text_input(const App *app, SDL_Rect box)
 {
 #ifdef RF_PLATFORM_EDITOR
-  if (app->text_pane->screen == DETAIL) return;
+  if (has_composer(app->text_pane)) return;
 #endif
   int w = 0, h = 0;
   SDL_GetWindowSize(app->window, &w, &h);
@@ -309,7 +314,7 @@ static void start_text(App *app, SDL_Rect box)
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
 #ifdef RF_PLATFORM_EDITOR
-  if (app->pane->screen == DETAIL) {
+  if (has_composer(app->pane)) {
 #ifdef __IPHONEOS__
     /* UIKit owns this keyboard. Neutralize SDL 2.0.3's automatic pan and
      * never focus its hidden UITextField alongside our UITextView. */
@@ -569,13 +574,16 @@ static int detail_top(const App *app)
   return tools_visible(app) ? (app->writable ? 172 : 136) : HEAD;
 }
 
+static int toolbar_height(const App *app)
+{ return floor_list(app->pane) && app->networked ? CTRL_H : 0; }
+
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
-  if (p->screen != DETAIL || !p->writing) return 0;
+  if (!has_composer(p) || !p->writing) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
-    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - 48));
+    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - toolbar_height(app) - 48));
   }
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
@@ -587,11 +595,13 @@ static int composer_extra(const App *app)
 
 static int area_height(const App *app) { return (int)fmax(0, app->height - detail_top(app) - FOOT - composer_extra(app)); }
 
-/* NOC-connected FLOOR lists render the session run model instead of raw
- * threads; the control strip and search field shift the list window down. */
+static int footer_top(const App *app)
+{ return app->height - FOOT - toolbar_height(app) - composer_extra(app); }
+
+/* NOC-connected FLOOR lists render the session run model instead of raw threads. */
 static int sessions_mode(const App *app)
 {
-  return app->pane->screen == LIST && app->networked && app->pane->module == RF_FLOOR;
+  return floor_list(app->pane) && app->networked;
 }
 /* MESS conversation service filter (NOC web parity): provider chips over
  * the committed conversation window. The synthetic preview has no
@@ -607,21 +617,22 @@ static int service_filter_on(const App *app)
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  return HEAD + (sessions_mode(app) ? CTRL_H + (app->pane->search_on ? SRCH_H : 0) :
-                 service_filter_on(app) ? CTRL_H : 0);
+  if (floor_list(app->pane)) return 66;
+  return HEAD + (service_filter_on(app) ? CTRL_H : 0);
 }
 static int list_height(const App *app)
 {
-  return (int)fmax(0, app->height - FOOT - list_top(app) - composer_extra(app));
+  return (int)fmax(0, footer_top(app) - list_top(app));
 }
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
 {
   int step = (app->width - 32) / 4;
-  return (SDL_Rect){ 16 + i * step, HEAD + 2, step - 4, 30 };
+  int y = sessions_mode(app) ? app->height - CTRL_H - 4 : HEAD + 2;
+  return (SDL_Rect){ 16 + i * step, y, step - 4, 30 };
 }
 static SDL_Rect search_box(const App *app)
-{ return (SDL_Rect){ 16, HEAD + CTRL_H + 2, app->width - 32, SRCH_H - 4 }; }
+{ return (SDL_Rect){ 16, footer_top(app) + 25, app->width - 32, 35 }; }
 static size_t total_rows(const App *app)
 {
   return app->pane->screen == DETAIL
@@ -645,11 +656,11 @@ static SDL_Rect card_box(const App *app, int i)
 static SDL_Rect stats_close_box(const App *app)
 { return (SDL_Rect){ (app->width - 80) / 2, app->height - 92, 80, 30 }; }
 static SDL_Rect composer_box(const App *app)
-{ int extra = composer_extra(app); return (SDL_Rect){ 15, app->height - FOOT + 25 - extra, app->width - 119, 35 + extra }; }
+{ int extra = composer_extra(app); return (SDL_Rect){ 15, footer_top(app) + 25, app->width - 119, 35 + extra }; }
 static SDL_Rect queue_box(const App *app)
 {
   int h = app->editor_fraction > 0 ? (int)fmax(35, composer_box(app).h / 2) : 35;
-  return (SDL_Rect){ app->width - 96, app->height - FOOT + 60 - h, 83, h };
+  return (SDL_Rect){ app->width - 96, app->height - FOOT - toolbar_height(app) + 60 - h, 83, h };
 }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
@@ -697,7 +708,7 @@ static long reply_thread_count(App *app)
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
-  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH, ELEM_GOAL,
+  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* Service chips follow the reply-inspector close button; the service-filter
    * slice originally claimed 1031, renumbered here to keep both sets. */
@@ -1244,13 +1255,18 @@ static void rf_compose_send(const App *app, char *text, size_t text_cap,
 }
 #endif
 
+static int composer_allowed(const App *app, const Pane *p)
+{
+  if (floor_list(p)) return app->writable && !p->search_on;
+  return p->screen == DETAIL && (!app->networked || (app->writable && p->can_queue));
+}
+
 static int compose_ready(const App *app)
 {
   /* Ready when there is sendable content: non-whitespace draft text, a
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
-  return app->pane->screen == DETAIL && !app->pane->view_root[0] &&
-    (!app->networked || (app->writable && app->pane->can_queue)) &&
+  return composer_allowed(app, app->pane) && !app->pane->view_root[0] &&
     (!app->pane->steer || app->pane->can_cancel) &&
     !app->pane->composing &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
@@ -1543,7 +1559,7 @@ static void draft_load(App *app)
 static int draft_flush(App *app)
 {
   Pane *p = app->pane;
-  if (p->screen != DETAIL) return 1;
+  if (p->screen != DETAIL && !(floor_list(p) && app->writable)) return 1;
   if (!p->draft[0]) p->emoji_n = 0;
   char bindings[sizeof p->emoji_tokens + 1] = "";
   size_t used = 0;
@@ -1644,6 +1660,13 @@ static void freeze_outgoing(App *app)
 /* A push from an ancestor replaces its descendants; a pop keeps the parent. */
 static int go(App *app, Screen next)
 {
+  if (app->leaf >= LIST && next <= LIST && floor_list(&app->panes[LIST])) {
+    Pane *active = app->pane;
+    app->pane = &app->panes[LIST];
+    int saved = draft_flush(app);
+    app->pane = active;
+    if (!saved) { app->dirty = 1; return 0; }
+  }
   if (app->leaf == DETAIL) {
     Pane *active = app->pane;
     app->pane = &app->panes[DETAIL];
@@ -1814,6 +1837,7 @@ static void activate_control(App *app, int id)
       app->pane->module = module;
       select_screen(app);
       refresh_list(app);
+      if (module == RF_FLOOR && app->writable) draft_load(app);
       return;
     }
     return;
@@ -1873,6 +1897,8 @@ static void activate_control(App *app, int id)
       app->dirty = 1;
       return;
     }
+  }
+  if (id == ELEM_COMPOSER || id == ELEM_QUEUE) {
     if (id == ELEM_COMPOSER) {
       start_text(app, composer_box(app));
       app->pane->writing = 1;
@@ -1881,7 +1907,8 @@ static void activate_control(App *app, int id)
         app->pane->notice = NULL;
         stop_text(app);
         app->pane->writing = 0;
-        refresh_pending(app);
+        if (floor_list(app->pane)) app->pane->notice = "Goal queued locally";
+        else refresh_pending(app);
         if (app->pane->module == RF_MESS) {
           app->pane->win_n = app->pane->chat_width = 0;
           RowCtx context = {.app = app};
@@ -1901,6 +1928,9 @@ static void activate_control(App *app, int id)
       }
       app->dirty = 1;
     }
+    return;
+  }
+  if (app->pane->screen == DETAIL) {
     /* A timeline preview opens the full committed body on demand. */
     int i = id - ELEM_ROWS;
     if (i >= 0) {
@@ -1960,9 +1990,10 @@ static void activate_control(App *app, int id)
         RF_SORT_UPDATED : app->pane->q.sort == RF_SORT_UPDATED ? RF_SORT_UPDATED_ASC : RF_SORT_SUBMITTED;
       else if (i == 2) app->pane->q.unread = !app->pane->q.unread;
       else {
+        stop_text(app);
         app->pane->search_on = !app->pane->search_on;
         if (app->pane->search_on) start_text(app, search_box(app));
-        else if (app->text_pane == app->pane) stop_text(app);
+        else app->pane->search[0] = '\0';
       }
       sessions_rebuild(app);
       app->dirty = 1;
@@ -1972,13 +2003,6 @@ static void activate_control(App *app, int id)
       start_text(app, search_box(app));
       return;
     }
-  }
-  if (id == ELEM_GOAL) {
-    if (reveal_existing(app, DETAIL, RF_FLOOR, "")) return;
-    if (!go(app, DETAIL)) return;
-    snprintf(app->pane->title, sizeof app->pane->title, "New FLOOR goal");
-    open_detail(app);
-    return;
   }
   if (service_filter_on(app)) {
     if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + 4) {
@@ -2051,7 +2075,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     }
   } else if (event == 1) {
     if (app->pane->down && app->pane->screen != HOME &&
-        app->pane->y_down >= list_top(app) && app->pane->y_down < app->height - FOOT) {
+        app->pane->y_down >= list_top(app) && app->pane->y_down < footer_top(app)) {
       if (!app->pane->dragged && abs(y - app->pane->y_down) > 5) {
         app->pane->dragged = 1;
         if (app->pane->pressed != ELEM_NONE) {
@@ -2088,8 +2112,8 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
 #ifdef __IPHONEOS__
-      if (app->pane->writing && app->pane->screen == DETAIL &&
-          y >= detail_top(app) && y < composer_box(app).y && id != ELEM_PICKER) {
+      if (app->pane->writing && has_composer(app->pane) &&
+          y >= list_top(app) && y < composer_box(app).y && id != ELEM_PICKER) {
         stop_text(app);
         return;
       }
@@ -2249,7 +2273,11 @@ static void layout(App *app, SDL_Window *window)
   reveal_leaf(app);
   if (app->text_pane) {
     if (!multi && app->text_pane != app->pane) stop_text(app);
-    else place_text_input(app, app->text_pane->screen == DETAIL ? composer_box(app) : search_box(app));
+    else {
+      app->pane = app->text_pane;
+      place_text_input(app, has_composer(app->pane) ? composer_box(app) : search_box(app));
+      app->pane = &app->panes[app->leaf];
+    }
   }
   app->dirty = 1;
 }
@@ -2376,8 +2404,8 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         SDL_Rect card = card_box(app, event->key.keysym.sym == SDLK_2);
         click(app, card.x + 1, card.y + 1);
       }
-      else if (event->key.keysym.sym == SDLK_TAB && app->pane->screen == DETAIL &&
-               app->pane->module == RF_MESS && !app->pane->writing) {
+      else if (event->key.keysym.sym == SDLK_TAB && has_composer(app->pane) &&
+               (app->pane->module == RF_MESS || floor_list(app->pane)) && !app->pane->writing) {
         SDL_Rect field = composer_box(app);
         click(app, field.x + 5, field.y + 5);
       }
@@ -2638,11 +2666,10 @@ static int render_frame(App *app, const char *snapshot)
 #ifdef RF_PLATFORM_EDITOR
 static int editor_visible(App *app)
 {
-  Pane *p = &app->panes[DETAIL];
-  return app->leaf == DETAIL && app->text_pane == p && p->writing &&
+  Pane *p = app->text_pane;
+  return p && composer_allowed(app, p) && p->writing &&
     !app->photo[0] && !p->reader.text && !p->reply_open && !p->picker_view &&
-    !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0] &&
-    (!app->networked || (app->writable && p->can_queue));
+    !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0];
 }
 
 /* Platform editors own selection and undo. Only committed edits enter the
@@ -2663,11 +2690,23 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
   if (length != strlen(p->draft) || memcmp(p->draft, text, length)) {
     memcpy(p->draft, text, length);
     p->draft[length] = 0;
+    Pane *active = app->pane;
+    app->pane = p;
     draft_flush(app);
+    app->pane = active;
   }
   return 1;
 }
 
+static SDL_Rect editor_frame(App *app)
+{
+  Pane *active = app->pane;
+  app->pane = app->text_pane;
+  SDL_Rect box = composer_box(app);
+  box.x += pane_x(app, app->pane->screen);
+  app->pane = active;
+  return box;
+}
 #endif
 
 #ifdef __IPHONEOS__
@@ -2714,7 +2753,11 @@ EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
 EMSCRIPTEN_KEEPALIVE void rf_browser_submit(void)
 {
   App *app = browser_app;
-  if (app && editor_visible(app) && compose_ready(app)) activate_control(app, ELEM_QUEUE);
+  if (!app || !editor_visible(app)) return;
+  Pane *active = app->pane;
+  app->pane = app->text_pane;
+  if (compose_ready(app)) activate_control(app, ELEM_QUEUE);
+  app->pane = active;
 }
 
 EMSCRIPTEN_KEEPALIVE void rf_browser_resize(int w, int h)
@@ -2732,10 +2775,10 @@ static void browser_frame(void *data)
   int drew = advance(app, 0);
   if (drew > 0) {
     (void)render_frame(app, NULL);
-    SDL_Rect box = composer_box(app);
+    SDL_Rect box = editor_visible(app) ? editor_frame(app) : (SDL_Rect){0};
     SDL_Color ink = app->theme->ink;
     rf_web_editor(editor_visible(app) ? app->text_pane->draft : NULL,
-                  pane_x(app, DETAIL) + box.x, box.y, box.w, box.h,
+                  box.x, box.y, box.w, box.h,
                   app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b, TEXT_LIMIT);
   }
   /* No pthread join on the browser main thread. The page owns this process. */
@@ -3028,8 +3071,7 @@ int main(int argc, char **argv)
       if (result) { status = result < 0; break; }
 #ifdef __IPHONEOS__
       if (editor_visible(app)) {
-        SDL_Rect box = composer_box(app);
-        box.x += pane_x(app, DETAIL);
+        SDL_Rect box = editor_frame(app);
         if (!rf_ios_editor_show(window, app, box, app->viewport_w, app->viewport_h,
                                 app->theme->ink, app->text_pane->draft)) {
           stop_text(app);
@@ -3081,7 +3123,7 @@ cleanup:
   if (app) {
     ghost_clear(&app->ghost);
     /* Quit is a composer close too: persist any open draft before the
-     * store goes away. No-op outside DETAIL. */
+     * store goes away. */
     draft_flush(app);
 #ifdef RF_NOC_CLIENT
     rf_noc_worker_close(app->noc);

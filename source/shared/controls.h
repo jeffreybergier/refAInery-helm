@@ -14,7 +14,7 @@ static void list_controls(App *app, RFControls *pass)
   Pane *p = app->pane;
   if (sessions_mode(app)) {
     rf_button(pass, ELEM_SCOPE, chip_box(app, 0), p->q.scope == RF_SCOPE_MANAGED ? "RUNS" : "PI");
-    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "SUBMIT" :
+    rf_button(pass, ELEM_SORT, chip_box(app, 1), p->q.sort == RF_SORT_SUBMITTED ? "NEWEST" :
               p->q.sort == RF_SORT_UPDATED ? "UPDATED" : "OLDEST");
     rf_button(pass, ELEM_UNREAD, chip_box(app, 2), p->q.unread ? "UNREAD" : "ALL");
     rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "CLOSE" : "FIND");
@@ -28,15 +28,13 @@ static void list_controls(App *app, RFControls *pass)
         .title = service_labels[i], .style = RF_COMPACT,
         .selected = !strcmp(p->service, service_values[i]) });
   }
-  if (app->writable && p->module == RF_FLOOR)
-    rf_button(pass, ELEM_GOAL, (SDL_Rect){ 17, app->height - FOOT + 25, 125, 34 }, "New goal");
 }
 
 static void composer_controls(App *app, RFControls *pass, RFModule module, int live)
 {
   Pane *p = app->pane;
   const char *prompt = module == RF_MESS ? "Write a message" :
-    app->networked && !p->thread[0] ? "Write a goal" :
+    floor_list(p) ? "Describe a new goal…" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
   if (live && p->artwork[0]) prompt = "Sticker attached";
 #ifdef RF_PLATFORM_EDITOR
@@ -46,7 +44,7 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = module == RF_MESS ? "Send" : "Queue", .disabled = !live || !compose_ready(app) });
+    .title = floor_list(p) ? "GOAL" : module == RF_MESS ? "Send" : "Queue", .disabled = !live || !compose_ready(app) });
 }
 
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
@@ -65,6 +63,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   }
   if (screen == LIST) {
     list_controls(app, pass);
+    if (composer_allowed(app, p)) composer_controls(app, pass, module, 1);
     return;
   }
   if (tools_visible(app)) {
@@ -89,7 +88,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     }
   }
   if (p->view_root[0]) return;
-  if (!app->networked || (app->writable && p->can_queue))
+  if (composer_allowed(app, p))
     composer_controls(app, pass, module, 1);
   if (app->writable && p->can_queue && module == RF_MESS && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,

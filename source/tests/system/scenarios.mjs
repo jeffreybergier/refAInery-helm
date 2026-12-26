@@ -280,14 +280,29 @@ const detail=['RF-SYS-090','RF-SW-HELM-003'];
 async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'); }
 async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
 add('HELM-FLOOR-001','Switch managed scope, sort and unread filter',list,async ({driver:d})=>{
-  const s=await floor(d); assert.ok(has(s,'RUNS') && has(s,'SUBMIT') && !has(s,'Standalone Pi'));
-  await d.click('SUBMIT'); await d.label('UPDATED'); await d.click('RUNS'); await d.label('Standalone Pi');
+  const s=await floor(d); assert.ok(has(s,'RUNS') && has(s,'NEWEST') && !has(s,'Standalone Pi'));
+  await d.click('NEWEST'); await d.label('UPDATED'); await d.click('RUNS'); await d.label('Standalone Pi');
   await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && !has(s,'Standalone Pi'),'exclude read session');
   await d.click('UNREAD'); await d.label('Standalone Pi');
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
   await floor(d); await d.click('FIND'); await d.label('Search sessions'); await d.press('z');
   await d.label('No matching sessions'); await d.press('Backspace'); await d.label('Fixture FLOOR');
+});
+add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
+  const s=await floor(d), goal=control(s,'GOAL'), toolbar=control(s,'RUNS');
+  assert.ok(goal.disabled && goal.y+goal.h<=toolbar.y && toolbar.y+toolbar.h<=s.height);
+  const draft='Synthetic goal\nSecond line';
+  await d.click('Describe a new goal…'); await d.fill(draft);
+  await d.wait(s=>s.editor?.y<goal.y,'multiline goal grows up');
+  await capture('goal'); await d.click('FIND'); await d.label('Search sessions');
+  await d.press('z'); await d.label('No matching sessions'); await d.click('CLOSE');
+  await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.edit();
+  await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
+  await d.click('GOAL');
+  await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'Describe a new goal…') &&
+    f.events.some(e=>e.kind==='floor.submit'),'submitted without leaving list');
+  assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>e.goal),[draft]);
 });
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);

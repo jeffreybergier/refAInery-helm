@@ -39,7 +39,7 @@ Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumen
 | MESS 021–023 | Color emoji, density and received artwork pixels | 004 |
 | MESS 024–028 | Pack import, exact outgoing artwork, reload, unselected prefetch and offline picker | 005 |
 | MESS 030–040 | Service filter, history anchors, arrivals, quote and thread, reactions, oversized body, image viewer, refusal and wheel indicator | 006 |
-| FLOOR 001–006 | Scope, sort, unread, find, compact controls, tier request, order toggle, statistics and synthetic managed reply | 007 |
+| FLOOR 001–007 | Scope, sort, unread, find, compact controls, tier request, order toggle, statistics, synthetic managed reply and inline goal draft recovery and submission | 007 |
 
 `source/tests/system/scenarios.mjs` marks the corresponding `RF-SYST-HELM-*` and `RF-SWT-HELM-*` ranges in `refAInery-spec/requirements/helm-verification.sdoc`. Each case names its narrower requirement subset. The runner rejects missing requirement IDs and invalid selections. StrictDoc `./check` resolves the source links independently and does not execute tests. Case 029 is intentionally unassigned: cache clear and unowned pin classification are host tests, not browser workflows. Run `make -j4 test analyze` **before** `bash scripts/test_noc_fixture.sh` to refresh those binaries.
 

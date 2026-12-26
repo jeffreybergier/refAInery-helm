@@ -142,8 +142,18 @@ static void draw_pane(App *app)
       status = app->pane->view_root[0] ? "Thread · read only" : app->pane->can_queue ?
         "Enter to send · Shift+Enter for a new line" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
-    if (!health) status = "Connecting to NOC…";
-    if (health < 0) status = "List refresh failed · cached data may be stale";
+    Pane *p = app->pane;
+    int detail = p->screen == DETAIL && p->thread[0] && !p->request_only;
+    int head = detail ? rf_noc_worker_detail_health(app->noc) : RF_CURRENT;
+    if (health == RF_UNAUTHORIZED || head == RF_UNAUTHORIZED) status = "Access denied · check NOC credentials";
+    else if (health == RF_OFFLINE || head == RF_OFFLINE) status = "Offline · showing cached data";
+    else if (head == RF_STALE) status = "History refresh failed · cached data may be stale";
+    else if (health == RF_STALE) status = "List refresh failed · cached data may be stale";
+    else if (!health) status = "Connecting to NOC…";
+    else if (!head) status = "Refreshing history…";
+    else if (detail && !p->view_root[0] && !p->count && !p->pending_n)
+      rf_label(&app->ui, p->module == RF_MESS ? "No messages yet" : "Empty transcript",
+               24, detail_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
     if (app->pane->screen == LIST && !app->pane->count && health > 0)
       rf_label(&app->ui, sessions_mode(app) ? "No matching sessions" : "No conversations",
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);

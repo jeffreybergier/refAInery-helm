@@ -168,6 +168,8 @@ static int migrate(RFStore *store)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
     rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
+  if (rc == SQLITE_OK) rc = add_column(store, "drafts", "sticker", "TEXT NOT NULL DEFAULT ''");
+  if (rc == SQLITE_OK) rc = add_column(store, "drafts", "bindings", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "outbox", "echo", "TEXT");
   /* Rich sends carry the wire JSON artwork array alongside the exact text. */
   if (rc == SQLITE_OK)
@@ -1000,32 +1002,52 @@ int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap)
 int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
                        const char *text)
 {
+  return rf_store_compose_set(store, module, thread, text, "", "");
+}
+
+int rf_store_compose_set(RFStore *store, RFModule module, const char *thread,
+                         const char *text, const char *sticker, const char *bindings)
+{
   if (!valid(thread, RF_ID_SIZE) || !valid(text, RF_TEXT_SIZE))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "INSERT INTO drafts(module,thread,body) VALUES(?1,?2,?3) "
-    "ON CONFLICT(module,thread) DO UPDATE SET body=excluded.body "
-    "WHERE body!=excluded.body", -1, &stmt, NULL);
+    "INSERT INTO drafts(module,thread,body,sticker,bindings) VALUES(?1,?2,?3,?4,?5) "
+    "ON CONFLICT(module,thread) DO UPDATE SET body=?3,sticker=?4,bindings=?5 "
+    "WHERE body!=?3 OR sticker!=?4 OR bindings!=?5", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, text);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, sticker);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 5, bindings);
   return write_and_finish(stmt, rc);
 }
 
 int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,
                        char *out, size_t cap)
 {
-  if (cap == 0) return SQLITE_RANGE;
+  return rf_store_compose_get(store, module, thread, out, cap, NULL, 0, NULL, 0);
+}
+
+int rf_store_compose_get(RFStore *store, RFModule module, const char *thread,
+                         char *out, size_t cap, char *sticker, size_t sc, char *bindings, size_t bc)
+{
+  if (!cap || (sticker && !sc) || (bindings && !bc)) return SQLITE_RANGE;
   out[0] = '\0';
+  if (sticker) sticker[0] = 0;
+  if (bindings) bindings[0] = 0;
   if (!valid(thread, RF_ID_SIZE)) return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "SELECT body FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
+    "SELECT body,sticker,bindings FROM drafts WHERE module=?1 AND thread=?2", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
-  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, out, cap);
+  if (rc == SQLITE_ROW) {
+    rc = copy_column(stmt, 0, out, cap);
+    if (rc == SQLITE_OK && sticker) rc = copy_column(stmt, 1, sticker, sc);
+    if (rc == SQLITE_OK && bindings) rc = copy_column(stmt, 2, bindings, bc);
+  }
   return finish(stmt, rc);
 }
 

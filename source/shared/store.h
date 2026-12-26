@@ -169,6 +169,8 @@ int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap);
  * bounded by RF_TEXT_SIZE, matching the compose buffer; a missing draft
  * reads back empty. The composer reads exactly one row when it opens, so
  * navigation and scrolling stay index-local. */
+int rf_store_compose_set(RFStore *, RFModule, const char *, const char *, const char *, const char *);
+int rf_store_compose_get(RFStore *, RFModule, const char *, char *, size_t, char *, size_t, char *, size_t);
 int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
                        const char *text);
 int rf_store_draft_get(RFStore *store, RFModule module, const char *thread,

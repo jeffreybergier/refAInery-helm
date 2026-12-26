@@ -126,6 +126,17 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
   for (const key of ['Tab', 'h', 'i']) await pw('press', tab, key);
+  await waitFor(async () => (await pw('evaljs', tab, '({ active: document.activeElement.tagName })')).active === 'TEXTAREA', 'no input adapter');
+  await pw('evaljs', tab, `(() => {
+    const field = document.activeElement;
+    for (const [type, data] of [['compositionstart', ''], ['compositionupdate', 'か'], ['compositionend', ''],
+                               ['compositionstart', ''], ['compositionupdate', 'ゆき'], ['compositionend', '雪']])
+      field.dispatchEvent(new CompositionEvent(type, {data, bubbles: true}));
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '日本語');
+    field.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+    return {ok: true};
+  })()`);
   await delay(750);
   cachedOnly = true;
   const before = seen.list;
@@ -139,7 +150,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   cachedOnly = false;
   for (const key of ['Tab', 'Enter']) await pw('press', tab, key);
   await waitFor(() => seen.sent.length, 'the restored draft did not send');
-  assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi']]);
+  assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi雪日本語']]);
   if (trustedLocal) {
     await pw('goto', tab, `http://127.0.0.1:${listeners.local.port}/helm/`);
     await waitFor(() => reconciled, 'lost ACK was not reconciled after reload');

@@ -29,9 +29,16 @@ static void chat_text(ChatFlow *f, const char *s, size_t len)
         if (space) { n = space; w = before_space; }
         break;
       }
+      size_t bytes = edit_cluster(s + n, len - n);
+      if (n + bytes >= sizeof run) {
+        if (n) break;
+        /* Pathological combining runs must still make progress. */
+        bytes = 1;
+        while (bytes < len && ((unsigned char)s[bytes] & 192) == 128) ++bytes;
+        if (bytes >= sizeof run) return;
+      }
       w += advance;
-      ++n;
-      while (n < len && ((unsigned char)s[n] & 192) == 128) ++n;
+      n += bytes;
       if (c == ' ') { space = n; before_space = w; }
     }
     int y = f->y + f->line * 23;

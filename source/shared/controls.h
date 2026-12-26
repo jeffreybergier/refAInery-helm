@@ -39,10 +39,9 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
     app->networked && !p->thread[0] ? "Write a goal" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
   char preview[RF_TEXT_SIZE];
-  if (live && p->composition[0]) prompt = p->composition;
-  else if (live && p->artwork[0]) prompt = "Sticker attached";
+  if (live && p->artwork[0]) prompt = "Sticker attached";
   else if (live && p->writing) {
-    edit_preview(&p->edit, p->draft, composer_box(app).w, composer_extra(app), preview);
+    edit_preview(&p->edit, p->draft, composer_box(app).w, p->composition, preview);
     prompt = preview;
   } else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),

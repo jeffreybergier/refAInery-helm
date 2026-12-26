@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
+#include "parts.h"
 
 #define KEY "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 static int calls, changed, fail, removed, empty, long_page;
@@ -13,6 +15,32 @@ static RFStore db;
 
 int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
 {
+  if (noc->origin && !strcmp(noc->origin, "offline")) return 0;
+  if (noc->origin && !strcmp(noc->origin, "expired")) { r->status = 401; return 1; }
+  if (noc->origin && !strcmp(noc->origin, "crash")) {
+    assert(body && sqlite3_get_autocommit(db.db));
+    _exit(73); /* server received POST, client dies before recording ACK */
+  }
+  if (noc->origin && !strcmp(noc->origin, "recover")) {
+    char reply[256];
+    if (!body) {
+      const char *op = strstr(path, "operationId=");
+      assert(op && strstr(path, "send-status"));
+      snprintf(reply, sizeof reply, "{\"operationId\":\"%s\",\"id\":\"room\",\"status\":\"matrix-accepted\"}", op + 12);
+      r->status = 200;
+    } else {
+      sqlite3_stmt *q = NULL;
+      assert(sqlite3_prepare_v2(db.db, "SELECT payload FROM noc_intents JOIN outbox USING(operation) WHERE state=1", -1, &q, NULL) == SQLITE_OK);
+      assert(sqlite3_step(q) == SQLITE_ROW && !strcmp(body, (const char *)sqlite3_column_text(q, 0)));
+      sqlite3_finalize(q);
+      const char *op = strstr(body, "\"operationId\":\"");
+      assert(op && !strstr(path, "prompt") && !strstr(path, "mess"));
+      snprintf(reply, sizeof reply, "{\"operationId\":\"%.50s\",\"status\":\"queued\",\"replyAccepted\":true,\"steeringAccepted\":true}", op + 15);
+      r->status = 202;
+    }
+    r->data = strdup(reply); r->length = strlen(reply);
+    return 1;
+  }
   if (noc->origin) {
     if (!body) {
       assert(strstr(path, "/api/mess/send-status?operationId=") == path);
@@ -109,8 +137,48 @@ int main(void)
   assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
     "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_outbox_init(&db));
+  assert(rf_noc_poll(&(RFNoc){.origin="offline"}, &db, RF_MESS, "") == RF_OFFLINE);
+  assert(rf_noc_poll(&(RFNoc){.origin="expired"}, &db, RF_FLOOR, "") == RF_UNAUTHORIZED);
+  assert(rf_noc_poll(&(RFNoc){.origin="expired"}, &db, RF_MESS, "room") == RF_UNAUTHORIZED);
+  assert(rf_noc_poll(&noc, &db, RF_FLOOR, "bad-id") == RF_STALE);
   RFNoc remote = {.origin="https://fixture.invalid"};
   assert(sqlite3_exec(db.db, "INSERT INTO noc_targets VALUES(1,'room','matrix','test',1)", NULL, NULL, NULL) == SQLITE_OK);
+  assert(sqlite3_exec(db.db, "INSERT INTO noc_targets VALUES(2,'" KEY "','','',1);"
+    "INSERT INTO noc_history_jobs(module,id,stamp,due,head) VALUES(1,'room',1,-1,'$old');"
+    "DROP TABLE IF EXISTS noc_full_body_migration", NULL, NULL, NULL) == SQLITE_OK);
+  assert(rf_noc_outbox_init(&db));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='' ") == 1);
+  assert(sqlite3_exec(db.db, "DELETE FROM noc_history_jobs", NULL, NULL, NULL) == SQLITE_OK);
+  for (int i = 0; i < 5; ++i) {
+    if (i == 0) assert(rf_noc_queue(&db, RF_MESS, "room", "chat", NULL));
+    if (i == 1) assert(rf_noc_queue(&db, RF_FLOOR, "", "goal", NULL));
+    if (i >= 2) assert(rf_noc_queue_floor_action(&db, i == 2 ? RF_NOC_REPLY : i == 3 ? RF_NOC_STEER : RF_NOC_PROMPT,
+                                                  KEY, "request-test", "agent-123", "message"));
+    rf_store_close(&db);
+    pid_t child = fork(); assert(child >= 0);
+    if (!child) {
+      assert(rf_store_open(&db, file) == SQLITE_OK);
+      rf_noc_dispatch(&(RFNoc){.origin="crash"}, &db);
+      _exit(1);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 73);
+    assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
+    assert(count("SELECT count(*) FROM noc_intents JOIN outbox USING(operation) WHERE state=1 AND payload IS NOT NULL") == 1);
+    assert(sqlite3_exec(db.db, "UPDATE noc_intents SET checked=0", NULL, NULL, NULL) == SQLITE_OK);
+    assert(rf_noc_dispatch(&(RFNoc){.origin="recover"}, &db));
+    assert(count("SELECT state FROM outbox") == (i == 4 ? RF_UNKNOWN : RF_ACCEPTED));
+    assert(sqlite3_exec(db.db, "UPDATE noc_intents SET checked=0", NULL, NULL, NULL) == SQLITE_OK);
+    assert(!rf_noc_dispatch(&(RFNoc){.origin="recover"}, &db));
+    assert(sqlite3_exec(db.db, "DELETE FROM noc_compose_actions; DELETE FROM noc_intents; DELETE FROM outbox", NULL, NULL, NULL) == SQLITE_OK);
+  }
+  RFArtworkOut art_out; char flat[RF_ART_SIZE];
+  rf_artwork_init(&art_out, flat, sizeof flat);
+  assert(!rf_artwork_add_emoji(&art_out, "emoji-abc", "emoji_a", 0));
+  assert(rf_store_draft_set(&db, RF_MESS, "room", "[LINE emoji 1]") == SQLITE_OK);
+  assert(rf_noc_queue_draft(&db, RF_MESS, "room", "", flat, "[LINE emoji 1]"));
+  assert(!count("SELECT count(*) FROM drafts"));
+  assert(sqlite3_exec(db.db, "DELETE FROM noc_intents; DELETE FROM outbox", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_store_draft_set(&db, RF_MESS, "room", "hello") == SQLITE_OK);
   assert(rf_noc_queue(&db, RF_MESS, "room", "hello", NULL));
   assert(count("SELECT count(*) FROM drafts WHERE thread='room'") == 0);
@@ -167,7 +235,7 @@ int main(void)
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE module=2") == 0);
   assert(!rf_noc_backfill(&noc, &db, 203, &change) && calls == 5);
   empty = 1;
-  assert(rf_noc_mess(&noc, &db) && count("SELECT count(*) FROM entries") == 3);
+  assert(rf_noc_poll(&noc, &db, RF_MESS, "") == RF_STALE && count("SELECT count(*) FROM entries") == 3);
   empty = 2;
   assert(rf_noc_mess(&noc, &db));
   assert(count("SELECT count(*) FROM entries") == 0);

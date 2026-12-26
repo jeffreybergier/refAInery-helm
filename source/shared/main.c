@@ -27,7 +27,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "reader.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -49,6 +48,7 @@
 #define MEDIA_KEY_SIZE (RF_ID_SIZE + 528)
 #define TEXT_LIMIT 3000
 #include "editor.h"
+#include "reader.h"
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
@@ -107,7 +107,7 @@ typedef struct {
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   RFEdit edit;
-  char composition[SDL_TEXTEDITINGEVENT_TEXT_SIZE];
+  char composition[RF_TEXT_SIZE];
   /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
    * pack picker; empty for a plain send. Validated and cleared on queue. */
   char artwork[RF_ART_SIZE];
@@ -252,6 +252,10 @@ static void reveal_leaf(App *app)
   pan_to(app, strip_width(app) - app->viewport_w);
 }
 
+#ifdef __EMSCRIPTEN__
+extern void rf_web_editing(int active);
+#endif
+
 static void stop_text(App *app)
 {
   if (app->text_pane) {
@@ -260,6 +264,9 @@ static void stop_text(App *app)
     app->text_pane = NULL;
   }
   SDL_StopTextInput();
+#ifdef __EMSCRIPTEN__
+  rf_web_editing(0);
+#endif
 }
 
 static void place_text_input(const App *app, SDL_Rect box)
@@ -280,6 +287,9 @@ static void start_text(App *app, SDL_Rect box)
   app->text_pane = app->pane;
   place_text_input(app, box);
   SDL_StartTextInput();
+#ifdef __EMSCRIPTEN__
+  rf_web_editing(app->pane->screen == DETAIL);
+#endif
 }
 
 static const char *module_name(RFModule module)
@@ -507,8 +517,8 @@ static int detail_top(const App *app)
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
-  return p->screen == DETAIL && p->module == RF_MESS && p->writing &&
-    (strchr(p->draft, '\n') || strlen(p->draft) > (size_t)(app->width - 143)/16) ? 42 : 0;
+  return p->screen == DETAIL && p->writing &&
+    (p->composition[0] || strchr(p->draft, '\n') || strlen(p->draft) > (size_t)(app->width - 143)/16) ? 42 : 0;
 }
 
 static int area_height(const App *app) { return app->height - detail_top(app) - FOOT - composer_extra(app); }
@@ -896,6 +906,8 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
              theme, RF_STATE_NORMAL);
     const char *state = "YOU / LOCAL OUTBOX";
     if (app->networked) state = outbox_label(item->status);
+    if (app->networked && item->status == RF_UNKNOWN && app->pane->session_detail && !app->pane->session_managed)
+      state = "Unknown · verify before resending";
     rf_label(&app->ui, state, 61 + dx, y + 11, 200, 1, app->networked && item->status == RF_FAILED ? RF_ACCENT : RF_SIGNAL);
     /* Retry affordance: FAILED is the one state a tap can act on; the tap
      * re-queues the same durable operation for the worker's status lookup
@@ -1099,6 +1111,8 @@ static void picker_select_pack(App *app, size_t index)
 /* Attach the highlighted asset, then close the overlay so the composer shows
  * the result. A sticker replaces the composition and is sent alone; an inline
  * emoji is appended as a placeholder. */
+static int draft_flush(App *app);
+
 static void picker_attach(App *app, size_t index)
 {
   if (app->pane->picker_view != 2 || index >= app->pane->picker_assets_n) return;
@@ -1123,7 +1137,7 @@ static void picker_attach(App *app, size_t index)
     char token[32];
     int tn = snprintf(token, sizeof token, "%s[LINE emoji %zu]", sep,
                       app->pane->emoji_n + 1);
-    if (tn < 0 || used + (size_t)tn + 1 > sizeof app->pane->draft) {
+    if (tn < 0 || used + (size_t)tn > TEXT_LIMIT) {
       app->pane->notice = "Draft full";
       return;
     }
@@ -1138,6 +1152,7 @@ static void picker_attach(App *app, size_t index)
     app->pane->emoji_n++;
     app->pane->notice = "Emoji attached";
   }
+  draft_flush(app);
   picker_close(app);
 }
 
@@ -1267,6 +1282,8 @@ static void draw(App *app)
 /* The durable queue is the only boundary that can consume a draft. */
 static int queue_draft(App *app)
 {
+  /* A failed last edit must not leave an older draft behind after dispatch. */
+  if (!draft_flush(app)) return 0;
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     if (!app->writable) return 0;
@@ -1278,7 +1295,8 @@ static int queue_draft(App *app)
     }
     char text[RF_TEXT_SIZE], artwork[RF_ART_SIZE];
     rf_compose_send(app, text, sizeof text, artwork, sizeof artwork);
-    return rf_noc_queue(&app->store, app->pane->module, app->pane->thread, text, artwork);
+    return rf_noc_queue_draft(&app->store, app->pane->module, app->pane->thread,
+                              text, artwork, app->pane->draft);
   }
 #endif
   RFSend send = { .module = app->pane->module, .created = (int64_t)time(NULL) };
@@ -1389,7 +1407,7 @@ static void save_anchor(Pane *p, char *id)
     snprintf(id, RF_ID_SIZE, "%s", p->win_entries[index].id);
 }
 
-static void restore_anchor(App *app, const char *id, double pos)
+static int restore_anchor(App *app, const char *id, double pos)
 {
   Pane *p = app->pane;
   long row = *id ? rf_store_position(&app->store, p->module, p->thread, p->view_root, id, p->newest) : -1;
@@ -1400,6 +1418,7 @@ static void restore_anchor(App *app, const char *id, double pos)
     if (p->lv.first < 0) p->lv.first = p->lv.measured = 0;
   }
   p->lv.pos = row < 0 ? pos : rf_list_y(&p->lv, row, 86) + inset;
+  return row >= 0;
 }
 
 static void refresh_visible_detail(App *app)
@@ -1411,10 +1430,17 @@ static void refresh_visible_detail(App *app)
     p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
-  long count = p->count;
+  long index = p->count - 1 - rf_list_index(&p->lv, (int)p->lv.pos, 86) - p->win_first;
+  char neighbor[RF_ID_SIZE] = "";
+  if (index >= 0 && index < p->win_n && p->win_n > 1)
+    snprintf(neighbor, sizeof neighbor, "%s", p->win_entries[index ? index - 1 : 1].id);
   refresh_detail(app);
   if (pinned) rf_list_scroll_to(&p->lv, &model, area_height(app), p->newest ? 0 : INT_MAX);
-  else if (count != p->count) restore_anchor(app, anchor, p->lv.pos);
+  else if (*anchor) {
+    double prior = p->lv.pos;
+    if (!restore_anchor(app, anchor, prior) && *neighbor) restore_anchor(app, neighbor, prior);
+    p->lv.drag_anchor += p->lv.pos - prior;
+  }
 }
 
 /* Per-chat drafts: the composer buffer is the only in-memory draft state;
@@ -1423,21 +1449,44 @@ static void refresh_visible_detail(App *app)
  * here, right after the destination conversation has been selected. */
 static void draft_load(App *app)
 {
-  app->pane->draft[0] = '\0';
-  (void)rf_store_draft_get(&app->store, app->pane->module, app->pane->thread,
-                           app->pane->draft, sizeof app->pane->draft);
+  Pane *p = app->pane;
+  char bindings[sizeof p->emoji_tokens + 1];
+  p->emoji_n = 0;
+  int rc = rf_store_compose_get(&app->store, p->module, p->thread, p->draft, sizeof p->draft,
+                                p->artwork, sizeof p->artwork, bindings, sizeof bindings);
+  if (rc != SQLITE_OK) { p->notice = "Cannot load draft"; return; }
+  /* Pack and asset ids are ASCII identifiers, never whitespace. */
+  for (char *s = bindings; *s && p->emoji_n < RF_ARTWORK_MAX;) {
+    char *mid = strchr(s, ' '), *end = strchr(s, '\n');
+    if (!mid || !end || mid >= end || mid - s >= RF_PACK_ID_SIZE || end - mid > RF_ASSET_ID_SIZE) break;
+    *mid = *end = 0;
+    strcpy(p->emoji_tokens[p->emoji_n].pack, s);
+    strcpy(p->emoji_tokens[p->emoji_n++].asset, mid + 1);
+    s = end + 1;
+  }
+  p->edit.caret = p->edit.anchor = strlen(p->draft);
 }
 
 /* Persist the current draft whenever the composer closes or the conversation
  * changes: navigation back, backgrounding and quit all funnel through here.
  * An empty buffer clears the row so a stale draft never reappears. */
-static void draft_flush(App *app)
+static int draft_flush(App *app)
 {
-  if (app->pane->screen != DETAIL) return;
-  if (app->pane->draft[0])
-    (void)rf_store_draft_set(&app->store, app->pane->module, app->pane->thread, app->pane->draft);
-  else
-    (void)rf_store_draft_clear(&app->store, app->pane->module, app->pane->thread);
+  Pane *p = app->pane;
+  if (p->screen != DETAIL) return 1;
+  if (!p->draft[0]) p->emoji_n = 0;
+  char bindings[sizeof p->emoji_tokens + 1] = "";
+  size_t used = 0;
+  for (size_t i = 0; i < p->emoji_n; ++i)
+    used += (size_t)snprintf(bindings + used, sizeof bindings - used, "%s %s\n",
+                             p->emoji_tokens[i].pack, p->emoji_tokens[i].asset);
+  int rc = p->draft[0] || p->artwork[0] ?
+    rf_store_compose_set(&app->store, p->module, p->thread, p->draft, p->artwork, bindings) :
+    rf_store_draft_clear(&app->store, p->module, p->thread);
+  static const char failed[] = "Draft not saved · check storage";
+  if (rc != SQLITE_OK) p->notice = failed;
+  else if (p->notice == failed) p->notice = NULL;
+  return rc == SQLITE_OK;
 }
 
 static void remember_reading(App *app)
@@ -1523,14 +1572,14 @@ static void freeze_outgoing(App *app)
 }
 
 /* A push from an ancestor replaces its descendants; a pop keeps the parent. */
-static void go(App *app, Screen next)
+static int go(App *app, Screen next)
 {
   if (app->leaf == DETAIL) {
     Pane *active = app->pane;
     app->pane = &app->panes[DETAIL];
+    if (!draft_flush(app)) { app->dirty = 1; return 0; }
     reader_close(&app->pane->reader);
     remember_reading(app);
-    draft_flush(app);
     app->pane = active;
   }
   Pane *origin = app->pane;
@@ -1556,6 +1605,7 @@ static void go(App *app, Screen next)
   app->enter_started = SDL_GetTicks();
   app->entering = 1;
   app->dirty = 1;
+  return 1;
 }
 
 static int reveal_existing(App *app, Screen screen, RFModule module, const char *thread)
@@ -1690,7 +1740,7 @@ static void activate_control(App *app, int id)
     if (id == ELEM_FLOOR || id == ELEM_MESS) {
       RFModule module = id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
       if (reveal_existing(app, LIST, module, NULL)) return;
-      go(app, LIST);
+      if (!go(app, LIST)) return;
       app->pane->module = module;
       select_screen(app);
       refresh_list(app);
@@ -1708,7 +1758,7 @@ static void activate_control(App *app, int id)
       restore_anchor(app, app->pane->parent_anchor, app->pane->parent_pos);
       return;
     }
-    go(app, last == LIST ? HOME : LIST);
+    if (!go(app, last == LIST ? HOME : LIST)) return;
     select_screen(app);
     return;
   }
@@ -1743,6 +1793,7 @@ static void activate_control(App *app, int id)
       if (id == ELEM_PICKERCLEAR) {
         app->pane->artwork[0] = '\0';
         app->pane->notice = "Sticker cleared";
+        draft_flush(app);
       } else {
         picker_open(app);
       }
@@ -1860,7 +1911,7 @@ static void activate_control(App *app, int id)
   }
   if (id == ELEM_GOAL) {
     if (reveal_existing(app, DETAIL, RF_FLOOR, "")) return;
-    go(app, DETAIL);
+    if (!go(app, DETAIL)) return;
     snprintf(app->pane->title, sizeof app->pane->title, "New FLOOR goal");
     open_detail(app);
     return;
@@ -1890,7 +1941,7 @@ static void activate_control(App *app, int id)
       }
       const char *thread = u->session_key[0] ? u->session_key : u->key;
       if (reveal_existing(app, DETAIL, app->pane->module, thread)) return;
-      go(app, DETAIL);
+      if (!go(app, DETAIL)) return;
       (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", thread);
       (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", u->title);
       app->pane->session_detail = 1;
@@ -1908,7 +1959,7 @@ static void activate_control(App *app, int id)
     if (idx < 0) return;
     const RFThread *row = &app->pane->win_threads[idx];
     if (reveal_existing(app, DETAIL, app->pane->module, row->id)) return;
-    go(app, DETAIL);
+    if (!go(app, DETAIL)) return;
     (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", row->id);
     (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", row->title);
     open_detail(app);
@@ -2034,6 +2085,23 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_offset = app->offset;
     app->gesture = 0;
     pointer(app, event, local_x, y, mouse);
+  } else if (app->captured && target->pressed == ELEM_COMPOSER &&
+             target->writing && !target->composition[0]) {
+    SDL_Rect box = composer_box(app);
+    int left = pane_x(app, DETAIL) + box.x + 12;
+    if (!app->gesture) {
+      target->edit.anchor = edit_hit(&target->edit, target->draft, box.w,
+                                     app->down_x - left, target->y_down - box.y - 8);
+      app->gesture = -1;
+    }
+    target->edit.caret = edit_hit(&target->edit, target->draft, box.w, x - left, y - box.y - 8);
+    if (event == 2) {
+      cancel_pointer(app);
+#ifdef __EMSCRIPTEN__
+      rf_web_editing(1);
+#endif
+    }
+    app->dirty = 1;
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
@@ -2142,7 +2210,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
     case SDL_APP_LOWMEMORY: release_textures(app); break;
-    case SDL_APP_WILLENTERBACKGROUND: app->background = 1; draft_flush(app); break;
+    case SDL_APP_WILLENTERBACKGROUND:
+      app->background = 1;
+      draft_flush(app);
+      release_textures(app);
+      break;
     case SDL_APP_DIDENTERFOREGROUND: app->background = 0; app->dirty = 1; break;
     case SDL_WINDOWEVENT:
       if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) layout(app, window);
@@ -2198,12 +2270,14 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
           app->pane->notice = "Draft full";
         else draft_flush(app);
         app->pane->composition[0] = '\0';
+        if (app->text_pane) place_text_input(app, composer_box(app));
         app->dirty = 1;
       }
       break;
     case SDL_TEXTEDITING:
       if (app->pane->writing) {
         (void)snprintf(app->pane->composition, sizeof app->pane->composition, "%s", event->edit.text);
+        if (app->text_pane) place_text_input(app, composer_box(app));
         app->dirty = 1;
       }
       break;
@@ -2222,6 +2296,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         break;
       } else if (app->pane->writing && edit_key(&app->pane->edit, app->pane->draft, event->key.keysym)) {
         draft_flush(app);
+        if (app->text_pane) place_text_input(app, composer_box(app));
         app->dirty = 1;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
         click(app, 30, 27);
@@ -2439,10 +2514,10 @@ static void benchmark_step(App *app, Uint32 now)
     RFListModel model = make_model(&rc);
     rf_list_scroll_to(&app->pane->lv, &model, area_height(app), rf_list_max(&app->pane->lv, &model, area_height(app)) / 2);
     app->dirty = 1;
-  } else if (step >= 153 && step <= 201) {
+  } else if (step >= 153 && step < 153 + 4 * 12) {
+    /* Four complete swipes. A fifth down/up without motion opens a reader. */
     unsigned pos = (step - 153) % 12;
     pointer(app, pos == 0 ? 0 : pos == 11 ? 2 : 1, 180, 140 + (int)pos * 28, 0);
-    if (step == 201 && app->pane->down) pointer(app, 2, 180, 140, 0);
   } else if (step == 235) click(app, 35, 27);
   else input_event = 0;
   if (input_event && !b->input) b->input = input_at;
@@ -2491,6 +2566,41 @@ static int render_frame(App *app, const char *snapshot)
 #if defined(__EMSCRIPTEN__)
 static App *browser_app;
 extern void rf_web_observe_viewport(void);
+
+/* The browser only bridges platform events. Selection, draft commits and
+ * byte limits use the same editor as native SDL input. */
+static char browser_text[RF_TEXT_SIZE];
+EMSCRIPTEN_KEEPALIVE char *rf_browser_selection(void)
+{
+  Pane *p = browser_app ? browser_app->text_pane : NULL;
+  if (!p || !p->writing || p->screen != DETAIL) return NULL;
+  size_t a = p->edit.anchor, b = p->edit.caret;
+  if (a > b) { size_t tmp = a; a = b; b = tmp; }
+  if (b > strlen(p->draft)) return NULL;
+  memcpy(browser_text, p->draft + a, b - a);
+  browser_text[b - a] = 0;
+  return browser_text;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_browser_input(int preedit, int length)
+{
+  App *app = browser_app;
+  Pane *p = app ? app->text_pane : NULL;
+  if (!p || !p->writing || p->screen != DETAIL) return;
+  if (length < 0 || length > TEXT_LIMIT) {
+    p->notice = "Draft full";
+    p->composition[0] = 0;
+  } else {
+    browser_text[length] = 0;
+    if (preedit) memcpy(p->composition, browser_text, (size_t)length + 1);
+    else {
+      p->composition[0] = 0;
+      if (edit_insert(&p->edit, p->draft, browser_text)) draft_flush(app);
+      else p->notice = "Draft full";
+    }
+  }
+  app->dirty = 1;
+}
 
 EMSCRIPTEN_KEEPALIVE void rf_browser_resize(int w, int h)
 {

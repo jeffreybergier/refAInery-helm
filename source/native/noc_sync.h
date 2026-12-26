@@ -8,6 +8,8 @@ typedef enum {
 } RFActionOutcome;
 
 /* Worker-only, one SQLite connection per owner. Return true on success. */
+enum { RF_UNAUTHORIZED = -3, RF_OFFLINE = -2, RF_STALE = -1, RF_CONNECTING = 0, RF_CURRENT = 1 };
+int rf_noc_poll(const RFNoc *noc, RFStore *db, RFModule module, const char *detail);
 int rf_noc_floor(const RFNoc *noc, RFStore *db);
 int rf_noc_mess(const RFNoc *noc, RFStore *db);
 /* Try one due history page. Returns nonzero if a request was attempted. */

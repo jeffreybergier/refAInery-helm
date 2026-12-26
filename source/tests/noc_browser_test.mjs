@@ -2,6 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readNoc } from '../web/noc-protocol.mjs';
 import { request } from '../web/noc-worker.mjs';
+import { mirror } from '../web/noc-storage.mjs';
+
+test('quota retry preserves the whole dirty batch and holds dependent flushes', async () => {
+  const bytes = new Uint8Array(8 * 1024 * 1024);
+  const node = {name: 'helm.sqlite', usedBytes: bytes.length, contents: bytes,
+    stream_ops: {write(_stream, buf, off, len, pos) { bytes.set(buf.subarray(off, off + len), pos); return len; }}};
+  const root = {contents: {[node.name]: node}};
+  const batches = [];
+  const db = {transaction() {
+    const batch = []; batches.push(batch);
+    const tx = {objectStore: () => ({put(value, [, i]) { if (i >= 0) batch.push([i, value[0]]); }})};
+    queueMicrotask(() => {
+      if (batches.length === 1) { tx.error = new DOMException('full', 'QuotaExceededError'); tx.onabort(); }
+      else tx.oncomplete();
+    });
+    return tx;
+  }};
+  const retry = Promise.withResolvers(), blocked = Promise.withResolvers();
+  const flush = mirror(db, root, () => assert.fail('permanent failure'), () => { blocked.resolve(); return retry.promise; });
+  const write = (index, value) => node.stream_ops.write(null, Uint8Array.of(value), 0, 1, index * 65536);
+  write(0, 1); write(127, 2);
+  const first = flush();
+  await blocked.promise;
+  write(127, 3); write(64, 4);
+  const second = flush();
+  assert.equal(batches.length, 1);
+  retry.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(batches.at(-1).sort((a, b) => a[0] - b[0]), [[0, 1], [64, 4], [127, 3]]);
+});
 
 const context = {cacheScope: 'a'.repeat(64), writes: true};
 

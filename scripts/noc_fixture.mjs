@@ -124,7 +124,7 @@ const threadItems = [
   { id: '$helm-reply-one', fromMe: true, sender: 'Fixture replier', timestamp: 510,
     text: 'First thread reply under the root' },
   { id: '$helm-reply-two', sender: 'Fixture replier', timestamp: 520,
-    text: 'Second thread reply under the root' },
+    text: 'Second thread reply under the root' + '雪'.repeat(1400) + 'END' },
 ];
 const threadPageTwo = 'thread-page-2';
 // --- END fixture thread replies ---

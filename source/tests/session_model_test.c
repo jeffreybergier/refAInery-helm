@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static void set_session(RFSession *s, const char *key, const char *title,
                         int64_t modified, const char *run, int root,
@@ -153,6 +154,23 @@ int main(void)
     rf_session_clear(&big);
   }
 
+  /* Exercise the same SQLite snapshot and reverse sort used on refresh. */
+  RFStore db;
+  assert(rf_store_open(&db, ":memory:") == SQLITE_OK && rf_store_begin(&db) == SQLITE_OK);
+  for (int i = 0; i < 6000; ++i) {
+    RFSession s;
+    char key[32];
+    snprintf(key, sizeof key, "session-%05d", i);
+    set_session(&s, key, "large", i, "", 1, "", "", 0, "", "");
+    assert(rf_store_session(&db, &s) == SQLITE_OK);
+  }
+  assert(rf_store_commit(&db) == SQLITE_OK);
+  clock_t start = clock();
+  RFSessionQuery all = {.scope = RF_SCOPE_PI, .sort = RF_SORT_UPDATED_ASC};
+  assert(rf_session_refresh(&db, &all, &model) == SQLITE_OK && model.count == 6000);
+  printf("6000-session refresh: %.1f ms CPU\n", (clock() - start) * 1000.0 / CLOCKS_PER_SEC);
+  for (size_t i = 0; i < model.count; ++i) assert(model.units[i].updated == (int64_t)i);
+  rf_store_close(&db);
   rf_session_clear(&model);
   puts("session-model: grouping, scope, search, unread, sort and gates passed");
   return 0;

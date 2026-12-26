@@ -1,6 +1,7 @@
 #ifndef RF_NOC_WORKER_H
 #define RF_NOC_WORKER_H
 #include "store.h"
+#include "noc_sync.h"
 
 typedef struct RFNocWorker RFNocWorker;
 /* Missing profile means synthetic mode (0); malformed profile is an error (-1). */
@@ -19,7 +20,8 @@ typedef struct {
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
-/* Latest list poll: 0 connecting, 1 successful, -1 failed. */
+/* Independent selected-history and list poll states from noc_sync.h. */
+int rf_noc_worker_detail_health(RFNocWorker *worker);
 int rf_noc_worker_health(RFNocWorker *worker, RFModule module);
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment); the worker

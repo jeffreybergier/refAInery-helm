@@ -8,6 +8,8 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread);
 /* `artwork` is a flat-encoded selection (see parts.h) or NULL/"" for a plain
  * send. A MESS selection is validated against the exact `text` before the
  * outbox entry is committed; the wire JSON array is persisted with it. */
+int rf_noc_queue_draft(RFStore *db, RFModule module, const char *thread,
+                       const char *text, const char *artwork, const char *draft);
 int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text,
                  const char *artwork);
 typedef enum { RF_NOC_REPLY, RF_NOC_STEER, RF_NOC_PROMPT } RFNocCompose;

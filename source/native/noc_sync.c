@@ -112,14 +112,26 @@ static int encode(char *out, size_t capacity, const char *text)
   return 1;
 }
 
-static cJSON *json_get(const RFNoc *noc, const char *path)
+static int health(long status)
+{
+  if (status == 401 || status == 403) return RF_UNAUTHORIZED;
+  return status ? RF_STALE : RF_OFFLINE;
+}
+
+static cJSON *json_poll(const RFNoc *noc, const char *path, int *failure)
 {
   RFResponse r = {0};
   cJSON *value = NULL;
   if (rf_noc_request(noc, path, NULL, &r) && r.status == 200 && r.data &&
       !memchr(r.data, 0, r.length)) value = cJSON_ParseWithOpts(r.data, NULL, 1);
+  if (failure && !value) *failure = health(r.status);
   rf_noc_response_free(&r);
   return value;
+}
+
+static cJSON *json_get(const RFNoc *noc, const char *path)
+{
+  return json_poll(noc, path, NULL);
 }
 
 static void fill_session(RFSession *s, const cJSON *session)
@@ -249,7 +261,7 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
   return finish(db, ok);
 }
 
-int rf_noc_floor(const RFNoc *noc, RFStore *db)
+static int floor_poll(const RFNoc *noc, RFStore *db, int *failure)
 {
   char cursor[RF_CURSOR_SIZE], encoded[3 * RF_CURSOR_SIZE], path[sizeof encoded + 24];
   if (rf_store_cursor_get(db, RF_FLOOR, cursor) != SQLITE_OK ||
@@ -270,8 +282,14 @@ int rf_noc_floor(const RFNoc *noc, RFStore *db)
     cJSON_Delete(value);
     if (ok && snapshot) reset = 0;
   }
+  if (failure && !ok) *failure = health(r.status);
   rf_noc_response_free(&r);
   return ok && !reset;
+}
+
+int rf_noc_floor(const RFNoc *noc, RFStore *db)
+{
+  return floor_poll(noc, db, NULL);
 }
 
 /* Only reconcile removals after a complete, non-stale catalog. Keep ids,
@@ -339,7 +357,7 @@ static int reconcile_rooms(RFStore *db, RoomSet *rooms)
 }
 
 // @relation(RF-SW-HELM-008, scope=line, role=Implementation)
-static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms)
+static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failure)
 {
   char cursor[3 * RF_ID_SIZE] = "";
   int authoritative = 1;
@@ -347,7 +365,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms)
   for (int page = 0; page < 64; ++page) {
     char path[sizeof cursor + 40];
     snprintf(path, sizeof path, "/api/mess/conversations%s%s", *cursor ? "?after=" : "", cursor);
-    cJSON *value = json_get(noc, path);
+    cJSON *value = json_poll(noc, path, failure);
     const cJSON *rows = get(value, "conversations"), *row;
     if (!page) version = number(value, "updatedAt");
     if (cJSON_IsTrue(get(value, "stale")) || version != number(value, "updatedAt"))
@@ -384,7 +402,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms)
     ok = ok && encode(cursor, sizeof cursor, next ? next : "") &&
       (!*cursor || strcmp(cursor, previous));
     cJSON_Delete(value);
-    if (!ok || !*cursor) return ok;
+    if (!ok || !*cursor) return ok && (authoritative || !failure);
   }
   return 0;
 }
@@ -392,7 +410,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms)
 int rf_noc_mess(const RFNoc *noc, RFStore *db)
 {
   RoomSet rooms = {0};
-  int ok = mess_pages(noc, db, &rooms);
+  int ok = mess_pages(noc, db, &rooms, NULL);
   release_rooms(&rooms);
   return ok;
 }
@@ -524,10 +542,16 @@ typedef struct {
   char root[RF_ID_SIZE];
   char id[RF_ID_SIZE];
   char author[RF_TITLE_SIZE];
-  char body[RF_TEXT_SIZE];
+  char *body;
   int64_t time;
   int from_me;
 } RFReplyPending;
+
+static void release_replies(RFReplyPending *rows, size_t n)
+{
+  for (size_t i = 0; i < n; ++i) free(rows[i].body);
+  free(rows);
+}
 
 /* Fetch the thread replies under one root event into pending. Returns 1
  * when at least one relations page was retrieved, so an empty result
@@ -536,7 +560,7 @@ typedef struct {
  * Worker thread. */
 static int fetch_thread_replies(const RFNoc *noc, const char *thread,
                                 const char *root, RFReplyPending *pending,
-                                size_t *pending_n, size_t cap)
+                                size_t *pending_n, size_t cap, size_t *remaining)
 {
   char target[3 * RF_ID_SIZE], enc[3 * RF_ID_SIZE];
   char cursor[RF_CURSOR_SIZE] = "", encoded[3 * RF_CURSOR_SIZE];
@@ -569,8 +593,14 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
       RFReplyPending *slot = &pending[*pending_n];
       if (!utf8_copy(slot->root, sizeof slot->root, root) ||
           !utf8_copy(slot->id, sizeof slot->id, rid) ||
-          !utf8_copy(slot->author, sizeof slot->author, sender) ||
-          !utf8_copy(slot->body, sizeof slot->body, body)) continue;
+          !utf8_copy(slot->author, sizeof slot->author, sender)) continue;
+      size_t bytes = strlen(body) + 1;
+      if (bytes > *remaining || !(slot->body = malloc(bytes))) {
+        cJSON_Delete(value);
+        return 0; /* Don't clear older replies on a partial fetch. */
+      }
+      memcpy(slot->body, body, bytes);
+      *remaining -= bytes;
       slot->from_me = cJSON_IsTrue(get(item, "fromMe"));
       slot->time = epoch(number(item, "timestamp"));
       ++*pending_n; ++added;
@@ -669,15 +699,16 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
         if (!strcmp(roots[i], root)) { seen = 1; break; }
       if (!seen) roots[root_n++] = root;
     }
+    size_t remaining = 8u * 1024u * 1024u;
     for (size_t i = 0; i < root_n; ++i) {
       if (replies_n >= THREAD_CAP) break;
       if (fetch_thread_replies(noc, thread, roots[i], replies, &replies_n,
-                               THREAD_CAP) &&
+                               THREAD_CAP, &remaining) &&
           fetched_roots_n < THREAD_MSG_CAP)
         fetched_roots[fetched_roots_n++] = roots[i];
     }
   }
-  if (rf_store_begin(db) != SQLITE_OK) { free(pending); free(replies); return 0; }
+  if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
   int ok = !replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread);
   if (module == RF_FLOOR) ok = ok && save_target(db, module, thread, NULL, NULL,
                                                  cJSON_IsTrue(get(document, "canReply")));
@@ -747,10 +778,14 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
           cJSON_ArrayForEach(part, parts) {
             const char *ptext = str(part, "text");
             const char *emoji = str(part, "emoji");
-            if (ptext) (void)rf_parts_add_text(&parts_out, ptext);
-            else if (emoji)
-              (void)rf_parts_add_emoji(&parts_out, emoji,
-                                       cJSON_IsTrue(get(part, "available")));
+            int rc = ptext ? rf_parts_add_text(&parts_out, ptext) : emoji ?
+              rf_parts_add_emoji(&parts_out, emoji, cJSON_IsTrue(get(part, "available"))) : 0;
+            if (rc) {
+              /* Never paint a partial sequence with shifted artwork indices.
+               * The separately stored full message remains readable. */
+              flat[0] = 0;
+              break;
+            }
           }
         }
         ok = rf_store_entry_meta(db, module, thread, id, edited, redacted,
@@ -801,7 +836,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   if (job && ok) ok = checkpoint(db, job, 0);
   int result = finish(db, ok);
   free(pending);
-  free(replies);
+  release_replies(replies, replies_n);
   return result;
 }
 
@@ -1076,7 +1111,7 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
 }
 
 static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
-                   HistoryJob *job, int pages, int requested_tier)
+                   HistoryJob *job, int pages, int requested_tier, int *failure)
 {
   char target[3 * RF_ID_SIZE], cursor[RF_CURSOR_SIZE] = "";
   long long offset = 0;
@@ -1103,7 +1138,8 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     else
       n = snprintf(path, sizeof path, "/api/mess/history?id=%s%s%s", target, *cursor ? "&from=" : "", encoded);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
-    cJSON *value = json_get(noc, path);
+    cJSON *value = json_poll(noc, path, failure);
+    if (failure && cJSON_IsTrue(get(value, "stale"))) { cJSON_Delete(value); return 0; }
     const char *next = str(value, module == RF_FLOOR ? "cursor" : "next");
     long long older = number(value, "nextOffset");
     int more = 0, ok = 0;
@@ -1148,17 +1184,30 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
 
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
 {
-  return history(noc, db, module, id, NULL, 8, 0);
+  return history(noc, db, module, id, NULL, 8, 0, NULL);
 }
 
 int rf_noc_change_tier(const RFNoc *noc, RFStore *db, const char *key, int tier)
 {
-  return tier >= 1 && tier <= 4 && history(noc, db, RF_FLOOR, key, NULL, 1, tier);
+  return tier >= 1 && tier <= 4 && history(noc, db, RF_FLOOR, key, NULL, 1, tier, NULL);
 }
 
 int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
 {
-  return history(noc, db, module, id, NULL, 1, 0);
+  return history(noc, db, module, id, NULL, 1, 0, NULL);
+}
+
+int rf_noc_poll(const RFNoc *noc, RFStore *db, RFModule module, const char *detail)
+{
+  int failure = RF_STALE, ok;
+  if (*detail) ok = history(noc, db, module, detail, NULL, 1, 0, &failure);
+  else if (module == RF_FLOOR) ok = floor_poll(noc, db, &failure);
+  else {
+    RoomSet rooms = {0};
+    ok = mess_pages(noc, db, &rooms, &failure);
+    release_rooms(&rooms);
+  }
+  return ok ? RF_CURRENT : failure;
 }
 
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change)
@@ -1181,7 +1230,7 @@ int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange 
     utf8_copy(job.head, sizeof job.head, (const char *)sqlite3_column_text(q, 4)) &&
     utf8_copy(job.newest, sizeof job.newest, (const char *)sqlite3_column_text(q, 5));
   sqlite3_finalize(q);
-  if (!valid || !history(noc, db, module, id, &job, 1, 0)) (void)checkpoint(db, &job, 1);
+  if (!valid || !history(noc, db, module, id, &job, 1, 0, NULL)) (void)checkpoint(db, &job, 1);
   else {
     change->module = module;
     snprintf(change->id, sizeof change->id, "%s", id);

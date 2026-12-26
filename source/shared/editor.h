@@ -5,14 +5,41 @@
  * owned by SDL until commit and never becomes part of the selected range. */
 typedef struct { size_t caret, anchor; } RFEdit;
 
-static size_t edit_step(const char *s, size_t i, int right)
+/* Bounded slices also occur inside rich text. Keep kana marks, combining
+ * accents, variation selectors, skin tones, flags and ZWJ sequences intact. */
+static size_t edit_cluster(const char *s, size_t n)
 {
-  if (right && s[i]) {
-    do { ++i; } while (((unsigned char)s[i] & 0xc0) == 0x80);
-  } else if (!right && i) {
-    do { --i; } while (i && ((unsigned char)s[i] & 0xc0) == 0x80);
+  size_t i = 0;
+  int join = 0, flag = 0;
+  while (i < n && s[i]) {
+    size_t j = i;
+    unsigned c = (unsigned char)s[j++];
+    if (c >= 192) {
+      c &= c < 224 ? 31 : c < 240 ? 15 : 7;
+      while (j < n && ((unsigned char)s[j] & 192) == 128)
+        c = (c << 6) | (s[j++] & 63);
+    }
+    int regional = c >= 0x1f1e6 && c <= 0x1f1ff;
+    int mark = (c >= 0x300 && c <= 0x36f) || c == 0x3099 || c == 0x309a ||
+      (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0x20e3;
+    if (i && (c == '\n' || (!join && !mark && c != 0x200d && !(flag && regional)))) break;
+    join = c == 0x200d;
+    flag = !i && regional;
+    i = j;
+    if (c == '\n') break;
   }
   return i;
+}
+
+static size_t edit_step(const char *s, size_t i, int right)
+{
+  if (right) return i + edit_cluster(s + i, strlen(s + i));
+  size_t prev = 0, next = 0;
+  while (next < i) {
+    prev = next;
+    next += edit_cluster(s + prev, i - prev);
+  }
+  return prev;
 }
 
 static int edit_insert(RFEdit *e, char *text, const char *insert)
@@ -64,27 +91,75 @@ static int edit_key(RFEdit *e, char *text, SDL_Keysym key)
   return 1;
 }
 
-/* Keep the caret visible in the compact field, including after long pastes. */
-static void edit_preview(const RFEdit *e, const char *text, int width, int multiline, char *out)
+static int edit_width(unsigned char c)
 {
-  size_t len = strlen(text), pos = e->caret > len ? len : e->caret, start = pos;
-  int columns = width / 16 - 2;
-  if (columns > 100) columns = 100;
-  if (multiline) columns *= 3;
-  int breaks = 0;
-  for (int i = 0; i < columns * 2 / 3 && start; ++i) {
-    size_t prev = edit_step(text, start, 0);
-    if (multiline && text[prev] == '\n' && ++breaks > 2) break;
-    start = prev;
+  return c >= 128 || strchr("WM@%", c) ? 16 : strchr(" .,:;il!", c) ? 5 : 9;
+}
+
+/* Painting and hit testing share the same three-line window. */
+static size_t edit_line(const char *s, size_t n, size_t i, int width)
+{
+  int x = 0;
+  while (i < n && s[i] != '\n') {
+    x += edit_width((unsigned char)s[i]);
+    if (x > width - 34) break;
+    i += edit_cluster(s + i, n - i);
   }
-  for (int i = 0; i < columns && start <= len; ++i) {
-    if (start == pos) *out++ = '|';
-    else if (start == e->anchor) *out++ = ':';
-    if (start == len) break;
-    size_t next = edit_step(text, start, 1);
-    if ((!multiline && text[start] == '\n') || text[start] == '\r' || text[start] == '\t') *out++ = ' ';
-    else { memcpy(out, text + start, next - start); out += next - start; }
-    start = next;
+  return i;
+}
+
+static size_t edit_top(const RFEdit *e, const char *s, size_t n, int width)
+{
+  size_t a = 0, b = 0, i = 0;
+  while (i < n) {
+    size_t end = edit_line(s, n, i, width);
+    if (end == n || end < i || (end == i && s[i] != '\n')) break;
+    size_t next = end + (s[end] == '\n');
+    if (next > e->caret) break;
+    a = b; b = i; i = next;
+  }
+  return a;
+}
+
+static size_t edit_hit(const RFEdit *e, const char *s, int width, int x, int y)
+{
+  size_t n = strlen(s), i = edit_top(e, s, n, width);
+  for (int row = 0; row < 3; ++row) {
+    size_t end = edit_line(s, n, i, width);
+    if (y < 20 || row == 2 || end == n) {
+      while (i < end) {
+        int w = edit_width((unsigned char)s[i]);
+        if (x < w / 2) break;
+        x -= w;
+        i += edit_cluster(s + i, end - i);
+      }
+      return i;
+    }
+    i = end + (s[end] == '\n');
+    y -= 20;
+  }
+  return i;
+}
+
+static void edit_preview(const RFEdit *e, const char *text, int width, const char *ime, char *out)
+{
+  size_t n = strlen(text), i = edit_top(e, text, n, width);
+  char *limit = out + RF_TEXT_SIZE - 1;
+  for (int row = 0; row < 3; ++row) {
+    size_t end = edit_line(text, n, i, width);
+    while (i <= end) {
+      if (i == end && end < n && text[i] != '\n') break;
+      if (i == e->caret && limit - out > (ptrdiff_t)strlen(ime)) {
+        memcpy(out, ime, strlen(ime)); out += strlen(ime); *out++ = '|';
+      } else if (i == e->anchor && out < limit) *out++ = ':';
+      if (i == end) break;
+      size_t bytes = edit_cluster(text + i, end - i);
+      if (bytes > (size_t)(limit - out)) { *out = 0; return; }
+      memcpy(out, text + i, bytes); out += bytes; i += bytes;
+    }
+    if (end == n || row == 2 || out == limit) break;
+    *out++ = '\n';
+    i = end + (text[end] == '\n');
   }
   *out = 0;
 }

@@ -170,7 +170,10 @@ int main(int argc, char **argv)
     CHECK(replies[0].key.time == 520);
     CHECK(!replies[0].from_me && replies[1].from_me);
     CHECK(!strcmp(replies[0].author, "Fixture replier"));
-    CHECK(!strcmp(replies[0].text, "Second thread reply under the root"));
+    CHECK(!strncmp(replies[0].text, "Second thread reply under the root", 34));
+    char *whole = rf_store_body(&store, RF_MESS, room, "$helm-root", replies[0].id);
+    CHECK(whole && strlen(whole) > 4200 && !strcmp(whole + strlen(whole) - 6, "雪END"));
+    sqlite3_free(whole);
     CHECK(!strcmp(replies[1].id, "$helm-reply-one"));
     CHECK(replies[1].key.time == 510);
     CHECK(!strcmp(replies[1].text, "First thread reply under the root"));

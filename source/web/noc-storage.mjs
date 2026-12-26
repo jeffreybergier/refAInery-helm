@@ -43,8 +43,8 @@ function restore(db, fs) {
   });
 }
 
-function mirror(db, root, failed) {
-  const dirty = new Map();
+export function mirror(db, root, failed, retryQuota) {
+  let dirty = new Map();
   let timer, pending, broken = false;
   function fail() {
     if (!broken) failed();
@@ -88,13 +88,19 @@ function mirror(db, root, failed) {
     if (broken) throw new Error('Storage unavailable');
     // Never issue a dependent batch until the previous commit succeeds.
     // In particular, a quota failure cannot leave holes in a newer image.
-    if (pending) { await pending; return flush(); }
+    while (pending) await pending;
     if (!dirty.size) return;
+    pending = commit().finally(() => { pending = undefined; });
+    await pending;
+  }
+  async function commit() {
+    const batch = dirty;
+    dirty = new Map();
     let tx;
     try {
       tx = db.transaction('blocks', 'readwrite', { durability: 'strict' });
       const store = tx.objectStore('blocks');
-      for (const [name, {node, blocks, cut}] of dirty) {
+      for (const [name, {node, blocks, cut}] of batch) {
         const removed = root.contents[name] !== node;
         if (cut !== Infinity) store.delete(IDBKeyRange.bound([name, removed ? -1 : cut], [name, Infinity]));
         if (removed) continue;
@@ -104,25 +110,36 @@ function mirror(db, root, failed) {
           if (start < node.usedBytes) store.put(node.contents.slice(start, Math.min(start + blockSize, node.usedBytes)), [name, i]);
         }
       }
-      dirty.clear();
-      pending = new Promise((resolve, reject) => {
+      await new Promise((resolve, reject) => {
         tx.oncomplete = () => broken ? reject(new Error('Storage unavailable')) : resolve();
         tx.onabort = () => reject(tx.error);
       });
-      await pending;
-      pending = undefined;
     } catch (error) {
       try { tx?.abort(); } catch { /* already aborted */ }
+      if (!broken && error?.name === 'QuotaExceededError' && retryQuota) {
+        // Keep the last committed database intact. Retry from current MEMFS
+        // bytes, including truncations and writes made during the abort.
+        for (const [name, old] of batch) {
+          const entry = dirty.get(name);
+          if (!entry) dirty.set(name, old);
+          else {
+            entry.cut = Math.min(entry.cut, old.cut);
+            for (const i of old.blocks) entry.blocks.add(i);
+          }
+        }
+        await retryQuota();
+        if (!broken) return commit();
+      }
       fail(); throw error;
     }
   }
-  addEventListener('pagehide', () => flush().catch(fail));
-  document.addEventListener('visibilitychange', () => { if (document.hidden) flush().catch(fail); });
+  globalThis.addEventListener?.('pagehide', () => flush().catch(fail));
+  globalThis.document?.addEventListener('visibilitychange', () => { if (document.hidden) flush().catch(fail); });
   db.onversionchange = () => { db.close(); fail(); };
   return flush;
 }
 
-export async function mountCache(fs, scope, failed) {
+export async function mountCache(fs, scope, failed, retryQuota) {
   if (!/^[0-9a-f]{64}$/u.test(scope)) throw new Error('No authenticated cache scope');
   const name = `helm-sqlite-v1-${scope}`;
   // Two in-memory SQLite images must never overwrite each other's pages.
@@ -137,5 +154,5 @@ export async function mountCache(fs, scope, failed) {
   const db = await openDatabase(name);
   const root = fs.mkdir(rootPath);
   await restore(db, fs);
-  return mirror(db, root, failed);
+  return mirror(db, root, failed, retryQuota);
 }

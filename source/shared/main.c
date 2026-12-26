@@ -252,12 +252,6 @@ static void reveal_leaf(App *app)
   pan_to(app, strip_width(app) - app->viewport_w);
 }
 
-#ifdef __EMSCRIPTEN__
-extern void rf_web_editing(int active);
-extern void rf_web_ime_rect(const char *preview, size_t caret, int x, int y,
-                            int width, int viewport_w, int viewport_h);
-#endif
-
 static void stop_text(App *app)
 {
   if (app->text_pane) {
@@ -266,9 +260,6 @@ static void stop_text(App *app)
     app->text_pane = NULL;
   }
   SDL_StopTextInput();
-#ifdef __EMSCRIPTEN__
-  rf_web_editing(0);
-#endif
 }
 
 static void place_text_input(const App *app, SDL_Rect box)
@@ -289,9 +280,6 @@ static void start_text(App *app, SDL_Rect box)
   app->text_pane = app->pane;
   place_text_input(app, box);
   SDL_StartTextInput();
-#ifdef __EMSCRIPTEN__
-  rf_web_editing(app->pane->screen == DETAIL);
-#endif
 }
 
 static const char *module_name(RFModule module)
@@ -2097,12 +2085,7 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
       app->gesture = -1;
     }
     target->edit.caret = edit_hit(&target->edit, target->draft, box.w, x - left, y - box.y - 8);
-    if (event == 2) {
-      cancel_pointer(app);
-#ifdef __EMSCRIPTEN__
-      rf_web_editing(1);
-#endif
-    }
+    if (event == 2) cancel_pointer(app);
     app->dirty = 1;
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
@@ -2339,11 +2322,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
           app->dirty = 1;
         }
       }
+#ifndef __EMSCRIPTEN__
       else if (event->key.keysym.sym == SDLK_RETURN && compose_ready(app)) {
         /* Queue via the same path as the button. */
         SDL_Rect queue = queue_box(app);
         click(app, queue.x + queue.w / 2, queue.y + queue.h / 2);
       }
+#endif
       break;
     default: break;
   }
@@ -2569,39 +2554,50 @@ static int render_frame(App *app, const char *snapshot)
 static App *browser_app;
 extern void rf_web_observe_viewport(void);
 
-/* The browser only bridges platform events. Selection, draft commits and
- * byte limits use the same editor as native SDL input. */
-static char browser_text[RF_TEXT_SIZE];
-EMSCRIPTEN_KEEPALIVE char *rf_browser_selection(void)
+extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
+                          int viewport_w, int viewport_h, int color, int limit);
+
+static int browser_editable(App *app)
 {
-  Pane *p = browser_app ? browser_app->text_pane : NULL;
-  if (!p || !p->writing || p->screen != DETAIL) return NULL;
-  size_t a = p->edit.anchor, b = p->edit.caret;
-  if (a > b) { size_t tmp = a; a = b; b = tmp; }
-  if (b > strlen(p->draft)) return NULL;
-  memcpy(browser_text, p->draft + a, b - a);
-  browser_text[b - a] = 0;
-  return browser_text;
+  Pane *p = &app->panes[DETAIL];
+  return app->leaf == DETAIL && app->text_pane == p && p->writing &&
+    !app->photo[0] && !p->reader.text && !p->reply_open && !p->picker_view &&
+    !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0] &&
+    (!app->networked || (app->writable && p->can_queue));
 }
 
-EMSCRIPTEN_KEEPALIVE void rf_browser_input(int preedit, int length)
+/* The browser owns native selection and undo. Only committed edits cross
+ * into the shared draft, never intermediate IME conversion text. */
+static char browser_text[RF_TEXT_SIZE];
+EMSCRIPTEN_KEEPALIVE char *rf_browser_buffer(void) { return browser_text; }
+
+EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
 {
   App *app = browser_app;
-  Pane *p = app ? app->text_pane : NULL;
-  if (!p || !p->writing || p->screen != DETAIL) return;
-  if (length < 0 || length > TEXT_LIMIT) {
-    p->notice = "Draft full";
-    p->composition[0] = 0;
-  } else {
-    browser_text[length] = 0;
-    if (preedit) memcpy(p->composition, browser_text, (size_t)length + 1);
-    else {
-      p->composition[0] = 0;
-      if (edit_insert(&p->edit, p->draft, browser_text)) draft_flush(app);
-      else p->notice = "Draft full";
-    }
-  }
+  if (!app || !browser_editable(app)) return 0;
+  Pane *p = app->text_pane;
   app->dirty = 1;
+  p->composition[0] = preedit ? ' ' : 0;
+  if (preedit) return 1;
+  static const char full[] = "Draft full";
+  if (length < 0 || length > TEXT_LIMIT || memchr(browser_text, 0, (size_t)length)) {
+    p->notice = full;
+    return 0;
+  }
+  if (p->notice == full) p->notice = NULL;
+  browser_text[length] = 0;
+  if (strcmp(p->draft, browser_text)) {
+    memcpy(p->draft, browser_text, (size_t)length + 1);
+    p->edit.caret = p->edit.anchor = (size_t)length;
+    draft_flush(app);
+  }
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE void rf_browser_submit(void)
+{
+  App *app = browser_app;
+  if (app && browser_editable(app) && compose_ready(app)) activate_control(app, ELEM_QUEUE);
 }
 
 EMSCRIPTEN_KEEPALIVE void rf_browser_resize(int w, int h)
@@ -2617,7 +2613,14 @@ static void browser_frame(void *data)
 {
   App *app = data;
   int drew = advance(app, 0);
-  if (drew > 0) (void)render_frame(app, NULL);
+  if (drew > 0) {
+    (void)render_frame(app, NULL);
+    SDL_Rect box = composer_box(app);
+    SDL_Color ink = app->theme->ink;
+    rf_web_editor(browser_editable(app) ? app->text_pane->draft : NULL,
+                  pane_x(app, DETAIL) + box.x, box.y, box.w, box.h,
+                  app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b, TEXT_LIMIT);
+  }
   /* No pthread join on the browser main thread. The page owns this process. */
   if (drew < 0) {
     browser_app = NULL;

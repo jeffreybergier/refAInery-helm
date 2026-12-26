@@ -135,12 +135,18 @@ static void draw_pane(App *app)
   const char *status = app->pane->notice ? app->pane->notice : app->networked ?
     (app->writable ? "NOC  /  LOCAL CACHE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
     "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+#ifdef __EMSCRIPTEN__
+  const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
+  if (app->pane->writing && app->pane->screen == DETAIL && !app->pane->notice) status = send_hint;
+#elif defined(RF_NOC_CLIENT)
+  const char *send_hint = "Enter to send · Shift+Enter for a new line";
+#endif
 #ifdef RF_NOC_CLIENT
   if (app->networked && !app->pane->notice) {
     int health = rf_noc_worker_health(app->noc, app->pane->screen == HOME ? 0 : app->pane->module);
     if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
       status = app->pane->view_root[0] ? "Thread · read only" : app->pane->can_queue ?
-        "Enter to send · Shift+Enter for a new line" : app->writable ?
+        send_hint : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
     Pane *p = app->pane;
     int detail = p->screen == DETAIL && p->thread[0] && !p->request_only;

@@ -38,19 +38,17 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   const char *prompt = module == RF_MESS ? "Write a message" :
     app->networked && !p->thread[0] ? "Write a goal" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
+#ifndef __EMSCRIPTEN__
   char preview[RF_TEXT_SIZE];
+#endif
   if (live && p->artwork[0]) prompt = "Sticker attached";
   else if (live && p->writing) {
-    SDL_Rect box = composer_box(app);
-    size_t caret = edit_preview(&p->edit, p->draft, box.w, p->composition, preview);
 #ifdef __EMSCRIPTEN__
-    if (pass->paint && app->text_pane == p)
-      rf_web_ime_rect(preview, caret, pane_x(app, DETAIL) + box.x, box.y,
-                      box.w, app->viewport_w, app->height);
+    prompt = ""; /* The native browser editor paints inside the SDL plate. */
 #else
-    (void)caret;
-#endif
+    edit_preview(&p->edit, p->draft, composer_box(app).w, p->composition, preview);
     prompt = preview;
+#endif
   } else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });

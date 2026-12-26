@@ -6,13 +6,14 @@ var Module = {
   nocRevoked: false,
   nocUnauthorized() {
     this.nocRevoked = true;
-    this.editing(false);
+    this.editing(null);
     this.canvas.hidden = true;
     document.getElementById('status').textContent = 'Your NOC session is no longer authorized.';
     document.getElementById('sign-in').hidden = false;
   },
   storageError(message = 'Could not save HELM data. Check browser storage, then reload.') {
     this.nocRevoked = true;
+    this.editing(null);
     this.canvas.hidden = true;
     document.getElementById('status').textContent = message;
   },
@@ -59,8 +60,8 @@ var Module = {
       },
     );
   },
-  editing(active) {
-    if (!active || this.nocRevoked) {
+  editing(draft, x, y, w, h, viewportWidth, viewportHeight, color, limit) {
+    if (draft == null || this.nocRevoked) {
       if (this.field) {
         this.field.remove();
         this.field = null;
@@ -68,49 +69,48 @@ var Module = {
       }
       return;
     }
-    if (this.field) { this.field.focus({preventScroll: true}); return; }
-    // An input-method target, not a second composer. It never owns a draft.
-    const field = this.field = document.createElement('textarea');
+    const fresh = !this.field;
+    const field = this.field ??= this.createEditor(limit);
+    const sx = 100 / viewportWidth, sy = 100 / viewportHeight;
+    Object.assign(field.style, {
+      left: `${(x + 3) * sx}%`, top: `${(y + 3) * sy}%`,
+      width: `${(w - 6) * sx}%`, height: `${(h - 6) * sy}%`,
+      color: `#${color.toString(16).padStart(6, '0')}`,
+    });
+    // Repainting the canvas must not reset native selection, undo or scroll.
+    if (!field.composing && field.value !== draft) {
+      field.value = field.committed = draft;
+      field.setSelectionRange(draft.length, draft.length);
+      field.scrollTop = field.scrollHeight;
+    }
+    if (fresh) field.focus({preventScroll: true});
+  },
+  createEditor(limit) {
+    const field = document.createElement('textarea');
+    field.committed = '';
     field.className = 'ime';
     field.setAttribute('aria-label', 'Composer input');
     field.autocomplete = 'off';
     field.spellcheck = false;
-    const send = (value, preedit = false) => {
+    const encoder = new TextEncoder();
+    const commit = () => {
       if (this.nocRevoked || field !== this.field || this.canvas.hidden) return;
-      const ptr = this._rf_browser_selection();
-      if (!ptr) return;
-      const bytes = new TextEncoder().encode(value.replaceAll('\r\n', '\n'));
-      if (bytes.length <= 3000) this.HEAPU8.set(bytes, ptr);
-      this._rf_browser_input(Number(preedit), bytes.length);
+      const bytes = encoder.encode(field.value);
+      if (bytes.length <= limit) this.HEAPU8.set(bytes, this._rf_browser_buffer());
+      if (this._rf_browser_input(0, bytes.length)) field.committed = field.value;
+      else field.value = field.committed;
     };
-    let composing = false;
-    field.addEventListener('compositionstart', () => { composing = true; });
-    field.addEventListener('compositionupdate', e => send(e.data, true));
-    field.addEventListener('compositionend', e => {
-      composing = false;
-      send(e.data, !e.data); // cancellation must not delete the selection
-      field.value = '';
+    field.addEventListener('compositionstart', () => {
+      field.composing = true;
+      this._rf_browser_input(1, 0);
     });
-    field.oninput = e => {
-      if (!composing && !e.isComposing && e.inputType === 'insertText' && e.data) send(e.data);
-      if (!composing) field.value = '';
-    };
-    field.onpaste = e => {
-      e.preventDefault();
-      const text = e.clipboardData.getData('text/plain');
-      if (text && !composing) send(text);
-    };
-    field.oncopy = field.oncut = e => {
-      e.preventDefault();
-      if (composing || this.nocRevoked || this.canvas.hidden) return;
-      const ptr = this._rf_browser_selection();
-      if (!ptr || !this.HEAPU8[ptr]) return;
-      const bytes = this.HEAPU8.subarray(ptr, this.HEAPU8.indexOf(0, ptr));
-      e.clipboardData.setData('text/plain', new TextDecoder().decode(bytes));
-      if (e.type === 'cut') send('');
-    };
+    field.addEventListener('compositionend', () => {
+      field.composing = false;
+      commit();
+    });
+    field.oninput = e => { if (!field.composing && !e.isComposing) commit(); };
     this.canvas.parentElement.append(field);
-    field.focus({preventScroll: true});
+    return field;
   },
   observeViewport() {
     const viewport = this.canvas.parentElement;
@@ -126,11 +126,15 @@ var Module = {
   },
 };
 
-// Let the platform generate input/clipboard events instead of also receiving
-// SDL keypress text. Navigation and editor commands still go through SDL.
-for (const type of ['keydown', 'keypress']) window.addEventListener(type, e => {
+// Keep SDL's global keyboard listeners from editing the same text twice.
+// Let Firefox handle selection, clipboard, undo, Enter and IME confirmation.
+for (const type of ['keydown', 'keypress', 'keyup']) window.addEventListener(type, e => {
   if (e.target !== Module.field) return;
-  const command = e.ctrlKey || e.metaKey;
-  if (e.isComposing || e.keyCode === 229 || (command ? /^[cxv]$/i.test(e.key) : e.key.length === 1))
-    e.stopImmediatePropagation();
+  const composing = e.isComposing || Module.field.composing || e.keyCode === 229;
+  if (!composing && e.key === 'Escape') return;
+  e.stopImmediatePropagation();
+  if (!composing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (type === 'keydown' && !e.repeat && !Module.canvas.hidden) Module._rf_browser_submit();
+  }
 }, true);

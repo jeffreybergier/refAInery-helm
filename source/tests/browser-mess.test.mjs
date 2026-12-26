@@ -127,26 +127,34 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
   for (const key of ['Tab', 'h', 'i']) await pw('press', tab, key);
   await waitFor(async () => (await pw('evaljs', tab, '({ active: document.activeElement.tagName })')).active === 'TEXTAREA', 'no input adapter');
-  const imePosition = () => pw('evaljs', tab, `(() => {
-    const {left, top, bottom} = document.activeElement.getBoundingClientRect();
-    return {left, top, bottom, height: innerHeight};
+  const editor = () => pw('evaljs', tab, `(() => {
+    const f = document.activeElement;
+    return {value: f.value, selected: f.value.slice(f.selectionStart, f.selectionEnd),
+      visible: getComputedStyle(f).opacity === '1' && f.clientWidth > 100,
+      scrollable: f.scrollHeight > f.clientHeight};
   })()`);
-  const end = await imePosition();
-  assert.ok(end.top > end.height / 2 && end.bottom <= end.height);
-  await pw('press', tab, 'Home');
-  await waitFor(async () => (await imePosition()).left < end.left, 'IME target did not follow Home');
-  await pw('press', tab, 'End');
-  await waitFor(async () => (await imePosition()).left === end.left, 'IME target did not follow End');
+  assert.equal((await editor()).value, 'hi');
+  assert.ok((await editor()).visible);
+  await pw('press', tab, 'Shift+ArrowLeft');
+  assert.equal((await editor()).selected, 'i');
+  for (const key of ['ArrowRight', 'Enter', 'a', 'Enter', 'b', 'Enter', 'c', 'ArrowUp', 'Shift+Home'])
+    await pw('press', tab, key);
+  assert.equal((await editor()).selected, 'b');
+  assert.ok((await editor()).scrollable);
+  assert.equal(seen.sent.length, 0);
+  await pw('press', tab, 'Control+a');
   await pw('evaljs', tab, `(() => {
     const field = document.activeElement;
-    for (const [type, data] of [['compositionstart', ''], ['compositionupdate', 'か'], ['compositionend', ''],
-                               ['compositionstart', ''], ['compositionupdate', 'ゆき'], ['compositionend', '雪']])
-      field.dispatchEvent(new CompositionEvent(type, {data, bubbles: true}));
-    const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', '日本語');
-    field.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+    const ime = (type, data) => field.dispatchEvent(new CompositionEvent(type, {data, bubbles: true}));
+    ime('compositionstart', ''); ime('compositionupdate', 'か'); ime('compositionend', '');
+    document.execCommand('insertText', false, 'hi');
+    ime('compositionstart', ''); ime('compositionupdate', 'ゆき');
+    field.setRangeText('雪', field.selectionStart, field.selectionEnd, 'end');
+    ime('compositionend', '雪');
+    document.execCommand('insertText', false, '日本語');
     return {ok: true};
   })()`);
+  assert.equal((await editor()).value, 'hi雪日本語');
   await delay(750);
   cachedOnly = true;
   const before = seen.list;
@@ -158,7 +166,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture MESS'), 'cached thread unavailable');
   cachedOnly = false;
-  for (const key of ['Tab', 'Enter']) await pw('press', tab, key);
+  await pw('press', tab, 'Tab');
+  await waitFor(async () => (await editor()).value === 'hi雪日本語', 'draft not restored in textarea');
+  await pw('press', tab, trustedLocal ? 'Control+Enter' : 'Meta+Enter');
   await waitFor(() => seen.sent.length, 'the restored draft did not send');
   assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi雪日本語']]);
   if (trustedLocal) {

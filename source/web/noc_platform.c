@@ -9,26 +9,9 @@
 
 #define RF_BODY_MAX (8u * 1024u * 1024u)
 
-void rf_web_editing(int active)
-{
-  EM_ASM({ Module.editing($0); }, active);
-}
-
-/* RF_FIELD uses 12/8/15 padding and 14px type with 19px line spacing.
- * Anchor the real input at the start of the marked text. The browser tracks
- * the caret within the active composition itself. */
-EM_JS(void, rf_web_ime_rect, (const char *preview, size_t caret, int x, int y,
-                              int width, int viewport_w, int viewport_h), {
-  const field = Module.field;
-  if (!field || !viewport_w || !viewport_h) return;
-  const lines = (caret ? UTF8ToString(preview, caret) : "").split("\n");
-  const ctx = Module.imeMeasure || (Module.imeMeasure = document.createElement("canvas").getContext("2d"));
-  ctx.font = "400 14px system-ui, sans-serif";
-  const advance = ctx.measureText(lines[lines.length - 1]).width;
-  const left = Math.max(0, Math.min(viewport_w - 1, x + 12 + advance, x + width - 15));
-  field.style.left = (100 * left / viewport_w) + "%";
-  field.style.top = (100 * (y + 8 + 19 * (lines.length - 1)) / viewport_h) + "%";
-  field.style.width = (100 * Math.max(1, Math.min(viewport_w, x + width - 15) - left) / viewport_w) + "%";
+EM_JS(void, rf_web_editor, (const char *draft, int x, int y, int w, int h,
+                            int viewport_w, int viewport_h, int color, int limit), {
+  Module.editing(draft ? UTF8ToString(draft) : null, x, y, w, h, viewport_w, viewport_h, color, limit);
 });
 
 void rf_web_observe_viewport(void)

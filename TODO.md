@@ -1,60 +1,105 @@
 # HELM 1.0 — finish existing workflows
 
-Freeze new features until the shared SDL client is dependable. Legacy NOC is the behavior reference, not a pixel template. WASM and iOS ship the same SDL workflows. Retain legacy routing until cutover acceptance. Use isolated fixtures only. See `docs/SPEC.md` for the release contract.
+Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. Legacy NOC is the behavior reference, not a pixel template. Keep legacy routing until cutover acceptance. Use isolated fixtures only; no live sends. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
 
 ## Acceptance checkpoint — 2026-12-26
 
-See [TODO2.md](TODO2.md) for MESS results by platform. Checked implementation and automated tests below do not imply interactive acceptance on both targets. All sends used synthetic data. Legacy routing remains in place.
+The FLOOR design is accepted for now after the Chromium walkthrough. The fictional preview rejects mutations. Automated checks, standalone queueing and successful builds do not establish connected acceptance on either target.
 
-- [x] Firefox and iOS 6 VM, standalone: draft persistence, multiline queueing, reading position and fading scroll indicators. Standalone queueing does not test delivery.
-- [x] Chromium, isolated NOC: outgoing LINE artwork, permanent rejection and retry, offline queue drain and lost-ack recovery. Server records confirmed no duplicate effects in these runs.
-- [ ] **Next: interactive FLOOR walkthrough.** Start with Goals/Pi/All, sorting, unread filtering and FIND. Open Fixture FLOOR, test transcript controls and Stats, then exercise authorized actions against synthetic targets only.
-- [ ] Complete the remaining MESS checks in TODO2.md and repeat connected workflows on iOS. The iOS 6 standalone preview is not a connected test; iOS 15 ARM64 acceptance is still open.
+1. **Next: connected FLOOR actions.** Use isolated NOC to verify live transitions, authorization, targeting and recovery. Compare with legacy NOC.
+2. Finish the MESS interactive checks below. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
+3. Complete the shared device, storage and recovery checks before cutover.
 
-## 1. Reading first
+## FLOOR — goals as conversations
 
-- [x] Store full incoming FLOOR text blocks and MESS message text separately from bounded previews. Tap a row to page through its body and use Quote for reply context.
-- [x] Schedule a one-time replay of old cached history. Store complete separately fetched thread replies and fall back to message text when rich parts overflow.
-- [ ] Compare recovered oversized messages, quoted roots, thread replies and mixed-script wrapping on both targets.
-- [x] Anchor a scrolled timeline on prepend/append, follow the pinned tail and restore the parent position after thread browsing.
-- [x] Host SDL regressions for same-count reorder, anchor deletion with a simultaneous prepend, and resize during reading.
-- [ ] Verify live removals during touch scrolling on both targets.
-- [x] Persist timeline event/inset per conversation in shared SQLite. Verify scope checks, cached rooms, draft reload and lost-ack recovery on browser fixtures.
-- [x] Exercise sparse writes and a simulated quota abort on an 8 MiB browser cache. Hold dispatch until the failed blocks and intervening edits commit.
-- [ ] Stress real browser quota exhaustion, cold reloads and reading restoration after offline deletion.
-- [x] Show initial connection, empty lists, read-only state and failed list refreshes.
-- [x] Track list and selected history refreshes independently. Distinguish offline, authorization failure, empty transcripts and stale detail data.
+### Implemented and reviewed in Chromium
 
-- [x] Add FLOOR transcript tier and order controls. Open Stats immediately and handle large responses off the render thread.
-- [ ] Verify the FLOOR chat toolbar, participant switching and chart scrolling on small iOS screens and compare mixed-card transcripts with legacy NOC.
+- [x] Show one row per goal or standalone Pi conversation with a message preview, activity age, status and unread marker. Include child matches and unread state without disclosure rows. Keep Goals/Pi/All, creation-time sorting, unread filtering, FIND and the inline goal composer.
+- [x] Use attributed chat bubbles, four-line previews with a full-text reader, compact tools, delegation events, muted thinking and failure styling. Activity and Thinking can include timestamped child output already in the cache.
+- [x] Place View, Agents, Stats and More below the composer. Retain transcript tiers and ordering. Switch between grouped transcripts, including children newer than the root, without transferring root-only actions.
+- [x] Open Stats immediately and process large responses off the render thread. Review per-agent and combined activity bars, event markers, delegation spans, token mix, costs, models and tools. Inspect bars and spans by tapping.
+- [x] Review the [FLOOR design](docs/FLOOR-CHAT.md) with fictional conversations in Chromium (`95bef48`). Keep the existing design for now.
 
-## 2. Trustworthy lists
+### Connected and device checks
 
-- [x] Remove the 256-session and 64-request cutoffs; expose oldest-first ordering and MESS unread markers.
-- [x] Profile a 6,000-session SQLite refresh. Index run and parent lookups, link matching children once and sort the visible units with qsort.
-- [ ] Measure on devices. The session projection is still materialized on the UI thread.
-- [x] Reconcile replacement request sets, including removals. Refresh open cancel and wrap eligibility when status changes.
-- [x] Keep one inbox row per goal and open grouped transcripts through Agents, including children newer than the root.
-- [ ] Verify queued-to-running transitions without reopening, sort options, unread filters and receipts against legacy NOC.
+- [ ] Watch a queued goal become a running conversation without reopening. Compare scope, creation order, unread filters, receipts and FIND with legacy NOC as children update.
+- [ ] Exercise goal submission, replies, steering, ad-hoc prompts, mark read, wrap-up and confirmed cancellation against authorized synthetic targets. Verify disabled or forbidden actions, agent switching, draft isolation and actual server effects.
+- [ ] Compare mixed-card transcripts with legacy NOC. Check tier changes, child backfill, ordering and reader position during live updates.
+- [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with legacy NOC.
 
-## 3. Dependable composition and actions
+## MESS — two-way chat
 
-- [x] Use the same server and target authorization on both platforms. Supply JSON for cancel and wrap-up.
-- [x] Use native multiline editing, selection, clipboard and IME in the browser and on iOS. Return inserts a newline; Ctrl/⌘+Enter sends in the browser. Preserve text when selecting a sticker.
-- [x] Keep common combining, kana, flag and joined emoji sequences together when wrapping messages. Exercise synthetic IME cancellation/commit and paste through Chromium, and reject duplicate SDL composer input.
-- [x] Firefox: confirm Japanese conversion and candidate placement. iOS 6 VM: verify native multiline scrolling, keyboard clearance and tap-history dismissal without losing the draft.
-- [ ] Finish real-input coverage: Japanese conversion and cancellation on iOS, native selection and clipboard on both targets, and edits during live updates.
-- [x] Persist sticker and emoji bindings with per-conversation drafts. Block navigation and queueing when a draft write fails.
-- [x] Exit the host process during dispatch and reopen SQLite for MESS, goals, replies, steering and ad-hoc prompts. Reconcile chat by status; reuse durable FLOOR payloads; leave uncertain prompts unknown without replay.
-- [x] Chromium MESS: reconnect with two queued messages and recover a delayed acknowledgement; verify order and server effect counts.
-- [ ] Kill and restart the client during dispatch on both targets. Repeat reconnect tests on iOS and exercise FLOOR recovery on both. Check actual server effect counts separately from UI status.
+Acceptance: open at the newest message, read both sides and received artwork, type a reply and see it exactly once. Sending attachments and Phase 4 actions are out of scope.
 
-## 4. Acceptance before lifting the freeze
+### Implemented
 
-- [ ] Regression tests for every fix. Exercise every visible control against isolated NOC, not just the model.
+- [x] Store verified account ownership from history, events and threads in SQLite. Never infer ownership from names or unverified send identities. Show grouped left/right bubbles, wrapped text, variable heights, timestamps and date separators.
+- [x] Explain read-only rooms and allow authorized text with independent multiline drafts. Put service filters at the bottom of the list and PACKS/CLEAR below the composer, aligned to its outer edges.
+- [x] Show optimistic outgoing messages, pending and failure states. Check send status before retrying a lost acknowledgement; retire local bubbles by exact event ID. Cover status-404 retry and scoped browser transport.
+- [x] Load visible photos and stickers, preserve aspect ratios and captions, render inline custom emoji and support full-screen viewing with tap or Escape to dismiss. Show loading and failure states. Unsupported originals or those exceeding the 4 MiB decoded-RGBA limit without a suitable derivative show as unavailable.
+- [x] Preserve same-second insertion order and show in-flight sends before the HTTP response. Refresh the open picker after worker commits. Browsing a pack does not permanently retain its assets; explicit import promotes them.
+
+### Interactive results — standalone previews (local queue only)
+
+- [x] Firefox and iOS 6 VM: native multiline editing, independent draft persistence, scrolling, fading indicators and reading-position restoration. Queue English, multiline Japanese and emoji messages, including rapid sends and sending from older history.
+- [x] Firefox: Japanese conversion and candidate placement. iOS 6 VM: Return adds a line, the keyboard leaves Send visible and tapping history dismisses it without sending or losing the draft.
+- [x] Verify full-color, unclipped faces in a 2× Chromium bubble and point-sized layout, artwork color and Japanese keyboard clearance on the iOS 6 VM.
+- [ ] Recheck emoji edges and text sharpness in Firefox.
+
+### Interactive results — Chromium with isolated NOC
+
+- [x] Fixture LINE: standalone sticker and pack emoji render in their original outgoing rows after reload without resending. These were colored fixture squares, not a provider history echo.
+- [x] Fixture MESS: inspect inline artwork, reaction counts, text fallback and the refused attachment's unavailable state.
+- [x] Permanent rejection: Retry checked status and returned to Failed with one rejection and no delivery.
+- [x] Offline: two messages drained in order after reconnect, each delivered once. SENT and connectivity updated without reload; the rejected message stayed failed.
+- [x] Lost acknowledgement: delay the response for 9.5 s with an 8 s timeout. Confirm one accepted operation, one delivery, a status lookup and final SENT without manual retry.
+
+### Remaining interactive checks
+
+- [ ] Confirm Quote → original → both replies → Back restores the parent position. Compare recovered oversized bodies, quoted roots, thread replies and mixed-script wrapping on both targets.
+- [ ] Check successful photo viewing and dismissal, service filters, unread markers, pack emoji inside mixed text and reconciliation when history echoes the artwork.
+- [ ] Verify imported packs offline after a cold start and after media clear on each platform. Repeat connected artwork and recovery tests on iOS.
+- [ ] Exercise media and scrolling under memory pressure on iOS 6 and iOS 15. Verify oversized-photo derivatives.
+
+## Shared release checks
+
+### Reading, lists and storage
+
+- [x] Store full incoming FLOOR text blocks and MESS message text separately from bounded previews. Replay old cached history once, store separately fetched thread replies and fall back to message text when rich parts overflow.
+- [x] Start at latest, follow the pinned tail, anchor on prepend/append and restore the parent after thread browsing. Persist event and inset per conversation in shared SQLite. Host SDL covers same-count reorder, anchor deletion with simultaneous prepend and resize during reading.
+- [x] Show initial connection, empty lists, read-only state and failed refreshes. Track list and selected history refreshes independently. Distinguish offline, authorization failure, empty transcripts and stale detail data.
+- [x] Remove the 256-session and 64-request cutoffs. Profile a 6,000-session SQLite refresh, index run and parent lookups, link matching children once and sort visible units with qsort. Reconcile request removals and refresh open cancel/wrap eligibility when status changes.
+- [x] Persist browser SQLite files in credential-scoped IndexedDB after context verification, with one owning tab. Exercise sparse writes and a simulated quota abort on an 8 MiB cache. Hold dispatch until failed blocks and intervening edits commit.
+- [ ] Verify live removals during touch scrolling on both targets. Stress real browser quota exhaustion, cold reloads and reading restoration after offline deletion.
+- [ ] Measure large-list refresh on devices. The session projection is still materialized on the UI thread.
+
+### Composition and recovery
+
+- [x] Apply the same server and target permissions on both platforms. Supply JSON for cancel and wrap-up. Use native multiline editing, selection, clipboard and IME. Return inserts a newline; Ctrl/⌘+Enter sends in the browser.
+- [x] Keep common combining, kana, flag and joined emoji sequences together when wrapping. Test synthetic IME cancellation/commit and paste in Chromium; reject duplicate SDL composer input.
+- [x] Preserve text during sticker selection and persist sticker/emoji bindings with per-conversation drafts. Block navigation and queueing when a draft write fails.
+- [x] Exit the host process during dispatch and reopen SQLite for MESS, goals, replies, steering and ad-hoc prompts. Reconcile chat by status, reuse durable FLOOR payloads and leave uncertain prompts unknown without replay.
+- [ ] Finish real Japanese conversion and cancellation on iOS, native selection and clipboard on both targets, and edits during live updates.
+- [ ] Kill and restart both clients during dispatch. Repeat reconnect tests on iOS and exercise FLOOR recovery on both targets. Check server effect counts separately from UI status.
+
+## Automated verification
+
+- [x] Latest FLOOR redesign: `make -j4 test analyze`, WASM and iOS preview builds, six harness/sample/smoke checks and 10 Chromium scenarios passed (FLOOR 001–007; MESS 001, 002 and 017). The iOS artifact is `build/ios-preview/RefAIneryPreview.ipa`; device interaction remains separate.
+- [x] Add isolated Chromium system tests with StrictDoc links and per-run evidence. Coverage includes draft recovery, send outcomes, pre-echo artwork, exact text echo, quote navigation, oversized bodies, photos, filters, arrival anchoring and synthetic FLOOR actions. These are not manual or iOS results.
+- [x] Earlier checks: 48 MESS provider tests, Matrix identity tests, isolated history/thread fixtures, host SDL snapshots, measured-row hit testing, long bodies, viewport anchoring, viewer controls and echo reconciliation.
+- [x] Isolated HTTPS NOC fixture: interrupted sends, status lookups and retry. WASM shared-intent and durability-barrier tests and two Chromium SDL tests. Both browser listeners fetched photo and inline emoji, reopened cached history offline and sent the restored draft once. Loopback verified lost-ACK reload reconciliation; the protected listener verified revocation.
+- [x] Host worker fixture: prefetch an imported pack without selecting its room and retain bytes across database reopen and media clear. Host regressions cover ownership classification, outgoing artwork layout, UTF-16 offsets and scale-aware text caching. Podman iOS preview build and analysis completed.
+
+## Before lifting the freeze
+
+- [ ] Add regression tests for every fix. Exercise every visible control against isolated NOC, not just the model.
 - [ ] Compare narrow phone, tablet and desktop workflows with legacy NOC. Test iOS VM and WASM independently, including live updates during composition.
 - [ ] Exercise long histories, large lists, cold caches, slow connections, disconnects, credential expiry and storage pressure.
-- [ ] Verify bounded memory, artwork caches, background replication, old-event invalidation, and scroll/frame latency on supported targets. Do not infer physical-device performance from a VM.
+- [ ] Verify bounded memory, artwork caches, background replication, old-event invalidation and scroll/frame latency. Do not infer physical-device performance from a VM.
 - [ ] Keep host tests and static analysis clean. Record target-specific gaps before release.
+
+## Deferred
+
+- [ ] Simplify MESS quote/thread navigation and distinguish a retry status check from an unknown delivery outcome.
 
 Defer mail, new modules, expanded media, additional themes, specialized controls, unrelated replication optimizations and retirement of legacy NOC. Prior engineering backlog is in Git history; release invariants still apply.

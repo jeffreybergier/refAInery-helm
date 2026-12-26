@@ -40,7 +40,7 @@ static RFRequest requests[4];
 
 static RFSessionQuery base_query(void)
 {
-  RFSessionQuery q = { .scope = RF_SCOPE_MANAGED, .sort = RF_SORT_SUBMITTED };
+  RFSessionQuery q = { .scope = RF_SCOPE_MANAGED, .sort = RF_SORT_NEWEST };
   return q;
 }
 
@@ -114,14 +114,30 @@ int main(void)
   assert(model.count == 1 && !strcmp(model.units[0].key, "request-a"));
   assert(!strcmp(model.units[0].session_key, "k1"));
 
-  /* Updated ordering is independent per direction. */
+  /* Later edits must not move an older goal ahead of a newer one. */
+  sessions[0].modified = 999;
   q = base_query();
-  q.sort = RF_SORT_UPDATED;
   assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
   assert(model.count == 2 && !strcmp(model.units[0].key, "request-b"));
-  q.sort = RF_SORT_UPDATED_ASC;
+  q.sort = RF_SORT_OLDEST;
   assert(rf_session_build(sessions, 5, requests, 2, &q, &model) == SQLITE_OK);
   assert(!strcmp(model.units[0].key, "request-a"));
+
+  /* First activity orders Pi sessions, even within a second. Missing dates
+   * stay last rather than borrowing the modification date. */
+  RFSession pi[3] = {sessions[3], sessions[3], sessions[3]};
+  strcpy(pi[0].key, "a");
+  strcpy(pi[1].key, "b");
+  strcpy(pi[2].key, "c");
+  strcpy(pi[1].d_first, "2026-12-20T00:00:00.900Z");
+  strcpy(pi[2].d_first, "2026-12-20T00:00:00.100Z");
+  q.scope = RF_SCOPE_PI;
+  assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 3 && !strcmp(model.units[0].key, "c") && !strcmp(model.units[2].key, "a"));
+  q = base_query();
+  q.scope = RF_SCOPE_PI;
+  assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
+  assert(model.count == 3 && !strcmp(model.units[0].key, "b") && !strcmp(model.units[2].key, "a"));
 
   /* Action gates. */
   assert(rf_session_cancellable(&requests[0]));
@@ -141,13 +157,14 @@ int main(void)
     for (int i = 0; i < 320; ++i) {
       (void)snprintf(key, sizeof key, "k%02d", i);
       (void)snprintf(title, sizeof title, "t%02d", i);
-      set_session(&many[i], key, title, 1000 + i * 7, "", 1, "", "", 0, "", "");
+      set_session(&many[i], key, title, 5000 - i, "", 1, "", "", 0, "", "");
+      snprintf(many[i].d_first, sizeof many[i].d_first, "2026-12-20T00:00:00.%03dZ", i);
     }
-    RFSessionQuery q2 = { .scope = RF_SCOPE_PI, .sort = RF_SORT_UPDATED };
+    RFSessionQuery q2 = { .scope = RF_SCOPE_PI, .sort = RF_SORT_NEWEST };
     assert(rf_session_build(many, 320, requests, 0, &q2, &big) == SQLITE_OK);
     assert(big.count == 320);
     for (int i = 1; i < 320; ++i) {
-      assert(big.units[i].updated <= big.units[i - 1].updated);
+      assert(big.units[i].created_ms < big.units[i - 1].created_ms);
       for (int j = 0; j < i; ++j)
         assert(strcmp(big.units[i].key, big.units[j].key));
     }
@@ -161,15 +178,17 @@ int main(void)
     RFSession s;
     char key[32];
     snprintf(key, sizeof key, "session-%05d", i);
-    set_session(&s, key, "large", i, "", 1, "", "", 0, "", "");
+    set_session(&s, key, "large", 6000 - i, "", 1, "", "", 0, "", "");
+    snprintf(s.d_first, sizeof s.d_first, "2026-12-20T00:00:%02d.%03dZ", i / 1000, i % 1000);
     assert(rf_store_session(&db, &s) == SQLITE_OK);
   }
   assert(rf_store_commit(&db) == SQLITE_OK);
   clock_t start = clock();
-  RFSessionQuery all = {.scope = RF_SCOPE_PI, .sort = RF_SORT_UPDATED_ASC};
+  RFSessionQuery all = {.scope = RF_SCOPE_PI, .sort = RF_SORT_OLDEST};
   assert(rf_session_refresh(&db, &all, &model) == SQLITE_OK && model.count == 6000);
   printf("6000-session refresh: %.1f ms CPU\n", (clock() - start) * 1000.0 / CLOCKS_PER_SEC);
-  for (size_t i = 0; i < model.count; ++i) assert(model.units[i].updated == (int64_t)i);
+  for (size_t i = 0; i < model.count; ++i)
+    assert(model.units[i].created_ms == model.units[0].created_ms + (int64_t)i);
   rf_store_close(&db);
   rf_session_clear(&model);
   puts("session-model: grouping, scope, search, unread, sort and gates passed");

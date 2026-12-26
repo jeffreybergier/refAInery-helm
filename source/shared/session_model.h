@@ -4,7 +4,7 @@
 #include "store.h"
 
 typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI, RF_SCOPE_ALL } RFSessionScope;
-typedef enum { RF_SORT_SUBMITTED, RF_SORT_UPDATED, RF_SORT_UPDATED_ASC } RFSessionSort;
+typedef enum { RF_SORT_NEWEST, RF_SORT_OLDEST } RFSessionSort;
 
 typedef struct {
   RFSessionScope scope;
@@ -26,7 +26,7 @@ typedef struct {
   int unread;
   int has_session;
   int has_request;
-  int64_t submitted;
+  int64_t created_ms; /* Goal receipt or first Pi activity; zero if unknown. */
   int64_t updated;
 } RFUnit;
 

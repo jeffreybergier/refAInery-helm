@@ -58,10 +58,10 @@ static int lower_contains(const char *hay, const char *needle)
   return 0;
 }
 
-static int64_t iso_seconds(const char *s)
+static int64_t iso_ms(const char *s)
 {
   int y, mo, d, hh, mm, ss;
-  if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) != 6)
+  if (!s || sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &hh, &mm, &ss) != 6)
     return 0;
   int yy = y - (mo <= 2);
   int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
@@ -69,15 +69,14 @@ static int64_t iso_seconds(const char *s)
   int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
   int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
   int64_t days = era * 146097 + doe - 719468;
-  return days * 86400 + hh * 3600 + mm * 60 + ss;
-}
-
-static int64_t submitted_of(const RFRequest *r, const RFSession *s)
-{
-  int64_t v = r ? iso_seconds(r->received) : 0;
-  if (!v && s) v = iso_seconds(s->j_received);
-  if (!v && s) v = iso_seconds(s->d_first);
-  return v;
+  int64_t ms = (days * 86400 + hh * 3600 + mm * 60 + ss) * 1000;
+  const char *fraction = strchr(s, '.');
+  if (fraction) {
+    ++fraction;
+    for (int scale = 100; scale && *fraction >= '0' && *fraction <= '9'; scale /= 10)
+      ms += (*fraction++ - '0') * scale;
+  }
+  return ms;
 }
 
 static int match_session(const RFSession *s, const char *q)
@@ -91,14 +90,12 @@ static int match_session(const RFSession *s, const char *q)
 
 static int compare_items(const Item *a, const Item *b, RFSessionSort sort)
 {
-  int c;
-  if (sort == RF_SORT_UPDATED)
-    c = b->unit.updated < a->unit.updated ? -1 : b->unit.updated > a->unit.updated ? 1 : 0;
-  else if (sort == RF_SORT_UPDATED_ASC)
-    c = a->unit.updated < b->unit.updated ? -1 : a->unit.updated > b->unit.updated ? 1 : 0;
-  else
-    c = b->unit.submitted < a->unit.submitted ? -1 : b->unit.submitted > a->unit.submitted ? 1 : 0;
-  if (c) return c;
+  int64_t x = a->unit.created_ms, y = b->unit.created_ms;
+  if (x != y) {
+    if (!x || !y) return x ? -1 : 1; /* Undated rows follow dated rows in either order. */
+    int ascending = x < y ? -1 : 1;
+    return sort == RF_SORT_OLDEST ? ascending : -ascending;
+  }
   return strcmp(a->unit.key, b->unit.key);
 }
 
@@ -185,8 +182,8 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     it->unit.managed = 1;
     it->unit.cancel = requests[i].cancel;
     it->unit.has_request = 1;
-    it->unit.submitted = iso_seconds(requests[i].received);
-    it->unit.updated = it->unit.submitted;
+    it->unit.created_ms = iso_ms(requests[i].received);
+    it->unit.updated = it->unit.created_ms / 1000;
     Lookup *slot = lookup(keys, capacity_keys, it->unit.key);
     if (!slot->key) *slot = (Lookup){it->unit.key, (int)count - 1};
     if (requests[i].run[0]) {
@@ -278,7 +275,8 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     it->unit.has_session = !!s;
     if (s) {
       it->unit.updated = s->modified;
-      it->unit.submitted = submitted_of(r, s);
+      if (!it->unit.created_ms) it->unit.created_ms = iso_ms(s->j_received);
+      if (!it->unit.created_ms) it->unit.created_ms = iso_ms(s->d_first);
     }
     if (r && r->goal[0])
       (void)snprintf(it->unit.title, sizeof it->unit.title, "%s", r->goal);

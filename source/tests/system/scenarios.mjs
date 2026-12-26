@@ -281,13 +281,17 @@ async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'
 async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
 add('HELM-FLOOR-001','Cycle Goals, Pi and All with sort and unread filters',list,async ({driver:d})=>{
   const s=await floor(d); assert.ok(has(s,'Goals') && has(s,'NEWEST') && !has(s,'Standalone Pi'));
-  await d.click('NEWEST'); await d.label('UPDATED'); await d.click('Goals');
+  await d.click('NEWEST'); await d.label('OLDEST'); await d.click('Goals');
   const pi=await d.label('Standalone Pi'); assert.ok(has(pi,'Pi') && !has(pi,'Fixture FLOOR'));
   await d.click('Pi');
-  const all=await d.label('All'); assert.ok(has(all,'Fixture FLOOR') && has(all,'Standalone Pi'));
+  const all=await d.label('All');
+  assert.ok(labels(all,'Fixture FLOOR')[0].y < labels(all,'Standalone Pi')[0].y);
+  await d.click('OLDEST');
+  const newest=await d.label('NEWEST');
+  assert.ok(labels(newest,'Standalone Pi')[0].y < labels(newest,'Fixture FLOOR')[0].y);
   await d.click('ALL'); await d.wait(s=>has(s,'UNREAD') && has(s,'Fixture FLOOR') && !has(s,'Standalone Pi'),'exclude read session');
   await d.click('UNREAD'); await d.label('Standalone Pi'); await d.click('All');
-  const goals=await d.label('Goals'); assert.ok(has(goals,'UPDATED') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
+  const goals=await d.label('Goals'); assert.ok(has(goals,'NEWEST') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{
   await floor(d); await d.click('FIND'); await d.label('Search sessions'); await d.press('z');

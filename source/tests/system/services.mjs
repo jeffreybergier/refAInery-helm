@@ -70,7 +70,10 @@ export async function services() {
           const row = response.result.rows[0].session;
           row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', agentId:'agent-001'};
           row.unread = true;
-          response.result.rows.push({revision:'1',session:{key:'2'.repeat(64),title:'Standalone Pi',modified:400}});
+          // Creation order deliberately opposes modification order.
+          row.job = {receivedAt:'2026-12-20T12:00:00Z'};
+          response.result.rows.push({revision:'1',session:{key:'2'.repeat(64),title:'Standalone Pi',modified:400,
+            digest:{firstActivity:'2026-12-21T12:00:00Z'}}});
         }
         return response;
       },

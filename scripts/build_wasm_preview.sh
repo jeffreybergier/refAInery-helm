@@ -18,19 +18,11 @@ fi
 printf '%s  %s\n' "$hash" "$src/sqlite.zip" | sha256sum -c -
 python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$src/sqlite.zip" "$src"
 sqlite="$src/sqlite-amalgamation-$version"
-cjson="$src/cjson-1.7.19"
-mkdir -p "$cjson"
-fetch_cjson() {
-  file=$1 digest=$2
-  if [ ! -f "$cjson/$file" ]; then
-    curl -fLsS "https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.19/$file" -o "$cjson/$file.download"
-    printf '%s  %s\n' "$digest" "$cjson/$file.download" | sha256sum -c -
-    mv "$cjson/$file.download" "$cjson/$file"
-  fi
-  printf '%s  %s\n' "$digest" "$cjson/$file" | sha256sum -c -
-}
-fetch_cjson cJSON.c 298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d
-fetch_cjson cJSON.h 25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee
+cjson=source/deps/cJSON
+if [ ! -f "$cjson/cJSON.c" ] || [ ! -f source/deps/stb/stb_image.h ]; then
+  echo 'Missing dependencies: run git submodule update --init --recursive' >&2
+  exit 1
+fi
 emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
 emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \

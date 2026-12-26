@@ -1,0 +1,9 @@
+[submodule "source/deps/stb"]
+	path = source/deps/stb
+	url = https://github.com/nothings/stb.git
+[submodule "source/deps/cJSON"]
+	path = source/deps/cJSON
+	url = https://github.com/DaveGamble/cJSON.git
+[submodule "source/deps/SDL2_gfx"]
+	path = source/deps/SDL2_gfx
+	url = https://github.com/ferzkopp/SDL2_gfx.git

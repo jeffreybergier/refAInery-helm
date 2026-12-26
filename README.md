@@ -20,6 +20,18 @@ Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in 
 
 ## Build and check
 
+Keep imported libraries as pinned Git submodules under `source/deps/`. Clone with `--recurse-submodules`, or run this from the HELM checkout after pulling changes:
+
+```sh
+git submodule update --init --recursive
+```
+
+- `stb` supplies `stb_image.h` for media decoding on all targets.
+- `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
+- `SDL2_gfx` v1.0.4 is pinned for the planned chart renderer, not yet linked into the client. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
+
+The patched iOS SDL release and WASM SQLite amalgamation remain checksum-verified build inputs under `build/`.
+
 On Linux with Clang and the SDL2, SQLite, PangoCairo, libcurl and cJSON development headers:
 
 ```sh

@@ -23,6 +23,11 @@ NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 .PHONY: all test analyze demo bench clean
 all: build/refainery-preview
 
+build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
+
+source/deps/stb/stb_image.h:
+	@test -f "$@" || { echo 'Missing stb: run git submodule update --init --recursive' >&2; exit 1; }
+
 build:
 	mkdir -p $@
 

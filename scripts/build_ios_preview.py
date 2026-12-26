@@ -152,6 +152,8 @@ def build():
     OUT.mkdir(parents=True, exist_ok=True)
     if not SDK.is_dir() or not (CORE / 'lib/libsqlite3.a').is_file():
         raise SystemExit('The Altivec modern iOS SDK and Core phone libraries are required.')
+    if not (ROOT / 'source/deps/stb/stb_image.h').is_file():
+        raise SystemExit('Missing stb: run git submodule update --init --recursive')
     sdl = prepare_sdl()
     external = ['-isystem', str(sdl / 'include'), '-isystem', str(CORE / 'include')]
     native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox', 'noc_assets')]
@@ -196,7 +198,7 @@ def build():
             # stb_image's default decode settings and never reads its failure
             # strings, so keep the decoder single-threaded on both slices.
             if source.name == 'noc_media.c':
-                # This unit instantiates the vendored decoder; compile it with
+                # This unit instantiates the stb decoder; compile it with
                 # warnings-as-errors, but don't run the analyzer over stb_image.
                 app.append(compile_source(source, [*flags, '-DSTBI_NO_THREAD_LOCALS',
                                                    '-DSTBI_NO_FAILURE_STRINGS']))

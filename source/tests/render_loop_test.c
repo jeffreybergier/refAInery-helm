@@ -319,8 +319,16 @@ int main(void)
   save_anchor(app->pane, reopened);
   CHECK(!strcmp(successor, reopened));
   int list_y = HEAD + 15;
+  RFListView *list = &app->panes[LIST].lv, *history = &app->panes[DETAIL].lv;
+  CHECK(!list->bar && !history->bar);
   wheel_at(app, 40, 0, -2);
-  CHECK(app->panes[LIST].lv.pos > 0);
+  CHECK(list->pos > 0 && list->bar && !history->bar);
+  unsigned tick = SDL_GetTicks();
+  rf_list_bar_tick(list, 0, tick);
+  rf_list_bar_tick(list, 0, tick + 1000);
+  CHECK(!list->bar);
+  wheel_at(app, app->width + 40, 0, 1);
+  CHECK(history->bar && !list->bar);
   double list_pos = app->panes[LIST].lv.pos;
   route_pointer(app, 0, 185, list_y, 1);
   route_pointer(app, 1, 355, list_y, 1);

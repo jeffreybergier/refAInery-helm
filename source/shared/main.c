@@ -2178,6 +2178,9 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
+  /* Wheel and trackpad events have no press/release. Each pulse restarts
+   * the same indicator that fades after a touch scroll. */
+  rf_list_bar_tick(&target->lv, 1, SDL_GetTicks());
   app->dirty = 1;
   app->pane = &app->panes[app->leaf];
 }

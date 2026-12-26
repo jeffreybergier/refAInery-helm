@@ -275,6 +275,11 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
 
 int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
 {
+  return rf_noc_dispatch_notify(noc, db, NULL, NULL);
+}
+
+int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context)
+{
   sqlite3_stmt *q = NULL;
   char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "";
   RFModule module = 0;
@@ -287,7 +292,7 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
       "AND (o.module=2 OR (o.module=1 AND a.kind IS NULL AND EXISTS "
       "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
       "AND t.provider=n.provider AND t.account=n.account))) "
-      "ORDER BY checked,created,o.operation LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
+      "ORDER BY checked,created,o.rowid LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
@@ -307,6 +312,7 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   if (!wire) return 0;
   // The exact immutable JSON and sending state are committed before any POST.
   if (!record(db, op, wire, NULL, state, RF_SENDING, NULL)) { cJSON_free(wire); return 0; }
+  if (notify && state == RF_QUEUED) notify(context);
   RFResponse r = {0};
   int send = 1, ok = 0;
   if (module == RF_MESS && state != RF_QUEUED) {

@@ -159,6 +159,18 @@ int main(void)
   assert(rf_noc_outbox_init(&db));
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='' ") == 1);
   assert(sqlite3_exec(db.db, "DELETE FROM noc_history_jobs", NULL, NULL, NULL) == SQLITE_OK);
+  /* The random operation suffix must not order same-second submissions. */
+  assert(sqlite3_exec(db.db,
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES"
+    "('z',1,'room','first',100,0),('a',1,'room','second',100,0);"
+    "INSERT INTO noc_intents(operation,provider,account) VALUES('z','matrix','test'),('a','matrix','test')",
+    NULL,NULL,NULL) == SQLITE_OK);
+  RFSend ordered[2]; size_t ordered_n;
+  assert(rf_store_outbox(&db, RF_MESS, "room", ordered, 2, &ordered_n) == SQLITE_OK);
+  assert(ordered_n == 2 && !strcmp(ordered[0].text, "second"));
+  assert(rf_noc_dispatch(&(RFNoc){.origin="offline"}, &db));
+  assert(count("SELECT count(*) FROM outbox WHERE operation='z' AND state=2") == 1);
+  assert(sqlite3_exec(db.db,"DELETE FROM outbox; DELETE FROM noc_intents",NULL,NULL,NULL) == SQLITE_OK);
   for (int i = 0; i < 5; ++i) {
     if (i == 0) assert(rf_noc_queue(&db, RF_MESS, "room", "chat", NULL));
     if (i == 1) assert(rf_noc_queue(&db, RF_FLOOR, "", "goal", NULL));

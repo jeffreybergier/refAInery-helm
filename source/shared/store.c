@@ -1226,7 +1226,8 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
     "SELECT operation,body,created,state,artwork FROM outbox "
     "WHERE module=?1 AND thread=?2 AND (echo IS NULL OR NOT EXISTS "
     "(SELECT 1 FROM entries e WHERE e.module=?1 AND e.thread=?2 AND e.id=outbox.echo)) "
-    "ORDER BY created DESC,operation DESC LIMIT ?3",
+    /* Equal-second sends follow insertion order, not random operation IDs. */
+    "ORDER BY created DESC,rowid DESC LIMIT ?3",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK && limit == 0) rc = SQLITE_RANGE;

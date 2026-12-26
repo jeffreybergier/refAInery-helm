@@ -1,12 +1,12 @@
 # HELM 1.0 — finish existing workflows
 
-Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. Legacy NOC is the behavior reference, not a pixel template. Keep legacy routing until cutover acceptance. Use isolated fixtures only; no live sends. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
+Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. Legacy NOC is the behavior reference, not a pixel template. Keep legacy routing until cutover acceptance. Use isolated fixtures for automated tests and mutations; no live sends. The user authorized a read-only Chromium walkthrough of deployed FLOOR. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
 
 ## Acceptance checkpoint — 2026-12-26
 
-The FLOOR design is accepted for now after the Chromium walkthrough. The fictional preview rejects mutations. Automated checks, standalone queueing and successful builds do not establish connected acceptance on either target.
+The connected Chromium walkthrough is in progress at `/helm/`. The latest deployed WASM build is `54d90d9`. Automated checks, standalone queueing and successful builds do not establish connected acceptance on either target.
 
-1. **Next: connected FLOOR actions.** Use isolated NOC to verify live transitions, authorization, targeting and recovery. Compare with legacy NOC.
+1. **Next: finish the FLOOR list walkthrough.** Recheck Find, sorting and filters below, then compare conversations and Stats with legacy NOC. Use isolated NOC for live actions, authorization, targeting and recovery.
 2. Finish the MESS interactive checks below. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
 3. Complete the shared device, storage and recovery checks before cutover.
 
@@ -14,15 +14,24 @@ The FLOOR design is accepted for now after the Chromium walkthrough. The fiction
 
 ### Implemented and reviewed in Chromium
 
-- [x] Show one row per goal or standalone Pi conversation with a message preview, activity age, status and unread marker. Include child matches and unread state without disclosure rows. Keep Goals/Pi/All, creation-time sorting, unread filtering, FIND and the inline goal composer.
+- [x] Show one row per goal or standalone Pi conversation with a message preview, activity age, status and unread marker. Include child matches and unread state without disclosure rows. Keep Goals/Pi/All, creation-time sorting, unread filtering, Find and the inline goal composer.
 - [x] Use attributed chat bubbles, four-line previews with a full-text reader, compact tools, delegation events, muted thinking and failure styling. Activity and Thinking can include timestamped child output already in the cache.
 - [x] Place View, Agents, Stats and More below the composer. Retain transcript tiers and ordering. Switch between grouped transcripts, including children newer than the root, without transferring root-only actions.
 - [x] Open Stats immediately and process large responses off the render thread. Review per-agent and combined activity bars, event markers, delegation spans, token mix, costs, models and tools. Inspect bars and spans by tapping.
 - [x] Review the [FLOOR design](docs/FLOOR-CHAT.md) with fictional conversations in Chromium (`95bef48`). Keep the existing design for now.
 
+### Connected Chromium walkthrough — fixes deployed
+
+- [x] Stop text flickering at 2× by protecting visible labels from eviction and drawing overflow without caching it. The 4 MiB cache limit remains. The user no longer saw the flicker after deployment (`8c03a67`).
+- [x] Fall back to modification time when submission and first activity are missing. All 437 standalone Pi sessions inspected lacked creation dates and previously sorted by ID in both directions (`d08072a`).
+- [x] Replace cycling controls with Goals/Pi/All and Newest/Oldest menus. Use a persistent Unread checkbox and sentence case on the FLOOR list (`a4e7b20`).
+- [x] Give Find a native single-line browser input and iOS `UITextField`. Filter only committed text and keep the query separate from goal drafts (`54d90d9`).
+
 ### Connected and device checks
 
-- [ ] Watch a queued goal become a running conversation without reopening. Compare scope, creation order, unread filters, receipts and FIND with legacy NOC as children update.
+- [ ] In Chromium, try Find with selection, paste, undo and real Japanese conversion/cancellation. Close Find and confirm the goal draft survives. Repeat on iOS.
+- [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Compare with legacy NOC; displayed age is last activity, not necessarily creation time.
+- [ ] Watch a queued goal become a running conversation without reopening. Compare scope, creation order, unread filters, receipts and Find with legacy NOC as children update.
 - [ ] Exercise goal submission, replies, steering, ad-hoc prompts, mark read, wrap-up and confirmed cancellation against authorized synthetic targets. Verify disabled or forbidden actions, agent switching, draft isolation and actual server effects.
 - [ ] Compare mixed-card transcripts with legacy NOC. Check tier changes, child backfill, ordering and reader position during live updates.
 - [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with legacy NOC.
@@ -84,7 +93,8 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 ## Automated verification
 
-- [x] Latest FLOOR redesign: `make -j4 test analyze`, WASM and iOS preview builds, six harness/sample/smoke checks and 10 Chromium scenarios passed (FLOOR 001–007; MESS 001, 002 and 017). The iOS artifact is `build/ios-preview/RefAIneryPreview.ipa`; device interaction remains separate.
+- [x] Native Find (`54d90d9`): host tests and analysis, WASM build and analysis, iOS preview build, 151 NOC tests, six harness/sample/smoke checks and 15 isolated Chromium scenarios passed (FLOOR 001–007; MESS 001–008). Includes synthetic IME, selection replacement and Ctrl+Enter not submitting a goal from Find. No interactive iOS result for these fixes yet.
+- [x] Earlier FLOOR redesign: `make -j4 test analyze`, WASM and iOS preview builds, six harness/sample/smoke checks and 10 Chromium scenarios passed (FLOOR 001–007; MESS 001, 002 and 017). The iOS artifact is `build/ios-preview/RefAIneryPreview.ipa`; device interaction remains separate.
 - [x] Add isolated Chromium system tests with StrictDoc links and per-run evidence. Coverage includes draft recovery, send outcomes, pre-echo artwork, exact text echo, quote navigation, oversized bodies, photos, filters, arrival anchoring and synthetic FLOOR actions. These are not manual or iOS results.
 - [x] Earlier checks: 48 MESS provider tests, Matrix identity tests, isolated history/thread fixtures, host SDL snapshots, measured-row hit testing, long bodies, viewport anchoring, viewer controls and echo reconciliation.
 - [x] Isolated HTTPS NOC fixture: interrupted sends, status lookups and retry. WASM shared-intent and durability-barrier tests and two Chromium SDL tests. Both browser listeners fetched photo and inline emoji, reopened cached history offline and sent the restored draft once. Loopback verified lost-ACK reload reconciliation; the protected listener verified revocation.

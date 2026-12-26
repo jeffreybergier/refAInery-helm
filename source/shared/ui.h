@@ -12,6 +12,7 @@ typedef struct {
   unsigned used;
   size_t bytes;
   int size, width, lines, bold;
+  SDL_Color ink;
   char text[3073];
 } RFInk;
 

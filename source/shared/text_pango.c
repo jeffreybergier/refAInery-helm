@@ -3,7 +3,7 @@
 #include <pango/pangocairo.h>
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold)
+                          int size, int width, int lines, int bold, SDL_Color ink)
 {
   PangoFontMap *map = pango_cairo_font_map_get_default();
   PangoContext *context = pango_font_map_create_context(map);
@@ -26,29 +26,29 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   pango_layout_get_pixel_size(layout, &w, &h);
   SDL_Texture *texture = NULL;
   if (w > 0 && h > 0) {
-    cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, w, h);
-    cairo_t *cr = cairo_create(mask);
-    cairo_set_source_rgba(cr, 1, 1, 1, 1);
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(image);
+    cairo_set_source_rgb(cr, ink.r / 255.0, ink.g / 255.0, ink.b / 255.0);
     pango_cairo_show_layout(cr, layout);
     cairo_destroy(cr);
-    cairo_surface_flush(mask);
-    if (cairo_surface_status(mask) == CAIRO_STATUS_SUCCESS) {
+    cairo_surface_flush(image);
+    if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
       SDL_Surface *surface = SDL_CreateRGBSurface(0, w, h, 32,
         0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
       if (surface && SDL_LockSurface(surface) == 0) {
-        const unsigned char *alpha = cairo_image_surface_get_data(mask);
-        int stride = cairo_image_surface_get_stride(mask);
+        const unsigned char *pixels = cairo_image_surface_get_data(image);
+        int stride = cairo_image_surface_get_stride(image);
         for (int y = 0; y < h; ++y) {
           Uint32 *out = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
-          for (int x = 0; x < w; ++x)
-            out[x] = 0x00ffffffu | ((Uint32)alpha[y * stride + x] << 24);
+          const Uint32 *row = (const Uint32 *)(pixels + y * stride);
+          for (int x = 0; x < w; ++x) out[x] = rf_straight_argb(row[x]);
         }
         SDL_UnlockSurface(surface);
         texture = SDL_CreateTextureFromSurface(renderer, surface);
       }
       SDL_FreeSurface(surface);
     }
-    cairo_surface_destroy(mask);
+    cairo_surface_destroy(image);
   }
   g_object_unref(layout);
   g_object_unref(context);

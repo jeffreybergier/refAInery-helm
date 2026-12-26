@@ -31,10 +31,10 @@ static CTTypesetterRef typesetter(const char *text, int size, int bold)
 }
 
 static void paint(CGContextRef context, CTTypesetterRef type, int size,
-                  int width, int lines, int height)
+                  int width, int lines, int height, SDL_Color ink)
 {
   CGContextSetTextMatrix(context, CGAffineTransformIdentity);
-  CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+  CGContextSetRGBFillColor(context, ink.r / 255.0, ink.g / 255.0, ink.b / 255.0, 1);
   CFIndex offset = 0;
   for (int i = 0; i < lines; ++i) {
     CFIndex length = CTTypesetterSuggestLineBreak(type, offset, width);
@@ -50,7 +50,7 @@ static void paint(CGContextRef context, CTTypesetterRef type, int size,
 }
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold)
+                          int size, int width, int lines, int bold, SDL_Color ink)
 {
   int height = (size + 5) * lines;
   CTTypesetterRef type = typesetter(text, size, bold);
@@ -66,11 +66,11 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
       if (context) {
         CGContextClearRect(context, CGRectMake(0, 0, width, height));
-        paint(context, type, size, width, lines, height);
+        paint(context, type, size, width, lines, height, ink);
         CGContextRelease(context);
         for (int y = 0; y < height; ++y) {
           Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
-          for (int x = 0; x < width; ++x) line[x] |= 0x00ffffffu;
+          for (int x = 0; x < width; ++x) line[x] = rf_straight_argb(line[x]);
         }
         SDL_UnlockSurface(surface);
         texture = SDL_CreateTextureFromSurface(renderer, surface);

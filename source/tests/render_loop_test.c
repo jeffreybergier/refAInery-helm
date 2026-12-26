@@ -35,6 +35,16 @@ int main(void)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_foundry;
+  /* A mixed label must not reuse a differently colored text texture. */
+  rf_ui_begin(&app->ui, app->renderer, app->theme, 0, 3);
+  rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
+  rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY_MUTED);
+  rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
+  CHECK(app->ui.misses == 2);
+  CHECK(rf_straight_argb(0x80804000u) == 0x80ff8000u);
+  CHECK(rf_straight_argb(0xffffca17u) == 0xffffca17u);
+  CHECK(rf_straight_argb(0) == 0);
+  rf_ui_purge(&app->ui);
   app->animate_feedback = 1; /* Normal foreground UI. */
   app->enter_t = ENTER_MAX;
   layout(app, app->window);

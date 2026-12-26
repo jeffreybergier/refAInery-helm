@@ -3,15 +3,15 @@
 #include <emscripten.h>
 #include <stdlib.h>
 
-EM_JS(void, bake_mask, (const char *text, int size, int w, int h, int lines,
-                       int bold, unsigned int *pixels), {
+EM_JS(void, bake_rgba, (const char *text, int size, int w, int h, int lines,
+                       int bold, int r, int g, int b, unsigned int *pixels), {
   const canvas = Module.rfTextCanvas || (Module.rfTextCanvas = document.createElement("canvas"));
   canvas.width = w;
   canvas.height = h;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.font = (bold ? "700 " : "400 ") + size + "px system-ui, sans-serif";
   context.textBaseline = "top";
-  context.fillStyle = "#fff";
+  context.fillStyle = "rgb(" + r + "," + g + "," + b + ")";
   const value = UTF8ToString(text);
   const segments = typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)
@@ -29,18 +29,17 @@ EM_JS(void, bake_mask, (const char *text, int size, int w, int h, int lines,
   }
   if (line < lines) context.fillText(row, 0, line * (size + 5));
   const bytes = context.getImageData(0, 0, w, h).data;
-  const first = pixels >>> 2;
-  for (let i = 0; i < w * h; i++) HEAPU32[first + i] = 0x00ffffff | (bytes[i * 4 + 3] << 24);
+  HEAPU8.set(bytes, pixels);
 });
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold)
+                          int size, int width, int lines, int bold, SDL_Color ink)
 {
   int height = (size + 5) * lines;
   unsigned int *pixels = malloc((size_t)width * (size_t)height * sizeof *pixels);
   if (!pixels) return NULL;
-  bake_mask(text, size, width, height, lines, bold, pixels);
-  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+  bake_rgba(text, size, width, height, lines, bold, ink.r, ink.g, ink.b, pixels);
+  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
     SDL_TEXTUREACCESS_STATIC, width, height);
   if (texture && SDL_UpdateTexture(texture, NULL, pixels, width * (int)sizeof *pixels) < 0) {
     SDL_DestroyTexture(texture);

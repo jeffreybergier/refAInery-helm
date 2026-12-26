@@ -122,7 +122,8 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     RFInk *item = &ui->cache[i];
     if (!item->texture || item->used < old->used) old = item;
     if (item->texture && item->width == width && item->size == size &&
-        item->lines == lines && item->bold == bold && !strcmp(item->text, text)) {
+        item->lines == lines && item->bold == bold && item->ink.r == color.r &&
+        item->ink.g == color.g && item->ink.b == color.b && !strcmp(item->text, text)) {
       hit = item;
       break;
     }
@@ -134,7 +135,7 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     }
     --ui->bake_budget;
     ++ui->misses;
-    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold);
+    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color);
     if (!texture) return;
     int tw, th;
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
@@ -162,11 +163,11 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     old->width = width;
     old->lines = lines;
     old->bold = bold;
+    old->ink = color;
     (void)snprintf(old->text, sizeof old->text, "%s", text);
     hit = old;
   }
   hit->used = ui->frame;
-  (void)SDL_SetTextureColorMod(hit->texture, color.r, color.g, color.b);
   SDL_Rect where = { x, y, 0, 0 };
   if (SDL_QueryTexture(hit->texture, NULL, NULL, &where.w, &where.h) == 0)
     (void)SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where);

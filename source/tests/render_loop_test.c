@@ -130,6 +130,20 @@ int main(void)
   app->pane->screen = LIST;
   app->pane->module = RF_FLOOR;
   app->networked = app->writable = 1;
+  int pane_width = app->width;
+  for (int width = 320; width <= 430; ++width) {
+    app->width = width;
+    SDL_Rect field = composer_box(app), button = queue_box(app);
+    CHECK(chip_box(app, 0).x == field.x);
+    int right = field.x - 4;
+    for (int i = 0; i < 4; ++i) {
+      SDL_Rect chip = chip_box(app, i);
+      CHECK(chip.x == right + 4);
+      right = chip.x + chip.w;
+    }
+    CHECK(right == button.x + button.w);
+  }
+  app->width = pane_width;
   SDL_Rect frame, goal_field = composer_box(app), goal = queue_box(app);
   CHECK(hit(app, goal_field.x, goal_field.y) == ELEM_COMPOSER);
   CHECK(!compose_ready(app));
@@ -166,6 +180,7 @@ int main(void)
   CHECK(hit(app, send.x, send.y) == ELEM_NONE);
   app->writable = app->pane->can_queue = 1;
   CHECK(box_for(app, ELEM_PICKER, &frame) && frame.y == find_button.y);
+  CHECK(frame.x == editor.x && frame.x + frame.w == send.x + send.w);
   CHECK(composer_box(app).y + composer_box(app).h <= frame.y);
   CHECK(detail_top(app) + area_height(app) <= composer_box(app).y);
   CHECK(hit(app, frame.x, frame.y) == ELEM_PICKER);

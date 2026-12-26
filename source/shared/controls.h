@@ -92,7 +92,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     composer_controls(app, pass, module, 1);
   if (packs_toolbar(app) && !p->picker_view)
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
-              picker_open_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
+              toolbar_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
 }
 
 static int modal_controls(App *app, RFControls *pass)

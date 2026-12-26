@@ -632,15 +632,23 @@ static int list_height(const App *app)
 {
   return (int)fmax(0, footer_top(app) - list_top(app));
 }
+/* Toolbar and composer share both outer edges, including on odd-width panes. */
+static SDL_Rect toolbar_box(const App *app)
+{ return (SDL_Rect){ 15, app->height - CTRL_H - 4, app->width - 15 - 13, 30 }; }
+
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
 {
-  int step = (app->width - 32) / 4;
-  int y = app->height - CTRL_H - 4;
-  return (SDL_Rect){ 16 + i * step, y, step - 4, 30 };
+  SDL_Rect row = toolbar_box(app);
+  int gap = 4, span = row.w + gap;
+  int left = i * span / 4, right = (i + 1) * span / 4;
+  return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
 }
 static SDL_Rect search_box(const App *app)
-{ return (SDL_Rect){ 16, footer_top(app) + 25, app->width - 32, 35 }; }
+{
+  SDL_Rect row = toolbar_box(app);
+  return (SDL_Rect){ row.x, footer_top(app) + 25, row.w, 35 };
+}
 static size_t total_rows(const App *app)
 {
   return app->pane->screen == DETAIL
@@ -663,20 +671,25 @@ static SDL_Rect card_box(const App *app, int i)
 }
 static SDL_Rect stats_close_box(const App *app)
 { return (SDL_Rect){ (app->width - 80) / 2, app->height - 92, 80, 30 }; }
+enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 static SDL_Rect composer_box(const App *app)
-{ int extra = composer_extra(app); return (SDL_Rect){ 15, footer_top(app) + 25, app->width - 119, 35 + extra }; }
+{
+  SDL_Rect field = search_box(app);
+  field.w -= SEND_WIDTH + SEND_GAP;
+  field.h += composer_extra(app);
+  return field;
+}
 static SDL_Rect queue_box(const App *app)
 {
   int h = app->editor_fraction > 0 ? (int)fmax(35, composer_box(app).h / 2) : 35;
-  return (SDL_Rect){ app->width - 96, app->height - FOOT - toolbar_height(app) + 60 - h, 83, h };
+  SDL_Rect row = toolbar_box(app);
+  return (SDL_Rect){ row.x + row.w - SEND_WIDTH, app->height - FOOT - toolbar_height(app) + 60 - h, SEND_WIDTH, h };
 }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
 /* LINE pack picker rows are a bounded window read from committed state. */
 #define PICKER_ROW_H 44
 #define PICKER_TOP 104
-static SDL_Rect picker_open_box(const App *app)
-{ return chip_box(app, 0); }
 static SDL_Rect picker_plate(const App *app)
 { return (SDL_Rect){ 12, 60, 336, app->height - 120 }; }
 static SDL_Rect picker_row_box(int i)

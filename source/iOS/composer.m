@@ -124,14 +124,28 @@
 
 static RFComposer *editor;
 
-int rf_ios_editor_show(SDL_Window *window, void *context, SDL_Rect box,
-                       int width, int height, SDL_Color ink, const char *draft)
+static UIView *host_view(SDL_Window *window)
 {
   SDL_SysWMinfo info;
   SDL_VERSION(&info.version);
-  if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT ||
-      width <= 0 || height <= 0) return 0;
-  UIView *host = [[info.info.uikit.window rootViewController] view];
+  if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT) return nil;
+  return [[info.info.uikit.window rootViewController] view];
+}
+
+/* SDL 2.0.3 reports backing pixels, UIKit lays out the same view in points. */
+void rf_ios_view_points(SDL_Window *window, int *width, int *height)
+{
+  UIView *host = host_view(window);
+  if (!host || CGRectIsEmpty([host bounds])) return;
+  *width = (int)CGRectGetWidth([host bounds]);
+  *height = (int)CGRectGetHeight([host bounds]);
+}
+
+int rf_ios_editor_show(SDL_Window *window, void *context, SDL_Rect box,
+                       int width, int height, SDL_Color ink, const char *draft)
+{
+  if (width <= 0 || height <= 0) return 0;
+  UIView *host = host_view(window);
   if (!host) return 0;
   if (!editor) editor = [[RFComposer alloc] initWithHost:host context:context ink:ink];
   CGFloat sx = CGRectGetWidth([host bounds]) / width;

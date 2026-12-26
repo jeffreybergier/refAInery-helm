@@ -8,6 +8,12 @@ void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
 {
   ui->renderer = renderer;
   ui->theme = theme;
+  /* SDL maps logical points to drawable pixels. Rasterize at that density
+   * instead of magnifying a low-resolution glyph texture on every draw. */
+  float sx, sy;
+  SDL_RenderGetScale(renderer, &sx, &sy);
+  ui->scale = sx < sy ? sx : sy;
+  if (ui->scale < 1) ui->scale = 1;
   ui->frame = frame;
   ui->bake_budget = budget;
   ui->next_frame = ui->misses = 0;
@@ -121,7 +127,7 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
   for (size_t i = 0; i < RF_INK_SLOTS; ++i) {
     RFInk *item = &ui->cache[i];
     if (!item->texture || item->used < old->used) old = item;
-    if (item->texture && item->width == width && item->size == size &&
+    if (item->texture && item->scale == ui->scale && item->width == width && item->size == size &&
         item->lines == lines && item->bold == bold && item->ink.r == color.r &&
         item->ink.g == color.g && item->ink.b == color.b && !strcmp(item->text, text)) {
       hit = item;
@@ -135,7 +141,7 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     }
     --ui->bake_budget;
     ++ui->misses;
-    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color);
+    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale);
     if (!texture) return;
     int tw, th;
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
@@ -159,6 +165,7 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     old->bytes = bytes;
     ui->ink_bytes += bytes;
     old->texture = texture;
+    old->scale = ui->scale;
     old->size = size;
     old->width = width;
     old->lines = lines;
@@ -168,7 +175,10 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     hit = old;
   }
   hit->used = ui->frame;
-  SDL_Rect where = { x, y, 0, 0 };
-  if (SDL_QueryTexture(hit->texture, NULL, NULL, &where.w, &where.h) == 0)
+  int tw, th;
+  if (SDL_QueryTexture(hit->texture, NULL, NULL, &tw, &th) == 0) {
+    SDL_Rect where = { x, y - RF_TEXT_PAD, (int)(tw / hit->scale + 0.5f),
+                       (int)(th / hit->scale + 0.5f) };
     (void)SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where);
+  }
 }

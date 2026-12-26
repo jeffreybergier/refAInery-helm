@@ -2189,6 +2189,9 @@ static void layout(App *app, SDL_Window *window)
 {
   int w = 0, h = 0;
   SDL_GetWindowSize(window, &w, &h);
+#ifdef __IPHONEOS__
+  rf_ios_view_points(window, &w, &h);
+#endif
   if (w <= 0 || h <= 0) return;
   /* Scale down only when the window is smaller than the basic controls. */
   int shorter = w < h ? w : h;

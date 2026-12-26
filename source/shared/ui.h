@@ -12,6 +12,7 @@ typedef struct {
   unsigned used;
   size_t bytes;
   int size, width, lines, bold;
+  float scale;
   SDL_Color ink;
   char text[3073];
 } RFInk;
@@ -22,6 +23,7 @@ typedef struct {
   const RFTheme *theme;
   RFInk cache[RF_INK_SLOTS];
   size_t ink_bytes;
+  float scale;
   unsigned frame, misses;
   int bake_budget, next_frame;
 } RFUIContext;

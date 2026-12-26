@@ -31,7 +31,7 @@ static CTTypesetterRef typesetter(const char *text, int size, int bold)
 }
 
 static void paint(CGContextRef context, CTTypesetterRef type, int size,
-                  int width, int lines, int height, SDL_Color ink)
+                  int width, int lines, int height, int step, int pad, SDL_Color ink)
 {
   CGContextSetTextMatrix(context, CGAffineTransformIdentity);
   CGContextSetRGBFillColor(context, ink.r / 255.0, ink.g / 255.0, ink.b / 255.0, 1);
@@ -42,7 +42,7 @@ static void paint(CGContextRef context, CTTypesetterRef type, int size,
     if (length <= 0) break;
     CTLineRef line = CTTypesetterCreateLine(type, CFRangeMake(offset, length));
     if (!line) break;
-    CGContextSetTextPosition(context, 0, height - size - i * (size + 5));
+    CGContextSetTextPosition(context, 0, height - pad - size - i * step);
     CTLineDraw(line, context);
     CFRelease(line);
     offset += length;
@@ -50,9 +50,12 @@ static void paint(CGContextRef context, CTTypesetterRef type, int size,
 }
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink)
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale)
 {
-  int height = (size + 5) * lines;
+  int step = rf_text_px(size + 5, scale), pad = rf_text_px(RF_TEXT_PAD, scale);
+  int height = step * lines + 2 * pad;
+  width = rf_text_px(width, scale);
+  size = rf_text_px(size, scale);
   CTTypesetterRef type = typesetter(text, size, bold);
   if (!type) return NULL;
   SDL_Surface *surface = SDL_CreateRGBSurface(0, width, height, 32,
@@ -66,7 +69,7 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
       if (context) {
         CGContextClearRect(context, CGRectMake(0, 0, width, height));
-        paint(context, type, size, width, lines, height, ink);
+        paint(context, type, size, width, lines, height, step, pad, ink);
         CGContextRelease(context);
         for (int y = 0; y < height; ++y) {
           Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);

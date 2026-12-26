@@ -3,8 +3,11 @@
 #include <pango/pangocairo.h>
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink)
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale)
 {
+  size = rf_text_px(size, scale);
+  width = rf_text_px(width, scale);
+  int pad = rf_text_px(RF_TEXT_PAD, scale);
   PangoFontMap *map = pango_cairo_font_map_get_default();
   PangoContext *context = pango_font_map_create_context(map);
   PangoLayout *layout = pango_layout_new(context);
@@ -26,9 +29,11 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   pango_layout_get_pixel_size(layout, &w, &h);
   SDL_Texture *texture = NULL;
   if (w > 0 && h > 0) {
+    h += 2 * pad;
     cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     cairo_t *cr = cairo_create(image);
     cairo_set_source_rgb(cr, ink.r / 255.0, ink.g / 255.0, ink.b / 255.0);
+    cairo_move_to(cr, 0, pad);
     pango_cairo_show_layout(cr, layout);
     cairo_destroy(cr);
     cairo_surface_flush(image);

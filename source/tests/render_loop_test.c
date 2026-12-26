@@ -44,6 +44,12 @@ int main(void)
   CHECK(rf_straight_argb(0x80804000u) == 0x80ff8000u);
   CHECK(rf_straight_argb(0xffffca17u) == 0xffffca17u);
   CHECK(rf_straight_argb(0) == 0);
+  /* Retina changes the raster, not the logical size of the label. */
+  CHECK(!SDL_RenderSetLogicalSize(app->renderer, WIDTH / 2, HEIGHT / 2));
+  rf_ui_begin(&app->ui, app->renderer, app->theme, 1, 3);
+  rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
+  CHECK(app->ui.misses == 1);
+  CHECK(!SDL_RenderSetLogicalSize(app->renderer, WIDTH, HEIGHT));
   rf_ui_purge(&app->ui);
   app->animate_feedback = 1; /* Normal foreground UI. */
   app->enter_t = ENTER_MAX;

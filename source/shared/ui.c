@@ -120,6 +120,22 @@ void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title)
   rf_control(pass, (RFControl){ .id = id, .frame = frame, .title = title });
 }
 
+static void paint_text(RFUIContext *ui, SDL_Texture *texture, int x, int y,
+                       const char *text, int size)
+{
+  int tw, th;
+  if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0) return;
+  SDL_Rect where = { x, y - RF_TEXT_PAD, (int)(tw / ui->scale + 0.5f),
+                     (int)(th / ui->scale + 0.5f) };
+  if (SDL_RenderCopy(ui->renderer, texture, NULL, &where) != 0) return;
+#ifdef RF_SYSTEM_TEST
+  rf_observe_text(text, where, size, rf_text_px(size, ui->scale));
+#else
+  (void)text;
+  (void)size;
+#endif
+}
+
 static void destroy_texture(SDL_Texture *texture)
 {
   if (texture) SDL_DestroyTexture(texture);
@@ -130,10 +146,12 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
 {
   if (!text[0] || width <= 0) return;
   RFInk *hit = NULL;
-  RFInk *old = &ui->cache[0];
+  RFInk *old = NULL;
+  size_t pinned = 0;
   for (size_t i = 0; i < RF_INK_SLOTS; ++i) {
     RFInk *item = &ui->cache[i];
-    if (!item->texture || item->used < old->used) old = item;
+    if (item->texture && item->used == ui->frame) pinned += item->bytes;
+    else if (!old || !item->texture || (old->texture && item->used < old->used)) old = item;
     if (item->texture && item->scale == ui->scale && item->width == width && item->size == size &&
         item->lines == lines && item->bold == bold && item->ink.r == color.r &&
         item->ink.g == color.g && item->ink.b == color.b && !strcmp(item->text, text)) {
@@ -146,7 +164,6 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
       ui->next_frame = 1;
       return;
     }
-    --ui->bake_budget;
     ++ui->misses;
     SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale);
     if (!texture) return;
@@ -154,6 +171,15 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
         (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
     size_t bytes = (size_t)tw * th * 4;
+    /* Never evict the prefix we just painted. If the working set exceeds
+     * the cache, paint the excess once without charging the warm-up budget:
+     * retrying those labels next frame would make no progress. */
+    if (!old || bytes > RF_TEXT_BYTES - pinned || strlen(text) >= sizeof old->text) {
+      paint_text(ui, texture, x, y, text, size);
+      destroy_texture(texture);
+      return;
+    }
+    --ui->bake_budget;
     ui->ink_bytes -= old->bytes;
     destroy_texture(old->texture);
     old->texture = NULL;
@@ -161,7 +187,8 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
       RFInk *victim = NULL;
       for (size_t i = 0; i < RF_INK_SLOTS; ++i) {
         RFInk *item = &ui->cache[i];
-        if (item->texture && (!victim || item->used < victim->used)) victim = item;
+        if (item->texture && item->used != ui->frame &&
+            (!victim || item->used < victim->used)) victim = item;
       }
       if (!victim) break;
       ui->ink_bytes -= victim->bytes;
@@ -182,13 +209,5 @@ static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int wi
     hit = old;
   }
   hit->used = ui->frame;
-  int tw, th;
-  if (SDL_QueryTexture(hit->texture, NULL, NULL, &tw, &th) == 0) {
-    SDL_Rect where = { x, y - RF_TEXT_PAD, (int)(tw / hit->scale + 0.5f),
-                       (int)(th / hit->scale + 0.5f) };
-    if (SDL_RenderCopy(ui->renderer, hit->texture, NULL, &where) != 0) return;
-#ifdef RF_SYSTEM_TEST
-    rf_observe_text(text, where, size, rf_text_px(size, hit->scale));
-#endif
-  }
+  paint_text(ui, hit->texture, x, y, text, size);
 }

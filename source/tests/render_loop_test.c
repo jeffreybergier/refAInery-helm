@@ -49,6 +49,33 @@ int main(void)
   rf_ui_begin(&app->ui, app->renderer, app->theme, 1, 3);
   rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
   CHECK(app->ui.misses == 1);
+  /* More 2x text than fits in the cache, with a small frame budget.
+   * Clear each frame so omitted labels cannot survive from an earlier pass. */
+  rf_ui_purge(&app->ui);
+  for (unsigned frame = 2; frame < 20; ++frame) {
+    SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, 255);
+    SDL_RenderClear(app->renderer);
+    rf_ui_begin(&app->ui, app->renderer, app->theme, frame, 2);
+    for (int i = 0; i < 16; ++i) {
+      char label[256];
+      snprintf(label, sizeof label, "%02d. %s", i,
+               "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+               "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+      rf_label(&app->ui, label, 0, i == 15 ? 200 : 0, 480, 4, RF_BODY);
+    }
+    CHECK(app->ui.ink_bytes <= RF_TEXT_BYTES);
+    if (frame < 18) continue;
+    CHECK(!app->ui.next_frame);
+    /* Verify the final label was actually drawn, not just dropped. */
+    SDL_Rect area = { 0, 400, 100, 40 };
+    Uint32 pixels[40][100];
+    CHECK(!SDL_RenderReadPixels(app->renderer, &area, SDL_PIXELFORMAT_ARGB8888,
+                                pixels, sizeof pixels[0]));
+    int lit = 0;
+    for (int y = 0; y < 40; ++y)
+      for (int x = 0; x < 100; ++x) lit += !!(pixels[y][x] & 0xffffff);
+    CHECK(lit);
+  }
   CHECK(!SDL_RenderSetLogicalSize(app->renderer, WIDTH, HEIGHT));
   rf_ui_purge(&app->ui);
   app->animate_feedback = 1; /* Normal foreground UI. */

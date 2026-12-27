@@ -443,13 +443,16 @@ int main(void)
     CHECK(app->leaf==i+1 && app->pane==parent+1 && parent->count==2);
   }
   advance_effects(app,app->enter_started+600);
-  CHECK(app->pane->workspace==MAIL_READ && app->pane->reader.text);
+  CHECK(app->pane->workspace==MAIL_READ && !app->pane->reader.text);
+  mail_document_open(app->pane,app->width,"A subject","2026-12-27  sender@example.org","Hello\r\n日本語");
+  CHECK(app->pane->count==5 && !app->pane->mail.status);
+  CHECK(hit(app,app->width-30,30)==ELEM_BACK && hit(app,100,100)==ELEM_NONE);
   CHECK(pane_at(app,25)==&app->panes[READER_DEPTH-1]);
   draw(app);
   route_pointer(app,0,90,list_top(app)+75,1);
   route_pointer(app,2,90,list_top(app)+75,1);
   CHECK(app->leaf==READER_DEPTH && !strcmp(app->pane->mail.query.key,"second"));
-  activate_control(app,ELEM_CLOSE_TEXT);
+  activate_control(app,ELEM_BACK);
   CHECK(app->leaf==READER_DEPTH-1 && app->pane->workspace==MAIL_LIST);
   for (int i=READER_DEPTH-1;i>=WORKSPACE_DEPTH;--i) {
     free(app->pane->mail.rows); app->pane->mail.rows=NULL;

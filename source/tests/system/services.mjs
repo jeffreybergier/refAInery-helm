@@ -50,7 +50,9 @@ export async function services({floor, sms, mailSync} = {}) {
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
-          if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,text:q.id==='seen' ? 'Second body' : 'Hello mail'}};
+          if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,
+            subject:q.id==='seen' ? 'Read letter' : 'Test letter',from:[{email:'test@example.org'}],date:'2026-12-27',
+            text:q.id==='seen' ? 'Second body' : 'Hello mail\r\n'+'日本語 and English\n'.repeat(36)+'End of letter'}};
           return {status:400};
         }
         if (method === 'mess.read') {

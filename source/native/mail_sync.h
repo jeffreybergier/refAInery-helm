@@ -156,8 +156,9 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
   sqlite3_stmt *s=NULL;
   if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,role FROM mail_catalog WHERE f='' ORDER BY rowid");
   if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf("SELECT f,title,role FROM mail_catalog WHERE a=%Q AND f!='' ORDER BY role='inbox' DESC,rowid",q->account);
-  if (q->kind==MAIL_READ) query=sqlite3_mprintf("SELECT i.id,i.title||char(10)||i.subtitle||char(10,10)||"
-    "CASE WHEN b.body='' AND b.html!='' THEN 'HTML only — open in NOC Mail' ELSE b.body END,'' "
+  /* Reader projections return subject, plain body and envelope details separately. */
+  if (q->kind==MAIL_READ) query=sqlite3_mprintf("SELECT i.title,"
+    "CASE WHEN b.body='' AND b.html!='' THEN 'HTML only — open in NOC Mail' ELSE b.body END,i.subtitle "
     "FROM mail_pages p JOIN mail_items i ON i.page=p.k JOIN mail_bodies b USING(ref) "
     "WHERE p.a=%Q AND p.f=%Q AND i.id=%Q ORDER BY p.old LIMIT 1",q->account,q->folder,q->key);
   if (q->kind==MAIL_LIST && (!*q->key || (q->key[0]=='@' && key_ok(q->key+1)))) {

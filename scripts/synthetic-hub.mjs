@@ -199,7 +199,8 @@ const hub = {
     if (module !== 'mess') return { status: 404 };
     if (method === 'mess.mail' && input.action==='sync') {
       const key='a'.repeat(64), ref='b'.repeat(64), q=input.input;
-      if (q.page===key) return {result:{messages:[{id:'1',subject:'Cached subject',hydrate:true,ref}]}};
+      if (q.page===key) return {result:{messages:[{id:'1',subject:'Cached subject',date:'2026-12-27',
+        from:[{email:'test@example.org'}],hydrate:true,ref}]}};
       if (q.bodies===ref) return {result:{bodies:[{ref,text:'Offline letter',html:'<script>ignored</script>'}]}};
       if (q.since===key) return {result:{unchanged:true}};
       const folders=[

@@ -47,7 +47,11 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     const folders=await d.label('Local inbox');
     const folderNames=folders.labels.filter(l=>l.screen===folders.leaf).map(l=>l.text);
     assert.ok(folderNames.includes('Archive') && folderNames.indexOf('Archive')<folderNames.indexOf('Archive - 2026'));
-    await d.click('Local inbox'); await d.click('Cached subject'); await d.label('Offline letter');
+    await d.click('Local inbox'); await d.click('Cached subject');
+    const message=await d.label('Offline letter');
+    assert.ok(message.labels.some(l=>l.text==='Cached subject'));
+    assert.ok(message.labels.some(l=>l.text.includes('test@example.org')));
+    assert.ok(message.controls.some(c=>c.text==='< Back'));
     assert(!f.events.some(e=>e.kind==='mess.mail' && e.action!=='sync'));
   },{mailSync});
 });
@@ -70,7 +74,7 @@ test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async 
   await withBrowser(async ({driver:d,fixture:f}) => {
     await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
-    await d.click('Close'); await d.click('Older messages'); await d.label('Older letter');
+    await d.click('< Back'); await d.click('Older messages'); await d.label('Older letter');
     await d.click('< Back'); await d.label('Inbox'); await d.click('< Back');
     await d.click('Offline'); await d.label(/^Mail unavailable/);
     await d.click('< Back'); await d.label('Test & Mail'); await d.click('< Back');
@@ -88,6 +92,15 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const state=await d.label('Hello mail');
     const list=state.panes.find(p=>p.screen===4), reader=state.panes.find(p=>p.screen===5);
     assert.equal(list.x,0); assert.equal(reader.x,list.width);
+    assert.ok(state.labels.some(l=>l.screen===5 && l.text==='Message'));
+    assert.ok(state.controls.some(c=>c.screen===5 && c.text==='Close detail'));
+    assert.ok(!state.controls.some(c=>c.screen===5 && ['Prev','Next','Close'].includes(c.text)));
+    await d.wheel(4000);
+    const bottom=await d.label('End of letter');
+    assert.ok(bottom.panes.find(p=>p.screen===5).pos>0);
+    assert.equal(bottom.panes.find(p=>p.screen===4).pos,list.pos);
+    await d.press('PageUp');
+    await d.wait(s=>s.panes.find(p=>p.screen===5).pos<bottom.panes.find(p=>p.screen===5).pos,'PageUp scrolls the message');
     const band={x:list.x+70,y:list.top+2,w:220,h:54};
     assert.ok(await d.count([64,45,57],band)>1000);
     assert.equal(await d.count([64,45,57],{...band,y:band.y+60}),0);
@@ -97,7 +110,7 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const narrow=await d.label('Second body');
     assert.deepEqual(narrow.panes.map(p=>p.screen),[5]);
     await d.resize(800);
-    await d.click('Close');
+    await d.click('Close detail');
     const after=await d.label('Read letter');
     assert.equal(after.leaf,4);
     assert.ok(after.labels.some(l=>l.screen===3 && l.text==='Inbox'));

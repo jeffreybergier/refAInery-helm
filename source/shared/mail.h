@@ -11,7 +11,15 @@ typedef struct {
   char id[RF_ID_SIZE], title[RF_TITLE_SIZE], subtitle[RF_TITLE_SIZE];
   int unread, folder_rank, source_index;
 } RFMailRow;
+enum { MAIL_LINE_HEIGHT = 24 };
 typedef struct {
+  char *text;
+  unsigned *lines;
+  size_t capacity, meta, body;
+  int width;
+} RFMailDocument;
+typedef struct {
+  RFMailDocument document;
   RFMailQuery query;
   RFMailRow *rows;
   int count, capacity, loading;

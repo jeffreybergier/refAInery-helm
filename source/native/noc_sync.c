@@ -478,10 +478,14 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
   }
   const char *next = str_or(doc,"nextPage");
   if (ok && !field) {
-    char *text = sqlite3_mprintf("%s\n%s\n%s\n\n%s%s",str_or(doc,"subject"),mail_sender(doc),str_or(doc,"date"),
+    char *subtitle = sqlite3_mprintf("%s  %s",str_or(doc,"date"),mail_sender(doc));
+    char *text = sqlite3_mprintf("%s%s",
       cJSON_IsTrue(get(doc,"htmlOnly")) ? "HTML only — open in NOC Mail" : str_or(doc,"text"),
       cJSON_IsTrue(get(doc,"truncated")) ? "\n[Continues in NOC Mail]" : "");
-    ok = text && sqlite3_bind_text(s,2,text,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+    ok = text && subtitle && sqlite3_bind_text(s,1,str_or(doc,"subject"),-1,SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(s,2,text,-1,SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(s,3,subtitle,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+    sqlite3_free(subtitle);
     sqlite3_free(text);
   } else if (ok && q->kind == MAIL_LIST && *next) {
     sqlite3_clear_bindings(s);

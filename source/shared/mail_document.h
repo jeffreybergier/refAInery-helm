@@ -1,0 +1,86 @@
+#ifndef RF_MAIL_DOCUMENT_H
+#define RF_MAIL_DOCUMENT_H
+
+/* The message is a normal scrollable pane, not the modal chat text inspector.
+ * Keep byte boundaries for the current width; rasterize only visible lines. */
+static void mail_document_clear(RFMailDocument *d)
+{
+  sqlite3_free(d->text);
+  free(d->lines);
+  *d=(RFMailDocument){0};
+}
+
+static void mail_reflow(Pane *p,int width)
+{
+  RFMailDocument *d=&p->mail.document;
+  if (!d->text || d->width==width) return;
+  int first=(int)(p->lv.pos/MAIL_LINE_HEIGHT);
+  unsigned anchor=first>0 && first<p->count && d->lines ? d->lines[first] : 0;
+  size_t len=strlen(d->text), offset=0, count=0;
+  p->lv.pos=0;
+  for (;;) {
+    if (!d->lines || count>=d->capacity) {
+      size_t capacity=d->capacity ? 2*d->capacity : 64;
+      unsigned *lines=realloc(d->lines,capacity*sizeof *lines);
+      if (!lines) {
+        mail_document_clear(d);
+        p->count=1;
+        p->mail.status="Message unavailable";
+        return;
+      }
+      d->lines=lines;
+      d->capacity=capacity;
+    }
+    d->lines[count]=(unsigned)offset;
+    if (offset==len) break; /* final boundary, including for an empty string */
+    if (offset<=anchor) p->lv.pos=(double)count*MAIL_LINE_HEIGHT;
+    ++count;
+    int limit=width-40, used;
+    if (offset<d->meta) limit=limit*4/5; /* larger, bold subject */
+    offset+=text_run(d->text+offset,len-offset,limit<16 ? 16 : limit,&used);
+    if (d->text[offset]=='\n') ++offset;
+  }
+  d->width=width;
+  p->count=(long)count;
+}
+
+static inline void mail_document_open(Pane *p,int width,const char *subject,const char *details,const char *body)
+{
+  RFMailDocument *d=&p->mail.document;
+  mail_document_clear(d);
+  if (!subject || !*subject) subject="(No subject)";
+  if (!details) details="";
+  if (!strncmp(details,"Unread  ",8)) details+=8;
+  while (*details==' ') ++details;
+  d->meta=strlen(subject)+1;
+  d->body=d->meta+strlen(details)+2;
+  d->text=sqlite3_mprintf("%s\n%s\n\n%s",subject,details,body ? body : "");
+  p->mail.status=d->text ? NULL : "Message unavailable";
+  p->count=1;
+  if (!d->text) return;
+  /* Normalize MIME line endings before wrapping, not after measuring the CR. */
+  char *out=d->text+d->body;
+  for (const char *c=out;*c;++c) {
+    if (*c=='\r' && c[1]=='\n') continue;
+    *out++=*c=='\r' ? '\n' : *c=='\t' ? ' ' : *c;
+  }
+  *out=0;
+  mail_reflow(p,width);
+}
+
+static void mail_document_draw(App *app,const RFMailDocument *d,int row,int x,int y,int width)
+{
+  size_t start=d->lines[row], end=d->lines[row+1];
+  if (start+1==d->body) {
+    rf_fill(app->renderer,(SDL_Rect){x+20,y+11,width-40,1},app->theme->edge);
+    return;
+  }
+  while (end>start && (d->text[end-1]=='\n' || d->text[end-1]==' ')) --end;
+  char line[TEXT_RUN_BYTES];
+  if (end==start || end-start>=sizeof line) return;
+  memcpy(line,d->text+start,end-start);
+  line[end-start]=0;
+  rf_label(&app->ui,line,x+20,y+2,width-40,1,
+    start<d->meta ? RF_ROW_TITLE : start<d->body ? RF_NOTE_MUTED : RF_BODY);
+}
+#endif

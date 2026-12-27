@@ -583,7 +583,9 @@ static void fmt_age(char *out, size_t size, int64_t t)
   (void)strftime(out,size,format,&then);
 }
 
-static int row_height(const App *app) { return app->pane->screen == LIST ? 60 : 86; }
+static int pane_row_height(const Pane *p)
+{ return p->workspace==MAIL_READ ? MAIL_LINE_HEIGHT : p->screen==LIST ? 60 : 86; }
+static int row_height(const App *app) { return pane_row_height(app->pane); }
 static int tools_visible(const App *app)
 {
   return app->networked && app->pane->module == RF_FLOOR &&
@@ -803,7 +805,7 @@ static long row_count(void *ctx)
 static int row_h(void *ctx)
 {
   const RowCtx *rc = ctx;
-  return !rc->view ? row_height(rc->app) : rc->view->screen == LIST ? 60 : 86;
+  return rc->view ? pane_row_height(&rc->app->panes[rc->view->depth]) : row_height(rc->app);
 }
 
 static RFRowSource row_source(const App *app)
@@ -1346,6 +1348,7 @@ static int hit(App *app, int x, int y)
   Pane *p = app->pane;
   if (query_controls(app, &pass) || pass.result || p->screen == HOME)
     return pass.result;
+  if (p->workspace==MAIL_READ) return ELEM_NONE;
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
       (p->screen == DETAIL || (x >= 16 && x < app->width - 16))) {
     RowCtx rc = { .app = app };
@@ -1790,6 +1793,7 @@ static int go(App *app, int next)
     reader_close(&app->pane->reader);
     rf_session_clear(&app->pane->smodel);
     chat_clear(app->pane);
+    mail_document_clear(&app->pane->mail.document);
     free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
@@ -1913,11 +1917,6 @@ static void activate_control(App *app, int id)
     if (id == ELEM_PREV && reader->page) --reader->page;
     if (id == ELEM_NEXT) (void)reader_next(reader, app->width, app->height);
     if (id == ELEM_QUOTE) show_quote(app, reader->quote);
-    if (app->pane->workspace == MAIL_READ && (id == ELEM_CLOSE_TEXT || id == ELEM_BACK)) {
-      reader_close(reader);
-      if (go(app,depth_of(app,app->pane)-1)) select_screen(app);
-      return;
-    }
     if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
     app->dirty = 1;
     return;
@@ -2502,10 +2501,11 @@ static void layout(App *app, SDL_Window *window)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     app->height = old_height;
-    int at_bottom = i == DETAIL && !app->pane->newest &&
+    int at_bottom = app->pane->screen == DETAIL && !app->pane->newest &&
       app->pane->lv.pos >= rf_list_max(&app->pane->lv, &model, list_height(app)) - 2;
     app->height = height;
-    if (old_height != height)
+    if (app->pane->workspace==MAIL_READ) mail_reflow(app->pane,app->width);
+    if (old_height != height || app->pane->workspace==MAIL_READ)
       rf_list_scroll_to(&app->pane->lv, &model, list_height(app), at_bottom ? INT_MAX : app->pane->lv.pos);
   }
   app->pane = &app->panes[app->leaf];
@@ -2637,6 +2637,14 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
           SDL_Rect close = header_icon(app,0);
           click(app,close.x+22,close.y+22);
         } else click(app, 30, 27);
+      } else if (app->pane->workspace==MAIL_READ && !app->text_pane &&
+                 (event->key.keysym.sym==SDLK_PAGEUP || event->key.keysym.sym==SDLK_PAGEDOWN)) {
+        RowCtx rc={ .app=app };
+        RFListModel model=make_model(&rc);
+        int page=(int)fmax(MAIL_LINE_HEIGHT,list_height(app)-MAIL_LINE_HEIGHT);
+        rf_list_scroll_to(&app->pane->lv,&model,list_height(app),app->pane->lv.pos+
+                          (event->key.keysym.sym==SDLK_PAGEUP ? -page : page));
+        app->dirty=1;
       } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
                  !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) &&
                  (event->key.keysym.sym == SDLK_s || event->key.keysym.sym == SDLK_o ||
@@ -3425,6 +3433,7 @@ cleanup:
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     for (int i=LIST;i<=READER_DEPTH;++i) {
       reader_close(&app->panes[i].reader);
+      mail_document_clear(&app->panes[i].mail.document);
       free(app->panes[i].mail.rows);
     }
     rf_session_clear(&app->panes[LIST].smodel);

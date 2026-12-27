@@ -16,32 +16,42 @@ static void chat_break(ChatFlow *f)
   ++f->line;
 }
 
+/* Mail and chat use the same cluster-safe word wrapping. A zero-length run
+ * either starts a fresh line or consumes an explicit newline. */
+enum { TEXT_RUN_BYTES = 512 };
+static size_t text_run(const char *s, size_t len, int limit, int *width)
+{
+  size_t n=0, space=0;
+  int w=0, before_space=0;
+  while (n<len && s[n]!='\n' && n+4<TEXT_RUN_BYTES) {
+    unsigned char c=(unsigned char)s[n];
+    int advance=c>=128 || strchr("WM@%",c) ? 16 : strchr(" .,:;il!",c) ? 5 : 10;
+    if (w+advance>limit) {
+      if (space) { n=space; w=before_space; }
+      break;
+    }
+    size_t bytes=text_cluster(s+n,len-n<TEXT_RUN_BYTES ? len-n : TEXT_RUN_BYTES);
+    if (n+bytes>=TEXT_RUN_BYTES) {
+      if (n) break;
+      /* Pathological combining runs must still make progress. */
+      bytes=1;
+      while (bytes<len && bytes<4 && ((unsigned char)s[bytes]&192)==128) ++bytes;
+    }
+    w+=advance;
+    n+=bytes;
+    if (c==' ') { space=n; before_space=w; }
+  }
+  *width=w;
+  return n;
+}
+
 static void chat_text(ChatFlow *f, const char *s, size_t len)
 {
   while (len) {
     if (f->max_lines && f->line >= f->max_lines) { f->clipped = 1; break; }
-    char run[512];
-    size_t n = 0, space = 0;
-    int w = 0, before_space = 0;
-    while (n < len && s[n] != '\n' && n + 4 < sizeof run) {
-      unsigned char c = (unsigned char)s[n];
-      int advance = c >= 128 || strchr("WM@%", c) ? 16 : strchr(" .,:;il!", c) ? 5 : 10;
-      if (f->used + w + advance > f->limit) {
-        if (space) { n = space; w = before_space; }
-        break;
-      }
-      size_t bytes = text_cluster(s + n, len - n);
-      if (n + bytes >= sizeof run) {
-        if (n) break;
-        /* Pathological combining runs must still make progress. */
-        bytes = 1;
-        while (bytes < len && ((unsigned char)s[bytes] & 192) == 128) ++bytes;
-        if (bytes >= sizeof run) return;
-      }
-      w += advance;
-      n += bytes;
-      if (c == ' ') { space = n; before_space = w; }
-    }
+    char run[TEXT_RUN_BYTES];
+    int w;
+    size_t n=text_run(s,len,f->limit-f->used,&w);
     int y = f->y + f->line * 23;
     if (n && f->app && y > -24 && y < f->app->height) {
       memcpy(run, s, n); run[n] = 0;

@@ -1,5 +1,6 @@
 #ifndef RF_MAIL_VIEW_H
 #define RF_MAIL_VIEW_H
+#include "mail_document.h"
 /* Each Mail depth owns its local projection and scrolling state. */
 static const RFMailRow workspaces[] = {
   { .title="Chats", .subtitle="LINE, iMessage and SMS" },
@@ -33,7 +34,8 @@ static const char *workspace_title(RFWorkspace w)
     case CHAT_LIST: return "Chats";
     case MAIL_ACCOUNTS: return "Mail";
     case MAIL_FOLDERS: return "Mailboxes";
-    case MAIL_READ: case MAIL_LIST: return "Mail";
+    case MAIL_READ: return "Message";
+    case MAIL_LIST: return "Mail";
     default: return "MESS";
   }
 }
@@ -43,6 +45,11 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
   const RFMailView *m = &p->mail;
   const char *title = NULL, *sub = "";
   if (row < 0 || row >= p->count) return;
+  if (p->workspace==MAIL_READ) {
+    if (m->status) rf_label(&app->ui,m->status,x+20,y+2,width-40,1,RF_BODY_MUTED);
+    else mail_document_draw(app,&m->document,row,x,y,width);
+    return;
+  }
   if (p->workspace == MESS_MENU) {
     if ((size_t)row >= SDL_arraysize(workspaces)) return;
     title = workspaces[row].title; sub = workspaces[row].subtitle;
@@ -83,26 +90,20 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   m->query.kind = kind;
   snprintf(m->query.key,sizeof m->query.key,"%s",key);
   m->loading = 0;
-  if (kind != MAIL_READ) {
-    snprintf(m->page,sizeof m->page,"%s",m->query.key);
-    rf_list_reset(&p->lv);
-    m->count = 0;
-    m->next[0] = 0;
-    p->count = 1;
-  }
+  snprintf(m->page,sizeof m->page,"%s",m->query.key);
+  rf_list_reset(&p->lv);
+  m->count = 0;
+  m->next[0] = 0;
+  p->count = 1;
   m->status = "Mail unavailable";
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     if (mail_project(app,p,0)) { app->dirty=1; return; }
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
     if (m->loading) app->mail_pending=p;
-    m->status = m->loading ? "Loading mail…" : "Busy — tap to retry";
+    m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
   }
 #endif
-  if (kind == MAIL_READ) {
-    m->status = NULL;
-    if (!m->loading) p->reader.text = sqlite3_mprintf("Busy — close and try again");
-  }
   app->dirty = 1;
 }
 
@@ -126,9 +127,9 @@ static int mail_project(App *app,Pane *p,int legacy)
   p->pressed=ELEM_NONE;
   if (m->query.kind == MAIL_READ) {
     if (rc==SQLITE_ROW)
-      p->reader.text = sqlite3_mprintf("%s",sqlite3_column_text(s,1));
-    m->status = NULL;
-    if (!p->reader.text) p->reader.text = sqlite3_mprintf("Message unavailable");
+      mail_document_open(p,app->width,(const char *)sqlite3_column_text(s,0),
+        (const char *)sqlite3_column_text(s,2),(const char *)sqlite3_column_text(s,1));
+    else m->status="Message unavailable";
   } else {
     m->count=0;
     m->next[0]=0;
@@ -179,8 +180,7 @@ static void mail_complete(App *app,int legacy)
   RFMailView *m=&p->mail;
   m->loading=0;
   if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
-  if (m->query.kind==MAIL_READ) p->reader.text=sqlite3_mprintf("Message unavailable");
-  else m->status="Mail unavailable — retry";
+  m->status=m->query.kind==MAIL_READ ? "Message unavailable" : "Mail unavailable — retry";
   app->dirty=1;
 }
 

@@ -88,7 +88,8 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   Pane *p = app->pane;
   if (live) theme_button(app,pass,app->multi && screen != HOME);
   if (screen == HOME) return;
-  if (app->multi) header_button(app,pass,0,ELEM_BACK,screen == LIST ? "Close list" : "Close detail");
+  if (app->multi) header_button(app,pass,0,ELEM_BACK,
+    screen == LIST && p->workspace!=MAIL_READ ? "Close list" : "Close detail");
   else rf_control(pass, (RFControl){ .id = ELEM_BACK, .frame = back_box(),
     .title = "< Back", .style = RF_NAVIGATION });
   if (!live) {

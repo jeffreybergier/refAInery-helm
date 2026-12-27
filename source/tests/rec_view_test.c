@@ -10,6 +10,47 @@
 #define SRC "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define CHILD "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 #define ITEM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+/* Check the section boundary even when the first feed starts a new window.
+ * Measure actual painted pixels: the raster may be wider than the digits. */
+static int count_edge(App *a,int row,int divider)
+{
+  SDL_Rect rect={0,0,360,60};
+  rf_fill(a->renderer,rect,a->theme->soot);
+  rec_draw(a,a->pane,row,0,0,360,RF_STATE_NORMAL);
+  Uint32 pixels[60][360];
+  assert(!SDL_RenderReadPixels(a->renderer,&rect,SDL_PIXELFORMAT_ARGB8888,pixels,sizeof pixels[0]));
+  assert((pixels[0][90]!=pixels[0][0])==divider);
+  for (int x=320;x>=256;--x) for (int y=12;y<48;++y)
+    if (pixels[y][x]!=pixels[0][0]) return x;
+  return -1;
+}
+
+// @relation(RF-SWT-REC-006, scope=line, role=Test)
+static void check_collections(App *a)
+{
+  assert(sqlite3_exec(a->store.db,"INSERT INTO rec_sources VALUES"
+    "(0,'z','Zulu',1,0,0),(0,'a','alpha',1,0,0),(0,'f','History',1,1,0),"
+    "(0,'inactive','Archived',0,0,0),(0,'b','ALPHA',1,0,0)",NULL,NULL,NULL)==SQLITE_OK);
+  rec_invalidate(a); prepare_rows(a);
+  RFRecView *v=&a->pane->rec;
+  assert(a->pane->count==10 && v->n==10);
+  const char *ids[]={"all","unread","history","parent",CHILD,"a","b","f",SRC,"z"};
+  for (int i=0;i<10;i++) assert(!strcmp(v->rows[i].id,ids[i]));
+  assert(!*v->rows[5].sub && !*v->rows[3].sub);
+  assert(!strcmp(v->rows[7].sub,"Feed unavailable"));
+  rf_ui_begin(&a->ui,a->renderer,a->theme,1,100);
+  int edge=count_edge(a,4,0); /* 5001 unread */
+  assert(edge>300 && a->ui.icons[RF_ICON_FOLDER]);
+  for (int i=0;i<3;++i) assert(count_edge(a,i,0)==edge);
+  assert(a->ui.icons[RF_ICON_NEWS] && a->ui.icons[RF_ICON_DOT] && a->ui.icons[RF_ICON_CLOCK]);
+  rec_window(&a->store,v,"",5);
+  assert(count_edge(a,5,1)==edge); /* 0 unread */
+  assert(count_edge(a,6,0)==edge);
+  rec_window(&a->store,v,"",8);
+  assert(count_edge(a,8,0)==edge);
+  rf_ui_purge(&a->ui);
+}
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
 {
@@ -73,6 +114,8 @@ int main(void)
   assert(sqlite3_exec(a->store.db,"UPDATE rec_items SET stamp=200 WHERE id='" ITEM "'",NULL,NULL,NULL)==SQLITE_OK);
   ++a->sync.rec_revision; prepare_rows(a);
   assert(a->pane->lv.pos==4001*60);
+  activate_control(a,ELEM_BACK);
+  check_collections(a);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a); SDL_Quit();
   puts("rec-view-test ok");

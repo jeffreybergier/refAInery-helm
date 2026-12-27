@@ -22,12 +22,12 @@ static inline int rf_text_px(int points, float scale)
   return (int)(points * scale + 0.5f);
 }
 
-/* Only centered controls request this measurement, once per cached label.
+/* Only aligned labels request this measurement, once per cached label.
  * All backends supply straight pixels with alpha in the high byte. The
  * raster itself may include line padding or the full field width. */
-static inline void rf_ink_center(SDL_Point *center,const void *pixels,int pitch,int w,int h)
+static inline void rf_ink_bounds(SDL_Rect *bounds,const void *pixels,int pitch,int w,int h)
 {
-  if (!center) return;
+  if (!bounds) return;
   int left=w,top=h,right=-1,bottom=-1;
   for (int y=0;y<h;++y) {
     const Uint32 *row=(const Uint32 *)((const Uint8 *)pixels+y*pitch);
@@ -38,12 +38,12 @@ static inline void rf_ink_center(SDL_Point *center,const void *pixels,int pitch,
       bottom=y;
     }
   }
-  *center=(SDL_Point){(left+right+1)/2,(top+bottom+1)/2};
+  *bounds=right<0 ? (SDL_Rect){0} : (SDL_Rect){left,top,right-left+1,bottom-top+1};
 }
 
 /* Shape UTF-8 with system fallback. Apply ink to ordinary glyphs, preserving
  * intrinsic emoji colors. Caller owns the texture. Render thread only. */
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Point *center);
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Rect *bounds);
 
 #endif

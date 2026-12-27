@@ -153,13 +153,13 @@ void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title)
 }
 
 static void paint_text(RFUIContext *ui, SDL_Texture *texture, int x, int y,
-                       const char *text, int size, const SDL_Point *center)
+                       const char *text, int size, const SDL_Point *anchor)
 {
   int tw, th;
   if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0) return;
-  if (center) {
-    x-=(int)(center->x/ui->scale+0.5f);
-    y-=(int)(center->y/ui->scale+0.5f);
+  if (anchor) {
+    x-=(int)(anchor->x/ui->scale+0.5f);
+    y-=(int)(anchor->y/ui->scale+0.5f);
   } else y-=RF_TEXT_PAD;
   SDL_Rect where = { x, y, (int)(tw / ui->scale + 0.5f),
                      (int)(th / ui->scale + 0.5f) };
@@ -177,8 +177,9 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
+enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
 static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width,
-                      int size, int lines, int bold, SDL_Color color, int centered)
+                      int size, int lines, int bold, SDL_Color color, int alignment)
 {
   if (!text[0] || width <= 0) return;
   RFInk *hit = NULL;
@@ -189,7 +190,7 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
     if (item->texture && item->used == ui->frame) pinned += item->bytes;
     else if (!old || !item->texture || (old->texture && item->used < old->used)) old = item;
     if (item->texture && item->scale == ui->scale && item->width == width && item->size == size &&
-        item->centered == centered && item->lines == lines && item->bold == bold && item->ink.r == color.r &&
+        item->alignment == alignment && item->lines == lines && item->bold == bold && item->ink.r == color.r &&
         item->ink.g == color.g && item->ink.b == color.b && !strcmp(item->text, text)) {
       hit = item;
       break;
@@ -201,10 +202,11 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
       return;
     }
     ++ui->misses;
-    SDL_Point center={0};
+    SDL_Rect bounds={0};
     SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale,
-                                        centered ? &center : NULL);
+                                        alignment ? &bounds : NULL);
     if (!texture) return;
+    SDL_Point anchor={bounds.x+(alignment==ALIGN_RIGHT ? bounds.w : bounds.w/2),bounds.y+bounds.h/2};
     int tw, th;
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
         (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
@@ -213,7 +215,7 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
      * the cache, paint the excess once without charging the warm-up budget:
      * retrying those labels next frame would make no progress. */
     if (!old || bytes > RF_TEXT_BYTES - pinned || strlen(text) >= sizeof old->text) {
-      paint_text(ui,texture,x,y,text,size,centered ? &center : NULL);
+      paint_text(ui,texture,x,y,text,size,alignment ? &anchor : NULL);
       destroy_texture(texture);
       return;
     }
@@ -242,25 +244,30 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
     old->width = width;
     old->lines = lines;
     old->bold = bold;
-    old->centered=centered;
-    old->center=center;
+    old->alignment=alignment;
+    old->anchor=anchor;
     old->ink = color;
     (void)snprintf(old->text, sizeof old->text, "%s", text);
     hit = old;
   }
   hit->used = ui->frame;
-  paint_text(ui,hit->texture,x,y,text,size,centered ? &hit->center : NULL);
+  paint_text(ui,hit->texture,x,y,text,size,alignment ? &hit->anchor : NULL);
 }
 
 void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
                   int size,int lines,int bold,SDL_Color color)
 {
-  draw_text(ui,text,x,y,width,size,lines,bold,color,0);
+  draw_text(ui,text,x,y,width,size,lines,bold,color,ALIGN_LEFT);
 }
 
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
 {
-  draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,1);
+  draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,ALIGN_CENTER);
+}
+
+void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
+{
+  draw_text(ui,title,frame.x+frame.w,frame.y+frame.h/2,frame.w,size,1,0,ink,ALIGN_RIGHT);
 }
 
 /* Inset feedback without reducing the full header hit target. */

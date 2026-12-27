@@ -11,8 +11,8 @@ typedef struct {
   SDL_Texture *texture;
   unsigned used;
   size_t bytes;
-  int size, width, lines, bold, centered;
-  SDL_Point center;
+  int size, width, lines, bold, alignment;
+  SDL_Point anchor;
   float scale;
   SDL_Color ink;
   char text[3073];
@@ -23,7 +23,8 @@ typedef enum {
   RF_ICON_DISC, RF_ICON_HALO, RF_ICON_DOT,
   RF_ICON_INBOX, RF_ICON_DRAFTS, RF_ICON_SENT, RF_ICON_ARCHIVE,
   RF_ICON_JUNK, RF_ICON_TRASH, RF_ICON_FOLDER, RF_ICON_REPLY, RF_ICON_FORWARD,
-  RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP, RF_ICON_COUNT
+  RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP,
+  RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -75,6 +76,7 @@ typedef struct {
 } RFControls;
 
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
+void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled);
 void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
                   int size, int lines, int bold, SDL_Color color);

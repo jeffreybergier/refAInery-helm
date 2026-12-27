@@ -102,6 +102,28 @@ static void rec_prepare(App *app)
   } else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n)
     rec_window(&app->store,v,p->thread,visible.first>8 ? (int)visible.first-8 : 0);
 }
+static void rec_source_draw(App *a,const RFRecRow *r,int x,int y,int width,RFState state)
+{
+  static const RFIcon icons[]={
+    [REC_ALL]=RF_ICON_NEWS, [REC_UNREAD]=RF_ICON_DOT,
+    [REC_HISTORY]=RF_ICON_CLOCK, [REC_FOLDER]=RF_ICON_FOLDER
+  };
+  const RFTheme *t=a->theme;
+  int special=r->role!=REC_FEED;
+  if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x+14,y,width-28,60},t->plate);
+  if (r->divider) rf_fill(a->renderer,(SDL_Rect){x+18,y,width-36,2},t->edge);
+  if (special) rf_icon(&a->ui,icons[r->role],x+34,y+30,t->brass);
+
+  char count[16];
+  int digits=snprintf(count,sizeof count,"%d",r->unread);
+  int count_width=SDL_max(38,10*digits+4);
+  int left=special ? 60 : 24;
+  int space=width-44-count_width-8-left;
+  rf_label(&a->ui,r->title,x+left,y+(*r->sub ? 8 : 20),space,1,special ? RF_ROW_TITLE : RF_BODY);
+  if (*r->sub) rf_label(&a->ui,r->sub,x+left,y+32,space,1,RF_CAPTION_ALERT);
+  rf_right_label(&a->ui,(SDL_Rect){x+width-44-count_width,y,count_width,60},count,15,t->dim);
+  rf_icon(&a->ui,RF_ICON_NEXT,x+width-26,y+30,t->dim);
+}
 static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {
   RFRecView *v=&p->rec;
@@ -109,6 +131,7 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     int slot=row-v->first;
     if (slot<0 || slot>=v->n) return;
     const RFRecRow *r=&v->rows[slot];
+    if (p->workspace==REC_SOURCES) { rec_source_draw(a,r,x,y,width,state); return; }
     if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x+10,y,width-20,58},a->theme->dark);
     if (r->unread) rf_icon(&a->ui,RF_ICON_DOT,x+17,y+19,a->theme->brass);
     rf_label(&a->ui,r->title,x+31,y+6,width-58,1,r->unread ? RF_ROW_TITLE : RF_BODY);

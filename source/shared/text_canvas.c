@@ -49,7 +49,7 @@ EM_JS(int, bake_rgba, (const char *text, int size, int w, int h, int lines,
 });
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Point *center)
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Rect *bounds)
 {
   int step = rf_text_px(size + 5, scale), pad = rf_text_px(RF_TEXT_PAD, scale);
   int height = step * lines + 2 * pad;
@@ -58,7 +58,7 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   if (!pixels) return NULL;
   width = bake_rgba(text, rf_text_px(size, scale), width, height, lines, step, pad, scale,
                     bold, ink.r, ink.g, ink.b, pixels);
-  rf_ink_center(center,pixels,width*4,width,height);
+  rf_ink_bounds(bounds,pixels,width*4,width,height);
   SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
     SDL_TEXTUREACCESS_STATIC, width, height);
   if (texture && SDL_UpdateTexture(texture, NULL, pixels, width * (int)sizeof *pixels) < 0) {

@@ -3,9 +3,12 @@
 /* No network or JSON in the UI. Counts and bounded windows are prepared
  * before draw; only the selected article can own a full document. */
 static void fmt_age(char *out,size_t size,int64_t t);
+/* Menu roles are explicit: a publisher may also be called History or Unread. */
+typedef enum { REC_ALL, REC_UNREAD, REC_HISTORY, REC_FOLDER, REC_FEED } RFRecRole;
 typedef struct {
   char id[65],title[RF_TITLE_SIZE],sub[RF_TITLE_SIZE];
-  int unread;
+  RFRecRole role;
+  int unread,divider;
 } RFRecRow;
 typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
@@ -69,12 +72,14 @@ static void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "
     "SELECT f.id,p.path||' / '||f.title,p.depth+1 FROM paths p JOIN folders f ON f.parent=p.id WHERE p.depth<12),"
     "totals AS (SELECT source,count(*) n FROM rec_visible WHERE seen=0 GROUP BY source),"
-    "menu(id,title,label,unread,sort) AS (SELECT 'all','All articles','Subscriptions',sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
-    "UNION ALL SELECT 'unread','Unread','Across subscriptions',sum(n),1 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
-    "UNION ALL SELECT 'history','History','Past subscriptions',sum(n),2 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=0 "
-    "UNION ALL SELECT id,path,'Folder',sum(n),3 FROM rec_folders JOIN paths USING(id) LEFT JOIN totals USING(source) WHERE stage=0 GROUP BY id "
-    "UNION ALL SELECT id,title,CASE WHEN failed THEN 'Feed unavailable' ELSE 'Feed' END,n,4 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1) "
-    "SELECT * FROM menu ORDER BY sort,title,id LIMIT ?2 OFFSET ?3");
+    "menu(id,title,role,unread,failed) AS (SELECT 'all','All articles',0,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
+    "UNION ALL SELECT 'unread','Unread',1,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
+    "UNION ALL SELECT 'history','History',2,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=0 "
+    "UNION ALL SELECT id,path,3,sum(n),0 FROM rec_folders JOIN paths USING(id) LEFT JOIN totals USING(source) WHERE stage=0 GROUP BY id "
+    "UNION ALL SELECT id,title,4,n,failed FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1) "
+    /* Compute the first feed before LIMIT/OFFSET, not from a previous cached row. */
+    "SELECT *,role=4 AND lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id)<>4 "
+    "FROM menu ORDER BY role,title COLLATE NOCASE,id LIMIT ?2 OFFSET ?3");
   v->first=first; v->n=0;
   sqlite3_stmt *s=rec_query(db,sql,scope);
   if (!s) return;
@@ -88,7 +93,11 @@ static void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
       char age[32]="";
       fmt_age(age,sizeof age,sqlite3_column_int64(s,4)/1000);
       sqlite3_snprintf(sizeof r->sub,r->sub,"%!.32s · %s  %!.80s",rec_column(s,2),age,rec_column(s,5));
-    } else sqlite3_snprintf(sizeof r->sub,r->sub,"%s · %d unread",rec_column(s,2),r->unread);
+    } else {
+      r->role=(RFRecRole)sqlite3_column_int(s,2);
+      r->divider=sqlite3_column_int(s,5);
+      strcpy(r->sub,sqlite3_column_int(s,4) ? "Feed unavailable" : "");
+    }
   }
   sqlite3_finalize(s);
 }

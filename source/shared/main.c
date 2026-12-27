@@ -70,11 +70,15 @@
 
 
 typedef enum { HOME, LIST, DETAIL } Screen;
+/* Screen is the renderer type. Depth is the physical column in the strip:
+ * Home → MESS → account list → folders → envelopes → reader. */
+enum { MAIL_DEPTH = 2, READER_DEPTH = 5 };
 
 /* One screen's virtualized content: a total row count plus the small
  * cached DESC-ordered window that covers the visible cells. */
 typedef struct {
   Screen screen;
+  int depth;
   RFModule module;
   long count;
   size_t pending_n;
@@ -96,6 +100,7 @@ typedef struct {
   Screen screen;
   RFModule module;
   RFWorkspace workspace;
+  RFMailView mail;
   int can_queue, writing;
   int down, dragged, y_down, y_last;
   int pressed, hover, pop_id, pop_age;
@@ -186,10 +191,9 @@ typedef struct {
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
    * dispatch/draw/update it always points at the navigation leaf. */
-  Pane panes[DETAIL + 1];
-  RFMailView mail;
-  Pane *pane;
-  Screen leaf;
+  Pane panes[READER_DEPTH + 1];
+  Pane *pane, *mail_pending;
+  int leaf;
   Pane *captured, *hovered, *text_pane;
   int viewport_w, viewport_h, width, height, multi, offset;
   /* Fractions of full viewport height, independent of Retina backing scale. */
@@ -233,12 +237,14 @@ typedef struct {
 
 static void boot(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-static int pane_x(const App *app, Screen screen)
+static int depth_of(const App *app,const Pane *p) { return (int)(p-app->panes); }
+
+static int pane_x(const App *app, int depth)
 {
   if (!app->multi) return 0;
   int center = app->leaf == HOME ? (app->viewport_w - app->width)/2 : 0;
-  return center + app->strip_shift + (int)screen * app->width - app->offset +
-    (screen == app->leaf ? app->panel_gap : 0);
+  return center + app->strip_shift + depth * app->width - app->offset +
+    (depth == app->leaf ? app->panel_gap : 0);
 }
 
 static Pane *pane_at(App *app, int x)
@@ -246,7 +252,7 @@ static Pane *pane_at(App *app, int x)
   if (x < 0 || x >= app->viewport_w) return NULL;
   if (!app->multi) return &app->panes[app->leaf];
   for (int i = HOME; i <= (int)app->leaf; ++i) {
-    int left = pane_x(app, (Screen)i);
+    int left = pane_x(app, i);
     if (x >= left && x < left + app->width) return &app->panes[i];
   }
   return NULL;
@@ -315,7 +321,7 @@ static void place_text_input(const App *app, SDL_Rect box)
 {
   int w = 0, h = 0;
   SDL_GetWindowSize(app->window, &w, &h);
-  box.x += pane_x(app, app->text_pane->screen);
+  box.x += pane_x(app, depth_of(app,app->text_pane));
   SDL_Rect ime = { (int)((double)box.x * w / app->viewport_w),
                    (int)((double)box.y * h / app->height),
                    (int)((double)box.w * w / app->viewport_w),
@@ -956,7 +962,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   int height = row_h(ctx);
   const RFRowSource rows = rc->view->rows;
   if (rows.kind == RF_ROWS_NONE && rc->view->screen == LIST) {
-    workspace_draw(app,row,dx,y,width);
+    workspace_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row));
     return;
   }
   if (rows.kind == RF_ROWS_ENTRIES && (rc->view->module == RF_MESS || app->networked)) {
@@ -1385,7 +1391,7 @@ static void draw(App *app)
     SDL_Rect surface = { 0, 0, app->viewport_w, app->height };
     rf_fill(app->renderer, surface, app->theme->soot);
     for (int i = HOME; i <= (int)app->leaf; ++i) {
-      SDL_Rect bounds = { pane_x(app, (Screen)i), 0, app->width, app->height };
+      SDL_Rect bounds = { pane_x(app, i), 0, app->width, app->height };
       if (bounds.x >= app->viewport_w || bounds.x + bounds.w <= 0) continue;
       app->pane = &app->panes[i];
       (void)SDL_RenderSetViewport(app->renderer, &bounds);
@@ -1743,8 +1749,9 @@ static void freeze_outgoing(App *app)
 }
 
 /* A push from an ancestor replaces its descendants; a pop keeps the parent. */
-static int go(App *app, Screen next)
+static int go(App *app, int next)
 {
+  if (next<HOME || next>READER_DEPTH) return 0;
   if (app->leaf >= LIST && next <= LIST && floor_list(&app->panes[LIST])) {
     Pane *active = app->pane;
     app->pane = &app->panes[LIST];
@@ -1752,7 +1759,7 @@ static int go(App *app, Screen next)
     app->pane = active;
     if (!saved) { app->dirty = 1; return 0; }
   }
-  if (app->leaf == DETAIL) {
+  if (app->leaf == DETAIL && app->panes[DETAIL].screen == DETAIL) {
     Pane *active = app->pane;
     app->pane = &app->panes[DETAIL];
     if (!draft_flush(app)) { app->dirty = 1; return 0; }
@@ -1763,8 +1770,14 @@ static int go(App *app, Screen next)
   Pane *origin = app->pane;
   int from = pane_x(app,HOME);
   RFModule module = origin->module;
-  int push = next > origin->screen || (next == DETAIL && origin->screen == DETAIL);
-  boot("nav: %d->%d dir=%d\n", origin->screen, next, push ? 1 : -1);
+  int push = next > depth_of(app,origin) || (next == DETAIL && origin->screen == DETAIL);
+  /* A late worker outcome must not populate a replacement column. */
+  int discarded = push ? next : next+1;
+  if (app->mail_pending && depth_of(app,app->mail_pending) >= discarded) {
+    app->mail_pending->mail.loading = 0;
+    app->mail_pending = NULL;
+  }
+  boot("nav: %d->%d dir=%d\n", depth_of(app,origin), next, push ? 1 : -1);
   if (!app->multi) freeze_outgoing(app);
   stop_text(app);
   origin->hover = origin->pressed = ELEM_NONE;
@@ -1775,8 +1788,10 @@ static int go(App *app, Screen next)
     reader_close(&app->pane->reader);
     rf_session_clear(&app->pane->smodel);
     chat_clear(app->pane);
+    free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
-    app->pane->screen = next;
+    app->pane->screen = next == HOME ? HOME :
+      next == DETAIL && origin->workspace == CHAT_LIST ? DETAIL : LIST;
     app->pane->module = module;
   }
   reveal_leaf(app);
@@ -1799,7 +1814,7 @@ static int go(App *app, Screen next)
 static int reveal_existing(App *app, Screen screen, RFModule module, const char *thread)
 {
   Pane *pane = &app->panes[screen];
-  if (app->leaf < screen || pane->module != module || (thread && strcmp(pane->thread, thread)))
+  if (app->leaf < (int)screen || pane->screen != screen || pane->module != module || (thread && strcmp(pane->thread, thread)))
     return 0;
   reveal_leaf(app);
   return 1;
@@ -1894,6 +1909,11 @@ static void activate_control(App *app, int id)
     if (id == ELEM_PREV && reader->page) --reader->page;
     if (id == ELEM_NEXT) (void)reader_next(reader, app->width, app->height);
     if (id == ELEM_QUOTE) show_quote(app, reader->quote);
+    if (app->pane->workspace == MAIL_READ && (id == ELEM_CLOSE_TEXT || id == ELEM_BACK)) {
+      reader_close(reader);
+      if (go(app,depth_of(app,app->pane)-1)) select_screen(app);
+      return;
+    }
     if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
     app->dirty = 1;
     return;
@@ -1962,8 +1982,6 @@ static void activate_control(App *app, int id)
       if (reveal_existing(app, LIST, module, NULL)) return;
       if (!go(app, LIST)) return;
       app->pane->module = module;
-      /* Switching modules via the wide Home pane can bypass Mail's Back. */
-      app->mail.loading = 0;
       if (module == RF_MESS) app->pane->workspace = MESS_MENU;
       select_screen(app);
       refresh_list(app);
@@ -1975,14 +1993,14 @@ static void activate_control(App *app, int id)
   /* @relation(RF-SW-HELM-006, scope=line, role=Implementation) */
   if (app->pane->screen == LIST && app->pane->module == RF_MESS) {
     Pane *list = app->pane;
-    RFMailView *m = &app->mail;
+    RFMailView *m = &list->mail;
     RFWorkspace w = list->workspace;
+    int depth = depth_of(app,list);
     if (id == ELEM_BACK && w != MESS_MENU) {
-      if (app->leaf == DETAIL && !go(app,LIST)) return;
-      m->loading = 0;
-      if (w == MAIL_LIST) mail_request(app,MAIL_FOLDERS,"");
-      else if (w == MAIL_FOLDERS) mail_request(app,MAIL_ACCOUNTS,"");
-      else {
+      if (w >= MAIL_ACCOUNTS) {
+        if (!go(app,depth-1)) return;
+      } else {
+        if (app->leaf > LIST && !go(app,LIST)) return;
         list->workspace = MESS_MENU;
         list->notice = NULL;
         rf_list_reset(&list->lv);
@@ -1994,25 +2012,31 @@ static void activate_control(App *app, int id)
     }
     if (id >= ELEM_ROWS && w != CHAT_LIST) {
       int i = id - ELEM_ROWS;
-      if (i >= list->count || m->loading) return;
+      if (i >= list->count || m->loading || w == MAIL_READ) return;
       if (w == MESS_MENU && i == 0) {
+        if (app->leaf > LIST && !go(app,LIST)) return;
         list->workspace = CHAT_LIST;
         rf_list_reset(&list->lv);
         refresh_list(app);
-      } else if (w == MESS_MENU) mail_request(app,MAIL_ACCOUNTS,"");
-      else if (m->status || i >= m->count) {
+      } else if (w != MESS_MENU && (m->status || i >= m->count)) {
+        if (app->leaf > depth && !go(app,depth)) return;
 #ifdef RF_NOC_CLIENT
         if (m->status || !m->next[0] || i!=m->count) rf_noc_mail_refresh(app->noc);
 #endif
         mail_request(app,w,!m->status && i == m->count ? m->next : "");
-      } else if (w == MAIL_ACCOUNTS) {
-        snprintf(m->query.account,sizeof m->query.account,"%s",m->rows[i].id);
-        mail_request(app,MAIL_FOLDERS,"");
-      } else if (w == MAIL_FOLDERS) {
-        snprintf(m->folder_name,sizeof m->folder_name,"%s",m->rows[i].title);
-        snprintf(m->query.folder,sizeof m->query.folder,"%s",m->rows[i].id);
-        mail_request(app,MAIL_LIST,"");
-      } else mail_request(app,MAIL_READ,m->rows[i].id);
+      } else {
+        if (!go(app,depth+1)) return;
+        RFMailView *child=&app->pane->mail;
+        child->query=m->query;
+        if (w==MAIL_ACCOUNTS) snprintf(child->query.account,sizeof child->query.account,"%s",m->rows[i].id);
+        if (w==MAIL_FOLDERS) {
+          snprintf(child->folder_name,sizeof child->folder_name,"%s",m->rows[i].title);
+          snprintf(child->query.folder,sizeof child->query.folder,"%s",m->rows[i].id);
+        }
+        RFWorkspace target = w==MESS_MENU ? MAIL_ACCOUNTS : w==MAIL_ACCOUNTS ? MAIL_FOLDERS :
+          w==MAIL_FOLDERS ? MAIL_LIST : MAIL_READ;
+        mail_request(app,target,w==MAIL_LIST ? m->rows[i].id : "");
+      }
       select_screen(app);
       app->dirty = 1;
       return;
@@ -2391,7 +2415,7 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
   }
   if (!target) return;
   app->pane = target;
-  int local_x = x - pane_x(app, target->screen);
+  int local_x = x - pane_x(app, depth_of(app,target));
   if (event == 0) {
     app->captured = target;
     app->down_x = x;
@@ -2811,7 +2835,7 @@ static int advance(App *app, int snapshot_chat)
       refresh_list(app);
       app->pane = &app->panes[app->leaf];
     }
-    if (app->leaf == DETAIL) refresh_visible_detail(app);
+    if (app->pane->screen == DETAIL) refresh_visible_detail(app);
     /* Pack catalog/asset staging and the import re-fetch all bump the
      * revision; refresh the open picker from committed state here. */
     if (app->pane->picker_view) picker_refresh(app);
@@ -2837,7 +2861,7 @@ static int advance(App *app, int snapshot_chat)
     /* Reading anchors preserve scroll position only. Receipts require Read. */
     for (int i = (int)app->leaf; i >= LIST; --i) {
       if (i != (int)app->leaf && !app->multi) continue;
-      int x = pane_x(app, (Screen)i);
+      int x = pane_x(app, i);
       if (x + app->width <= 0 || x >= app->viewport_w) continue;
       app->pane = &app->panes[i];
       prepare_rows(app);
@@ -2979,7 +3003,7 @@ static SDL_Rect editor_frame(App *app)
   Pane *active = app->pane;
   app->pane = app->text_pane;
   SDL_Rect box = app->pane->search_on ? search_box(app) : composer_box(app);
-  box.x += pane_x(app, app->pane->screen);
+  box.x += pane_x(app, depth_of(app,app->pane));
   app->pane = active;
   return box;
 }
@@ -3410,9 +3434,10 @@ cleanup:
     rf_store_close(&app->store);
     release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
-    reader_close(&app->panes[DETAIL].reader);
-    reader_close(&app->panes[LIST].reader);
-    free(app->mail.rows);
+    for (int i=LIST;i<=READER_DEPTH;++i) {
+      reader_close(&app->panes[i].reader);
+      free(app->panes[i].mail.rows);
+    }
     rf_session_clear(&app->panes[LIST].smodel);
     rf_session_clear(&app->panes[DETAIL].smodel);
     chat_clear(&app->panes[DETAIL]);

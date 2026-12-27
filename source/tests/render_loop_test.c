@@ -402,7 +402,8 @@ int main(void)
   SDL_Rect mess = card_box(app, 0);
   /* A previous Mail request abandoned via the wide Home pane must not
    * disable a new workspace menu when its result arrives late. */
-  app->mail.loading = 1;
+  app->mail_pending = &app->panes[MAIL_DEPTH];
+  app->mail_pending->mail.loading = 1;
   mess.x += pane_x(app, HOME);
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
@@ -422,7 +423,39 @@ int main(void)
   CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
   CHECK(app->pane->count == 2);
   activate_control(app, ELEM_ROWS + 1);
-  CHECK(app->leaf == LIST && app->pane->count == 1);
+  CHECK(app->leaf == MAIL_DEPTH && app->pane->count == 1 && !app->mail_pending);
+  CHECK(app->panes[LIST].workspace == MESS_MENU && app->panes[LIST].count == 2);
+  for (int i=MAIL_DEPTH;i<READER_DEPTH;++i) {
+    Pane *parent=app->pane;
+    RFMailView *m=&parent->mail;
+    m->status=NULL;
+    m->count=m->capacity=2;
+    m->rows=calloc(2,sizeof *m->rows);
+    CHECK(m->rows);
+    parent->count=2;
+    strcpy(m->rows[0].id,"first"); strcpy(m->rows[1].id,"second");
+    strcpy(m->rows[0].title,"Unread letter"); m->rows[0].unread=1;
+    strcpy(m->rows[1].title,"Read letter");
+    advance_effects(app,app->enter_started+600);
+    CHECK(pane_at(app,420)==parent);
+    route_pointer(app,0,488,list_top(app)+15,1);
+    route_pointer(app,2,488,list_top(app)+15,1);
+    CHECK(app->leaf==i+1 && app->pane==parent+1 && parent->count==2);
+  }
+  advance_effects(app,app->enter_started+600);
+  CHECK(app->pane->workspace==MAIL_READ && app->pane->reader.text);
+  CHECK(pane_at(app,25)==&app->panes[READER_DEPTH-1]);
+  draw(app);
+  route_pointer(app,0,90,list_top(app)+75,1);
+  route_pointer(app,2,90,list_top(app)+75,1);
+  CHECK(app->leaf==READER_DEPTH && !strcmp(app->pane->mail.query.key,"second"));
+  activate_control(app,ELEM_CLOSE_TEXT);
+  CHECK(app->leaf==READER_DEPTH-1 && app->pane->workspace==MAIL_LIST);
+  for (int i=READER_DEPTH-1;i>=MAIL_DEPTH;--i) {
+    free(app->pane->mail.rows); app->pane->mail.rows=NULL;
+    app->pane->mail.count=0; app->pane->count=0;
+    if (i>MAIL_DEPTH) activate_control(app,ELEM_BACK);
+  }
   activate_control(app, ELEM_BACK);
   CHECK(app->leaf == LIST && app->pane->count == 2);
   activate_control(app, ELEM_ROWS);

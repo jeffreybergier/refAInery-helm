@@ -1,10 +1,9 @@
 #ifndef RF_MAIL_VIEW_H
 #define RF_MAIL_VIEW_H
-/* The list pane is reused at each depth. Only an explicit selection enters
- * Chats; a chat revision must never replace an open mailbox or its menu. */
+/* Each Mail depth owns its local projection and scrolling state. */
 static const RFMailRow workspaces[] = {
-  { "", "Chats", "LINE, iMessage and SMS" },
-  { "", "Mail", "Accounts and mailboxes" }
+  { "", "Chats", "LINE, iMessage and SMS", 0 },
+  { "", "Mail", "Accounts and mailboxes", 0 }
 };
 
 static const char *workspace_title(RFWorkspace w)
@@ -13,22 +12,32 @@ static const char *workspace_title(RFWorkspace w)
     case CHAT_LIST: return "Chats";
     case MAIL_ACCOUNTS: return "Mail";
     case MAIL_FOLDERS: return "Mailboxes";
-    case MAIL_LIST: return "Mail";
+    case MAIL_READ: case MAIL_LIST: return "Mail";
     default: return "MESS";
   }
 }
 
-static void workspace_draw(App *app, int row, int x, int y, int width)
+static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int width, RFState state)
 {
-  const Pane *p = &app->panes[LIST];
-  const RFMailView *m = &app->mail;
+  const RFMailView *m = &p->mail;
   const char *title = NULL, *sub = "";
   if (row < 0 || row >= p->count) return;
   if (p->workspace == MESS_MENU) {
     if ((size_t)row >= SDL_arraysize(workspaces)) return;
     title = workspaces[row].title; sub = workspaces[row].subtitle;
   } else if (m->status) title = m->status;
-  else if (row < m->count) { title = m->rows[row].title; sub = m->rows[row].subtitle; }
+  else if (row < m->count) {
+    const RFMailRow *item = &m->rows[row];
+    title = item->title; sub = item->subtitle;
+    if (p->workspace == MAIL_LIST) {
+      const char *sender = strstr(sub,"  ");
+      sender = sender && sender[2] ? sender+2 : title;
+      identity(app,(SDL_Rect){14+x,y,width-28,60},state,sender,0,item->unread);
+      rf_label(&app->ui,title,66+x,y+7,width-82,1,item->unread ? RF_ROW_TITLE : RF_BODY);
+      rf_label(&app->ui,sub,66+x,y+31,width-82,1,item->unread ? RF_NOTE : RF_NOTE_MUTED);
+      return;
+    }
+  }
   else title = m->next[0] && row == m->count ? "Older messages" : "Refresh";
   if (!title) return;
   rf_label(&app->ui,title,x+20,y+7,width-56,1,RF_ROW_TITLE);
@@ -38,19 +47,19 @@ static void workspace_draw(App *app, int row, int x, int y, int width)
 }
 
 #ifdef RF_NOC_CLIENT
-static int mail_project(App *app,int legacy);
+static int mail_project(App *app,Pane *p,int legacy);
 #endif
 
 static void mail_request(App *app, RFWorkspace kind, const char *key)
 {
-  Pane *p = &app->panes[LIST];
-  RFMailView *m = &app->mail;
+  Pane *p = app->pane;
+  RFMailView *m = &p->mail;
+  p->workspace = kind;
   m->query.kind = kind;
   snprintf(m->query.key,sizeof m->query.key,"%s",key);
   m->loading = 0;
   if (kind != MAIL_READ) {
     snprintf(m->page,sizeof m->page,"%s",m->query.key);
-    p->workspace = kind;
     rf_list_reset(&p->lv);
     m->count = 0;
     m->next[0] = 0;
@@ -59,8 +68,9 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   m->status = "Mail unavailable";
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
-    if (mail_project(app,0)) { app->dirty=1; return; }
+    if (mail_project(app,p,0)) { app->dirty=1; return; }
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
+    if (m->loading) app->mail_pending=p;
     m->status = m->loading ? "Loading mail…" : "Busy — tap to retry";
   }
 #endif
@@ -72,10 +82,9 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
 }
 
 #ifdef RF_NOC_CLIENT
-static int mail_project(App *app,int legacy)
+static int mail_project(App *app,Pane *p,int legacy)
 {
-  Pane *p = &app->panes[LIST];
-  RFMailView *m = &app->mail;
+  RFMailView *m = &p->mail;
   sqlite3_stmt *s = NULL;
   if (legacy) sqlite3_prepare_v2(app->store.db,"SELECT id,title,subtitle FROM helm_mail_page ORDER BY rowid",-1,&s,NULL);
   else s=rf_mail_cached(&app->store,&m->query);
@@ -106,7 +115,12 @@ static int mail_project(App *app,int legacy)
       RFMailRow *r = &m->rows[m->count++];
       snprintf(r->id,sizeof r->id,"%s",id);
       sqlite3_snprintf(sizeof r->title,r->title,"%!.128s",title);
-      sqlite3_snprintf(sizeof r->subtitle,r->subtitle,"%!.128s",sqlite3_column_text(s,2));
+      /* Both the pre-existing SQLite cache and cold reads encode this fixed
+       * prefix before the date. Decode once, never test the sender or subject. */
+      const char *sub=(const char *)sqlite3_column_text(s,2);
+      if (!sub) sub="";
+      r->unread=p->workspace==MAIL_LIST && !strncmp(sub,"Unread  ",8);
+      sqlite3_snprintf(sizeof r->subtitle,r->subtitle,"%!.128s",sub+(r->unread ? 8 : 0));
     }
     m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable — retry" :
       (m->count || m->next[0]) ? NULL : "Empty — refresh";
@@ -119,31 +133,36 @@ static int mail_project(App *app,int legacy)
 
 static void mail_complete(App *app,int legacy)
 {
-  Pane *p=&app->panes[LIST];
-  RFMailView *m=&app->mail;
-  if (!m->loading || app->leaf!=LIST || p->workspace<MAIL_ACCOUNTS) return;
+  Pane *p=app->mail_pending;
+  app->mail_pending=NULL;
+  if (!p || !p->mail.loading) return;
+  RFMailView *m=&p->mail;
   m->loading=0;
-  if (mail_project(app,0) || (legacy && mail_project(app,1))) return;
+  if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
   if (m->query.kind==MAIL_READ) p->reader.text=sqlite3_mprintf("Message unavailable");
   else m->status="Mail unavailable — retry";
   app->dirty=1;
 }
 
-static void mail_updates(App *app)
+static void mail_update_pane(App *app,Pane *p,unsigned revision)
 {
-  Pane *p=&app->panes[LIST];
-  RFMailView *m=&app->mail;
-  unsigned revision=rf_noc_mail_revision(app->noc);
-  if (revision==m->revision || app->leaf!=LIST || p->module!=RF_MESS || p->workspace<MAIL_ACCOUNTS ||
-      m->loading || p->reader.text || p->pressed!=ELEM_NONE) return;
+  RFMailView *m=&p->mail;
+  if (revision==m->revision || p->workspace<MAIL_ACCOUNTS || p->workspace==MAIL_READ ||
+      m->loading || p->pressed!=ELEM_NONE) return;
   m->revision=revision;
   m->query.kind=p->workspace;
   snprintf(m->query.key,sizeof m->query.key,"%s",m->page);
-  if (!mail_project(app,0) && m->page[0]=='@') {
+  if (!mail_project(app,p,0) && m->page[0]=='@') {
     /* The current page may have been replaced during reconciliation. */
     m->query.key[0]=0;
-    if (mail_project(app,0)) { m->page[0]=0; rf_list_reset(&p->lv); }
+    if (mail_project(app,p,0)) { m->page[0]=0; rf_list_reset(&p->lv); }
   }
+}
+
+static void mail_updates(App *app)
+{
+  unsigned revision=rf_noc_mail_revision(app->noc);
+  for (int i=MAIL_DEPTH;i<=app->leaf;++i) mail_update_pane(app,&app->panes[i],revision);
 }
 #endif
 #endif

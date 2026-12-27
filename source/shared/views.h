@@ -81,11 +81,12 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
     int left = app->multi ? 20 : 88;
-    const char *heading = v->screen == LIST && v->module == RF_MESS ?
-      workspace_title(app->panes[LIST].workspace) : module_name(v->module);
+    const Pane *column=&app->panes[v->depth];
+    const char *heading = module_name(v->module);
     if (v->screen == LIST && v->module == RF_MESS) {
-      if (app->panes[LIST].workspace == MAIL_LIST) heading = app->mail.folder_name;
-      if (app->panes[LIST].workspace == MAIL_FOLDERS) heading = app->mail.query.account;
+      heading=workspace_title(column->workspace);
+      if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
+      if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
     rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
   }
@@ -109,6 +110,7 @@ static View live_view(App *app)
 {
   View v;
   v.screen = app->pane->screen;
+  v.depth = depth_of(app,app->pane);
   v.module = app->pane->module;
   v.count = app->pane->count;
   v.pending_n = app->pane->pending_n;
@@ -124,7 +126,8 @@ static View live_view(App *app)
 static void draw_pane(App *app)
 {
 #ifdef RF_SYSTEM_TEST
-  rf_observe_pane(app->pane->screen, pane_x(app, app->pane->screen), app->width,
+  int column=depth_of(app,app->pane);
+  rf_observe_pane(column, pane_x(app,column), app->width,
                   list_top(app), list_height(app), app->pane->lv.pos, app->pane->lv.bar);
 #endif
   const RFTheme *theme = app->theme;
@@ -159,7 +162,7 @@ static void draw_pane(App *app)
     draw_screen(app, &live, app->dir * (app->width - off), (int)app->enter_t, -1.0, 1);
   } else {
     View live = live_view(app);
-    int entering = app->entering && app->pane->screen == app->leaf;
+    int entering = app->entering && live.depth == app->leaf;
     draw_screen(app, &live, 0, entering ? (int)app->enter_t : -1, -1.0, 1);
   }
   if (app->pane->screen != HOME) {
@@ -204,7 +207,7 @@ static void draw_pane(App *app)
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
     if (p->workspace>=MAIL_ACCOUNTS) {
       int mail=rf_noc_mail_health(app->noc);
-      status=app->mail.loading ? "Loading mail…" : mail<0 ? "Mail · sync paused · cached data may be stale" :
+      status=p->mail.loading ? "Loading mail…" : mail<0 ? "Mail · sync paused · cached data may be stale" :
         !mail ? "Mail · read only · syncing…" : "Mail · read only";
     }
   }

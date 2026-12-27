@@ -40,7 +40,31 @@ test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async 
     await d.click('< Back'); await d.label('Test & Mail'); await d.click('< Back');
     await d.click('Chats'); await d.label('Fixture LINE');
     assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail' && e.action!=='sync').map(e=>e.action),
-      ['accounts','mailboxes','list','read','list','mailboxes','accounts','mailboxes','accounts']);
+      ['accounts','mailboxes','list','read','list','mailboxes']);
+  });
+});
+
+test('desktop Mail keeps the envelope list beside the reader and distinguishes unread rows', {timeout:45000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(800);
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter');
+    const state=await d.label('Hello mail');
+    const list=state.panes.find(p=>p.screen===4), reader=state.panes.find(p=>p.screen===5);
+    assert.equal(list.x,0); assert.equal(reader.x,list.width);
+    const band={x:list.x+70,y:list.top+2,w:220,h:54};
+    assert.ok(await d.count([64,45,57],band)>1000);
+    assert.equal(await d.count([64,45,57],{...band,y:band.y+60}),0);
+    await d.at(list.x+120,list.top+80);
+    await d.label('Second body');
+    await d.resize(390);
+    const narrow=await d.label('Second body');
+    assert.deepEqual(narrow.panes.map(p=>p.screen),[5]);
+    await d.resize(800);
+    await d.click('Close');
+    const after=await d.label('Read letter');
+    assert.equal(after.leaf,4);
+    assert.ok(after.labels.some(l=>l.screen===3 && l.text==='Inbox'));
   });
 });
 

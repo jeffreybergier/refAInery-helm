@@ -31,7 +31,7 @@ On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, brows
 ## Responsive navigation
 
 1. A single screen uses the available width and height. Text and controls retain their normal size in ordinary windows; short windows get a compact home layout. Resize keeps the selected screen, draft, and scroll position (or keeps a conversation pinned to the bottom if it was already there).
-2. When two usable portrait-width panes fit, show the existing Home → List → Detail path in a horizontal strip; otherwise show only the deepest pane. A new selection replaces descendants, Back pops, and navigation reveals the new deepest pane. Each pane scrolls vertically and remains interactive while visible; the strip scrolls horizontally. Crossing the breakpoint does not change the navigation path.
+2. When two usable portrait-width panes fit, show the navigation path in a horizontal strip; otherwise show only the deepest pane. Mail extends the strip through Home → MESS → Accounts → Mailboxes → Messages → Reader, using the same unread tint, rail, dot and title emphasis as Chats. A new selection replaces descendants, Back pops, and navigation reveals the new deepest pane. Each pane scrolls vertically and remains interactive while visible; the strip scrolls horizontally. Crossing the breakpoint does not change the navigation path.
 
 Verify the layout and navigation with `make -j4 test analyze` and the isolated Chromium WASM preview (`podman compose run --rm wasm-preview`). No server protocol or storage changes are required.
 

@@ -43,8 +43,10 @@ export async function services({floor, sms, mailSync} = {}) {
           if (q.account !== 'Test & Mail') return {status:503};
           if (action === 'mailboxes') return {result:{mailboxes:[{name:'Inbox',id:'in+box'}]}};
           if (q.mailbox !== 'in+box') return {status:400};
-          if (action === 'list') return {result:{messages:[{id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}]}],nextPage:q.page ? null : '2='}};
-          if (action === 'read' && q.id === 'a/b') return {result:{id:q.id,text:'Hello mail'}};
+          if (action === 'list') return {result:{messages:[
+            {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},
+            {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
+          if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,text:q.id==='seen' ? 'Second body' : 'Hello mail'}};
           return {status:400};
         }
         if (method === 'mess.read') {

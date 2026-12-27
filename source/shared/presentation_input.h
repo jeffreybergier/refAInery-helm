@@ -4,22 +4,15 @@
 static int dismiss_id(const Pane *p)
 {
   switch (pane_layer(p)) {
+    case PRESENT_CANCEL: return ELEM_KEEP;
+    case PRESENT_TRASH: return ELEM_MAIL_CANCEL;
+    case PRESENT_PHOTO: return ELEM_PHOTO_DONE;
     case PRESENT_MENU: return ELEM_LIST_DISMISS;
     case PRESENT_REPLY: return ELEM_REPLYCLOSE;
     case PRESENT_PACKS: return ELEM_PICKERCLOSE;
     case PRESENT_AGENTS: case PRESENT_ACTIONS: return ELEM_MENU_CLOSE;
     case PRESENT_TEXT: return ELEM_CLOSE_TEXT;
     case PRESENT_STATS: return ELEM_STATCLOSE;
-    default: return ELEM_NONE;
-  }
-}
-static int overlay_cancel(const App *app)
-{
-  switch (app_layer(app)) {
-    case PRESENT_CANCEL: return ELEM_KEEP;
-    case PRESENT_TRASH: return ELEM_MAIL_CANCEL;
-    case PRESENT_SYNC: return ELEM_SYNC_CLOSE;
-    case PRESENT_PHOTO: return ELEM_PHOTO_DONE;
     default: return ELEM_NONE;
   }
 }
@@ -104,7 +97,7 @@ static void layer_key(App *app,SDL_Keycode key)
   Pane *p=app->pane;
   int global=app_layer(app);
   if (key==SDLK_ESCAPE) {
-    dismiss_presentation(app,global ? overlay_cancel(app) : dismiss_id(p),SDL_GetTicks());
+    dismiss_presentation(app,global ? ELEM_SYNC_CLOSE : dismiss_id(p),SDL_GetTicks());
     return;
   }
   if (global || p->presentation.dismiss) return;

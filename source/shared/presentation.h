@@ -9,6 +9,9 @@ enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
 
 static int pane_layer(const Pane *p)
 {
+  if (p->cancel_armed) return PRESENT_CANCEL;
+  if (p->mail.confirming) return PRESENT_TRASH;
+  if (p->photo[0]) return PRESENT_PHOTO;
   if (p->list_menu || p->tier_open) return PRESENT_MENU;
   if (p->reader.text) return PRESENT_TEXT;
   if (p->stats_open) return PRESENT_STATS;
@@ -20,10 +23,7 @@ static int pane_layer(const Pane *p)
 
 static int app_layer(const App *app)
 {
-  const Pane *p=&app->panes[app->leaf];
-  if (p->cancel_armed) return PRESENT_CANCEL;
-  if (p->mail.confirming) return PRESENT_TRASH;
-  if (app->photo[0]) return PRESENT_PHOTO;
+  /* Only application-level status has no owning content pane. */
   return app->sync_open ? PRESENT_SYNC : PRESENT_NONE;
 }
 

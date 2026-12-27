@@ -123,9 +123,9 @@ static void confirmation(App *app,RFControls *pass)
   Pane *p=app->pane;
   int goal=p->cancel_armed;
   int enabled=goal ? app->writable && p->can_cancel && p->request_id[0] && !strcmp(p->request_id,p->cancel_target) : trash_allowed(app);
-  int w=(int)fmin(336,app->viewport_w-32),stack=w<300;
+  int w=(int)fmin(336,app->width-32),stack=w<300;
   int h=158+stack*46;
-  SDL_Rect b={(app->viewport_w-w)/2,(app->height-h)/2,w,h};
+  SDL_Rect b={(app->width-w)/2,(app->height-h)/2,w,h};
   if (pass->paint) {
     surface(app,b,4,0);
     rf_label(&app->ui,goal ? "Cancel Goal?" : "Move to Trash?",b.x+w/2-66,b.y+15,w-24,1,RF_NAV_TITLE);

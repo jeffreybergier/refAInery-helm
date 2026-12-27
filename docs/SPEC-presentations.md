@@ -12,7 +12,7 @@ Present secondary content consistently in the shared C/SDL2 client on iOS and WA
 | --- | --- | --- |
 | `presentation` | Shared lifecycle, layout, stacked layers, input and motion | — |
 | `menu` | Anchored FLOOR scope, sort and transcript detail choices | `presentation` |
-| `alert` | App-wide Move to Trash and Cancel Goal confirmations | `presentation` |
+| `alert` | Pane-local Move to Trash and Cancel Goal confirmations | `presentation` |
 | `action-sheet` | FLOOR conversation actions, including transition to Cancel Goal alert | `presentation`, `alert` |
 | `sheet` | Quoted message, Sync Status, Agents and LINE pack navigation | `presentation` |
 | `full-screen` | MESS and FLOOR reader, statistics, immersive image viewer | `presentation` |
@@ -23,7 +23,7 @@ Build order: foundation, menus and alerts, action sheet, sheets and full-screen 
 
 - Use After Hours and Cleanroom theme tokens. Use 16 logical units of standard padding, at least 44 for interactive row height, 4 for menu/alert/action group radii, 6 for upper sheet corners, square full screens. Shared header: **Done at upper right** whenever a Close action exists. Back at upper left for nested navigation; otherwise allow a secondary action there. Cancel is for abandoning an operation, not closing a reader.
 - Animate every style up from below its presentation area to its final position, including anchored menus and centered alerts. Target 340 ms eased arrival, reverse down on dismissal. Fade dimming separately. Clip to the correct bounds and stop scheduling animation frames at rest. No stale input during transitions.
-- Default to the presenting pane. Alerts, Sync Status and immersive media span the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
+- Keep content presentations, including alerts and immersive media, inside the originating pane. Center alerts in that pane and restrict dimming and hit testing to it. Only Sync Status spans the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
 - Draw and hit-test from the same layout. Top layer owns touch, mouse, wheel, keyboard and text input within scope. Outside dismissal consumes the gesture; never activate or scroll through a covered surface. Escape dismisses the top layer safely. Restore valid underlying draft, focus and scroll position. Closing an alert cannot trigger its underlying action.
 
 ### menu

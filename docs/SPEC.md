@@ -43,7 +43,7 @@ Verify the layout and navigation with `make -j4 test analyze` and the isolated C
 
 ## Shared SDL presentations
 
-See [presentation styles and interaction contract](SPEC-presentations.md). A pane may present an anchored choice menu, a conversation action sheet, a secondary sheet, or a full-pane reader or dashboard. An application-wide layer handles confirmations, sync status and photos. Presentations rise from the bottom; Done belongs at the upper right. Cancel and Keep Running abandon operations. Ordinary navigation, search and transient notices remain independent. Chat inspection scrolls continuously, and LINE catalog and asset windows scroll independently of the conversation.
+See [presentation styles and interaction contract](SPEC-presentations.md). A pane may present an anchored choice menu, a conversation action sheet, a secondary sheet, or a full-pane reader or dashboard. Confirmations and photos also belong to their originating pane. Only Sync Status is application-wide. Presentations rise from the bottom; Done belongs at the upper right. Cancel and Keep Running abandon operations. Ordinary navigation, search and transient notices remain independent. Chat inspection scrolls continuously, and LINE catalog and asset windows scroll independently of the conversation.
 
 ## Development increments
 

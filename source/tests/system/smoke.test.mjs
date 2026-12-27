@@ -122,8 +122,16 @@ test('Mail toolbar targets the open item, confirms trash and keeps the list in s
     await d.wait(s=>s.controls.some(c=>c.text==='Read' && !c.disabled),'unread again');
     await d.click('Delete'); await d.click('Cancel');
     assert.ok(!f.events.some(e=>e.action==='move'));
-    await d.click('Delete'); await d.label('Move to Trash?');
-    await d.at(4,4); await d.label('Move to Trash?');
+    await d.click('Delete');
+    const alert=await d.label('Move to Trash?');
+    const reader=alert.panes.find(p=>p.screen===alert.leaf);
+    assert.ok(reader.x>0);
+    for (const caption of ['Cancel','Move to Trash']) {
+      const button=alert.controls.find(c=>c.text===caption);
+      assert.ok(button && button.x>=reader.x && button.x+button.w<=reader.x+reader.width,
+        `${caption} belongs to the message pane`);
+    }
+    await d.at(reader.x+4,4); await d.label('Move to Trash?');
     await d.press('Escape'); await d.wait(s=>!s.labels.some(l=>l.text==='Move to Trash?'),'cancel without trash');
     await d.click('Delete'); await d.click('Move to Trash');
     await d.wait(s=>s.leaf===4 && !s.labels.some(l=>l.text==='Test letter'),'removed from list');

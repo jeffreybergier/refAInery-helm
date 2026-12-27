@@ -173,6 +173,7 @@ typedef struct {
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
   RFReader reader;
+  char photo[RF_ID_SIZE];
   double parent_pos;
   RFReading parent_anchor;
   char reply_author[RF_TITLE_SIZE];
@@ -202,7 +203,6 @@ typedef struct {
   RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
   Uint32 sync_tick;
-  char photo[RF_ID_SIZE];
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
    * dispatch/draw/update it always points at the navigation leaf. */
@@ -1416,7 +1416,7 @@ static void draw(App *app)
 {
   ++app->frame;
 #ifdef RF_SYSTEM_TEST
-  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->photo[0]);
+  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
 #endif
   rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
   if (app->multi) {
@@ -1442,22 +1442,13 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
-  int layer=app_layer(app);
-  if (layer) {
+  if (app_layer(app)) {
 #ifdef RF_SYSTEM_TEST
     rf_observe_overlay();
 #endif
-    SDL_Rect previous=layer_begin(app,&app->overlay,layer!=PRESENT_PHOTO);
+    SDL_Rect previous=layer_begin(app,&app->overlay,1);
     RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
-    if (layer==PRESENT_SYNC) sync_dialog(app,&dialog);
-    else if (layer==PRESENT_PHOTO) {
-      SDL_Rect frame={0,0,app->viewport_w,app->height};
-      rf_fill(app->renderer,frame,app->theme->soot);
-      frame.y=56; frame.h-=62;
-      int loaded=chat_image(app,app->panes[app->leaf].thread,app->photo,-1,frame);
-      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2,260,1,RF_NOTE);
-      rf_button(&dialog,ELEM_PHOTO_DONE,(SDL_Rect){app->viewport_w-80,6,72,44},"Done");
-    } else confirmation(app,&dialog);
+    sync_dialog(app,&dialog);
     SDL_RenderSetViewport(app->renderer,&previous);
   }
 #ifdef RF_BENCHMARK
@@ -1930,7 +1921,7 @@ static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
   if (id==ELEM_SYNC_CLOSE) { app->sync_open=0; app->dirty=1; return; }
-  if (id==ELEM_PHOTO_DONE) { app->photo[0]=0; app->dirty=1; return; }
+  if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
   if (app->pane->cancel_armed) {
     Pane *p=app->pane;
@@ -2265,7 +2256,7 @@ static void activate_control(App *app, int id)
       if (item->redacted) return;
       if (p->module == RF_MESS && item->media_available && chat_art(item)) {
         suspend_editor(app);
-        snprintf(app->photo, sizeof app->photo, "%s", item->id);
+        snprintf(p->photo,sizeof p->photo,"%s",item->id);
 #ifdef RF_NOC_CLIENT
         if (app->noc) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
 #endif
@@ -2473,21 +2464,17 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
-  int global=app_layer(app);
-  if (global) {
+  if (app_layer(app)) {
     if (app->overlay.moving) return;
     RFControls pass={.x=x,.y=y};
-    if (global==PRESENT_SYNC) sync_dialog(app,&pass);
-    else if (global==PRESENT_PHOTO) pass.result=ELEM_PHOTO_DONE;
-    else confirmation(app,&pass);
+    sync_dialog(app,&pass);
     if (event==0) app->sync_pressed=pass.result;
     if (event==2) {
       if (pass.result && pass.result==app->sync_pressed) {
-        if (pass.result==overlay_cancel(app)) dismiss_presentation(app,pass.result,SDL_GetTicks());
+        if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
         else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
 #endif
-        else activate_control(app,pass.result);
       }
       app->sync_pressed=0;
     }

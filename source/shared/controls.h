@@ -188,7 +188,20 @@ static RFMenu floor_menu(const Pane *p,RFMenuItem items[4])
 static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
-  if (p->list_menu || p->tier_open) {
+  if (p->cancel_armed || p->mail.confirming) {
+    confirmation(app,pass);
+  } else if (p->photo[0]) {
+    SDL_Rect frame={0,0,app->width,app->height};
+    if (pass->paint) {
+      rf_fill(app->renderer,frame,app->theme->soot);
+      frame.y=56; frame.h-=62;
+      int loaded=chat_image(app,p->thread,p->photo,-1,frame);
+      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2,260,1,RF_NOTE);
+    } else {
+      rf_control(pass,(RFControl){.id=ELEM_PHOTO_DONE,.frame=frame,.style=RF_CUSTOM});
+    }
+    rf_button(pass,ELEM_PHOTO_DONE,stats_close_box(app),"Done");
+  } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[4];
     RFMenu menu=floor_menu(p,items);
     choice_menu(app,pass,chip_box(app,p->list_menu==ELEM_SORT),&menu,p->tier_open ? 222 : 152);

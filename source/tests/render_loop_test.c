@@ -373,9 +373,10 @@ int main(void)
   RFEntry *photo = &app->pane->win_entries[0];
   strcpy(photo->media_kind, "image"); photo->media_available = 1;
   activate_control(app, ELEM_ROWS);
-  CHECK(!strcmp(app->photo, "long") && !app->pane->reader.text);
+  CHECK(!app_layer(app) && pane_layer(app->pane)==PRESENT_PHOTO);
+  CHECK(!strcmp(app->pane->photo, "long") && !app->pane->reader.text);
   SDL_Event dismiss = {.type = SDL_KEYDOWN}; dismiss.key.keysym.sym = SDLK_ESCAPE;
-  CHECK(input(app, app->window, &dismiss) && !app->photo[0]);
+  CHECK(input(app, app->window, &dismiss) && !app->pane->photo[0]);
   for (int i=0;i<97;i++) {
     RFPack pack={.kind="sticker"};
     snprintf(pack.id,sizeof pack.id,"sticker-%03d",i);
@@ -414,9 +415,9 @@ int main(void)
   strcpy(app->pane->request_id,"fixture-goal");
   activate_control(app,ELEM_MORE);
   activate_control(app,ELEM_TOOL0+2);
-  CHECK(app_layer(app)==PRESENT_CANCEL && !app->pane->more_open);
+  CHECK(!app_layer(app) && pane_layer(app->pane)==PRESENT_CANCEL && !app->pane->more_open);
   layer_key(app,SDLK_RETURN);
-  CHECK(app_layer(app)==PRESENT_CANCEL);
+  CHECK(pane_layer(app->pane)==PRESENT_CANCEL);
   RFControls confirm={.find_id=ELEM_CANCEL_GOAL};
   confirmation(app,&confirm);
   CHECK(confirm.result==ELEM_CANCEL_GOAL);
@@ -424,7 +425,7 @@ int main(void)
   confirm.result=0;
   confirmation(app,&confirm);
   CHECK(!confirm.result);
-  CHECK(input(app,app->window,&dismiss) && !app_layer(app));
+  CHECK(input(app,app->window,&dismiss) && !pane_layer(app->pane));
   app->pane->can_cancel=app->writable=0;
   app->pane->request_id[0]=0;
   app->pane->reply_open=1;

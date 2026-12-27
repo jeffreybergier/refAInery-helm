@@ -209,7 +209,8 @@ static void draw_pane(App *app)
   }
   int layer=pane_layer(p);
   if (layer) {
-    SDL_Rect previous=layer_begin(app,&p->presentation,layer!=PRESENT_MENU && layer!=PRESENT_TEXT && layer!=PRESENT_STATS);
+    int dim=layer!=PRESENT_MENU && layer!=PRESENT_TEXT && layer!=PRESENT_STATS && layer!=PRESENT_PHOTO;
+    SDL_Rect previous=layer_begin(app,&p->presentation,dim);
     RFControls pass=paint_pass(app,0);
     modal_controls(app,&pass);
     SDL_RenderSetViewport(app->renderer,&previous);

@@ -402,7 +402,7 @@ int main(void)
   SDL_Rect mess = card_box(app, 0);
   /* A previous Mail request abandoned via the wide Home pane must not
    * disable a new workspace menu when its result arrives late. */
-  app->mail_pending = &app->panes[MAIL_DEPTH];
+  app->mail_pending = &app->panes[WORKSPACE_DEPTH];
   app->mail_pending->mail.loading = 1;
   mess.x += pane_x(app, HOME);
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
@@ -423,9 +423,9 @@ int main(void)
   CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
   CHECK(app->pane->count == 2);
   activate_control(app, ELEM_ROWS + 1);
-  CHECK(app->leaf == MAIL_DEPTH && app->pane->count == 1 && !app->mail_pending);
+  CHECK(app->leaf == WORKSPACE_DEPTH && app->pane->count == 1 && !app->mail_pending);
   CHECK(app->panes[LIST].workspace == MESS_MENU && app->panes[LIST].count == 2);
-  for (int i=MAIL_DEPTH;i<READER_DEPTH;++i) {
+  for (int i=WORKSPACE_DEPTH;i<READER_DEPTH;++i) {
     Pane *parent=app->pane;
     RFMailView *m=&parent->mail;
     m->status=NULL;
@@ -451,15 +451,20 @@ int main(void)
   CHECK(app->leaf==READER_DEPTH && !strcmp(app->pane->mail.query.key,"second"));
   activate_control(app,ELEM_CLOSE_TEXT);
   CHECK(app->leaf==READER_DEPTH-1 && app->pane->workspace==MAIL_LIST);
-  for (int i=READER_DEPTH-1;i>=MAIL_DEPTH;--i) {
+  for (int i=READER_DEPTH-1;i>=WORKSPACE_DEPTH;--i) {
     free(app->pane->mail.rows); app->pane->mail.rows=NULL;
     app->pane->mail.count=0; app->pane->count=0;
-    if (i>MAIL_DEPTH) activate_control(app,ELEM_BACK);
+    if (i>WORKSPACE_DEPTH) activate_control(app,ELEM_BACK);
   }
   activate_control(app, ELEM_BACK);
   CHECK(app->leaf == LIST && app->pane->count == 2);
   activate_control(app, ELEM_ROWS);
   CHECK(app->pane->count > 2);
+  CHECK(app->leaf==WORKSPACE_DEPTH && app->panes[LIST].workspace==MESS_MENU && app->panes[LIST].count==2);
+  SDL_SetWindowSize(app->window, 1200, 740);
+  layout(app,app->window);
+  CHECK(pane_at(app,100)==&app->panes[HOME] && pane_at(app,500)==&app->panes[LIST]);
+  CHECK(pane_at(app,900)==app->pane && app->pane->workspace==CHAT_LIST);
   activate_control(app, ELEM_BACK);
   CHECK(app->leaf == LIST && app->pane->count == 2);
   activate_control(app, ELEM_ROWS);
@@ -473,7 +478,7 @@ int main(void)
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   route_pointer(app, 0, 435, list_top(app) + 15, 1);
   route_pointer(app, 2, 435, list_top(app) + 15, 1);
-  CHECK(app->leaf == DETAIL && app->offset == 400 && app->pane->thread[0]);
+  CHECK(app->leaf == CHAT_DEPTH && app->offset == 800 && app->pane->thread[0]);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   app->pane->lv.pos = 188;
   prepare_rows(app);
@@ -535,7 +540,7 @@ int main(void)
   save_anchor(app->pane, reopened);
   CHECK(!strcmp(successor, reopened));
   int list_y = 66 + 15;
-  RFListView *list = &app->panes[LIST].lv, *history = &app->panes[DETAIL].lv;
+  RFListView *list = &app->panes[WORKSPACE_DEPTH].lv, *history = &app->panes[CHAT_DEPTH].lv;
   CHECK(!list->bar && !history->bar);
   wheel_at(app, 40, 0, -2);
   CHECK(list->pos > 0 && list->bar && !history->bar);
@@ -545,33 +550,33 @@ int main(void)
   CHECK(!list->bar);
   wheel_at(app, app->width + 40, 0, 1);
   CHECK(history->bar && !list->bar);
-  double list_pos = app->panes[LIST].lv.pos;
+  double list_pos = list->pos;
   route_pointer(app, 0, 185, list_y, 1);
   route_pointer(app, 1, 355, list_y, 1);
   route_pointer(app, 2, 355, list_y, 1);
-  CHECK(app->offset == 230 && app->panes[LIST].lv.pos == list_pos && app->leaf == DETAIL);
+  CHECK(app->offset == 630 && list->pos == list_pos && app->leaf == CHAT_DEPTH);
   char first_thread[RF_ID_SIZE];
   strcpy(first_thread, app->pane->thread);
   strcpy(app->pane->draft, "save on sibling navigation");
   CHECK(sqlite3_exec(app->store.db, "CREATE TRIGGER full BEFORE INSERT ON drafts BEGIN SELECT RAISE(ABORT,'full'); END", NULL, NULL, NULL) == SQLITE_OK);
   CHECK(!queue_draft(app));
-  go(app, LIST);
-  CHECK(app->leaf == DETAIL && app->pane->notice && !strcmp(app->pane->draft, "save on sibling navigation"));
+  go(app, WORKSPACE_DEPTH);
+  CHECK(app->leaf == CHAT_DEPTH && app->pane->notice && !strcmp(app->pane->draft, "save on sibling navigation"));
   CHECK(sqlite3_exec(app->store.db, "DROP TRIGGER full", NULL, NULL, NULL) == SQLITE_OK);
-  int x = app->width - app->offset + 40;
+  int x = pane_x(app,WORKSPACE_DEPTH) + 40;
   route_pointer(app, 0, x, list_y + 60, 1);
   route_pointer(app, 2, x, list_y + 60, 1);
-  CHECK(app->leaf == DETAIL && strcmp(first_thread, app->pane->thread));
+  CHECK(app->leaf == CHAT_DEPTH && strcmp(first_thread, app->pane->thread));
   char saved[RF_TEXT_SIZE];
   CHECK(rf_store_draft_get(&app->store, RF_MESS, first_thread, saved, sizeof saved) == SQLITE_OK);
   CHECK(!strcmp(saved, "save on sibling navigation") && !app->pane->draft[0]);
-  CHECK(app->offset == 400 && app->panes[LIST].lv.pos == list_pos);
+  CHECK(app->offset == 800 && list->pos == list_pos);
   SDL_Event key = { .key = { .type = SDL_KEYDOWN, .keysym = { .sym = SDLK_LEFT } } };
-  CHECK(input(app, app->window, &key) && app->offset == 0 && app->leaf == DETAIL);
+  CHECK(input(app, app->window, &key) && app->offset == 400 && app->leaf == CHAT_DEPTH);
   key.key.keysym.sym = SDLK_RIGHT;
-  CHECK(input(app, app->window, &key) && app->offset == 400 && app->leaf == DETAIL);
+  CHECK(input(app, app->window, &key) && app->offset == 800 && app->leaf == CHAT_DEPTH);
   SDL_Rect compose = composer_box(app);
-  x = pane_x(app, DETAIL) + compose.x + 5;
+  x = pane_x(app, CHAT_DEPTH) + compose.x + 5;
   route_pointer(app, 0, x, compose.y + 5, 1);
   route_pointer(app, 2, x, compose.y + 5, 1);
   const char *draft = "keep this on resize";
@@ -603,21 +608,21 @@ int main(void)
   CHECK(text_cluster("🇯🇵A", strlen("🇯🇵A")) == strlen("🇯🇵"));
   SDL_SetWindowSize(app->window, 1180, 740);
   layout(app, app->window);
-  CHECK(app->offset == 0 && app->width == 393 && pane_x(app, HOME) == 0);
+  CHECK(app->offset == 392 && app->width == 393 && pane_x(app, LIST) == 1);
   SDL_SetWindowSize(app->window, 1370, 740);
   layout(app, app->window);
-  CHECK(app->multi && app->offset == 0 && pane_x(app, HOME) == 0);
-  CHECK(pane_at(app, 2 * app->width + 20) == app->pane);
+  CHECK(app->multi && app->offset == 390 && pane_x(app, LIST) == 50);
+  CHECK(pane_at(app, pane_x(app,CHAT_DEPTH) + 20) == app->pane);
   CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
   CHECK(hit(app,app->width-30,30) == ELEM_BACK);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   SDL_SetWindowSize(app->window, 719, 740);
   layout(app, app->window);
-  CHECK(!app->multi && app->width == 719 && app->leaf == DETAIL);
+  CHECK(!app->multi && app->width == 719 && app->leaf == CHAT_DEPTH);
   CHECK(app->text_pane == app->pane && !strcmp(app->pane->draft, "keep this on resize"));
   SDL_SetWindowSize(app->window, 390, 740);
   layout(app, app->window);
-  CHECK(!app->multi && app->leaf == DETAIL && !strcmp(app->pane->draft, "keep this on resize"));
+  CHECK(!app->multi && app->leaf == CHAT_DEPTH && !strcmp(app->pane->draft, "keep this on resize"));
   /* A docked native keyboard reduces usable height, not the SDL surface or
    * the coordinate system of the touch events coming from that surface. */
   app->keyboard_fraction = 260.0 / 740;
@@ -639,9 +644,13 @@ int main(void)
   CHECK(app->height == 740 && composer_box(app).y + composer_box(app).h == raised.y + raised.h + 260);
   route_pointer(app, 0, 30, 27, 1);
   route_pointer(app, 2, 30, 27, 1);
-  CHECK(app->leaf == LIST && app->pane->lv.pos == list_pos);
+  CHECK(app->leaf == WORKSPACE_DEPTH && app->pane->lv.pos == list_pos);
+  activate_control(app,ELEM_BACK);
+  CHECK(app->leaf==LIST && app->pane->workspace==MESS_MENU);
+  activate_control(app,ELEM_BACK);
+  activate_control(app,ELEM_FLOOR);
+  CHECK(app->leaf==LIST && app->pane->module==RF_FLOOR);
   app->networked = app->writable = 1;
-  app->pane->module = RF_FLOOR;
   app->pane->q = (RFSessionQuery){0};
   RFRequest job = { .status = "running" };
   for (int i = 0; i < 70; ++i) {

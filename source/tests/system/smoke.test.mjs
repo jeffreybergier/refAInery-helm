@@ -16,6 +16,25 @@ test('a trusted canvas click changes the painted screen and a real frame is read
   });
 });
 
+test('wide Chats preserves Home and MESS, then opens the room to the right', {timeout:45000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(1100);
+    await d.click('MESS'); await d.click('Chats');
+    const list=await d.label('Fixture LINE');
+    assert.deepEqual(list.panes.map(p=>p.screen),[0,1,2]);
+    assert.ok(list.labels.some(l=>l.screen===0 && l.text==='PLANT CONTROL'));
+    const mail=list.labels.find(l=>l.screen===1 && l.text==='Mail');
+    assert.ok(mail && mail.x<list.panes[2].x);
+    await d.click('Fixture LINE');
+    const room=await d.wait(s=>s.leaf===3 && s.title==='Fixture LINE','chat detail');
+    assert.ok(room.labels.some(l=>l.screen===2 && l.text==='Fixture LINE'));
+    const sibling=room.labels.find(l=>l.screen===1 && l.text==='Mail');
+    await d.at(sibling.x+10,sibling.y+5);
+    const accounts=await d.label('Test & Mail');
+    assert.deepEqual(accounts.panes.map(p=>p.screen),[0,1,2]);
+  });
+});
+
 test('Mail hydrates while Home is open and reads locally after reload without MESS', {timeout:45000}, async()=>{
   const mailSync={enabled:true};
   await withBrowser(async ({driver:d,fixture:f})=>{

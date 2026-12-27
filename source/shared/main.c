@@ -71,8 +71,9 @@
 
 typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
- * Home → MESS → account list → folders → envelopes → reader. */
-enum { MAIL_DEPTH = 2, READER_DEPTH = 5 };
+ * Home → MESS → Chats → conversation, or Mail → folders → envelopes → reader.
+ * FLOOR has no workspace menu, so its detail is one column earlier. */
+enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5 };
 
 /* One screen's virtualized content: a total row count plus the small
  * cached DESC-ordered window that covers the visible cells. */
@@ -993,7 +994,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     int agent = rc->view->module == RF_FLOOR || !strcmp(item->kind,"agent") || !strcmp(item->kind,"bot");
     char name[RF_TITLE_SIZE];
     const char *title = conversation_name(item,name);
-    const char *badge = service_badge(item,app->panes[LIST].service);
+    const char *badge = service_badge(item,app->panes[rc->view->depth].service);
     identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), title, agent, item->unread);
     char age[32] = "";
     if (item->key.time) fmt_age(age,sizeof age,item->key.time);
@@ -1414,7 +1415,7 @@ static void draw(App *app)
     SDL_Rect frame = {0, 0, app->viewport_w, app->height};
     rf_fill(app->renderer, frame, app->theme->soot);
     frame.y = 42; frame.h -= 48;
-    int loaded = chat_image(app, app->panes[DETAIL].thread, app->photo, -1, frame);
+    int loaded = chat_image(app, app->panes[app->leaf].thread, app->photo, -1, frame);
     if (loaded <= 0) rf_label(&app->ui, loaded ? "Image unavailable" : "Loading image…", 24, app->height/2, 260, 1, RF_NOTE);
     rf_label(&app->ui, "‹ Close photo", 16, 12, 200, 1, RF_ACCENT);
   }
@@ -1759,9 +1760,9 @@ static int go(App *app, int next)
     app->pane = active;
     if (!saved) { app->dirty = 1; return 0; }
   }
-  if (app->leaf == DETAIL && app->panes[DETAIL].screen == DETAIL) {
+  if (app->panes[app->leaf].screen == DETAIL) {
     Pane *active = app->pane;
-    app->pane = &app->panes[DETAIL];
+    app->pane = &app->panes[app->leaf];
     if (!draft_flush(app)) { app->dirty = 1; return 0; }
     reader_close(&app->pane->reader);
     remember_reading(app);
@@ -1770,7 +1771,8 @@ static int go(App *app, int next)
   Pane *origin = app->pane;
   int from = pane_x(app,HOME);
   RFModule module = origin->module;
-  int push = next > depth_of(app,origin) || (next == DETAIL && origin->screen == DETAIL);
+  int depth = depth_of(app,origin);
+  int push = next > depth || (next == depth && origin->screen == DETAIL);
   /* A late worker outcome must not populate a replacement column. */
   int discarded = push ? next : next+1;
   if (app->mail_pending && depth_of(app,app->mail_pending) >= discarded) {
@@ -1791,7 +1793,7 @@ static int go(App *app, int next)
     free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
-      next == DETAIL && origin->workspace == CHAT_LIST ? DETAIL : LIST;
+      next >= WORKSPACE_DEPTH && origin->workspace == CHAT_LIST ? DETAIL : LIST;
     app->pane->module = module;
   }
   reveal_leaf(app);
@@ -1813,8 +1815,10 @@ static int go(App *app, int next)
 
 static int reveal_existing(App *app, Screen screen, RFModule module, const char *thread)
 {
-  Pane *pane = &app->panes[screen];
-  if (app->leaf < (int)screen || pane->screen != screen || pane->module != module || (thread && strcmp(pane->thread, thread)))
+  int child = depth_of(app,app->pane)+1;
+  if (child > app->leaf) return 0;
+  Pane *pane = &app->panes[child];
+  if (pane->screen != screen || pane->module != module || (thread && strcmp(pane->thread, thread)))
     return 0;
   reveal_leaf(app);
   return 1;
@@ -1996,27 +2000,12 @@ static void activate_control(App *app, int id)
     RFMailView *m = &list->mail;
     RFWorkspace w = list->workspace;
     int depth = depth_of(app,list);
-    if (id == ELEM_BACK && w != MESS_MENU) {
-      if (w >= MAIL_ACCOUNTS) {
-        if (!go(app,depth-1)) return;
-      } else {
-        if (app->leaf > LIST && !go(app,LIST)) return;
-        list->workspace = MESS_MENU;
-        list->notice = NULL;
-        rf_list_reset(&list->lv);
-        refresh_list(app);
-      }
-      select_screen(app);
-      app->dirty = 1;
-      return;
-    }
     if (id >= ELEM_ROWS && w != CHAT_LIST) {
       int i = id - ELEM_ROWS;
       if (i >= list->count || m->loading || w == MAIL_READ) return;
       if (w == MESS_MENU && i == 0) {
-        if (app->leaf > LIST && !go(app,LIST)) return;
-        list->workspace = CHAT_LIST;
-        rf_list_reset(&list->lv);
+        if (!go(app,depth+1)) return;
+        app->pane->workspace = CHAT_LIST;
         refresh_list(app);
       } else if (w != MESS_MENU && (m->status || i >= m->count)) {
         if (app->leaf > depth && !go(app,depth)) return;
@@ -2053,7 +2042,7 @@ static void activate_control(App *app, int id)
         app->pane->lv.pos = app->pane->parent_pos;
       return;
     }
-    if (!go(app, last == LIST ? HOME : LIST)) return;
+    if (!go(app, depth_of(app,app->pane)-1)) return;
     select_screen(app);
     return;
   }
@@ -2279,7 +2268,7 @@ static void activate_control(App *app, int id)
     if (idx < 0) return;
     const RFThread *row = &app->pane->win_threads[idx];
     if (reveal_existing(app, DETAIL, app->pane->module, row->id)) return;
-    if (!go(app, DETAIL)) return;
+    if (!go(app, depth_of(app,app->pane)+1)) return;
     (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", row->id);
     char name[RF_TITLE_SIZE];
     (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", conversation_name(row,name));
@@ -2830,11 +2819,11 @@ static int advance(App *app, int snapshot_chat)
   if (revision != app->noc_revision) {
     app->noc_revision = revision;
     app->dirty = 1;
-    if (app->leaf >= LIST) {
-      app->pane = &app->panes[LIST];
-      refresh_list(app);
-      app->pane = &app->panes[app->leaf];
+    for (int i=LIST; i<=app->leaf; ++i) {
+      app->pane = &app->panes[i];
+      if (app->pane->screen==LIST && app->pane->workspace==CHAT_LIST) refresh_list(app);
     }
+    app->pane = &app->panes[app->leaf];
     if (app->pane->screen == DETAIL) refresh_visible_detail(app);
     /* Pack catalog/asset staging and the import re-fetch all bump the
      * revision; refresh the open picker from committed state here. */
@@ -3441,6 +3430,7 @@ cleanup:
     rf_session_clear(&app->panes[LIST].smodel);
     rf_session_clear(&app->panes[DETAIL].smodel);
     chat_clear(&app->panes[DETAIL]);
+    chat_clear(&app->panes[CHAT_DEPTH]);
     free(app);
   }
   if (window) SDL_DestroyWindow(window);

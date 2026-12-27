@@ -162,7 +162,7 @@ static void mail_update_pane(App *app,Pane *p,unsigned revision)
 static void mail_updates(App *app)
 {
   unsigned revision=rf_noc_mail_revision(app->noc);
-  for (int i=MAIL_DEPTH;i<=app->leaf;++i) mail_update_pane(app,&app->panes[i],revision);
+  for (int i=WORKSPACE_DEPTH;i<=app->leaf;++i) mail_update_pane(app,&app->panes[i],revision);
 }
 #endif
 #endif

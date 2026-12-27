@@ -20,7 +20,7 @@ const sends = f => f.events.filter(e=>e.kind==='send');
 const compose = async (d,value) => { await d.edit(); return d.fill(value); };
 const submit = async (d,value) => { await compose(d,value); await d.press('Control+Enter'); };
 const settled = (d, value) => d.wait(s=>has(s,value) && has(s,'SENT') && !s.editor,'outgoing text and SENT',21000);
-const back = async d => { await d.click('< Back'); await d.wait(s=>s.leaf===1,'back to list'); };
+const back = async d => { await d.click('< Back'); await d.wait(s=>s.leaf===2 && s.title==='Chats','back to list'); };
 
 // @relation(RF-SYST-HELM-001, RF-SWT-HELM-001, scope=range_start, role=Test)
 mess(1,'Compose in the selected room',text,async ({driver:d,fixture:f})=>{

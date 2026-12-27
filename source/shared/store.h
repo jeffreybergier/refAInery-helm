@@ -267,8 +267,10 @@ int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,
                         const char *thread_root, const char *media_kind,
                         const char *media_name, int media_available,
                         const char *parts, const char *reply_to);
-/* Missing source receipts use the last message viewed in this local profile. */
+/* Missing source flags use explicit acknowledgements, never scroll position. */
 enum { RF_UNREAD_LOCAL = -1 };
+int rf_store_mess_target(RFStore *store, const char *thread, char event[RF_ID_SIZE]);
+int rf_store_mess_marker(RFStore *store, const char *thread, const char *event);
 int rf_store_mess_seen(RFStore *store, const char *thread, const char *event);
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread);

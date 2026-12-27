@@ -216,7 +216,14 @@ int main(void)
   CHECK(hit(app, send.x, send.y) == ELEM_NONE);
   app->writable = app->pane->can_queue = 1;
   CHECK(box_for(app, ELEM_PICKER, &frame) && frame.y == find_button.y);
-  CHECK(frame.x == editor.x && frame.x + frame.w == send.x + send.w);
+  SDL_Rect read;
+  CHECK(!box_for(app, ELEM_MESS_READ, &read));
+  strcpy(app->pane->read_target,"$one");
+  CHECK(box_for(app, ELEM_MESS_READ, &read));
+  CHECK(frame.x == editor.x && frame.x + frame.w < read.x && read.x + read.w == send.x + send.w);
+  CHECK(hit(app,read.x+1,read.y+1) == ELEM_MESS_READ);
+  app->pane->read_target[0] = 0;
+  CHECK(hit(app,read.x+1,read.y+1) == ELEM_NONE);
   CHECK(composer_box(app).y + composer_box(app).h <= frame.y);
   CHECK(detail_top(app) + area_height(app) <= composer_box(app).y);
   CHECK(hit(app, frame.x, frame.y) == ELEM_PICKER);

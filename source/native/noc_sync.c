@@ -381,6 +381,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
         if (!id || !*id || strlen(id) >= RF_ID_SIZE || !remember(rooms, id) ||
             !utf8_copy(title, sizeof title, str(row, "title")) ||
             rf_store_thread(db, RF_MESS, id, epoch(number(row, "timestamp")), title) != SQLITE_OK ||
+            (str(row,"readEvent") && rf_store_mess_marker(db,id,str(row,"readEvent")) != SQLITE_OK) ||
             !schedule_history(db, RF_MESS, id, number(row, "historyRevision") ?
                               number(row, "historyRevision") : number(row, "timestamp")) ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
@@ -888,6 +889,27 @@ static cJSON *statistics_data(RFStore *db, const char *key)
   }
   sqlite3_finalize(q);
   return data;
+}
+
+/* A receipt is never queued for automatic replay. Only a matching response
+ * acknowledges this exact event; a newer message stays unread. */
+int rf_noc_mess_read(const RFNoc *noc, RFStore *db, const char *room, const char *event)
+{
+  cJSON *body = cJSON_CreateObject();
+  char *wire = body && cJSON_AddStringToObject(body,"id",room) &&
+    cJSON_AddStringToObject(body,"event",event) ? cJSON_PrintUnformatted(body) : NULL;
+  cJSON_Delete(body);
+  if (!wire) return 0;
+  RFResponse r = {0};
+  int ok = rf_noc_request_kind(noc,"/api/mess/read","mess-read",wire,&r);
+  cJSON_free(wire);
+  cJSON *ack = ok && r.status == 200 && r.data && !memchr(r.data,0,r.length) ?
+    cJSON_ParseWithOpts(r.data,NULL,1) : NULL;
+  ok = ack && !strcmp(str_or(ack,"id"),room) && !strcmp(str_or(ack,"event"),event) &&
+    rf_store_mess_seen(db,room,event) == SQLITE_OK;
+  cJSON_Delete(ack);
+  rf_noc_response_free(&r);
+  return ok;
 }
 
 int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,

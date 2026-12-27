@@ -16,7 +16,7 @@ export async function services({floor} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
-  let echo = null;
+  let echo = null, incoming = null;
   const pats = createPatStore(() => []);
   let fixture, listeners, port = 0;
   const history = Array.from({length:32}, (_,i) => event(i, `Reading row ${String(i).padStart(2,'0')}`));
@@ -34,6 +34,10 @@ export async function services({floor} = {}) {
     const hub = {...base,
       async callModule(role, method, input) {
         if (role !== 'mess') throw new Error('Unexpected module');
+        if (method === 'mess.read') {
+          record({...input, kind:method});
+          return input.id === lineRoom && input.event === '$helm-svc' ? {result:{...input}} : {status:503};
+        }
         if (method === 'mess.packs' || method === 'mess.media') record({...input, kind:method});
         if (method === 'mess.media' && input.id === photos) {
           const image = input.event === extra[0].id;
@@ -48,6 +52,8 @@ export async function services({floor} = {}) {
           return {result:{messages:[...messages].reverse(), next:null}};
         }
         const response = await base.callModule(role, method, input);
+        if (method === 'mess.history' && input.id === lineRoom && incoming)
+          response.result.messages.unshift(incoming);
         if (method === 'mess.history' && input.id === room && echo) {
           response.result.messages.unshift(echo);
           record({kind:'echo', id:echo.id});
@@ -58,6 +64,7 @@ export async function services({floor} = {}) {
           const line = conversations.find(r => r.id === lineRoom);
           line.title = 'Fixture LINE (LINE)';
           line.unread = true;
+          if (incoming) line.historyRevision = 912;
           conversations.push(...[ [archive,'Archive',history.length], [photos,'Photos',1] ].map(([id,title,revision]) =>
             ({id,title,provider:'matrix',account:'fixture',timestamp:500+revision,historyRevision:revision,sendText:false})));
         }
@@ -91,6 +98,7 @@ export async function services({floor} = {}) {
     await online();
     return { events, state:fixture.state, room, lineRoom, session, close, online,
       url:`http://127.0.0.1:${port}/helm/`,
+      receiveLine() { incoming = {id:'$later',timestamp:912,sender:'Fixture sender',text:'New incoming message',fromMe:false}; },
       async offline() {
         await listeners.close(); listeners = null;
         record({kind:'offline'});

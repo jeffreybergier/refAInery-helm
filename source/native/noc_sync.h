@@ -23,6 +23,7 @@ int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
 int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key);
 /* One-shot action POST; maps HTTP status to the web client's outcome rules
  * (2xx accepted, 502/504 outcome unknown, else rejected). */
+int rf_noc_mess_read(const RFNoc *noc, RFStore *db, const char *room, const char *event);
 int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
                   const char *json);
 /* LINE pack catalog and assets for one room. Worker-only: these fetch the

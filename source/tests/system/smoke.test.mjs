@@ -15,6 +15,34 @@ test('a trusted canvas click changes the painted screen and a real frame is read
   });
 });
 
+test('only Read acknowledges the selected room, and failed receipts remain actionable', {timeout:45000}, async () => {
+  await withBrowser(async ({driver:d,fixture:f}) => {
+    const receipts = () => f.events.filter(e => e.kind === 'mess.read');
+    const button = s => s.controls.find(c => c.text === 'Read');
+    await d.open('Fixture LINE');
+    await d.wait(s => button(s)?.disabled === false, 'receipt available');
+    await d.wheel(500);
+    await d.click('< Back');
+    await d.click('Fixture LINE');
+    await d.wait(s => button(s)?.disabled === false, 'opening again leaves unread');
+    assert.equal(receipts().length,0);
+    await d.click('Read');
+    await d.wait(s => button(s)?.disabled && receipts().length === 1,'receipt submitted');
+    await d.click('< Back');
+    await d.click('Fixture LINE');
+    await d.wait(s => button(s)?.disabled,'acknowledged room stays read');
+    assert.deepEqual(receipts().map(e => [e.id,e.event]),[[f.lineRoom,'$helm-svc']]);
+    f.receiveLine();
+    await d.wait(s => button(s)?.disabled === false,'incoming message re-enables Read without leaving the chat');
+    assert.equal(receipts().length,1);
+    await d.click('Read');
+    await d.label(/^Read not confirmed/);
+    await d.wait(s => button(s)?.disabled === false,'failure did not clear unread');
+    assert.equal(receipts().length,2);
+    assert.equal(receipts()[1].event,'$later');
+  });
+});
+
 test('Cleanroom survives reload and both finishes open real lists', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
     const light = s => s.controls.some(c => c.text === 'Use After Hours');

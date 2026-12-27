@@ -53,7 +53,12 @@ static void test_windows(RFStore *store)
   OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", RF_UNREAD_LOCAL));
   OK(rf_store_threads_at_service(store, RF_MESS, "matrix", 0, rows, 2, &n));
   assert(n == 1 && rows[0].unread);
-  OK(rf_store_mess_seen(store, "b", "event-09999"));
+  char target[RF_ID_SIZE];
+  OK(rf_store_mess_target(store, "b", target));
+  assert(!strcmp(target,"event-09999"));
+  OK(rf_store_mess_seen(store, "b", target));
+  OK(rf_store_mess_target(store, "b", target));
+  assert(!*target);
   OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
   assert(!rows[0].unread);
   OK(rf_store_threads_at(store, RF_MESS, 2, rows, 2, &n));
@@ -68,6 +73,9 @@ static void test_windows(RFStore *store)
   OK(rf_store_entry(store, RF_MESS, "b", "new", 6000, "Ada", "New"));
   OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
   assert(rows[0].unread);
+  OK(rf_store_mess_seen(store, "b", "event-09999"));
+  OK(rf_store_mess_target(store, "b", target));
+  assert(!strcmp(target,"new"));
   OK(rf_store_owner(store, "b", NULL, "new", 1));
   OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
   assert(!rows[0].unread);
@@ -300,6 +308,11 @@ static void test_rich_meta(RFStore *store)
   assert(sqlite3_total_changes(store->db) == revision + 1);
   OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", 0));
   assert(sqlite3_total_changes(store->db) == revision + 2);
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", RF_UNREAD_LOCAL));
+  OK(rf_store_mess_marker(store,"b","new"));
+  char target[RF_ID_SIZE];
+  OK(rf_store_mess_target(store,"b",target));
+  assert(!*target);
 }
 
 /* Reply inspector: the root-message projection/lookup path. */

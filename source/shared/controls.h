@@ -124,9 +124,20 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   if (p->view_root[0]) return;
   if (composer_allowed(app, p))
     composer_controls(app, pass, module, 1);
-  if (packs_toolbar(app) && !p->picker_view)
+  if (packs_toolbar(app) && !p->picker_view) {
+    SDL_Rect packs = toolbar_box(app), read = packs;
+    read.x += read.w - SEND_WIDTH;
+    read.w = SEND_WIDTH;
+    packs.w -= SEND_WIDTH + SEND_GAP;
     rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
-              toolbar_box(app), p->artwork[0] ? "CLEAR" : "PACKS");
+              packs, p->artwork[0] ? "CLEAR" : "PACKS");
+    int disabled = !p->read_target[0];
+#ifdef RF_NOC_CLIENT
+    disabled |= app->noc && rf_noc_worker_busy(app->noc);
+#endif
+    rf_control(pass,(RFControl){.id=ELEM_MESS_READ,.frame=read,.style=RF_BUTTON,
+      .title="Read",.disabled=disabled});
+  }
 }
 
 #include "dashboard.h"

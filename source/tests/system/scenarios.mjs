@@ -243,7 +243,8 @@ mess(34,'Follow arrivals at the bottom',reading,async ({driver:d,fixture:f})=>{
   await d.wait(t=>has(t,'New arrival 32') && pane(t).pos>pane(s).pos,'follow newest');
 });
 mess(35,'Quote, inspect both replies and restore parent position',['RF-SYS-059','RF-SW-HELM-011','RF-SW-HELM-014'],async ({driver:d,capture})=>{
-  await d.open(room); const before=await d.label('MESS message'); await d.click('MESS message'); await d.click('Quote');
+  await d.open(room); await d.label('Refused attachment'); await d.wheel(-4000);
+  const before=await d.label('MESS message'); await d.click('MESS message'); await d.click('Quote');
   const quote=await d.label('REPLIES 2'); assert.ok(has(quote,'QUOTED MESSAGE') && labels(quote,'The quoted root message').length===2);
   await capture('quote'); await d.click('REPLIES 2'); await d.label('Thread · read only'); await d.wheel(-4000);
   await d.wait(s=>has(s,/^First thread/) && has(s,/^Second thread/) && !control(s,'Send'),'two distinct replies');

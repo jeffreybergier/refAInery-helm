@@ -7,11 +7,14 @@
 #define BIND_TEXT(stmt, index, text) \
   sqlite3_bind_text((stmt), (index), (text), -1, SQLITE_STATIC)
 
+/* The button and the inbox use the same latest event, not the scroll anchor.
+ * Legacy seen_event was automatic and is not proof of an explicit receipt. */
+#define NEEDS_RECEIPT "((threads.unread=1 OR (threads.unread=-1 AND NOT e.from_me)) " \
+  "AND e.id<>threads.receipt_event AND e.id<>threads.synced_event)"
 #define THREAD_COLUMNS \
-  "SELECT time,id,title,provider,kind,CASE WHEN unread=-1 THEN coalesce((" \
-  "SELECT NOT e.from_me AND e.id<>threads.seen_event FROM entries e " \
-  "WHERE e.module=threads.module AND e.thread=threads.id ORDER BY e.time DESC,e.id DESC LIMIT 1" \
-  "),0) ELSE unread END,coalesce((" \
+  "SELECT time,id,title,provider,kind,coalesce((SELECT " NEEDS_RECEIPT \
+  " FROM entries e WHERE e.module=threads.module AND e.thread=threads.id " \
+  "ORDER BY e.time DESC,e.id DESC LIMIT 1),unread=1),coalesce((" \
   "SELECT CASE WHEN m.redacted THEN '[Message redacted]' " \
   "WHEN e.body='' THEN coalesce(m.media_kind,'') ELSE " \
   "substr(CASE WHEN e.from_me THEN 'You: ' ELSE '' END || e.body,1,120) END " \
@@ -159,7 +162,8 @@ static int migrate(RFStore *store)
     { "provider", "TEXT NOT NULL DEFAULT ''" },
     { "kind", "TEXT NOT NULL DEFAULT ''" },
     { "unread", "INTEGER NOT NULL DEFAULT 0" },
-    { "seen_event", "TEXT NOT NULL DEFAULT ''" },
+    { "receipt_event", "TEXT NOT NULL DEFAULT ''" },
+    { "synced_event", "TEXT NOT NULL DEFAULT ''" },
   };
   static const char *const entry_cols[][2] = {
     { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
@@ -993,19 +997,42 @@ int rf_store_thread_reply_count(RFStore *store, RFModule module,
   return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
 }
 
-int rf_store_mess_seen(RFStore *store, const char *thread, const char *event)
+int rf_store_mess_target(RFStore *store, const char *thread, char event[RF_ID_SIZE])
+{
+  event[0] = 0;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "SELECT CASE WHEN " NEEDS_RECEIPT " THEN e.id ELSE '' END FROM threads "
+    "JOIN entries e ON e.module=threads.module AND e.thread=threads.id "
+    "WHERE threads.module=?1 AND threads.id=?2 ORDER BY e.time DESC,e.id DESC LIMIT 1",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, RF_MESS);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
+  if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+  if (rc == SQLITE_ROW) rc = copy_column(stmt, 0, event, RF_ID_SIZE);
+  return finish(stmt, rc);
+}
+
+static int save_receipt(RFStore *store, const char *thread, const char *event, int synced)
 {
   if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(event, RF_ID_SIZE) || !*event)
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "UPDATE threads SET seen_event=?1 WHERE module=?2 AND id=?3 AND seen_event<>?1",
+    synced ? "UPDATE threads SET synced_event=?1 WHERE module=?2 AND id=?3 AND synced_event<>?1" :
+             "UPDATE threads SET receipt_event=?1 WHERE module=?2 AND id=?3 AND receipt_event<>?1",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, event);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, RF_MESS);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, thread);
   return write_and_finish(stmt, rc);
 }
+
+int rf_store_mess_seen(RFStore *store, const char *thread, const char *event)
+{ return save_receipt(store,thread,event,0); }
+
+int rf_store_mess_marker(RFStore *store, const char *thread, const char *event)
+{ return save_receipt(store,thread,event,1); }
 
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread)

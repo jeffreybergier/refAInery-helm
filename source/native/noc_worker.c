@@ -22,7 +22,7 @@ struct RFNocWorker {
   Uint32 wake_event;
   RFModule module;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
-  char a_kind[16], a_path[512], a_body[2048], outcome[96];
+  char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
   RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
   /* Bounded artwork rings: UI enqueues visible-window keys, the worker
@@ -192,7 +192,7 @@ static int work(void *opaque)
     previous_module = module;
     memcpy(previous, selected, sizeof previous);
     if (before != sqlite3_total_changes(db.db)) publish_revision(w);
-    char kind[16], path[512], body[2048];
+    char kind[16], path[RF_ID_SIZE], body[2048];
     SDL_LockMutex(w->lock);
     int pending = w->a_pending;
     if (pending) {
@@ -205,7 +205,7 @@ static int work(void *opaque)
     SDL_UnlockMutex(w->lock);
     if (pending) {
       char result[96];
-      int packs_changed = 0;
+      int projection_changed = 0;
       static const char *const names[] = {
         "ACTION FAILED", "ACTION ACCEPTED", "ACTION OUTCOME UNKNOWN",
         "ACTION REJECTED"
@@ -222,22 +222,27 @@ static int work(void *opaque)
         if (rf_noc_statistics(&noc, &db, path))
           report->count = (size_t)rf_noc_dashboard(&db, path, &report->stats);
         snprintf(result, sizeof result, "%s", report->count ? "STATISTICS UPDATED" : "STATISTICS FAILED");
+      } else if (!strcmp(kind, "mess-read")) {
+        snprintf(report->session,sizeof report->session,"%s",path);
+        projection_changed = w->profile.writable && rf_noc_can_queue(&db,RF_MESS,path) &&
+          rf_noc_mess_read(&noc,&db,path,body);
+        snprintf(result,sizeof result,"%s",projection_changed ? "READ CONFIRMED" : "READ UNCONFIRMED");
       } else if (!strcmp(kind, "packs")) {
         /* path carries the room; stage the catalog off-thread. */
         int ok = rf_noc_packs(&noc, &db, path);
-        packs_changed = ok;
+        projection_changed = ok;
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "PACKS UPDATED" : "PACKS FAILED");
       } else if (!strcmp(kind, "pack-assets")) {
         /* path carries the room, body the pack id; stage its assets. */
         int ok = rf_noc_pack_assets(&noc, &db, path, body);
-        packs_changed = ok;
+        projection_changed = ok;
         (void)snprintf(result, sizeof result, "%s",
                        ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
       } else if (!strcmp(kind, "import-pack")) {
         /* path carries the room, body the pack id; gated private import. */
         int outcome = w->profile.writable ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
-        packs_changed = outcome == RF_ACTION_ACCEPTED;
+        projection_changed = outcome == RF_ACTION_ACCEPTED;
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
                          ? names[outcome] : "ACTION FAILED");
@@ -252,7 +257,7 @@ static int work(void *opaque)
       w->report = *report;
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
-      if (packs_changed) publish_revision(w);
+      if (projection_changed) publish_revision(w);
       else wake_ui(w);
     }
     /* One artwork fetch per iteration: the UI prefetched the visible window,

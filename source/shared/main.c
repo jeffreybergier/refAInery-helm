@@ -109,7 +109,7 @@ typedef struct {
   int chat_width;
   RFReading reading;
   RFSend win_pending[OUTBOX_MAX];
-  char thread[RF_ID_SIZE], seen_event[RF_ID_SIZE];
+  char thread[RF_ID_SIZE], read_target[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   int composing;
@@ -738,7 +738,7 @@ static long reply_thread_count(App *app)
 
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
-  ELEM_FINISH, ELEM_MESS, ELEM_FLOOR,
+  ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_MESS_READ,
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
   ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
@@ -1511,6 +1511,14 @@ static void refresh_detail(App *app)
   app->pane->can_queue = app->writable && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
 #endif
   long count = 0;
+  if (p->module == RF_MESS) {
+    char target[RF_ID_SIZE] = "";
+    if (packs_toolbar(app) && rf_store_mess_target(&app->store,p->thread,target) != SQLITE_OK)
+      target[0] = 0;
+    /* A refresh between press and release must not retarget a public receipt. */
+    if (p->pressed == ELEM_MESS_READ && strcmp(p->read_target,target)) p->pressed = ELEM_NONE;
+    snprintf(p->read_target,sizeof p->read_target,"%s",target);
+  }
   /* Thread browsing counts the committed replies under view_root; the
    * conversation keeps the entries count. Both are immediate reads. */
   int ok = app->pane->view_root[0] ?
@@ -1632,15 +1640,6 @@ static void remember_reading(App *app)
     if (!next.id[0]) return;
     int y = (int)p->lv.pos;
     next.inset = y - rf_list_y(&p->lv, rf_list_index(&p->lv, y, 86), 86);
-  }
-  /* Only acknowledge the exact newest cached message when the user reaches
-   * the end, never on selection, overscan, or a restored older position. */
-  if (p->module == RF_MESS && !next.id[0] && !p->win_first && area_height(app) > 0 &&
-      !app->photo[0] && !p->reader.text && !p->picker_view && !p->reply_open &&
-      strcmp(p->seen_event,p->win_entries[0].id) &&
-      rf_store_mess_seen(&app->store,p->thread,p->win_entries[0].id) == SQLITE_OK) {
-    snprintf(p->seen_event,sizeof p->seen_event,"%s",p->win_entries[0].id);
-    app->panes[LIST].win_n = 0;
   }
   if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
   if (rf_store_reading(&app->store, p->module, p->thread, &next, 1) == SQLITE_OK) p->reading = next;
@@ -1987,6 +1986,16 @@ static void activate_control(App *app, int id)
       if (!detail->cancel_armed) detail->more_open = 0;
       return;
     }
+    if (id == ELEM_MESS_READ) {
+#ifdef RF_NOC_CLIENT
+      if (packs_toolbar(app) && detail->read_target[0] && app->noc) {
+        detail->notice = rf_noc_worker_action(app->noc,"mess-read",detail->thread,detail->read_target)
+          ? "Sending public and private receipts…" : "Busy — tap Read to try again";
+        app->dirty = 1;
+      }
+#endif
+      return;
+    }
     if (id == ELEM_PICKER || id == ELEM_PICKERCLEAR) {
       if (id == ELEM_PICKERCLEAR) {
         app->pane->artwork[0] = '\0';
@@ -2234,7 +2243,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->dirty = 1;
 #ifdef __IPHONEOS__
       if (app->pane->writing && has_composer(app->pane) &&
-          y >= list_top(app) && y < composer_box(app).y && id != ELEM_PICKER) {
+          y >= list_top(app) && y < composer_box(app).y && id != ELEM_PICKER && id != ELEM_MESS_READ) {
         stop_text(app);
         return;
       }
@@ -2668,7 +2677,10 @@ static int advance(App *app, int snapshot_chat)
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
     if (report->session[0]) {
       Pane *p = app->pane;
-      if (tools_visible(app) && !strcmp(report->session, p->thread)) {
+      if (!strncmp(app->outcome_buf,"READ ",5)) {
+        if (p->module == RF_MESS && !strcmp(report->session,p->thread))
+          p->notice = !strcmp(app->outcome_buf,"READ CONFIRMED") ? NULL : "Read not confirmed — check before retrying";
+      } else if (tools_visible(app) && !strcmp(report->session, p->thread)) {
         if (!strncmp(app->outcome_buf, "STATISTICS ", 11)) {
           p->stats_loading = 0;
           p->stats_ready = !!report->count;
@@ -2736,8 +2748,7 @@ static int advance(App *app, int snapshot_chat)
     if (rf_list_bar_tick(&pane->lv, pane->down || pane->lv.fling, now)) app->dirty = 1;
   }
   if (app->dirty && !app->background) {
-    /* Prepare detail first so a new local read marker reaches the adjacent
-     * list in this same frame. */
+    /* Reading anchors preserve scroll position only. Receipts require Read. */
     for (int i = (int)app->leaf; i >= LIST; --i) {
       if (i != (int)app->leaf && !app->multi) continue;
       int x = pane_x(app, (Screen)i);

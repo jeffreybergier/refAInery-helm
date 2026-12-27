@@ -21,6 +21,7 @@ static inline void rf_markdown_clear(RFMarkdown *d)
 static inline int rf_external_link(const char *s)
 {
   if (!s || strlen(s)>2048 || strpbrk(s," \t\r\n\\\"<>")) return 0;
+  for (const unsigned char *p=(const unsigned char *)s;*p;++p) if (*p<32 || *p==127) return 0;
   const char *host=!strncmp(s,"https://",8) ? s+8 : !strncmp(s,"http://",7) ? s+7 : NULL;
   return host && strcspn(host,"/?#") && strcspn(host,"@")>=strcspn(host,"/?#");
 }
@@ -60,15 +61,22 @@ static inline int rf_md_line(RFMarkdown *d,char *p,int *code)
       continue;
     } else if (!tick && (*p=='[' || (p[0]=='!' && p[1]=='['))) {
       char *start=p+1+(*p=='!');
-      size_t n=strcspn(start,"[]");
-      char *target=start+n;
+      char *target=start;
+      while (target<end && *target!='[' && *target!=']') {
+        if (*target=='\\' && target+1<end) ++target;
+        ++target;
+      }
       char *close=!strncmp(target,"](",2) ? strchr(target+2,')') : NULL;
       if (close && close-target<=2050) {
         *close=0; after=close+1;
         url=target+2;
         image=*p=='!' && !strncmp(url,"rec:",4) && strlen(url)==68 && strspn(url+4,"0123456789abcdef")==64;
         if (!image && !rf_external_link(url)) url=NULL;
-        s=start; p=target;
+        s=start; p=start;
+        for (char *q=start;q<target;++q) {
+          if (*q=='\\' && q+1<target) ++q;
+          *p++=*q;
+        }
         if (x && url) { ++row; x=0; }
         if (image) {
           if (!rf_md_push(d,(RFMarkdownRun){.row=row,.url=url,.image=1})) return 0;

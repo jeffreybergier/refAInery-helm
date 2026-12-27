@@ -50,7 +50,7 @@ void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color tint, Uint8 alpha)
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 }
 
-/* Project both rooms into a single, bounded 2x atlas on the UI thread. The
+/* Project all rooms into a single, bounded 2x atlas on the UI thread. The
  * camera uses ordinary texture copies even on SDL 2.0.3. No geometry or
  * graphics context is shared with the network worker. */
 enum { ROOM_W = 720, ROOM_H = 460 };
@@ -105,11 +105,12 @@ void rf_factory_clear(RFFactory *f)
 void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
                      int room, SDL_Rect dest, Uint32 phase)
 {
+  if (room<0 || room>=RF_ROOM_COUNT) return;
   if (!f->texture) {
-    f->surface = SDL_CreateRGBSurface(0,ROOM_W,ROOM_H*2,32,0xff0000,0xff00,0xff,0xff000000);
+    f->surface = SDL_CreateRGBSurface(0,ROOM_W,ROOM_H*RF_ROOM_COUNT,32,0xff0000,0xff00,0xff,0xff000000);
     if (f->surface) f->brush = SDL_CreateSoftwareRenderer(f->surface);
     if (f->brush) f->texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-                                                 SDL_TEXTUREACCESS_STREAMING,ROOM_W,ROOM_H*2);
+                                                 SDL_TEXTUREACCESS_STREAMING,ROOM_W,ROOM_H*RF_ROOM_COUNT);
   }
   if (!f->surface || !f->brush || !f->texture) { rf_factory_clear(f); return; }
   if (f->theme != theme || f->phase != phase) {
@@ -121,12 +122,13 @@ void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
     clock_s = phase / 24.;
     color(brush,theme->soot);
     SDL_RenderClear(brush);
-    base_y = 0;
-    shell(0);
-    hall();
-    base_y = ROOM_H;
-    shell(1);
-    floor_room();
+    for (int i=0;i<RF_ROOM_COUNT;i++) {
+      base_y = i*ROOM_H;
+      shell(i);
+      if (i==RF_ROOM_MESS) hall();
+      else if (i==RF_ROOM_FLOOR) floor_room();
+      else recreation_room();
+    }
     SDL_RenderPresent(brush);
     brush = NULL;
     if (SDL_UpdateTexture(f->texture,NULL,f->surface->pixels,f->surface->pitch)) return;

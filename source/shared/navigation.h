@@ -9,7 +9,10 @@ static int navigation_url(const Pane *p,char *url)
   const RFMailQuery *q=&p->mail.query;
   const RFReader *reader=&p->reader;
   if (p->screen==HOME) r.kind=LINK_HOME;
-  else if (p->module==RF_FLOOR) {
+  else if (p->module==RF_REC) {
+    r.kind=p->workspace==REC_SOURCES ? LINK_REC : p->workspace==REC_ITEMS ? LINK_REC_SCOPE : LINK_ARTICLE;
+    strcpy(r.id[0],p->thread);
+  } else if (p->module==RF_FLOOR) {
     if (p->screen==LIST) r.kind=LINK_FLOOR;
     else if (*reader->selection) {
       r.kind=LINK_CARD;
@@ -157,6 +160,11 @@ static int navigation_mail(App *app,const RFRoute *r)
 static int navigation_start(App *app,const RFRoute *r)
 {
   if (r->kind==LINK_HOME) return 1;
+  if (r->kind>=LINK_REC) {
+    activate_control(app,ELEM_REC);
+    if (app->leaf!=LIST) return -1;
+    return r->kind==LINK_REC ? 1 : 0;
+  }
   activate_control(app,r->kind>=LINK_FLOOR ? ELEM_FLOOR : ELEM_MESS);
   if (app->leaf!=LIST) return -1;
   if (r->kind==LINK_MESS || r->kind==LINK_FLOOR) return 1;
@@ -172,6 +180,29 @@ static int navigation_start(App *app,const RFRoute *r)
 
 static int navigation_continue(App *app,const RFRoute *r)
 {
+  if (r->kind>=LINK_REC_SCOPE) {
+    const char *id=r->id[0];
+    if (app->sync.rec_absent) return -1;
+    int article=r->kind==LINK_ARTICLE;
+    int builtin=!strcmp(id,"all") || !strcmp(id,"history") || !strcmp(id,"unread");
+    if ((article || !builtin) && (strlen(id)!=64 || strspn(id,"0123456789abcdef")!=64)) return -1;
+    if (!article && builtin) return rec_open(app,id,id,0,0) ? 1 : -1;
+    sqlite3_stmt *s=rec_query(&app->store,article ? "SELECT active FROM rec_visible WHERE id=?1" :
+      "SELECT title FROM rec_sources WHERE stage=0 AND active=1 AND id=?1 UNION ALL SELECT title FROM rec_folders WHERE stage=0 AND id=?1 LIMIT 1",id);
+    int found=s && sqlite3_step(s)==SQLITE_ROW;
+    char name[RF_TITLE_SIZE]="";
+    int active=0;
+    if (found) {
+      if (article) active=sqlite3_column_int(s,0);
+      else sqlite3_snprintf(sizeof name,name,"%s",rec_column(s,0));
+    }
+    sqlite3_finalize(s);
+    if (!found) return app->sync.rec.state==RF_CONNECTING ? 0 : -1;
+    if (!article) return rec_open(app,id,name,0,0) ? 1 : -1;
+    if (!rec_open(app,active ? "all" : "history",active ? "All articles" : "History",0,0)) return -1;
+    app->pane->lv.pos=60.0*rec_position(&app->store,app->pane->thread,id);
+    return rec_open(app,id,"Article",1,0) ? 1 : -1;
+  }
   if (r->kind>=LINK_MAIL && r->kind<LINK_FLOOR) return navigation_mail(app,r);
   int result=rf_noc_link_result(app->noc);
   if (result<=0) return result;

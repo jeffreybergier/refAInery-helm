@@ -86,6 +86,7 @@ int main(void)
   RFRoute rec_route;
   CHECK(rf_route_parse("/rec/items/story",&rec_route) && rec_route.kind==LINK_ARTICLE);
   RFMarkdown doc={0};
+  // @relation(RF-SWT-REC-006, scope=line, role=Test)
   CHECK(rf_markdown(&doc,"## Hello\n日本 **bold** [link](https://example.org/)\n[unsafe](javascript:alert)\n> quote\n---\n```\nx*y*z\n```",280));
   CHECK(doc.rows>=6 && doc.runs[0].style==RF_ROW_TITLE);
   int links=0,strong=0;
@@ -94,6 +95,9 @@ int main(void)
     if (doc.runs[i].style==RF_HEADLINE) ++strong;
   }
   CHECK(links==1 && strong==1);
+  CHECK(rf_markdown(&doc,"[Read \\[more\\]](https://example.org/)",320));
+  CHECK(doc.count==1 && doc.runs[0].url && doc.runs[0].n==11 && !memcmp(doc.runs[0].text,"Read [more]",11));
+  CHECK(!rf_external_link("https://a\001b/") && !rf_external_link("http://user@evil.test/"));
   rf_markdown_clear(&doc);
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
   App *app = calloc(1, sizeof *app);

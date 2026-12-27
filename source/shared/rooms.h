@@ -93,6 +93,53 @@ static void hall(void) {
     }
     plant(234, 73);
 }
+// @relation(RF-SW-REC-011, scope=range_start, role=Implementation)
+static void recreation_room(void) {
+    Color cloth = cleanroom ? 0x4388dc : 0x429a97;
+    Color paper = 0xfff4d9, wood = cleanroom ? 0xa7c8ed : 0xbb6b50;
+    Color spines[] = {p.trim, cloth, p.lamp, p.metal, 0xe78b61, 0x8cb890};
+    // Bookshelves against the rear windows.
+    box(176, 9, 0, 74, 17, 64, p.deep);
+    box(176, 8, 60, 74, 21, 5, wood);
+    for (int i=2; i>=0; i--) {
+        int z=3+20*i;
+        box(176, 26, z-3, 74, 3, 3, wood);
+        for (int j=0; j<10; j++)
+            box(182+6*j, 26, z, 5, 2, 11+(i+3*j)%6, spines[(j+2*i)%6]);
+    }
+    // Reading lamp and a three-cushion sofa on a woven rug.
+    box(24, 26, 0, 14, 14, 4, p.deep);
+    rod(project(31, 33, 4), project(31, 33, 71), 4, p.metal);
+    Point lamp=project(31, 33, 71);
+    face(project(21, 33, 83), project(41, 33, 83), project(49, 33, 62), project(13, 33, 62), p.lamp);
+    glow(lamp, 31+2*sin(clock_s*2));
+    box(41, 40, 0, 150, 55, 1, mix(cloth, p.deep, .5));
+    box(48, 44, 1, 136, 46, 1, mix(cloth, p.deck, .6));
+    box(51, 17, 2, 108, 38, 13, p.deep);
+    for (int i=0; i<3; i++) {
+        int x=53+35*i;
+        box(x, 16, 12, 34, 13, 32, cloth);
+        box(x, 29, 14, 34, 28, 10, mix(cloth, 0xffffff, .2));
+    }
+    box(42, 15, 6, 12, 42, 26, cloth);
+    box(157, 15, 6, 12, 42, 26, cloth);
+    box(62, 30, 24, 20, 8, 15, p.trim);
+    // A folded newspaper and steaming coffee on the low table.
+    box(86, 65, 2, 70, 21, 12, p.deep);
+    box(73, 58, 14, 96, 34, 5, wood);
+    box(81, 62, 19, 54, 26, 2, paper);
+    box(84, 65, 21, 48, 5, 1, p.deep);
+    for (int i=0; i<3; i++)
+        for (int j=0; j<3; j++) box(84+17*i, 73+5*j, 21, 13, 2, 1, p.metal);
+    box(146, 68, 19, 12, 12, 13, p.lamp);
+    box(148, 70, 32, 8, 8, 1, p.deep);
+    for (int i=0; i<4; i++) {
+        double u=fmod(clock_s*.6+i*.25,1);
+        oval(project(152+3*sin(6*u), 74, 36+22*u), 2+3*u, 4, paper, .56*(1-u));
+    }
+    plant(226, 66);
+}
+// @relation(RF-SW-REC-011, scope=range_end)
 static void floor_room(void) {
     if (cleanroom) {
         for (int i = 0; i < 3; i++) {

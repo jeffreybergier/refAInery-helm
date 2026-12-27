@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown} = {}) {
+export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -33,6 +33,7 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
     const base = fixture.hub;
     const hub = {...base,
       async callModule(role, method, input) {
+        if (role==='rec') return rec ? rec.callModule(role,method,input) : {status:404};
         if (role !== 'mess') throw new Error('Unexpected module');
         if (method === 'mess.mail') {
           const {action, input:q} = input;

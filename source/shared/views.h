@@ -12,9 +12,11 @@ static void room_view(App *app, int i, double zoom)
 {
   SDL_Rect box = card_box(app,i);
   if (box.h < 1) return;
+  static const char *const title[RF_ROOM_COUNT]={"MESS","FLOOR","REC"};
+  static const char *const caption[RF_ROOM_COUNT]={"Chats & Mail","Sessions","News & feeds"};
   int tower = app->theme == &rf_after_hours;
   int side = tower || card_box(app,1).h < 140;
-  RFState state = state_for(app,i ? ELEM_FLOOR : ELEM_MESS);
+  RFState state = state_for(app,room_element(i));
   int w = (int)fmin(box.w - (side ? 102 : 0), (box.h - (side ? 0 : 32))*1.62);
   int x = box.x + box.w/2 + (side ? 42 : 0);
   int y = box.y + box.h/2 - (side ? 0 : 16);
@@ -22,7 +24,7 @@ static void room_view(App *app, int i, double zoom)
   /* With multiple panes the room stays usable beside its list. Ease the
    * selected diorama forward and back, rather than covering the strip. */
   if (app->multi && app->room_transition && app->entering &&
-      i == (app->panes[LIST].module == RF_FLOOR))
+      i == module_room(app->panes[LIST].module))
     w += (int)(.11*w*sin(3.14159265*app->enter_t/ENTER_MAX));
   w = (int)(w*(1+1.7*zoom));
   int h = w*23/36;
@@ -32,9 +34,9 @@ static void room_view(App *app, int i, double zoom)
                   (SDL_Rect){x-w/2,y-h/2,w,h},app->factory_phase);
   if (zoom > 0) return;
   int baseline = side ? y-20 : box.y+box.h-32;
-  rf_label(&app->ui,i ? "FLOOR" : "MESS",22,baseline,86,1,
+  rf_label(&app->ui,title[i],22,baseline,86,1,
            state == RF_STATE_NORMAL ? RF_ROW_TITLE : RF_CARD_SMALL);
-  rf_label(&app->ui,i ? "Sessions" : "Chats & Mail",side ? 22 : 112,
+  rf_label(&app->ui,caption[i],side ? 22 : 112,
            baseline+(side ? 25 : 2),104,1,RF_CAPTION);
   if (!side) rf_icon(&app->ui,RF_ICON_NEXT,app->width-32,baseline+10,app->theme->brass);
 }
@@ -44,7 +46,7 @@ static void home(App *app)
   int compact = app->height < 560;
   rf_label(&app->ui,"PLANT CONTROL",22,compact ? 6 : 18,160,1,RF_ACCENT);
   rf_label(&app->ui,"Foundry",21,compact ? 26 : 42,app->width-44,1,RF_LARGE_TITLE);
-  for (int i=0;i<2;i++) room_view(app,i,0);
+  for (int i=0;i<(app->networked ? RF_ROOM_COUNT : 2);i++) room_view(app,i,0);
 }
 
 static void draw_feedback(App *app)
@@ -80,6 +82,8 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     int left = app->multi ? 20 : 88;
     const Pane *column=&app->panes[v->depth];
     const char *heading = module_name(v->module);
+    if (v->module==RF_REC && column->workspace!=REC_SOURCES)
+      heading=column->workspace==REC_READER ? "Article" : column->title;
     if (v->screen == LIST && v->module == RF_MESS) {
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
@@ -142,7 +146,7 @@ static void draw_pane(App *app)
     const View *list = push ? &live : &app->ghost.view;
     double t = (double)app->enter_t / (2*SLIDE_FRAMES);
     double z = push ? t : 1-t;
-    if (z < .5) room_view(app,list->module == RF_FLOOR,2*z);
+    if (z < .5) room_view(app,module_room(list->module),2*z);
     else draw_screen(app,list,0,push ? (int)app->enter_t : -1,-1, push);
     SDL_Color veil = theme->soot;
     veil.a = (Uint8)(255*(1-fabs(2*z-1)));
@@ -183,6 +187,12 @@ static void draw_pane(App *app)
       hint=p->view_root[0] ? "Thread · read only" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
     if (p->workspace==MAIL_READ && !mail_writable(app,p)) hint="Mail · read only";
+    if (p->module==RF_REC && p->screen==LIST) {
+      if (!p->count) rf_label(&app->ui,"No articles here",24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+      hint=app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ? "Offline · Cached articles" :
+        p->rec.pending ? "Reading state pending" : !app->writable ? "Read only" :
+        *p->rec.status ? p->rec.status : NULL;
+    }
     if (p->mail.draft && !p->mail.token[0]) {
       const RFMailDraft *d=p->mail.draft;
       sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);

@@ -2,6 +2,12 @@
 #include "composer.h"
 #include <SDL_syswm.h>
 
+int rf_ios_open_external(const char *url)
+{
+  NSURL *target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+  return target && [[UIApplication sharedApplication] openURL:target];
+}
+
 /* The SDL window retains its normal bounds. Only the usable content area
  * shrinks, so both UIKit selection handles and SDL buttons stay hittable. */
 @interface RFComposer : NSObject <UITextViewDelegate> {

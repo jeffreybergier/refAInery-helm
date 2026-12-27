@@ -62,6 +62,7 @@
 #include "reader.h"
 #include "mail.h"
 #include "markdown.h"
+#include "rec_store.h"
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
@@ -112,6 +113,7 @@ typedef struct {
   RFModule module;
   RFWorkspace workspace;
   RFMailView mail;
+  RFRecView rec;
   int can_queue, writing;
   int down, dragged, y_down, y_last;
   int pressed, hover, pop_id, pop_age;
@@ -395,7 +397,7 @@ static void start_text(App *app, SDL_Rect box)
 
 static const char *module_name(RFModule module)
 {
-  return module == RF_MESS ? "MESS" : "FLOOR";
+  return module == RF_REC ? "REC" : module == RF_MESS ? "MESS" : "FLOOR";
 }
 
 static void destroy_texture(SDL_Texture *texture)
@@ -628,7 +630,7 @@ static void fmt_age(char *out, size_t size, int64_t t)
 }
 
 static int pane_row_height(const Pane *p)
-{ return p->workspace==MAIL_READ ? MAIL_LINE_HEIGHT : p->screen==LIST ? 60 : 86; }
+{ return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? 60 : 86; }
 static int row_height(const App *app) { return pane_row_height(app->pane); }
 static int tools_visible(const App *app)
 {
@@ -680,6 +682,11 @@ static int composer_extra(const App *app)
 
 static int footer_top(const App *app)
 {
+  if (app->pane->module==RF_REC && app->pane->screen==LIST) {
+    int actions=app->pane->workspace==REC_READER ||
+      (app->pane->workspace==REC_ITEMS && strlen(app->pane->thread)==64);
+    return app->height-(actions ? 62 : 24);
+  }
   int base=FOOT;
   if (app->networked && (app->pane->screen==HOME || app->pane->workspace==MESS_MENU ||
       (app->pane->workspace>=MAIL_ACCOUNTS && app->pane->workspace<MAIL_READ))) base=6;
@@ -753,9 +760,15 @@ static SDL_Rect header_icon(const App *app, int slot)
 static SDL_Rect card_box(const App *app, int i)
 {
   int top = app->height < 560 ? 65 : 100;
+  int end=footer_top(app)-8;
+  if (app->networked) {
+    int span=end-top+6;
+    int y=top+span*i/RF_ROOM_COUNT;
+    return (SDL_Rect){14,y,app->width-28,top+span*(i+1)/RF_ROOM_COUNT-6-y};
+  }
   int mid = app->height / 2;
   int y = i ? mid + 3 : top;
-  int bottom = i ? footer_top(app) - 8 : mid - 3;
+  int bottom = i ? end : mid - 3;
   return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
 static SDL_Rect stats_close_box(const App *app)
@@ -809,8 +822,14 @@ typedef enum {
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
+  ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
+
+static int room_element(int room)
+{ return room==RF_ROOM_REC ? ELEM_REC : room==RF_ROOM_FLOOR ? ELEM_FLOOR : ELEM_MESS; }
+static int module_room(RFModule module)
+{ return module==RF_REC ? RF_ROOM_REC : module==RF_FLOOR ? RF_ROOM_FLOOR : RF_ROOM_MESS; }
 
 static RFState state_for(const App *app, int id)
 {
@@ -864,10 +883,16 @@ static long reading_position(App *app, const char *id)
 }
 
 static void chat_measure(App *app, int area);
+#ifdef RF_NOC_CLIENT
+static void rec_prepare(App *app);
+#endif
 
 /* Preparation runs after input and physics, never during a draw. */
 static void prepare_window(App *app)
 {
+#ifdef RF_NOC_CLIENT
+  if (app->pane->module==RF_REC && app->pane->screen==LIST) { rec_prepare(app); return; }
+#endif
   RFRowSource source = row_source(app);
   if (source.kind != RF_ROWS_THREADS && source.kind != RF_ROWS_ENTRIES) return;
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
@@ -988,6 +1013,7 @@ static const char *outbox_label(RFSendState status)
 #include "chat.h"
 #include "roster.h"
 #include "mail_view.h"
+#include "rec_view.h"
 
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
@@ -998,6 +1024,11 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   int height = row_h(ctx);
   const RFRowSource rows = rc->view->rows;
   if (rows.kind == RF_ROWS_NONE && rc->view->screen == LIST) {
+#ifdef RF_NOC_CLIENT
+    if (rc->view->module==RF_REC) {
+      rec_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row)); return;
+    }
+#endif
     workspace_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row));
     return;
   }
@@ -1546,7 +1577,8 @@ static void select_screen(App *app)
   const Pane *pane = app->pane;
 #ifdef RF_NOC_CLIENT
   RFModule module = pane->screen == HOME ? app->panes[LIST].module : pane->module;
-  rf_noc_worker_select(app->noc, module, pane->screen == DETAIL && !pane->request_only ? pane->thread : "");
+  rf_noc_worker_select(app->noc, module, (pane->screen == DETAIL && !pane->request_only) ||
+    pane->workspace==REC_READER ? pane->thread : "");
 #endif
   SDL_SetWindowTitle(app->window, pane->screen == DETAIL ? pane->title :
                      pane->screen == LIST ? (pane->module == RF_MESS ? workspace_title(pane->workspace) : module_name(pane->module)) : "refAInery / Foundry");
@@ -1847,6 +1879,7 @@ static int go(App *app, int next)
     rf_session_clear(&app->pane->smodel);
     chat_clear(app->pane);
     mail_cleanup(&app->pane->mail);
+    rf_markdown_clear(&app->pane->rec.document);
     free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
@@ -2075,12 +2108,13 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == HOME) {
-    if (id == ELEM_FLOOR || id == ELEM_MESS) {
-      RFModule module = id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
+    if (id == ELEM_FLOOR || id == ELEM_MESS || (id==ELEM_REC && app->networked)) {
+      RFModule module = id==ELEM_REC ? RF_REC : id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
       if (reveal_existing(app, LIST, module, NULL)) return;
       if (!go(app, LIST)) return;
       app->pane->module = module;
       if (module == RF_MESS) app->pane->workspace = MESS_MENU;
+      if (module == RF_REC) app->pane->workspace = REC_SOURCES;
       select_screen(app);
       refresh_list(app);
       if (module == RF_FLOOR && app->writable) draft_load(app);
@@ -2088,6 +2122,9 @@ static void activate_control(App *app, int id)
     }
     return;
   }
+#ifdef RF_NOC_CLIENT
+  if (app->pane->module==RF_REC && id!=ELEM_BACK) { rec_activate(app,id); return; }
+#endif
   /* @relation(RF-SW-HELM-006, scope=line, role=Implementation) */
   if (app->pane->screen == LIST && app->pane->module == RF_MESS) {
     Pane *list = app->pane;
@@ -2430,7 +2467,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     } else if (!app->pane->down && mouse) {
       int id = hit(app, x, y);
       if (id != app->pane->hover) {
-        if (id == ELEM_MESS || id == ELEM_FLOOR) wake_factory(app);
+        if (id == ELEM_MESS || id == ELEM_FLOOR || id == ELEM_REC) wake_factory(app);
         app->pane->hover = id;
         app->dirty = 1;
       }
@@ -2781,9 +2818,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         clear_hover(app);
         pan_to(app, app->offset + (event->key.keysym.sym == SDLK_LEFT ? -app->width : app->width));
       }
-      else if (app->pane->screen == HOME && (event->key.keysym.sym == SDLK_1 ||
-                                        event->key.keysym.sym == SDLK_2)) {
-        SDL_Rect card = card_box(app, event->key.keysym.sym == SDLK_2);
+      else if (app->pane->screen == HOME && event->key.keysym.sym>=SDLK_1 &&
+               event->key.keysym.sym<=(app->networked ? SDLK_3 : SDLK_2)) {
+        SDL_Rect card = card_box(app, event->key.keysym.sym-SDLK_1);
         click(app, card.x + 1, card.y + 1);
       }
       else if (event->key.keysym.sym == SDLK_TAB && has_composer(app->pane) &&
@@ -2916,7 +2953,14 @@ static int advance(App *app, int snapshot_chat)
   }
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
+    RFSyncStatus old=app->sync;
     app->sync=rf_noc_status(app->noc);
+    if (app->leaf>=LIST && app->panes[LIST].module==RF_REC) {
+      if (old.rec_revision!=app->sync.rec_revision) app->dirty=1;
+      if (old.rec.state!=app->sync.rec.state || old.rec_absent!=app->sync.rec_absent ||
+          old.failed!=app->sync.failed || old.unknown!=app->sync.unknown || old.queued!=app->sync.queued)
+        rec_invalidate(app);
+    }
     int level=rf_sync_level(&app->sync);
     if (level!=app->sync_level || (app->sync_open && SDL_GetTicks()-app->sync_tick>=1000u)) {
       app->sync_tick=SDL_GetTicks();
@@ -3627,6 +3671,7 @@ cleanup:
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     for (int i=LIST;i<=READER_DEPTH;++i) {
       reader_close(&app->panes[i].reader);
+      rf_markdown_clear(&app->panes[i].rec.document);
       mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].mail.rows);
     }

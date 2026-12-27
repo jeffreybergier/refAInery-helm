@@ -200,7 +200,7 @@ static void mail_complete(App *app,int legacy)
 static void mail_update_pane(App *app,Pane *p,unsigned revision)
 {
   RFMailView *m=&p->mail;
-  if (revision==m->revision || p->workspace<MAIL_ACCOUNTS || p->workspace==MAIL_READ ||
+  if (revision==m->revision || p->workspace<MAIL_ACCOUNTS || p->workspace>=MAIL_READ ||
       m->loading || p->pressed!=ELEM_NONE) return;
   m->revision=revision;
   if (!mail_project(app,p,0) && m->query.key[0]=='@') {

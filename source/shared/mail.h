@@ -2,7 +2,8 @@
 #define RF_MAIL_H
 #include "store.h"
 
-typedef enum { CHAT_LIST, MESS_MENU, MAIL_ACCOUNTS, MAIL_FOLDERS, MAIL_LIST, MAIL_READ } RFWorkspace;
+typedef enum { CHAT_LIST, MESS_MENU, MAIL_ACCOUNTS, MAIL_FOLDERS, MAIL_LIST, MAIL_READ,
+               REC_SOURCES, REC_ITEMS, REC_READER } RFWorkspace;
 typedef struct {
   RFWorkspace kind;
   int link_read; /* Require a fresh, scoped response for external navigation. */

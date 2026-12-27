@@ -32,6 +32,7 @@ static int scalar(RFStore *db,const char *sql)
   assert(sqlite3_prepare_v2(db->db,sql,-1,&s,NULL)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW);
   int n=sqlite3_column_int(s,0); sqlite3_finalize(s); return n;
 }
+// @relation(RF-SWT-REC-005, scope=line, role=Test)
 int main(void)
 {
   RFStore db; RFNoc n={0}; char cursor[RF_CURSOR_SIZE];
@@ -56,6 +57,10 @@ int main(void)
   reply="{\"snapshot\":true,\"more\":false,\"reset\":false,\"cursor\":\"" EPOCH "4\",\"rows\":[{\"type\":\"source\",\"id\":\"" SRC "\",\"title\":\"News\",\"folders\":[],\"active\":true}]}";
   assert(rf_rec_step(&n,&db,1,"")==1);
   assert(scalar(&db,"SELECT seen FROM rec_visible")==0);
-  assert(rf_rec_queue(&db,SRC,1,1) && scalar(&db,"SELECT seen FROM rec_visible")==1);
+  /* A reset or a read-only change must not fetch the same ref again. */
+  assert(rf_rec_step(&n,&db,0,ITEM)==0 && scalar(&db,"SELECT count(*) FROM rec_bodies")==1);
+  assert(!rf_rec_queue(&db,SRC,1,EPOCH "2"));
+  assert(rf_rec_queue(&db,SRC,1,EPOCH "4") && scalar(&db,"SELECT seen FROM rec_visible")==1);
+  assert(rf_rec_queue(&db,ITEM,0,NULL) && scalar(&db,"SELECT seen FROM rec_visible")==0);
   rf_store_close(&db); puts("rec-test ok");
 }

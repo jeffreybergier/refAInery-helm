@@ -57,13 +57,13 @@ static UIColor *ink(SDL_Color c)
 static UIImage *room(SDL_Renderer *renderer, const RFTheme *theme)
 {
   RFFactory factory = {0};
-  rf_factory_draw(&factory, renderer, theme, 1, (SDL_Rect){0,0,1,1}, 0);
+  rf_factory_draw(&factory, renderer, theme, RF_ROOM_FLOOR, (SDL_Rect){0,0,1,1}, 0);
   UIImage *image = nil;
   if (factory.theme) {
     SDL_Surface *s = factory.surface;
-    int h = s->h/2;
+    int h = s->h/RF_ROOM_COUNT;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate((char *)s->pixels+h*s->pitch,
+    CGContextRef context = CGBitmapContextCreate((char *)s->pixels+RF_ROOM_FLOOR*h*s->pitch,
       s->w, h, 8, s->pitch, space, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst);
     if (context) {
       CGImageRef snapshot = CGBitmapContextCreateImage(context);

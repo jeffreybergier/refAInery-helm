@@ -107,6 +107,9 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     return;
   }
   if (screen == LIST) {
+#ifdef RF_NOC_CLIENT
+    if (module==RF_REC) { rec_controls(app,pass); return; }
+#endif
     if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
     list_controls(app, pass);
     if (composer_allowed(app, p)) composer_controls(app, pass, module, 1);
@@ -252,8 +255,8 @@ static int query_controls(App *app, RFControls *pass)
   if (modal_controls(app, pass)) return 1;
   screen_controls(app, pass, p->screen, p->module, 1);
   if (p->screen == HOME) {
-    for (int i = 0; i < 2; ++i)
-      rf_control(pass, (RFControl){ .id = i ? ELEM_FLOOR : ELEM_MESS,
+    for (int i = 0; i < (app->networked ? RF_ROOM_COUNT : 2); ++i)
+      rf_control(pass, (RFControl){ .id = room_element(i),
         .frame = card_box(app, i), .style = RF_CUSTOM });
   }
   return 0;

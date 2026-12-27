@@ -204,12 +204,13 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   return 0;
 }
 
-int rf_rec_queue(RFStore *db,const char *id,int read,int bulk)
+int rf_rec_queue(RFStore *db,const char *id,int read,const char *scope_cursor)
 {
-  char cursor[RF_CURSOR_SIZE];
   if (!id || strlen(id)!=64 || strspn(id,"0123456789abcdef")!=64) return 0;
-  if (bulk && (!read || rf_store_cursor_get(db,RF_REC,cursor)!=SQLITE_OK || !*cursor)) return 0;
-  return queue(db,RF_REC,id,bulk ? cursor : read ? "1" : "0",NULL,NULL,NULL,NULL);
+  /* rec_overlay compares the displayed scope revision inside queue's write
+   * transaction. Never silently widen a tap to include a just-arrived row. */
+  if (scope_cursor && (!read || strlen(scope_cursor)<38 || strlen(scope_cursor)>128)) return 0;
+  return queue(db,RF_REC,id,scope_cursor ? scope_cursor : read ? "1" : "0",NULL,NULL,NULL,NULL);
 }
 // @relation(RF-SW-REC-009, scope=range_end)
 

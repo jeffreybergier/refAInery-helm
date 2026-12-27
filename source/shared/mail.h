@@ -34,13 +34,11 @@ typedef struct {
   char token[128], preview[32768];
 } RFMailJob;
 typedef struct {
-  RFMailDocument document, original;
+  RFMailDocument document;
   RFMailDraft *draft;
   int field, confirming, local, unread;
   RFMailOp pending;
   char token[128];
-  double original_pos;
-  long original_count;
   RFMailQuery query;
   RFMailRow *rows;
   int count, capacity, loading;

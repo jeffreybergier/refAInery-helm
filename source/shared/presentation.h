@@ -27,6 +27,11 @@ static int app_layer(const App *app)
   return app->sync_open ? PRESENT_SYNC : PRESENT_NONE;
 }
 
+static int reader_height(const App *app)
+{
+  return app->height-(app->pane->mail.token[0] ? 64 : 0);
+}
+
 static SDL_Rect sheet_bounds(const App *app)
 {
   const Pane *p=app->pane;

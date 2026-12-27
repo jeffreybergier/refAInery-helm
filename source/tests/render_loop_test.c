@@ -23,6 +23,32 @@ static void count_present(SDL_Renderer *renderer)
   fprintf(stderr, "render loop:%d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
 
+static void check_done(App *app)
+{
+  SDL_Rect box=stats_close_box(app);
+  CHECK(box.w==72 && box.h==44);
+  SDL_Color pixels[2][44][72];
+  app->pane->reader.text=sqlite3_mprintf("preview");
+  for (int hover=0;hover<2;++hover) {
+    rf_ui_begin(&app->ui,app->renderer,app->theme,22+hover,8);
+    RFControls pass={.paint=&app->ui,.hover=hover ? ELEM_CLOSE_TEXT : 0};
+    CHECK(modal_controls(app,&pass));
+    CHECK(!SDL_RenderReadPixels(app->renderer,&box,SDL_PIXELFORMAT_RGBA32,pixels[hover],sizeof pixels[0][0]));
+  }
+  CHECK(!memcmp(pixels[0],pixels[1],sizeof pixels[0]));
+  int left=72,right=-1,top=44,bottom=-1;
+  for (int y=0;y<44;++y) for (int x=0;x<72;++x) {
+    if (pixels[0][y][x].r<100) continue;
+    if (x<left) left=x;
+    if (x>right) right=x;
+    if (y<top) top=y;
+    if (y>bottom) bottom=y;
+  }
+  CHECK(right>left && bottom>top && abs(left+right-71)<=2 && abs(top+bottom-43)<=2);
+  reader_close(&app->pane->reader);
+  rf_ui_purge(&app->ui);
+}
+
 int main(void)
 {
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
@@ -107,6 +133,7 @@ int main(void)
   app->animate_feedback = 1; /* Normal foreground UI. */
   app->enter_t = ENTER_MAX;
   layout(app, app->window);
+  check_done(app);
 
   CHECK(advance(app, 0) == 1);
   CHECK(app->frame == 0 && presents == 0); /* Updating must not draw. */

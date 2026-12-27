@@ -149,7 +149,7 @@ static void dashboard(App *app, RFControls *pass)
     rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},t->soot);
     rf_label(&app->ui,"SESSION STATISTICS",18,19,w-165,1,w < 365 ? RF_ACCENT : RF_PANEL_TITLE);
   }
-  rf_button(pass,ELEM_STATCLOSE,stats_close_box(app),"Done");
+  rf_header_action(pass,ELEM_STATCLOSE,stats_close_box(app),"Done",0);
   if (!p->stats_ready) {
     if (paint) rf_label(&app->ui,p->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",20,85,w-40,2,RF_DETAIL);
     return;

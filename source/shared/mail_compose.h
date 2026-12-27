@@ -18,7 +18,6 @@ static int mail_save(App *app,Pane *p)
 static void mail_cleanup(RFMailView *m)
 {
   mail_document_clear(&m->document);
-  mail_document_clear(&m->original);
   free(m->draft);
 }
 
@@ -53,17 +52,8 @@ static void mail_edit_field(App *app,int field)
 
 static void mail_end_review(App *app)
 {
-  Pane *p=app->pane;
-  RFMailView *m=&p->mail;
-  m->token[0]=0;
-  mail_document_clear(&m->document);
-  m->document=m->original;
-  m->original=(RFMailDocument){0};
-  m->status=NULL;
-  p->count=m->original_count;
-  rf_list_reset(&p->lv);
-  p->lv.pos=m->original_pos;
-  mail_reflow(p,app->width);
+  app->pane->mail.token[0]=0;
+  reader_close(&app->pane->reader);
 }
 
 static void mail_close_draft(App *app)
@@ -169,15 +159,12 @@ static void mail_finished(App *app,RFMailJob *job)
     m->draft=d;
     mail_edit_field(app,d->forward ? MAIL_TO : MAIL_BODY);
   } else if (job->op==MAIL_REVIEW) {
-    m->original=m->document;
-    m->original_pos=p->lv.pos;
-    m->original_count=p->count;
-    m->document=(RFMailDocument){0};
-    rf_list_reset(&p->lv);
-    mail_document_open(p,app->width,m->draft->forward ? "Review forward" : "Review reply",m->query.account,job->preview);
-    if (m->status) { mail_end_review(app); p->notice="Review unavailable"; return; }
+    /* The preview owns a snapshot, never the underlying message document or
+     * its scroll position. Only expose Queue once both snapshot and token exist. */
+    if (!job->token[0] || !job->preview[0] || !m->draft) { p->notice="Review unavailable"; return; }
+    p->reader.text=sqlite3_mprintf("%s\n\n%s",m->query.account,job->preview);
+    if (!p->reader.text) { p->notice="Review unavailable"; return; }
     memcpy(m->token,job->token,sizeof m->token);
-    p->notice="Check recipients and content before queueing";
   } else {
     Pane *list=&app->panes[READER_DEPTH-1];
     RFMailView *l=&list->mail;

@@ -84,7 +84,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
       if (column->workspace==MAIL_READ && column->mail.draft)
-        heading=column->mail.token[0] ? "Review" : column->mail.draft->forward ? "Forward" : "Reply";
+        heading=column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */

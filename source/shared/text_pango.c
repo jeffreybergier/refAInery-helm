@@ -3,7 +3,7 @@
 #include <pango/pangocairo.h>
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink, float scale)
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Point *center)
 {
   size = rf_text_px(size, scale);
   width = rf_text_px(width, scale);
@@ -48,6 +48,7 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
           const Uint32 *row = (const Uint32 *)(pixels + y * stride);
           for (int x = 0; x < w; ++x) out[x] = rf_straight_argb(row[x]);
         }
+        rf_ink_center(center,surface->pixels,surface->pitch,w,h);
         SDL_UnlockSurface(surface);
         texture = SDL_CreateTextureFromSurface(renderer, surface);
       }

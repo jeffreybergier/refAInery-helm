@@ -57,7 +57,7 @@ static void paint(CGContextRef context, CTTypesetterRef type, int size,
 }
 
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
-                          int size, int width, int lines, int bold, SDL_Color ink, float scale)
+                          int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Point *center)
 {
   int step = rf_text_px(size + 5, scale), pad = rf_text_px(RF_TEXT_PAD, scale);
   int height = step * lines + 2 * pad;
@@ -82,6 +82,7 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
           Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
           for (int x = 0; x < width; ++x) line[x] = rf_straight_argb(line[x]);
         }
+        rf_ink_center(center,surface->pixels,surface->pitch,width,height);
         SDL_UnlockSurface(surface);
         texture = SDL_CreateTextureFromSurface(renderer, surface);
       } else {

@@ -11,7 +11,7 @@ static int dismiss_id(const Pane *p)
     case PRESENT_REPLY: return ELEM_REPLYCLOSE;
     case PRESENT_PACKS: return ELEM_PICKERCLOSE;
     case PRESENT_AGENTS: case PRESENT_ACTIONS: return ELEM_MENU_CLOSE;
-    case PRESENT_TEXT: return ELEM_CLOSE_TEXT;
+    case PRESENT_TEXT: return p->mail.token[0] ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT;
     case PRESENT_STATS: return ELEM_STATCLOSE;
     default: return ELEM_NONE;
   }
@@ -56,7 +56,7 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
 static void sheet_scroll(App *app,int delta)
 {
   Pane *p=app->pane;
-  if (p->reader.text) reader_scroll(&p->reader,app->width,app->height,delta);
+  if (p->reader.text) reader_scroll(&p->reader,app->width,reader_height(app),delta);
   else if (p->stats_open) stats_move(app,delta);
   else if (p->agents_open || p->picker_view) {
     int stride=p->agents_open ? 58 : picker_stride(app);
@@ -97,6 +97,7 @@ static void layer_key(App *app,SDL_Keycode key)
   Pane *p=app->pane;
   int global=app_layer(app);
   if (key==SDLK_ESCAPE) {
+    if (!global && p->mail.pending) return;
     dismiss_presentation(app,global ? ELEM_SYNC_CLOSE : dismiss_id(p),SDL_GetTicks());
     return;
   }
@@ -110,7 +111,7 @@ static void layer_key(App *app,SDL_Keycode key)
     else if (p->tier_open && key>=SDLK_1 && key<=SDLK_4) activate_control(app,ELEM_TIER1+key-SDLK_1);
     return;
   }
-  int page=(int)fmax(44,app->height-96);
+  int page=(int)fmax(44,reader_height(app)-96);
   if (key==SDLK_DOWN || key==SDLK_UP) sheet_scroll(app,key==SDLK_DOWN ? 84 : -84);
   if (key==SDLK_PAGEDOWN || key==SDLK_RIGHT) sheet_scroll(app,page);
   if (key==SDLK_PAGEUP || key==SDLK_LEFT) sheet_scroll(app,-page);

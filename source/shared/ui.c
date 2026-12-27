@@ -153,11 +153,15 @@ void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title)
 }
 
 static void paint_text(RFUIContext *ui, SDL_Texture *texture, int x, int y,
-                       const char *text, int size)
+                       const char *text, int size, const SDL_Point *center)
 {
   int tw, th;
   if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0) return;
-  SDL_Rect where = { x, y - RF_TEXT_PAD, (int)(tw / ui->scale + 0.5f),
+  if (center) {
+    x-=(int)(center->x/ui->scale+0.5f);
+    y-=(int)(center->y/ui->scale+0.5f);
+  } else y-=RF_TEXT_PAD;
+  SDL_Rect where = { x, y, (int)(tw / ui->scale + 0.5f),
                      (int)(th / ui->scale + 0.5f) };
   if (SDL_RenderCopy(ui->renderer, texture, NULL, &where) != 0) return;
 #ifdef RF_SYSTEM_TEST
@@ -173,8 +177,8 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
-void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
-                  int size, int lines, int bold, SDL_Color color)
+static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width,
+                      int size, int lines, int bold, SDL_Color color, int centered)
 {
   if (!text[0] || width <= 0) return;
   RFInk *hit = NULL;
@@ -185,7 +189,7 @@ void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
     if (item->texture && item->used == ui->frame) pinned += item->bytes;
     else if (!old || !item->texture || (old->texture && item->used < old->used)) old = item;
     if (item->texture && item->scale == ui->scale && item->width == width && item->size == size &&
-        item->lines == lines && item->bold == bold && item->ink.r == color.r &&
+        item->centered == centered && item->lines == lines && item->bold == bold && item->ink.r == color.r &&
         item->ink.g == color.g && item->ink.b == color.b && !strcmp(item->text, text)) {
       hit = item;
       break;
@@ -197,7 +201,9 @@ void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
       return;
     }
     ++ui->misses;
-    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale);
+    SDL_Point center={0};
+    SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale,
+                                        centered ? &center : NULL);
     if (!texture) return;
     int tw, th;
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
@@ -207,7 +213,7 @@ void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
      * the cache, paint the excess once without charging the warm-up budget:
      * retrying those labels next frame would make no progress. */
     if (!old || bytes > RF_TEXT_BYTES - pinned || strlen(text) >= sizeof old->text) {
-      paint_text(ui, texture, x, y, text, size);
+      paint_text(ui,texture,x,y,text,size,centered ? &center : NULL);
       destroy_texture(texture);
       return;
     }
@@ -236,10 +242,34 @@ void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
     old->width = width;
     old->lines = lines;
     old->bold = bold;
+    old->centered=centered;
+    old->center=center;
     old->ink = color;
     (void)snprintf(old->text, sizeof old->text, "%s", text);
     hit = old;
   }
   hit->used = ui->frame;
-  paint_text(ui, hit->texture, x, y, text, size);
+  paint_text(ui,hit->texture,x,y,text,size,centered ? &hit->center : NULL);
+}
+
+void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
+                  int size,int lines,int bold,SDL_Color color)
+{
+  draw_text(ui,text,x,y,width,size,lines,bold,color,0);
+}
+
+void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
+{
+  draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,1);
+}
+
+/* Plain modal actions retain the entire hit rectangle without painting a
+ * tile. Only a press, not mouse hover, changes the label's appearance. */
+void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled)
+{
+  RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=frame,.style=RF_CUSTOM,.disabled=disabled});
+  if (!pass->paint) return;
+  const RFTheme *theme=pass->paint->theme;
+  frame.x+=pass->dx;
+  rf_center_label(pass->paint,frame,title,16,disabled ? theme->dim : state==RF_STATE_PRESSED ? theme->signal : theme->brass);
 }

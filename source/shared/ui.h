@@ -11,7 +11,8 @@ typedef struct {
   SDL_Texture *texture;
   unsigned used;
   size_t bytes;
-  int size, width, lines, bold;
+  int size, width, lines, bold, centered;
+  SDL_Point center;
   float scale;
   SDL_Color ink;
   char text[3073];
@@ -73,6 +74,8 @@ typedef struct {
   SDL_Rect frame;
 } RFControls;
 
+void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
+void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled);
 void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
                   int size, int lines, int bold, SDL_Color color);
 RFState rf_control(RFControls *pass, RFControl control);

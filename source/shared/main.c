@@ -635,7 +635,7 @@ static int toolbar_height(const App *app)
 {
   const RFMailView *m=&app->pane->mail;
   if (mail_writable(app,app->pane) && !m->status)
-    return m->token[0] ? 0 : m->draft ? CTRL_H : 13;
+    return m->draft ? CTRL_H : 13;
   return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
 }
 
@@ -1812,6 +1812,10 @@ static int go(App *app, int next)
   int push = next > depth || (next == depth && origin->screen == DETAIL);
   /* A late worker outcome must not populate a replacement column. */
   int discarded = push ? next : next+1;
+  if (app->leaf>=discarded && leaf->mail.token[0]) {
+    leaf->mail.token[0]=0;
+    reader_close(&leaf->reader);
+  }
   if (app->mail_pending && depth_of(app,app->mail_pending) >= discarded) {
     app->mail_pending->mail.loading = 0;
     app->mail_pending = NULL;
@@ -1972,7 +1976,7 @@ static void activate_control(App *app, int id)
     return;
   }
   RFReader *reader = &app->pane->reader;
-  if (reader->text) {
+  if (reader->text && !app->pane->mail.token[0]) {
     if (id == ELEM_QUOTE) show_quote(app, reader->quote);
     if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
     app->dirty = 1;

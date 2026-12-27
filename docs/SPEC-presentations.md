@@ -4,7 +4,7 @@ Status: implemented in shared SDL. The host and browser suites cover behavior; n
 
 ## Objective and boundary
 
-Present secondary content consistently in the shared C/SDL2 client on iOS and WASM. The standalone HTML study is a visual reference only. Features supply content, action availability and callbacks. Presentation owns geometry, animation, input routing, dismissal and focus restoration. Keep ordinary navigation, inline search, Mail reader/editor/review, filters and nonblocking toasts outside the modal stack. Do not change storage, protocols, permissions or command semantics.
+Present secondary content consistently in the shared C/SDL2 client on iOS and WASM. The standalone HTML study is a visual reference only. Features supply content, action availability and callbacks. Presentation owns geometry, animation, input routing, dismissal and focus restoration. Keep ordinary navigation, inline search, the Mail message reader and draft editor, filters and nonblocking toasts outside the modal stack. Reply and forward reviews use the full-pane reader. Do not change storage, protocols, permissions or command semantics.
 
 ## Approved capability map and acceptance criteria
 
@@ -15,13 +15,13 @@ Present secondary content consistently in the shared C/SDL2 client on iOS and WA
 | `alert` | Pane-local Move to Trash and Cancel Goal confirmations | `presentation` |
 | `action-sheet` | FLOOR conversation actions, including transition to Cancel Goal alert | `presentation`, `alert` |
 | `sheet` | Quoted message, Sync Status, Agents and LINE pack navigation | `presentation` |
-| `full-screen` | MESS and FLOOR reader, statistics, immersive image viewer | `presentation` |
+| `full-screen` | MESS and FLOOR reader, Mail review, statistics, immersive image viewer | `presentation` |
 
 Build order: foundation, menus and alerts, action sheet, sheets and full-screen presentations. Each migration removes superseded feature-specific geometry and input paths.
 
 ### presentation
 
-- Use After Hours and Cleanroom theme tokens. Use 16 logical units of standard padding, at least 44 for interactive row height, 4 for menu/alert/action group radii, 6 for upper sheet corners, square full screens. Shared header: **Done at upper right** whenever a Close action exists. Back at upper left for nested navigation; otherwise allow a secondary action there. Cancel is for abandoning an operation, not closing a reader.
+- Use After Hours and Cleanroom theme tokens. Use 16 logical units of standard padding, at least 44 for interactive row height, 4 for menu/alert/action group radii, 6 for upper sheet corners, square full screens. Shared header: **Done at upper right** whenever a Close action exists. Center header action text by rendered ink within the full hit target. Use text-only pressed feedback and no hover fill. Back at upper left for nested navigation; otherwise allow a secondary action there. Cancel is for abandoning an operation, not closing a reader.
 - Animate every style up from below its presentation area to its final position, including anchored menus and centered alerts. Target 340 ms eased arrival, reverse down on dismissal. Fade dimming separately. Clip to the correct bounds and stop scheduling animation frames at rest. No stale input during transitions.
 - Keep content presentations, including alerts and immersive media, inside the originating pane. Center alerts in that pane and restrict dimming and hit testing to it. Only Sync Status spans the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
 - Draw and hit-test from the same layout. Top layer owns touch, mouse, wheel, keyboard and text input within scope. Outside dismissal consumes the gesture; never activate or scroll through a covered surface. Escape dismisses the top layer safely. Restore valid underlying draft, focus and scroll position. Closing an alert cannot trigger its underlying action.
@@ -44,7 +44,7 @@ Bottom-align on compact displays, use a centered width-constrained form on wide 
 
 ### full-screen
 
-Fill the presentation area without inset edges. Scroll expanded text continuously rather than paging; Quote belongs on the left when available. Retain statistics interactions and media aspect fit. Immersive media may hide chrome but must provide a discoverable dismissal. No outside dismissal.
+Fill the presentation area without inset edges. Scroll expanded text continuously rather than paging; Quote belongs on the left when available. Mail reviews show the account and canonical preview in a separate scrollable snapshot, leaving the underlying draft and message position intact. Done or Escape invalidates the review and returns to editing without sending. The pinned Queue action alone submits the reviewed token. Retain statistics interactions and media aspect fit. Immersive media may hide chrome but must provide a discoverable dismissal. No outside dismissal.
 
 ## Verification
 

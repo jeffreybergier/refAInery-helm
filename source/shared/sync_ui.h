@@ -92,7 +92,7 @@ static void sync_dialog(App *app, RFControls *pass)
     rf_label(&app->ui,app->writable ? "Read & write · Local cache" : "Read only · Local cache",x,y+6*step,width,1,RF_CAPTION);
 #endif
   }
-  rf_button(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done");
+  rf_header_action(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done",0);
   rf_control(pass,(RFControl){.id=ELEM_SYNC_NOW,.title=action,.disabled=disabled,
     .frame={x,top+h-52,width,44}});
 }

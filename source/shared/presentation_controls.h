@@ -150,7 +150,7 @@ static void sheet_header(App *app,RFControls *pass,const char *title,int done)
     rf_fill(app->renderer,(SDL_Rect){s.x,s.y+62,s.w,1},app->theme->edge);
   }
   rf_control(pass,(RFControl){.id=ELEM_GRAB,.style=RF_CUSTOM,.frame={s.x,s.y,s.w,60}});
-  rf_button(pass,done,(SDL_Rect){s.x+s.w-80,s.y+15,72,44},"Done");
+  rf_header_action(pass,done,(SDL_Rect){s.x+s.w-80,s.y+15,72,44},"Done",0);
 }
 
 static void pack_sheet(App *app,RFControls *pass)
@@ -160,7 +160,7 @@ static void pack_sheet(App *app,RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   sheet_header(app,pass,assets ? p->picker_kind : "LINE PACKS",ELEM_PICKERCLOSE);
   if (assets) {
-    rf_button(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"‹ Packs");
+    rf_header_action(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"‹ Packs",0);
     if (!picker_pack_imported(app))
       rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
   }

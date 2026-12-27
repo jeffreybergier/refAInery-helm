@@ -21,14 +21,7 @@ static void mail_controls(App *app,RFControls *pass)
   if (!mail_writable(app,p) || m->status) return;
   int busy=m->pending!=MAIL_IDLE;
   SDL_Rect row=toolbar_box(app);
-  if (m->token[0]) {
-    row.y=footer_top(app)+6;
-    row.w=(row.w-6)/2;
-    rf_control(pass,(RFControl){.id=ELEM_MAIL_CANCEL,.frame=row,.disabled=busy,.title="Edit"});
-    row.x+=row.w+6;
-    rf_control(pass,(RFControl){.id=ELEM_MAIL_CONFIRM,.frame=row,.disabled=busy,.title="Queue"});
-    return;
-  }
+  if (m->token[0]) return; /* Review controls belong to the modal reader. */
   if (m->draft) {
     const char *tabs[]={"To","Subject","Body","Cancel"};
     for (int i=0;i<4;++i) rf_control(pass,(RFControl){.id=i==3 ? ELEM_MAIL_CANCEL : ELEM_MAIL_FIELD+i,

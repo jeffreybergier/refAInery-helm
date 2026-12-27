@@ -69,15 +69,6 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
             text:q.id==='seen' ? 'Second body' : 'Hello mail\r\n'+'日本語 and English\n'.repeat(36)+'End of letter'}};
           return {status:400};
         }
-        if (method==='mess.event' && input.id===room) {
-          record({kind:method,event:input.event});
-          if (input.event==='$helm-reply-one') return {result:{id:input.event,threadRoot:'$helm-root',timestamp:510,
-            sender:'Fixture replier',text:'First thread reply under the root'}};
-          if (input.event==='$outside') return {result:{id:'$outside',timestamp:1,sender:'Reader',text:'Outside the history window'}};
-          const page=await base.callModule(role,'mess.history',{id:room});
-          const result=page.result.messages.find(m=>m.id===input.event);
-          return result ? {result} : {status:404};
-        }
         if (method === 'mess.read') {
           record({...input, kind:method});
           return input.id === lineRoom && input.event === '$helm-svc' ? {result:{...input}} : {status:503};

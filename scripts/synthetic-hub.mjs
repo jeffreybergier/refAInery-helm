@@ -213,8 +213,18 @@ const hub = {
     }
     if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
         input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};
-    if (method==='mess.event' && ['$outside','$mismatch'].includes(input.event))
-      return {result:{id:'$outside',timestamp:1,sender:'Reader',text:'Outside the history window'}};
+    if (method === 'mess.event') {
+      record({kind:method, event:input.event});
+      // Deliberately return a different ID for the native mismatch check.
+      if (input.event === '$outside' || input.event === '$mismatch')
+        return {result:{id:'$outside',timestamp:1,sender:'Reader',text:'Outside the history window'}};
+      if (!browser || input.id !== room) return {status:404};
+      const reply = threadItems.find(item => item.id === input.event);
+      if (reply) return {result:{...reply, threadRoot:'$helm-root'}};
+      const page = await hub.callModule(module, 'mess.history', {id:room});
+      const result = page.result.messages.find(item => item.id === input.event);
+      return result ? {result} : {status:404};
+    }
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---

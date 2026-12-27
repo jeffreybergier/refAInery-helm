@@ -83,7 +83,10 @@ build/assets-test: source/tests/assets_test.c source/native/noc_assets.c source/
 build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+build/rec-test: source/tests/rec_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
+
+test: all build/rec-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -95,6 +98,7 @@ test: all build/assets-test build/backfill-test build/screen-rows-test build/ren
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	build/noc-worker-test
 	build/backfill-test
+	build/rec-test
 	build/assets-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot-chat build/preview-chat.bmp

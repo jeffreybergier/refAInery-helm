@@ -30,6 +30,7 @@ static const char *sync_summary(const RFSyncStatus *s)
   if (s->floor.state<0 || s->mess.state<0) return "Some lists may be out of date";
   if (s->selected && s->history.state<0) return "History may be out of date";
   if (s->mail.state<0) return "Mail sync paused";
+  if (s->rec.state<0) return "REC sync paused";
   if (s->counts_missing) return "Outbox status unavailable";
   if (s->failed || s->unknown) return "Check outgoing operations";
   if (s->floor.state==RF_CONNECTING || s->mess.state==RF_CONNECTING) return "Connecting to NOC…";
@@ -79,17 +80,18 @@ static void sync_dialog(App *app, RFControls *pass)
     surface(app,(SDL_Rect){left,top,w,h},6,!app->multi);
     rf_label(&app->ui,"Sync Status",x,top+12,width,1,RF_NAV_TITLE);
 #ifdef RF_NOC_CLIENT
-    int step=(h-146)/7, y=top+79;
+    int step=(h-146)/8, y=top+79;
     sync_mark(app,app->sync_level,x+10,top+54);
     rf_label(&app->ui,sync_summary(s),x+27,top+45,width-27,2,RF_CAPTION);
     sync_row(app,"FLOOR",s->floor,x,y,width);
     sync_row(app,"MESS",s->mess,x,y+step,width);
     sync_row(app,"Mail",s->mail,x,y+2*step,width);
-    if (s->selected) sync_row(app,"History",s->history,x,y+3*step,width);
+    if (!s->rec_absent) sync_row(app,"REC",s->rec,x,y+3*step,width);
+    if (s->selected) sync_row(app,"History",s->history,x,y+4*step,width);
     char counts[112];
     snprintf(counts,sizeof counts,"Outbox: %d queued · %d uncertain · %d failed",s->queued,s->unknown,s->failed);
-    rf_label(&app->ui,s->counts_missing || s->stopped ? "Outbox unavailable" : counts,x,y+4*step,width,2,RF_CAPTION);
-    rf_label(&app->ui,app->writable ? "Read & write · Local cache" : "Read only · Local cache",x,y+6*step,width,1,RF_CAPTION);
+    rf_label(&app->ui,s->counts_missing || s->stopped ? "Outbox unavailable" : counts,x,y+5*step,width,2,RF_CAPTION);
+    rf_label(&app->ui,app->writable ? "Read & write · Local cache" : "Read only · Local cache",x,y+7*step,width,1,RF_CAPTION);
 #endif
   }
   rf_header_action(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done",0);

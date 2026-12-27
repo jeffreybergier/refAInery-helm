@@ -31,7 +31,9 @@ int rf_noc_link_result(RFNocWorker *worker);
 /* One consistent worker snapshot. Success times are Unix seconds this run. */
 typedef struct { int state; int64_t success; } RFSyncRow;
 typedef struct {
-  RFSyncRow floor, mess, mail, history;
+  RFSyncRow floor, mess, mail, history, rec;
+  unsigned rec_revision;
+  int rec_absent;
   int selected, stopped, refreshing, backfilling, hydrating;
   int queued, unknown, failed, counts_missing;
 } RFSyncStatus;

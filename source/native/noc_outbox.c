@@ -42,7 +42,7 @@ done:
 
 int rf_noc_outbox_init(RFStore *db)
 {
-  int ok = rf_assets_init(db) && sqlite3_exec(db->db,
+  int ok = rf_assets_init(db) && rf_rec_init(db) && sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
@@ -111,6 +111,23 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
   return ok;
 }
 
+// @relation(RF-SW-REC-009, scope=range_start, role=Implementation)
+static int rec_overlay(RFStore *db,const RFSend *send)
+{
+  int bulk=send->text[1]!=0;
+  char saved[RF_CURSOR_SIZE];
+  if (bulk && (rf_store_cursor_get(db,RF_REC,saved)!=SQLITE_OK || strcmp(saved,send->text))) return 0;
+  const char *where=bulk ? "active=1 AND (source=?3 OR source IN (SELECT source FROM rec_folders WHERE stage=0 AND id=?3))" : "id=?3";
+  char *query=sqlite3_mprintf("INSERT INTO rec_pending SELECT id,?1,?2,NULL FROM rec_visible WHERE %s",where);
+  sqlite3_stmt *s=NULL;
+  int ok=query && sqlite3_prepare_v2(db->db,query,-1,&s,NULL)==SQLITE_OK &&
+    sqlite3_bind_text(s,1,send->operation,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+    sqlite3_bind_int(s,2,bulk || send->text[0]=='1')==SQLITE_OK &&
+    sqlite3_bind_text(s,3,send->thread,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+    sqlite3_step(s)==SQLITE_DONE && sqlite3_changes(db->db)>0;
+  sqlite3_finalize(s); sqlite3_free(query); return ok;
+}
+
 static int queue(RFStore *db, RFModule module, const char *thread, const char *text,
                  const char *kind, const char *path, const char *artwork, const char *draft)
 {
@@ -148,7 +165,7 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   if (rich && rf_artwork_json(send.artwork, sizeof send.artwork, artwork) != 0) return 0;
   if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *t = target(db, module, thread), *q = NULL;
-  int ok = (t || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
+  int ok = (t || module==RF_REC || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
                       -1, &q, NULL) == SQLITE_OK &&
     sqlite3_bind_text(q, 1, send.operation, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
@@ -157,6 +174,7 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
     sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(t);
   sqlite3_finalize(q);
+  if (ok && module==RF_REC) ok=rec_overlay(db,&send);
   if (ok && kind) {
     q = NULL;
     ok = sqlite3_prepare_v2(db->db, "INSERT INTO noc_compose_actions VALUES(?1,?2,?3)",
@@ -185,6 +203,15 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   (void)rf_store_rollback(db);
   return 0;
 }
+
+int rf_rec_queue(RFStore *db,const char *id,int read,int bulk)
+{
+  char cursor[RF_CURSOR_SIZE];
+  if (!id || strlen(id)!=64 || strspn(id,"0123456789abcdef")!=64) return 0;
+  if (bulk && (!read || rf_store_cursor_get(db,RF_REC,cursor)!=SQLITE_OK || !*cursor)) return 0;
+  return queue(db,RF_REC,id,bulk ? cursor : read ? "1" : "0",NULL,NULL,NULL,NULL);
+}
+// @relation(RF-SW-REC-009, scope=range_end)
 
 int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text,
                  const char *artwork)
@@ -248,6 +275,12 @@ static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
       }
     }
   }
+  if (ok && module == RF_REC) {
+    int bulk=text[1]!=0;
+    ok=cJSON_AddStringToObject(value,bulk ? "scope" : "id",id) &&
+       cJSON_AddBoolToObject(value,"read",bulk || *text=='1') &&
+       (!bulk || cJSON_AddStringToObject(value,"cursor",text));
+  }
   if (ok && module == RF_FLOOR)
     ok = cJSON_AddStringToObject(value, prompt ? "prompt" : *id ? "message" : "goal", text) != NULL;
   char *out = ok ? cJSON_PrintUnformatted(value) : NULL;
@@ -268,6 +301,20 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
     sqlite3_bind_int64(q, 4, (sqlite3_int64)time(NULL)) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(q);
   ok = ok && rf_store_send_state(db, op, previous, next) == SQLITE_OK;
+  if (ok && (next==RF_FAILED || next==RF_ACCEPTED)) {
+    q=NULL;
+    const char *update=next==RF_FAILED ? "DELETE FROM rec_pending WHERE op=?1" :
+      "UPDATE rec_pending SET until=?2 WHERE op=?1";
+    ok=sqlite3_prepare_v2(db->db,update,-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_bind_text(q,1,op,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      (next==RF_FAILED || sqlite3_bind_text(q,2,event,-1,SQLITE_TRANSIENT)==SQLITE_OK) && sqlite3_step(q)==SQLITE_DONE;
+    sqlite3_finalize(q);
+    /* The poll before a lost-ack lookup can already include the change. */
+    if (ok && next==RF_ACCEPTED && event && event[0] && strlen(event)>36 && event[36]==':')
+      ok=sqlite3_exec(db->db,"DELETE FROM rec_pending WHERE until IS NOT NULL AND EXISTS(SELECT 1 FROM cursors "
+        "WHERE module=3 AND substr(cursor,1,36)=substr(until,1,36) AND CAST(substr(cursor,38) AS INTEGER)>=CAST(substr(until,38) AS INTEGER))",
+        NULL,NULL,NULL)==SQLITE_OK;
+  }
   if (ok && event && *event) {
     ok = sqlite3_prepare_v2(db->db, "UPDATE outbox SET echo=?1 WHERE operation=?2", -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_text(q, 1, event, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
@@ -295,7 +342,8 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
   if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path,o.artwork "
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
-      "AND (o.module=2 OR (o.module=1 AND a.kind IS NULL AND EXISTS "
+      "AND ((o.module=3 AND NOT EXISTS (SELECT 1 FROM outbox prev WHERE prev.module=3 "
+      "AND prev.state IN(0,1,2) AND prev.rowid<o.rowid)) OR o.module=2 OR (o.module=1 AND a.kind IS NULL AND EXISTS "
       "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
       "AND t.provider=n.provider AND t.account=n.account))) "
       "ORDER BY checked,created,o.rowid LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
@@ -321,29 +369,40 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
   if (notify && state == RF_QUEUED) notify(context);
   RFResponse r = {0};
   int send = 1, ok = 0;
-  if (module == RF_MESS && state != RF_QUEUED) {
-    snprintf(path, sizeof path, "/api/mess/send-status?operationId=%s", op);
+  if ((module == RF_MESS || module==RF_REC) && state != RF_QUEUED) {
+    snprintf(path, sizeof path, module==RF_REC ? "/api/rec/receipt?operationId=%s" : "/api/mess/send-status?operationId=%s", op);
     ok = rf_noc_request(noc, path, NULL, &r);
     send = ok && r.status == 404;
     if (send) { rf_noc_response_free(&r); path[0] = 0; }
   }
   if (send) {
     if (!*path) {
-      if (module == RF_MESS) snprintf(path, sizeof path, "/api/mess/send");
+      if (module==RF_REC) snprintf(path,sizeof path,"/api/rec/read");
+      else if (module == RF_MESS) snprintf(path, sizeof path, "/api/mess/send");
       else if (*id) snprintf(path, sizeof path, "/api/pi-sessions/%s/reply", id);
       else snprintf(path, sizeof path, "/api/requests");
     }
-    ok = prompt || steer ? rf_noc_request_kind(noc, path, prompt ? "submit" : "steer", wire, &r)
+    ok = module==RF_REC ? rf_noc_request_kind(noc,path,"rec-read",wire,&r) :
+      prompt || steer ? rf_noc_request_kind(noc, path, prompt ? "submit" : "steer", wire, &r)
                          : rf_noc_request(noc, path, wire, &r);
   }
   RFSendState next = RF_UNKNOWN;
   const char *receipt = NULL;
   cJSON *value = NULL;
   if (ok && r.data && !memchr(r.data, 0, r.length) &&
-      r.status == (module == RF_MESS ? 200 : 202)) {
+      r.status == (module == RF_FLOOR ? 202 : 200)) {
     value = cJSON_ParseWithOpts(r.data, NULL, 1);
     const char *status = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "status"));
-    if (module == RF_MESS) {
+    if (module==RF_REC) {
+      const char *operation=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value,"operationId"));
+      const char *target_id=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value,"id"));
+      const char *cursor=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value,"cursor"));
+      const cJSON *seen=cJSON_GetObjectItemCaseSensitive(value,"read");
+      if (operation && !strcmp(operation,op) && target_id && !strcmp(target_id,id) && cursor &&
+          strlen(cursor)>=38 && cursor[36]==':' && cJSON_IsBool(seen) &&
+          !!cJSON_IsTrue(seen)==(strstr(wire,"\"read\":true")!=NULL) &&
+          cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(value,"accepted"))) { next=RF_ACCEPTED; receipt=r.data; }
+    } else if (module == RF_MESS) {
       const char *operation = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "operationId"));
       const char *room = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "id"));
       if (operation && room && !strcmp(operation, op) && !strcmp(room, id) && status) {
@@ -362,7 +421,8 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
     }
   } else if (ok && send && (r.status == 400 || r.status == 401 || r.status == 403 || r.status == 409))
     next = RF_FAILED;
-  const char *event = module == RF_MESS && next == RF_ACCEPTED ?
+  const char *event = module==RF_REC && next==RF_ACCEPTED ?
+    cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value,"cursor")) : module == RF_MESS && next == RF_ACCEPTED ?
     cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "eventId")) : NULL;
   int committed = record(db, op, NULL, receipt, RF_SENDING, next, event);
   cJSON_Delete(value);

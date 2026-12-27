@@ -427,6 +427,7 @@ static void mail_subtitle(char out[RF_TITLE_SIZE],const cJSON *row)
 
 #include "mail_sync.h"
 #include "mail_action.h"
+#include "rec_sync.h"
 
 /* Keep explicit reads for cold starts, remote accounts and archive misses. */
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)

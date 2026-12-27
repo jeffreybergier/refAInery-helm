@@ -20,7 +20,7 @@
 #define RF_OPERATION_SIZE 129
 #define RF_PAGE_MAX 64
 
-typedef enum { RF_MESS = 1, RF_FLOOR = 2 } RFModule;
+typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
 typedef struct { int64_t time; char id[RF_ID_SIZE]; } RFKey;

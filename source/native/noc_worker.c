@@ -152,7 +152,7 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *s)
 {
   if (s->stopped || (s->floor.state <= RF_OFFLINE && s->mess.state <= RF_OFFLINE))
     return RF_SYNC_STOP;
-  if (s->floor.state<0 || s->mess.state<0 || s->mail.state<0 ||
+  if (s->floor.state<0 || s->mess.state<0 || s->mail.state<0 || s->rec.state<0 ||
       (s->selected && s->history.state<0) || s->unknown || s->failed || s->counts_missing)
     return RF_SYNC_WARN;
   if (s->refreshing || s->backfilling || s->hydrating || s->floor.state==RF_CONNECTING ||
@@ -221,7 +221,7 @@ static int work(void *opaque)
   int backlog = 0, assets = 0;
   unsigned turns = 0;
   Uint32 mail_poll=SDL_GetTicks()-60000u;
-  int mail_work=0, mail_phase=0;
+  int mail_work=0, mail_phase=0, rec_more=0, rec_bodies=0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
     int manual=SDL_AtomicSet(&w->refresh,0);
@@ -249,7 +249,7 @@ static int work(void *opaque)
     memcpy(selected, w->selected, sizeof selected);
     SDL_UnlockMutex(w->lock);
     before = sqlite3_total_changes(db.db);
-    if (!SDL_AtomicGet(&w->stop) && *selected &&
+    if (!SDL_AtomicGet(&w->stop) && module!=RF_REC && *selected &&
         (poll || module != previous_module || strcmp(selected, previous))) {
       int result = rf_noc_poll(&noc, &db, module, selected);
       SDL_LockMutex(w->lock);
@@ -261,6 +261,7 @@ static int work(void *opaque)
     /* A manual read must neither dispatch nor reset the ordinary send timer. */
     if (manual) rf_noc_mail_refresh(w);
     else if (poll) last_poll = SDL_GetTicks();
+    int rec_changed=module==RF_REC && *selected && (previous_module!=RF_REC || strcmp(previous,selected));
     previous_module = module;
     memcpy(previous, selected, sizeof previous);
     if (before != sqlite3_total_changes(db.db)) publish_revision(w);
@@ -421,6 +422,24 @@ static int work(void *opaque)
     /* One background operation per turn. Give visible artwork first use
      * of the connection but still advance on every fourth busy turn. */
     ++turns;
+    int rec_focus=rec_changed;
+    int rec_catalog=poll || rec_more;
+    if ((rec_catalog || rec_focus || rec_bodies) && !SDL_AtomicGet(&w->stop)) {
+      int result=rf_rec_step(&noc,&db,rec_catalog,module==RF_REC ? selected : "");
+      rec_more=result==2;
+      rec_bodies=result>0 || (rec_catalog && result==0);
+      SDL_LockMutex(w->lock);
+      int changed=0;
+      if (rec_catalog || result<0) {
+        int absent=result==-2;
+        changed=w->sync.rec_absent!=absent;
+        w->sync.rec_absent=absent;
+        changed|=record_poll(&w->sync.rec,absent ? RF_CONNECTING : result<0 ? RF_STALE : rec_more ? RF_CONNECTING : RF_CURRENT);
+      }
+      if (result>0) ++w->sync.rec_revision;
+      SDL_UnlockMutex(w->lock);
+      if (changed || result>0) wake_ui(w);
+    }
     int catalog=SDL_GetTicks()-mail_poll>=60000u || SDL_AtomicGet(&w->mail_refresh);
     if ((catalog || mail_work) && !pending && !fetch && (!backlog || turns%3!=0) && !SDL_AtomicGet(&w->stop)) {
       if (catalog) SDL_AtomicSet(&w->mail_refresh,0);
@@ -474,7 +493,7 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->link_pending || w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed || backlog || assets || mail_work || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
+      if (changed || backlog || assets || mail_work || rec_more || rec_bodies || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
   rf_store_close(&db);
@@ -572,7 +591,7 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   SDL_LockMutex(w->lock);
   if (module != w->module || strcmp(thread, w->selected))
     w->sync.history=(RFSyncRow){0};
-  w->sync.selected=!!*thread;
+  w->sync.selected=module!=RF_REC && !!*thread;
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);

@@ -97,7 +97,9 @@ static void sync_status(void)
   assert(rf_sync_level(&s)==RF_SYNC_WARN);
   s.failed=0; s.mail.state=RF_STALE;
   assert(rf_sync_level(&s)==RF_SYNC_WARN);
-  s.mail.state=RF_CURRENT; s.floor.state=RF_OFFLINE;
+  s.mail.state=RF_CURRENT; s.rec.state=RF_STALE;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.rec.state=RF_CURRENT; s.floor.state=RF_OFFLINE;
   assert(rf_sync_level(&s)==RF_SYNC_WARN);
   s.mess.state=RF_UNAUTHORIZED;
   assert(rf_sync_level(&s)==RF_SYNC_STOP);

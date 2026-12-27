@@ -7,6 +7,10 @@
 int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *route, int continuation);
 /* One bounded manifest, metadata or body operation; -1 failed, 0 idle, >0 committed. */
 int rf_mail_step(const RFNoc *noc, RFStore *db, int manifest);
+int rf_rec_init(RFStore *db);
+/* -2 absent, -1 stale, 0 unchanged, 1 applied, 2 more metadata. */
+int rf_rec_step(const RFNoc *noc, RFStore *db, int catalog, const char *selected);
+int rf_rec_queue(RFStore *db, const char *id, int read, int bulk);
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);

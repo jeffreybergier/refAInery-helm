@@ -2,7 +2,7 @@
 #define RF_MAIL_VIEW_H
 #include "mail_document.h"
 /* Each Mail depth owns its local projection and scrolling state. */
-static const RFMailRow workspaces[] = {
+static const struct { const char *title, *subtitle; } workspaces[] = {
   { .title="Chats", .subtitle="LINE, iMessage and SMS" },
   { .title="Mail", .subtitle="Accounts and mailboxes" }
 };
@@ -90,7 +90,6 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   m->query.kind = kind;
   snprintf(m->query.key,sizeof m->query.key,"%s",key);
   m->loading = 0;
-  snprintf(m->page,sizeof m->page,"%s",m->query.key);
   rf_list_reset(&p->lv);
   m->count = 0;
   m->next[0] = 0;
@@ -108,6 +107,14 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
 }
 
 #ifdef RF_NOC_CLIENT
+/* Include the optional continuation and the final Refresh row. */
+static void mail_list_size(Pane *p)
+{
+  RFMailView *m=&p->mail;
+  if (!m->status && !m->count && !m->next[0]) m->status="Empty — refresh";
+  p->count=m->status ? 1 : m->count+!!m->next[0]+1;
+}
+
 static int mailbox_compare(const void *left,const void *right)
 {
   const RFMailRow *a=left, *b=right;
@@ -146,17 +153,14 @@ static int mail_project(App *app,Pane *p,int legacy)
         m->capacity = cap; m->rows = rows;
       }
       RFMailRow *r = &m->rows[m->count++];
-      r->local=0;
       snprintf(r->id,sizeof r->id,"%s",id);
       sqlite3_snprintf(sizeof r->title,r->title,"%!.128s",title);
       /* Both the pre-existing SQLite cache and cold reads encode this fixed
        * prefix before the date. Decode once, never test the sender or subject. */
       const char *sub=(const char *)sqlite3_column_text(s,2);
       if (!sub) sub="";
-      if (p->workspace==MAIL_ACCOUNTS) {
-        r->local=legacy ? !strcmp(sub,"local") : sqlite3_column_int(s,3)==1;
-        sub=r->local ? "Mailboxes" : "Read only";
-      }
+      r->local=p->workspace==MAIL_ACCOUNTS && !strcmp(sub,"local");
+      if (p->workspace==MAIL_ACCOUNTS) sub=r->local ? "Mailboxes" : "Read only";
       if (p->workspace==MAIL_FOLDERS) {
         int rank=0;
         while (mailbox_roles[rank].role && strcmp(mailbox_roles[rank].role,sub)) ++rank;
@@ -168,9 +172,8 @@ static int mail_project(App *app,Pane *p,int legacy)
     }
     if (p->workspace==MAIL_FOLDERS && m->count>1)
       qsort(m->rows,(size_t)m->count,sizeof *m->rows,mailbox_compare);
-    m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable — retry" :
-      (m->count || m->next[0]) ? NULL : "Empty — refresh";
-    p->count = m->status ? 1 : m->count + !!m->next[0] + 1;
+    m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable — retry" : NULL;
+    mail_list_size(p);
   }
   sqlite3_finalize(s);
   app->dirty = 1;
@@ -195,12 +198,12 @@ static void mail_update_pane(App *app,Pane *p,unsigned revision)
   if (revision==m->revision || p->workspace<MAIL_ACCOUNTS || p->workspace==MAIL_READ ||
       m->loading || p->pressed!=ELEM_NONE) return;
   m->revision=revision;
-  m->query.kind=p->workspace;
-  snprintf(m->query.key,sizeof m->query.key,"%s",m->page);
-  if (!mail_project(app,p,0) && m->page[0]=='@') {
-    /* The current page may have been replaced during reconciliation. */
+  if (!mail_project(app,p,0) && m->query.key[0]=='@') {
+    /* A replaced page falls back to the first page. Keep the old key if
+     * neither is ready; only the leading '@' changes during the probe. */
     m->query.key[0]=0;
-    if (mail_project(app,p,0)) { m->page[0]=0; rf_list_reset(&p->lv); }
+    if (mail_project(app,p,0)) rf_list_reset(&p->lv);
+    else m->query.key[0]='@';
   }
 }
 

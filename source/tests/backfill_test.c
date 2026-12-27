@@ -21,7 +21,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       !strcmp(noc->origin,"mail-bad") ? "{\"revision\":\"" KEY "\",\"accounts\":[{}]}" :
       strstr(path,"?page=") ? "{\"messages\":[{\"id\":\"1\",\"ref\":\"" KEY "\",\"subject\":\"Test\",\"hydrate\":true}]}" :
       strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"text\":\"Letter\",\"html\":\"<img>\"}]}" :
-      "{\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
+      "{\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
     r->data=strdup(reply); r->length=strlen(reply); r->status=200; return 1;
   }
   if (noc->origin && !strcmp(noc->origin, "offline")) return 0;
@@ -171,8 +171,13 @@ int main(void)
   assert(rf_mail_step(&mail,&db,0)>0);
   assert(rf_mail_step(&mail,&db,0)==0);
   assert(rf_mail_step(&(RFNoc){.origin="mail-bad"},&db,1)<0);
+  /* Cached and on-demand account rows expose the same three raw fields. */
+  sqlite3_stmt *cached=rf_mail_cached(&db,&(RFMailQuery){.kind=MAIL_ACCOUNTS});
+  assert(cached && sqlite3_column_count(cached)==3 && sqlite3_step(cached)==SQLITE_ROW);
+  assert(!strcmp((const char *)sqlite3_column_text(cached,2),"local"));
+  sqlite3_finalize(cached);
   RFMailQuery query = {.kind=MAIL_READ,.account="a",.folder="f",.key="1"};
-  sqlite3_stmt *cached=rf_mail_cached(&db,&query);
+  cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && strstr((const char *)sqlite3_column_text(cached,1),"Letter"));
   sqlite3_finalize(cached);
   assert(count("SELECT count(*) FROM mail_bodies WHERE html='<img>'")==1);

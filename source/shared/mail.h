@@ -45,7 +45,6 @@ typedef struct {
   RFMailRow *rows;
   int count, capacity, loading;
   unsigned revision;
-  char page[RF_ID_SIZE];
   char next[RF_ID_SIZE], folder_name[RF_TITLE_SIZE];
   const char *status;
 } RFMailView;

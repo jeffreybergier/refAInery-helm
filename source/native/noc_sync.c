@@ -418,6 +418,13 @@ static const char *mail_sender(const cJSON *message)
   return cJSON_IsString(from) ? from->valuestring : str_or(from, "email");
 }
 
+/* Keep cached and on-demand envelope projections interchangeable. */
+static void mail_subtitle(char out[RF_TITLE_SIZE],const cJSON *row)
+{
+  sqlite3_snprintf(RF_TITLE_SIZE,out,"%s%.10s  %!.120s",cJSON_IsTrue(get(row,"seen")) ? "" : "Unread  ",
+    str_or(row,"date"),mail_sender(row));
+}
+
 #include "mail_sync.h"
 #include "mail_action.h"
 
@@ -468,8 +475,7 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
     const char *id = str(row,q->kind == MAIL_ACCOUNTS ? "name" : "id");
     const char *title = str_or(row,q->kind == MAIL_LIST ? "subject" : "name");
     char subtitle[RF_TITLE_SIZE];
-    if (q->kind == MAIL_LIST)
-      sqlite3_snprintf(sizeof subtitle,subtitle,"%s%.10s  %!.120s",cJSON_IsTrue(get(row,"seen")) ? "" : "Unread  ",str_or(row,"date"),mail_sender(row));
+    if (q->kind == MAIL_LIST) mail_subtitle(subtitle,row);
     else if (q->kind==MAIL_ACCOUNTS) utf8_copy(subtitle,sizeof subtitle,cJSON_IsTrue(get(row,"local")) ? "local" : "remote");
     else utf8_copy(subtitle,sizeof subtitle,str_or(row,"role"));
     if (!ok || !id || !*id || strlen(id) >= RF_ID_SIZE) { ok = 0; break; }

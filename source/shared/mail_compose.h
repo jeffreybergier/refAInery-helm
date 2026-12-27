@@ -184,8 +184,7 @@ static void mail_finished(App *app,RFMailJob *job)
       else {
         --l->count;
         memmove(l->rows+i,l->rows+i+1,(size_t)(l->count-i)*sizeof *l->rows);
-        if (!l->count && !l->next[0]) l->status="Empty — refresh";
-        list->count=l->status ? 1 : l->count+!!l->next[0]+1;
+        mail_list_size(list);
       }
       break;
     }

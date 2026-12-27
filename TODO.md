@@ -15,7 +15,8 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 - [x] Adopt Cleanroom and After Hours in the shared SDL client. The two themes were approved; Chromium verified theme persistence across reload. Both real rooms open from the animated factory. The iOS 6 VM received a standalone visual check of the initial redesign (`583ec13`, `98e2a41`).
 - [x] Verify desktop home → list → detail → home at 1180 logical pixels. Home starts centered, moves left to make room and recenters on close. Desktop uses ×; compact screens retain Back. Draw the separator on the incoming panel, never beside solo home.
 - [x] Remove the After Hours elevator and rail. Verify Font Awesome icons, compact actor rows and unread styling in both themes at 2× in Chromium. Host tests cover native-resolution dot and ring edges (`708435a`).
-- [ ] Recheck the final icons, toolbar spacing and transitions on small iOS screens and tablet widths.
+- [x] Verify Home → MESS → Chats → conversation and Home → MESS → Mail → account → mailbox → message as independent desktop panes. Check compact Back, desktop close and retained parent scrolling in Chromium and compact navigation on the iOS 6 VM.
+- [ ] Recheck toolbar spacing and transitions outside Mail on small iOS screens, and all workspaces on a tablet.
 
 ## FLOOR — goals as conversations
 
@@ -43,7 +44,7 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 - [ ] Compare mixed-card transcripts with legacy NOC. Check tier changes, child backfill, ordering and reader position during live updates.
 - [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with legacy NOC.
 
-## MESS — two-way chat
+## MESS — Chats
 
 Acceptance: open at the newest message, read both sides and received artwork, type a reply and see it exactly once. Sending attachments and Phase 4 actions are out of scope.
 
@@ -84,6 +85,21 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 - [ ] Verify imported packs offline after a cold start and after media clear on each platform. Repeat connected artwork and recovery tests on iOS.
 - [ ] Exercise media and scrolling under memory pressure on iOS 6 and iOS 15. Verify oversized-photo derivatives.
 
+## MESS — Mail
+
+### Implemented and checked with synthetic mail
+
+- [x] Separate Mail from Chats. Keep ALL, LINE and Messages in Chats. Read committed local mail offline and synchronize in the background, with older pages and missing bodies available on demand.
+- [x] Group special mailboxes by role with distinct icons. Keep annual archives ordinary. Show unread styling in the list and a scrolling message pane; opening mail never marks it read.
+- [x] Pin Delete, Archive, Reply, Forward and Read/Unread to the reader. Verify targeting, Trash confirmation, read-only accounts and list updates in Chromium. Check spacing, confirmation and explicit Read on the iOS 6 VM.
+- [x] In Chromium, verify separate reply and forward drafts, review including forwarded attachments, queue acceptance and draft retention without automatic retry after an uncertain result.
+
+### Remaining before legacy Mail cutover
+
+- [ ] Repeat reply, forward, draft recovery and review/queue with an isolated NOC on iOS. Verify cross-client reconciliation after moves and read changes.
+- [ ] Add scoped search with coverage, thread navigation, HTML and body continuation, and attachment downloads.
+- [ ] Complete flag/unflag, move and restore; add new mail, Cc/Bcc, Reply All, larger drafts, outbound attachment selection and outbox status. Keep legacy Mail available until parity is verified.
+
 ## Shared release checks
 
 ### Reading, lists and storage
@@ -112,16 +128,13 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 - [x] Isolated Chromium: verify the combined Messages filter, LINE target persistence, manual Read and photo expansion/dismissal. Check newest/oldest navigation, reload, arrivals at the bottom and while scrolled back, and Quote → both replies → Back (MESS 030–035, 038 and smoke tests). A failing parent-position check exposed a jump after returning from replies. Restore the measured row and inset instead of assuming uniform heights; host and Chromium regressions passed after the fix.
 - [x] Isolated Chromium FLOOR 001–007: scope, sort, Unread, Find, draft restoration, submission, narrow transcript layout, tier/order, statistics and targeted reply. These do not replace the connected walkthrough or real IME checks.
 - [x] Retire the standalone design studies and old FLOOR disclosure rows. Keep children in the Agents picker; release request snapshots after projection. Host tests and analysis passed, including participant switching. Session-model address and undefined-behavior sanitizer checks passed. Home and chat fixture snapshots matched the pre-cleanup images byte for byte.
-- [x] Host NOC fixture, browser and iOS builds, WASM analysis, umbrella suites (355 FLOOR, 151 NOC, 50 MESS, one integration test) and StrictDoc validation passed.
+- [x] Host tests and analysis, iOS and WASM builds, 13 isolated Chromium smoke tests, five browser/transport tests, umbrella suites (355 FLOOR, 151 NOC, 52 MESS, one integration test) and StrictDoc validation passed.
 
-### Earlier evidence
+### Earlier regression coverage
 
-- [x] Native Find (`54d90d9`): host tests and analysis, WASM build and analysis, iOS preview build, 151 NOC tests, six harness/sample/smoke checks and 15 isolated Chromium scenarios passed (FLOOR 001–007; MESS 001–008). Includes synthetic IME, selection replacement and Ctrl+Enter not submitting a goal from Find. No interactive iOS result for these fixes yet.
-- [x] Earlier FLOOR redesign: `make -j4 test analyze`, WASM and iOS preview builds, six harness/sample/smoke checks and 10 Chromium scenarios passed (FLOOR 001–007; MESS 001, 002 and 017). The iOS artifact is `build/ios-preview/RefAIneryPreview.ipa`; device interaction remains separate.
-- [x] Add isolated Chromium system tests with StrictDoc links and per-run evidence. Coverage includes draft recovery, send outcomes, pre-echo artwork, exact text echo, quote navigation, oversized bodies, photos, filters, arrival anchoring and synthetic FLOOR actions. These are not manual or iOS results.
-- [x] Earlier checks: 48 MESS provider tests, Matrix identity tests, isolated history/thread fixtures, host SDL snapshots, measured-row hit testing, long bodies, viewport anchoring, viewer controls and echo reconciliation.
-- [x] Isolated HTTPS NOC fixture: interrupted sends, status lookups and retry. WASM shared-intent and durability-barrier tests and two Chromium SDL tests. Both browser listeners fetched photo and inline emoji, reopened cached history offline and sent the restored draft once. Loopback verified lost-ACK reload reconciliation; the protected listener verified revocation.
-- [x] Host worker fixture: prefetch an imported pack without selecting its room and retain bytes across database reopen and media clear. Host regressions cover ownership classification, outgoing artwork layout, UTF-16 offsets and scale-aware text caching. Podman iOS preview build and analysis completed.
+- [x] Native Find (`54d90d9`): synthetic Chromium IME, selection replacement and Ctrl+Enter isolation. Interactive iOS checks remain open above.
+- [x] Isolated NOC: offline history, draft recovery and media on both listeners, lost-acknowledgement recovery on loopback and revocation on the protected listener.
+- [x] Host: imported-pack prefetch and persistence, ownership, artwork layout, UTF-16 offsets and scale-aware text caching. See the [system test guide](docs/SYSTEM-TESTS.md) for scenario coverage.
 
 ## Before lifting the freeze
 
@@ -134,7 +147,5 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ## Deferred
 
 - [ ] Simplify MESS quote/thread navigation and distinguish a retry status check from an unknown delivery outcome.
-
-MESS separates Chats and Mail. The reader supports explicit Read/Unread, Archive, confirmed Trash, local reply/forward drafts and reviewed queueing. Remaining Mail work: search and coverage, thread navigation, HTML and body continuation, attachment downloads and additions, flag/move/restore, new mail, Cc/Bcc and Reply All, larger drafts and outbox status. Keep the legacy Mail route until parity is verified.
 
 Defer new modules, expanded media, additional themes, specialized controls, unrelated replication optimizations and retirement of legacy NOC. Prior engineering backlog is in Git history; release invariants still apply.

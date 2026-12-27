@@ -76,7 +76,7 @@ static int mail_page(RFStore *db,const cJSON *doc,const char *key)
   cJSON_ArrayForEach(row,rows) {
     const char *id=str_or(row,"id"), *title=str_or(row,"subject"), *ref=str(row,"ref");
     char sub[RF_TITLE_SIZE];
-    sqlite3_snprintf(sizeof sub,sub,"%s%.10s  %!.120s",cJSON_IsTrue(get(row,"seen"))?"":"Unread  ",str_or(row,"date"),mail_sender(row));
+    mail_subtitle(sub,row);
     if (!*id || strlen(id)>=RF_ID_SIZE || !key_ok(ref) || !cJSON_IsBool(get(row,"hydrate")) ||
         !mail_sql(db,"INSERT INTO mail_items(page,id,title,subtitle,ref,hydrate) VALUES(%Q,%Q,%Q,%Q,%Q,%d)",
           key,id,*title?title:"(No subject)",sub,ref,cJSON_IsTrue(get(row,"hydrate")))) return 0;
@@ -157,7 +157,7 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
 {
   char *query=NULL;
   sqlite3_stmt *s=NULL;
-  if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,CASE role WHEN 'local' THEN 'Mailboxes' ELSE 'Read only' END,role='local' FROM mail_catalog WHERE f='' ORDER BY rowid");
+  if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,role FROM mail_catalog WHERE f='' ORDER BY rowid");
   if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf("SELECT f,title,role FROM mail_catalog WHERE a=%Q AND f!='' ORDER BY role='inbox' DESC,rowid",q->account);
   /* Reader projections return subject, plain body and envelope details separately. */
   if (q->kind==MAIL_READ) query=sqlite3_mprintf("SELECT i.title,"

@@ -73,6 +73,8 @@ typedef struct {
   SDL_Rect frame;
 } RFControls;
 
+void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
+                  int size, int lines, int bold, SDL_Color color);
 RFState rf_control(RFControls *pass, RFControl control);
 void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title);
 #endif

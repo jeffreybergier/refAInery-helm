@@ -37,9 +37,13 @@ On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, brows
 ## Responsive navigation
 
 1. A single screen uses the available width and height. Text and controls retain their normal size in ordinary windows; short windows get a compact home layout. Resize keeps the selected screen, draft, and scroll position (or keeps a conversation pinned to the bottom if it was already there).
-2. When two usable portrait-width panes fit, show the navigation path in a horizontal strip; otherwise show only the deepest pane. Chats follows Home → MESS → Chats → Conversation, with the menu remaining an independent column. Mail extends the strip through Home → MESS → Accounts → Mailboxes → Messages → Reader, using the same unread tint, rail, dot and title emphasis as Chats. The message reader uses standard pane chrome, a subject and envelope header, and a vertically scrolling body rather than the paginated chat inspector. A new selection replaces descendants, Back pops, and navigation reveals the new deepest pane. Each pane scrolls vertically and remains interactive while visible; the strip scrolls horizontally. Crossing the breakpoint does not change the navigation path.
+2. When two usable portrait-width panes fit, show the navigation path in a horizontal strip; otherwise show only the deepest pane. Chats follows Home → MESS → Chats → Conversation, with the menu remaining an independent column. Mail extends the strip through Home → MESS → Accounts → Mailboxes → Messages → Reader, using the same unread tint, rail, dot and title emphasis as Chats. The message reader uses standard pane chrome, a subject and envelope header, and a vertically scrolling body rather than opening the full-pane chat inspector. A new selection replaces descendants, Back pops, and navigation reveals the new deepest pane. Each pane scrolls vertically and remains interactive while visible; the strip scrolls horizontally. Crossing the breakpoint does not change the navigation path.
 
 Verify the layout and navigation with `make -j4 test analyze` and the isolated Chromium WASM preview (`podman compose run --rm wasm-preview`). No server protocol or storage changes are required.
+
+## Shared SDL presentations
+
+See [presentation styles and interaction contract](SPEC-presentations.md). A pane may present an anchored choice menu, a conversation action sheet, a secondary sheet, or a full-pane reader or dashboard. An application-wide layer handles confirmations, sync status and photos. Presentations rise from the bottom; Done belongs at the upper right. Cancel and Keep Running abandon operations. Ordinary navigation, search and transient notices remain independent. Chat inspection scrolls continuously, and LINE catalog and asset windows scroll independently of the conversation.
 
 ## Development increments
 

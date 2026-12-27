@@ -61,7 +61,11 @@
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10
 #define ENTER_MAX 32
-#define CANCEL_CONFIRM_MS 5000
+enum { PRESENT_MS=340 };
+typedef struct {
+  int kind, offset, moving, dismiss;
+  Uint32 start;
+} RFPresentation;
 #define FRAME_WAIT_MS 16
 #define WIN_ROWS RF_PAGE_MAX
 #define WIN_OVER 24
@@ -131,7 +135,7 @@ typedef struct {
    * placeholder inserted into the draft to its pack/asset; the placeholders
    * are resolved into text + artwork offsets at queue time, mirroring the NOC
    * web composer. A selected sticker takes precedence (it is sent alone). */
-  int picker_view;
+  int picker_view, picker_read_pending;
   char picker_pack[RF_PACK_ID_SIZE];
   char picker_kind[RF_SMALL_SIZE];
   RFPack picker_packs[RF_PAGE_MAX];
@@ -152,7 +156,11 @@ typedef struct {
   int search_on, list_menu;
   char search[RF_SMALL_SIZE];
   int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
-  Uint32 cancel_until;
+  char cancel_target[RF_OPERATION_SIZE];
+  RFMailQuery trash_target;
+  RFPresentation presentation;
+  int menu_focus, expanded, sheet_drag, sheet_delta;
+  long pack_first, asset_first;
   /* MESS list provider filter; "" shows every provider. Persisted in the
    * store prefs table so the choice survives restarts. */
   char service[RF_SMALL_SIZE];
@@ -191,6 +199,7 @@ typedef struct {
   RFSyncStatus sync;
 #endif
   int networked, writable;
+  RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
   Uint32 sync_tick;
   char photo[RF_ID_SIZE];
@@ -200,7 +209,7 @@ typedef struct {
   Pane panes[READER_DEPTH + 1];
   Pane *pane, *mail_pending;
   int leaf;
-  Pane *captured, *hovered, *text_pane;
+  Pane *captured, *hovered, *text_pane, *resume_editor;
   int viewport_w, viewport_h, width, height, multi, offset;
   /* Fractions of full viewport height, independent of Retina backing scale. */
   double keyboard_fraction, editor_fraction;
@@ -339,8 +348,16 @@ static void place_text_input(const App *app, SDL_Rect box)
 }
 #endif
 
+static void suspend_editor(App *app)
+{
+  if (!app->text_pane) return;
+  if (!app->text_pane->composing) app->resume_editor=app->text_pane;
+  stop_text(app);
+}
+
 static void start_text(App *app, SDL_Rect box)
 {
+  app->resume_editor=NULL;
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
 #ifdef RF_PLATFORM_EDITOR
@@ -618,7 +635,7 @@ static int toolbar_height(const App *app)
 {
   const RFMailView *m=&app->pane->mail;
   if (mail_writable(app,app->pane) && !m->status)
-    return m->confirming || m->token[0] ? 0 : m->draft ? CTRL_H : 13;
+    return m->token[0] ? 0 : m->draft ? CTRL_H : 13;
   return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
 }
 
@@ -723,7 +740,7 @@ static SDL_Rect card_box(const App *app, int i)
   return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
 static SDL_Rect stats_close_box(const App *app)
-{ return app->multi ? header_icon(app,0) : (SDL_Rect){ app->width - 90, 12, 76, 34 }; }
+{ return (SDL_Rect){app->width-80,6,72,44}; }
 enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 static SDL_Rect composer_box(const App *app)
 {
@@ -738,31 +755,7 @@ static SDL_Rect queue_box(const App *app)
   int h = app->editor_fraction > 0 ? (int)fmax(35, field.h / 2) : 35;
   return (SDL_Rect){ field.x + field.w + SEND_GAP, field.y + field.h - h, SEND_WIDTH, h };
 }
-static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
-static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
-/* LINE pack picker rows are a bounded window read from committed state. */
-#define PICKER_ROW_H 44
-#define PICKER_TOP 104
-static SDL_Rect picker_plate(const App *app)
-{ return (SDL_Rect){ 12, 60, 336, app->height - 120 }; }
-static SDL_Rect picker_row_box(int i)
-{ return (SDL_Rect){ 24, PICKER_TOP + i * PICKER_ROW_H, 312, 40 }; }
-static int picker_button_row(const App *app) { return app->height - 100; }
-static SDL_Rect picker_close_box(const App *app)
-{ return (SDL_Rect){ 140, picker_button_row(app), 80, 30 }; }
-static SDL_Rect picker_import_box(const App *app)
-{ return (SDL_Rect){ 24, picker_button_row(app), 100, 30 }; }
-static SDL_Rect picker_back_box(const App *app)
-{ return (SDL_Rect){ 236, picker_button_row(app), 100, 30 }; }
-static int picker_row_cap(const App *app)
-{
-  int cap = (picker_button_row(app) - PICKER_TOP - 8) / PICKER_ROW_H;
-  if (cap < 1) cap = 1;
-  if (cap > RF_PAGE_MAX) cap = RF_PAGE_MAX;
-  return cap;
-}
-
-static SDL_Rect reply_thread_box(void) { return (SDL_Rect){ 216, 306, 124, 30 }; }
+#include "presentation.h"
 
 /* Committed reply count under the quoted root; drives the reply inspector's
  * "REPLIES n" affordance. A small immediate COUNT(*) on the thread_replies
@@ -797,6 +790,7 @@ typedef enum {
   ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
   ELEM_ORDER, ELEM_TIER, ELEM_TIER_CLOSE, ELEM_TIER1, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
+  ELEM_GRAB, ELEM_KEEP, ELEM_CANCEL_GOAL, ELEM_PHOTO_DONE,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW,
@@ -1137,16 +1131,7 @@ static void tool_action(App *app, int tool)
         app->pane->notice = "Cancel not available";
         return;
       }
-      {
-        Uint32 now = SDL_GetTicks();
-        if (!app->pane->cancel_armed || SDL_TICKS_PASSED(now, app->pane->cancel_until)) {
-          app->pane->cancel_until = now + CANCEL_CONFIRM_MS;
-          app->pane->cancel_armed = 1;
-          app->dirty = 1;
-          return;
-        }
-      }
-      app->pane->cancel_armed = 0;
+      if (strcmp(app->pane->cancel_target,app->pane->request_id)) return;
       (void)snprintf(path, sizeof path, "/api/requests/%s/cancel", app->pane->request_id);
       kind = "cancel";
       break;
@@ -1204,7 +1189,8 @@ static void picker_refresh(App *app)
    * current after a gated import re-fetches it worker-side. */
   app->pane->picker_pack_total = 0;
   (void)rf_store_pack_count(&app->store, app->pane->thread, &app->pane->picker_pack_total);
-  (void)rf_store_packs_at(&app->store, app->pane->thread, 0, app->pane->picker_packs,
+  if (app->pane->pack_first>=app->pane->picker_pack_total) app->pane->pack_first=0;
+  (void)rf_store_packs_at(&app->store, app->pane->thread, app->pane->pack_first, app->pane->picker_packs,
                           RF_PAGE_MAX, &n);
   app->pane->picker_packs_n = n;
   if (app->pane->picker_view == 2 && app->pane->picker_pack[0]) {
@@ -1212,7 +1198,8 @@ static void picker_refresh(App *app)
     app->pane->picker_asset_total = 0;
     (void)rf_store_pack_asset_count(&app->store, app->pane->thread, app->pane->picker_pack,
                                     &app->pane->picker_asset_total);
-    (void)rf_store_pack_assets_at(&app->store, app->pane->thread, app->pane->picker_pack, 0,
+    if (app->pane->asset_first>=app->pane->picker_asset_total) app->pane->asset_first=0;
+    (void)rf_store_pack_assets_at(&app->store, app->pane->thread, app->pane->picker_pack, app->pane->asset_first,
                                   app->pane->picker_assets, RF_PAGE_MAX, &an);
     app->pane->picker_assets_n = an;
   }
@@ -1234,7 +1221,15 @@ static void picker_fetch(App *app, const char *kind, const char *room,
 {
 #ifdef RF_NOC_CLIENT
   if (!app->networked || !app->noc) return;
-  if (rf_noc_worker_busy(app->noc)) { app->pane->notice = "Action in flight"; return; }
+  /* The catalog may be visible from SQLite while its refresh still owns the
+   * worker. Defer only the current view's read, never an import or send. */
+  int read=!strcmp(kind,"packs") || !strcmp(kind,"pack-assets");
+  if (rf_noc_worker_busy(app->noc)) {
+    if (read) app->pane->picker_read_pending=app->pane->picker_view;
+    else app->pane->notice="Action in flight";
+    return;
+  }
+  if (read) app->pane->picker_read_pending=0;
   if (!rf_noc_worker_action(app->noc, kind, room, pack))
     app->pane->notice = "Could not queue action";
 #else
@@ -1244,6 +1239,10 @@ static void picker_fetch(App *app, const char *kind, const char *room,
 
 static void picker_open(App *app)
 {
+  app->pane->sheet_delta=0;
+  app->pane->notice=NULL;
+  app->pane->pack_first=app->pane->asset_first=0;
+  app->pane->expanded=1;
   app->pane->picker_view = 1;
   app->pane->picker_pack[0] = '\0';
   app->pane->picker_kind[0] = '\0';
@@ -1254,7 +1253,7 @@ static void picker_open(App *app)
 
 static void picker_close(App *app)
 {
-  app->pane->picker_view = 0;
+  app->pane->picker_view=app->pane->picker_read_pending=0;
   app->dirty = 1;
 }
 
@@ -1266,6 +1265,9 @@ static void picker_select_pack(App *app, size_t index)
   (void)snprintf(app->pane->picker_kind, sizeof app->pane->picker_kind, "%s",
                  app->pane->picker_packs[index].kind);
   app->pane->picker_view = 2;
+  app->pane->sheet_delta=0;
+  app->pane->notice=NULL;
+  app->pane->asset_first=0;
   picker_refresh(app);
   picker_fetch(app, "pack-assets", app->pane->thread, app->pane->picker_pack);
   app->dirty = 1;
@@ -1440,20 +1442,23 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
-  if (app->sync_open) {
+  int layer=app_layer(app);
+  if (layer) {
 #ifdef RF_SYSTEM_TEST
     rf_observe_overlay();
 #endif
+    SDL_Rect previous=layer_begin(app,&app->overlay,layer!=PRESENT_PHOTO);
     RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
-    sync_dialog(app,&dialog);
-  }
-  if (app->photo[0]) {
-    SDL_Rect frame = {0, 0, app->viewport_w, app->height};
-    rf_fill(app->renderer, frame, app->theme->soot);
-    frame.y = 42; frame.h -= 48;
-    int loaded = chat_image(app, app->panes[app->leaf].thread, app->photo, -1, frame);
-    if (loaded <= 0) rf_label(&app->ui, loaded ? "Image unavailable" : "Loading image…", 24, app->height/2, 260, 1, RF_NOTE);
-    rf_label(&app->ui, "‹ Close photo", 16, 12, 200, 1, RF_ACCENT);
+    if (layer==PRESENT_SYNC) sync_dialog(app,&dialog);
+    else if (layer==PRESENT_PHOTO) {
+      SDL_Rect frame={0,0,app->viewport_w,app->height};
+      rf_fill(app->renderer,frame,app->theme->soot);
+      frame.y=56; frame.h-=62;
+      int loaded=chat_image(app,app->panes[app->leaf].thread,app->photo,-1,frame);
+      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2,260,1,RF_NOTE);
+      rf_button(&dialog,ELEM_PHOTO_DONE,(SDL_Rect){app->viewport_w-80,6,72,44},"Done");
+    } else confirmation(app,&dialog);
+    SDL_RenderSetViewport(app->renderer,&previous);
   }
 #ifdef RF_BENCHMARK
   app->bench.misses += app->ui.misses;
@@ -1822,6 +1827,7 @@ static int go(App *app, int next)
   }
   boot("nav: %d->%d dir=%d\n", depth_of(app,origin), next, push ? 1 : -1);
   if (!app->multi) freeze_outgoing(app);
+  app->resume_editor=NULL;
   stop_text(app);
   origin->hover = origin->pressed = ELEM_NONE;
   app->hovered = NULL;
@@ -1918,12 +1924,24 @@ static const RFTheme *saved_theme(App *app)
 static void activate_control(App *app, int id);
 #include "participants.h"
 #include "mail_compose.h"
+#include "presentation_input.h"
 
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
+  if (id==ELEM_SYNC_CLOSE) { app->sync_open=0; app->dirty=1; return; }
+  if (id==ELEM_PHOTO_DONE) { app->photo[0]=0; app->dirty=1; return; }
+  if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
+  if (app->pane->cancel_armed) {
+    Pane *p=app->pane;
+    p->cancel_armed=0;
+    if (id==ELEM_CANCEL_GOAL && p->can_cancel && !strcmp(p->request_id,p->cancel_target)) tool_action(app,2);
+    p->cancel_target[0]=0;
+    app->dirty=1;
+    return;
+  }
   if (id == ELEM_SYNC) {
-    stop_text(app);
+    suspend_editor(app);
     app->sync_open=app->dirty=1;
     app->sync_pressed=0;
     return;
@@ -1941,6 +1959,11 @@ static void activate_control(App *app, int id)
     return;
   }
   Pane *list = app->pane;
+  if (pane_layer(list)==PRESENT_MENU && id!=ELEM_LIST_DISMISS && id!=ELEM_TIER_CLOSE) {
+    RFMenuItem items[4];
+    RFMenu menu=floor_menu(list,items);
+    if (!menu_choose(&menu,id-menu_base(list)) || !menu.dismiss) return;
+  }
   if (list->list_menu) {
     list->list_menu = ELEM_NONE;
     app->dirty = 1;
@@ -1959,8 +1982,6 @@ static void activate_control(App *app, int id)
   }
   RFReader *reader = &app->pane->reader;
   if (reader->text) {
-    if (id == ELEM_PREV && reader->page) --reader->page;
-    if (id == ELEM_NEXT) (void)reader_next(reader, app->width, app->height);
     if (id == ELEM_QUOTE) show_quote(app, reader->quote);
     if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
     app->dirty = 1;
@@ -2011,6 +2032,9 @@ static void activate_control(App *app, int id)
     if (app->pane->picker_view == 2) {
       if (id == ELEM_PICKERBACK) {
         app->pane->picker_view = 1;
+        app->pane->picker_read_pending=0;
+        app->pane->sheet_delta=0;
+        app->pane->notice=NULL;
         picker_refresh(app);
         app->dirty = 1;
         return;
@@ -2097,17 +2121,21 @@ static void activate_control(App *app, int id)
   }
   if (app->pane->screen == DETAIL) {
     if (id == ELEM_MORE || id == ELEM_AGENTS) {
-      stop_text(app);
+      suspend_editor(app);
       detail->more_open = id == ELEM_MORE;
       detail->agents_open = id == ELEM_AGENTS;
+      detail->expanded=detail->sheet_delta=0;
       if (detail->agents_open) load_agents(app);
       app->dirty = 1;
       return;
     }
     if (id == ELEM_TIER || id == ELEM_ORDER || id == ELEM_TOOL0 + 3) {
-      stop_text(app);
-      if (id == ELEM_TIER) detail->tier_open = 1;
-      else if (id == ELEM_ORDER) {
+      suspend_editor(app);
+      if (id == ELEM_TIER) {
+        detail->tier_open = 1;
+        detail->menu_focus=detail->tier>0 ? detail->tier-1 : 0;
+      } else if (id == ELEM_ORDER) {
+        detail->more_open=0;
         detail->newest = !detail->newest;
         detail->win_n = 0;
         rf_list_reset(&detail->lv);
@@ -2127,8 +2155,14 @@ static void activate_control(App *app, int id)
       return;
     }
     if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
-      tool_action(app, id - ELEM_TOOL0);
-      if (!detail->cancel_armed) detail->more_open = 0;
+      detail->more_open=0;
+      if (id==ELEM_TOOL0+2) {
+        if (app->writable && detail->can_cancel && detail->request_id[0]) {
+          detail->cancel_armed=1;
+          snprintf(detail->cancel_target,sizeof detail->cancel_target,"%s",detail->request_id);
+        }
+      } else tool_action(app, id - ELEM_TOOL0);
+      app->dirty=1;
       return;
     }
     if (id == ELEM_MESS_READ) {
@@ -2148,7 +2182,7 @@ static void activate_control(App *app, int id)
         draft_flush(app);
       } else {
 #ifdef __IPHONEOS__
-        stop_text(app);
+        suspend_editor(app);
 #endif
         picker_open(app);
       }
@@ -2219,7 +2253,7 @@ static void activate_control(App *app, int id)
       if (p->module == RF_FLOOR && (long)i >= p->count) {
         size_t q = (size_t)(i-p->count);
         if (q < p->pending_n) {
-          stop_text(app);
+          suspend_editor(app);
           reader->text = sqlite3_mprintf("%s",p->win_pending[p->pending_n-1-q].text);
           app->dirty = 1;
         }
@@ -2230,7 +2264,7 @@ static void activate_control(App *app, int id)
       const RFEntry *item = &p->win_entries[slot];
       if (item->redacted) return;
       if (p->module == RF_MESS && item->media_available && chat_art(item)) {
-        stop_text(app);
+        suspend_editor(app);
         snprintf(app->photo, sizeof app->photo, "%s", item->id);
 #ifdef RF_NOC_CLIENT
         if (app->noc) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
@@ -2247,7 +2281,7 @@ static void activate_control(App *app, int id)
       }
       if (!reader->text) p->notice = "Message unavailable";
       else {
-        stop_text(app);
+        suspend_editor(app);
         snprintf(reader->quote, sizeof reader->quote, "%s", item->reply_to);
       }
       app->dirty = 1;
@@ -2257,8 +2291,9 @@ static void activate_control(App *app, int id)
   if (sessions_mode(app)) {
     if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
       if (id == ELEM_SCOPE || id == ELEM_SORT) {
-        stop_text(app);
+        suspend_editor(app);
         list->list_menu = id;
+        list->menu_focus=id==ELEM_SCOPE ? (int)list->q.scope : (int)list->q.sort;
         app->dirty = 1;
         return;
       }
@@ -2338,15 +2373,16 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->pane->dragged = 0;
     app->pane->y_down = y;
     app->pane->y_last = y;
-    rf_list_press(&app->pane->lv, app->pane->lv.pos, SDL_GetTicks());
+    if (!pane_layer(app->pane)) rf_list_press(&app->pane->lv,app->pane->lv.pos,SDL_GetTicks());
     int id = hit(app, x, y);
+    app->pane->sheet_drag=id==ELEM_GRAB;
     if (id != app->pane->pressed) {
       app->pane->pressed = id;
       app->dirty = 1;
     }
   } else if (event == 1) {
     if (app->pane->down && app->pane->screen != HOME &&
-        (app->pane->stats_open || app->pane->agents_open ||
+        (pane_layer(app->pane) ||
          (app->pane->y_down >= list_top(app) && app->pane->y_down < footer_top(app)))) {
       if (!app->pane->dragged && abs(y - app->pane->y_down) > 5) {
         app->pane->dragged = 1;
@@ -2355,9 +2391,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
           app->dirty = 1;
         }
       }
-      if (app->pane->dragged && app->pane->stats_open) stats_move(app,app->pane->y_last-y);
-      else if (app->pane->dragged && !app->pane->list_menu && !app->pane->reader.text && !app->pane->tier_open &&
-               !app->pane->agents_open && !app->pane->more_open) {
+      if (app->pane->dragged && pane_layer(app->pane)) {
+        if (!app->pane->sheet_drag) sheet_scroll(app,app->pane->y_last-y);
+      } else if (app->pane->dragged) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
@@ -2387,18 +2423,16 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
 #ifdef __IPHONEOS__
-      if (app->pane->writing && has_composer(app->pane) &&
+      if (!pane_layer(app->pane) && app->pane->writing && has_composer(app->pane) &&
           y >= list_top(app) && y < composer_box(app).y && id != ELEM_PICKER && id != ELEM_MESS_READ) {
         stop_text(app);
         return;
       }
 #endif
-      if (activate) activate_control(app, id);
-    } else if (app->pane->list_menu || app->pane->tier_open || app->pane->stats_open || app->pane->more_open) {
-      return;
-    } else if (app->pane->reader.text || app->pane->agents_open) {
-      if (abs(y - app->pane->y_down) > 36)
-        activate_control(app, y < app->pane->y_down ? ELEM_NEXT : ELEM_PREV);
+      if (activate && id==dismiss_id(app->pane)) dismiss_presentation(app,id,SDL_GetTicks());
+      else if (activate) activate_control(app,id);
+    } else if (pane_layer(app->pane)) {
+      if (app->pane->sheet_drag) sheet_resize(app,y-app->pane->y_down);
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */
@@ -2439,16 +2473,21 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
-  if (app->sync_open) {
+  int global=app_layer(app);
+  if (global) {
+    if (app->overlay.moving) return;
     RFControls pass={.x=x,.y=y};
-    sync_dialog(app,&pass);
+    if (global==PRESENT_SYNC) sync_dialog(app,&pass);
+    else if (global==PRESENT_PHOTO) pass.result=ELEM_PHOTO_DONE;
+    else confirmation(app,&pass);
     if (event==0) app->sync_pressed=pass.result;
     if (event==2) {
-      if (pass.result==app->sync_pressed) {
-        if (pass.result==ELEM_SYNC_CLOSE) app->sync_open=0;
+      if (pass.result && pass.result==app->sync_pressed) {
+        if (pass.result==overlay_cancel(app)) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
-        if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+        else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
 #endif
+        else activate_control(app,pass.result);
       }
       app->sync_pressed=0;
     }
@@ -2459,16 +2498,22 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
     ? pane_at(app, x) : app->captured;
-  if (event == 0 && app->panes[LIST].list_menu && target != &app->panes[LIST]) {
-    app->panes[LIST].list_menu = ELEM_NONE;
-    app->dirty = 1;
-    return;
+  if (event==0) {
+    for (int i=LIST;i<=app->leaf;++i) {
+      Pane *owner=&app->panes[i];
+      if (target!=owner && pane_layer(owner)==PRESENT_MENU) {
+        app->pane=owner;
+        dismiss_presentation(app,ELEM_LIST_DISMISS,SDL_GetTicks());
+        app->pane=&app->panes[app->leaf];
+        return;
+      }
+    }
   }
   if (mouse && (event == 0 || (!app->captured && event == 1))) {
     if (target != app->hovered) clear_hover(app);
     app->hovered = target;
   }
-  if (!target) return;
+  if (!target || target->presentation.moving) return;
   app->pane = target;
   int local_x = x - pane_x(app, depth_of(app,target));
   if (event == 0) {
@@ -2483,7 +2528,7 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
       app->gesture = abs(dx) > abs(dy) ? 1 : -1;
     if (app->gesture == 1) {
       target->pressed = ELEM_NONE;
-      if (app->multi) pan_to(app, app->down_offset - dx);
+      if (app->multi && !pane_layer(target)) pan_to(app, app->down_offset - dx);
       if (event == 2) cancel_pointer(app);
       app->dirty = 1;
     } else if (event == 2) {
@@ -2506,24 +2551,22 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
 
 static void wheel_at(App *app, int x, int horizontal, int vertical)
 {
+  if (app_layer(app)) return;
+  Pane *target=pane_at(app,x);
+  if (target && pane_layer(target)) {
+    app->pane=target;
+    if (!target->presentation.moving && vertical) sheet_scroll(app,-vertical*44);
+    app->pane=&app->panes[app->leaf];
+    return;
+  }
   if (horizontal && app->multi) {
     clear_hover(app);
     pan_to(app, app->offset - horizontal * 48);
   }
   if (!vertical) return;
-  Pane *target = pane_at(app, x);
-  if (!target || target->screen == HOME || target->list_menu || target->tier_open || target->more_open) return;
-  app->pane = target;
-  if (target->stats_open) {
-    stats_move(app,-vertical*44);
-    app->pane = &app->panes[app->leaf];
-    return;
-  }
-  if (target->reader.text || target->agents_open) {
-    activate_control(app, vertical < 0 ? ELEM_NEXT : ELEM_PREV);
-    app->pane = &app->panes[app->leaf];
-    return;
-  }
+  target=pane_at(app,x);
+  if (!target || target->screen==HOME) return;
+  app->pane=target;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
@@ -2572,6 +2615,8 @@ static void layout(App *app, SDL_Window *window)
       app->pane->lv.pos >= rf_list_max(&app->pane->lv, &model, list_height(app)) - 2;
     app->height = height;
     if (app->pane->workspace==MAIL_READ) mail_reflow(app->pane,app->width);
+    if (app->pane->picker_view) picker_prefetch(app);
+    if (!multi && i!=app->leaf && app->pane->list_menu) app->pane->list_menu=0;
     if (old_height != height || app->pane->workspace==MAIL_READ)
       rf_list_scroll_to(&app->pane->lv, &model, list_height(app), at_bottom ? INT_MAX : app->pane->lv.pos);
   }
@@ -2592,22 +2637,16 @@ static void layout(App *app, SDL_Window *window)
 
 static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
-  if (app->sync_open) {
-    if (event->type==SDL_KEYDOWN && event->key.keysym.sym==SDLK_ESCAPE) {
-      app->sync_open=app->sync_pressed=0;
-      app->dirty=1;
-    }
-    if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT ||
-        event->type==SDL_TEXTEDITING || event->type==SDL_MOUSEWHEEL) return 1;
-  }
-  if (app->photo[0]) {
-    if (event->type == SDL_MOUSEBUTTONUP || event->type == SDL_FINGERUP ||
-        (event->type == SDL_KEYDOWN && event->key.keysym.sym == SDLK_ESCAPE)) {
-      app->photo[0] = 0; app->dirty = 1;
+  if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
+    Pane *leaf=&app->panes[app->leaf];
+    Pane *owner=!app_layer(app) && app->panes[LIST].list_menu ? &app->panes[LIST] : leaf;
+    if (app_layer(app) || pane_layer(owner)) {
+      app->pane=owner;
+      if (event->type==SDL_KEYDOWN && !(event->key.repeat && event->key.keysym.sym==SDLK_ESCAPE))
+        layer_key(app,event->key.keysym.sym);
+      app->pane=leaf;
       return 1;
     }
-    if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_FINGERDOWN ||
-        event->type == SDL_MOUSEWHEEL || event->type == SDL_KEYDOWN) return 1;
   }
   if (app->text_pane && (event->type == SDL_TEXTINPUT || event->type == SDL_TEXTEDITING ||
       (event->type == SDL_KEYDOWN && event->key.keysym.sym != SDLK_ESCAPE)))
@@ -2687,24 +2726,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       break;
 #endif
     case SDL_KEYDOWN:
-      if (app->panes[LIST].list_menu) {
-        if (event->key.keysym.sym == SDLK_ESCAPE) {
-          app->panes[LIST].list_menu = ELEM_NONE;
-          app->dirty = 1;
-        }
-        break;
-      }
-      if (app->pane->tier_open) {
-        SDL_Keycode key = event->key.keysym.sym;
-        if (key == SDLK_ESCAPE) activate_control(app, ELEM_TIER_CLOSE);
-        if (key >= SDLK_1 && key <= SDLK_4) activate_control(app, ELEM_TIER1 + key - SDLK_1);
-      } else if (app->pane->reader.text || app->pane->stats_open || app->pane->agents_open || app->pane->more_open) {
-        SDL_Keycode key = event->key.keysym.sym;
-        if (key == SDLK_ESCAPE) activate_control(app, app->pane->stats_open ? ELEM_STATCLOSE :
-          app->pane->reader.text ? ELEM_CLOSE_TEXT : ELEM_MENU_CLOSE);
-        if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN) activate_control(app, ELEM_NEXT);
-        if (key == SDLK_LEFT || key == SDLK_PAGEUP) activate_control(app, ELEM_PREV);
-      } else if (app->pane->writing && app->pane->composing) {
+      if (app->pane->writing && app->pane->composing) {
         /* Let the IME handle navigation, confirmation and cancellation. */
         break;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
@@ -2829,19 +2851,32 @@ static void advance_effects(App *app, Uint32 now)
       pane->toast_until=0;
       app->dirty=1;
     }
-    if (pane->cancel_armed && SDL_TICKS_PASSED(now, pane->cancel_until)) {
-      pane->cancel_armed = 0;
-      app->dirty = 1;
+    app->pane=pane;
+    tick_presentation(app,&pane->presentation,pane_layer(pane),now);
+  }
+  app->pane=&app->panes[app->leaf];
+  tick_presentation(app,&app->overlay,app_layer(app),now);
+  Pane *editor=app->resume_editor;
+  if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
+    app->resume_editor=NULL;
+    if (!app->text_pane && !editor->artwork[0] && (editor==app->pane || app->multi)) {
+      app->pane=editor;
+      if (floor_list(editor) && editor->search_on) start_text(app,search_box(app));
+      else if (composer_allowed(app,editor) || editor->mail.draft) {
+        editor->writing=1;
+        start_text(app,composer_box(app));
+      }
+      app->pane=&app->panes[app->leaf];
     }
   }
 }
 
 static int animating(const App *app)
 {
-  if (app->entering || app->fade || app->factory_moving) return 1;
+  if (app->entering || app->fade || app->factory_moving || app->overlay.moving) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->pop_id != ELEM_NONE || pane->lv.fling ||
+    if (pane->presentation.moving || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !pane->down)) return 1;
   }
   return 0;
@@ -2913,6 +2948,12 @@ static int advance(App *app, int snapshot_chat)
       app->pane->notice = app->outcome_buf;
     }
     app->dirty = 1;
+  }
+  Pane *picker=app->pane;
+  if (picker->picker_read_pending && picker->picker_read_pending==picker->picker_view && !rf_noc_worker_busy(app->noc)) {
+    int assets=picker->picker_view==2;
+    picker_fetch(app,assets ? "pack-assets" : "packs",picker->thread,assets ? picker->picker_pack : NULL);
+    app->dirty=1;
   }
   if (app->networked) mail_updates(app);
   unsigned revision = rf_noc_worker_revision(app->noc);
@@ -3018,7 +3059,8 @@ static int render_frame(App *app, const char *snapshot)
 #endif
   SDL_RenderPresent(app->renderer);
 #ifdef RF_SYSTEM_TEST
-  rf_observe_present(app->slide || app->entering || app->dirty);
+  rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving ||
+                     app->panes[LIST].presentation.moving || app->pane->presentation.moving);
 #endif
 #ifdef RF_BENCHMARK
   RFBench *b = &app->bench;
@@ -3039,10 +3081,10 @@ static int render_frame(App *app, const char *snapshot)
 static int editor_visible(App *app)
 {
   Pane *p = app->text_pane;
-  if (p && floor_list(p) && p->search_on) return !p->list_menu;
-  return p && (composer_allowed(app,p) || (mail_writable(app,p) && p->mail.draft && !p->mail.pending && !p->mail.token[0])) && p->writing &&
-    !app->photo[0] && !p->reader.text && !p->reply_open && !p->picker_view &&
-    !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0];
+  if (app_layer(app) || (p && pane_layer(p))) return 0;
+  if (p && floor_list(p) && p->search_on) return 1;
+  return p && (composer_allowed(app,p) || (mail_writable(app,p) && p->mail.draft && !p->mail.pending && !p->mail.token[0])) &&
+    p->writing && !p->view_root[0] && !p->artwork[0];
 }
 
 static const char *editor_value(const Pane *p)
@@ -3484,8 +3526,6 @@ int main(int argc, char **argv)
         if (redraw && (info.flags & SDL_RENDERER_PRESENTVSYNC)) continue;
         Uint32 elapsed = now - started;
         wait = elapsed < FRAME_WAIT_MS ? FRAME_WAIT_MS - (int)elapsed : 0;
-      } else if (app->pane->cancel_armed) {
-        wait = SDL_TICKS_PASSED(now, app->pane->cancel_until) ? 0 : (int)(app->pane->cancel_until - now);
       }
     }
     if (!app->background) {

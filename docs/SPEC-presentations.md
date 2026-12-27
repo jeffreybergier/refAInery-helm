@@ -1,0 +1,59 @@
+# Spec delta: shared SDL presentations — V1
+
+Status: implemented in shared SDL. The host and browser suites cover behavior; native visual acceptance remains open. Inherits [SPEC.md](SPEC.md).
+
+## Objective and boundary
+
+Present secondary content consistently in the shared C/SDL2 client on iOS and WASM. The standalone HTML study is a visual reference only. Features supply content, action availability and callbacks. Presentation owns geometry, animation, input routing, dismissal and focus restoration. Keep ordinary navigation, inline search, Mail reader/editor/review, filters and nonblocking toasts outside the modal stack. Do not change storage, protocols, permissions or command semantics.
+
+## Approved capability map and acceptance criteria
+
+| Module | Responsibility and consumers | Depends on |
+| --- | --- | --- |
+| `presentation` | Shared lifecycle, layout, stacked layers, input and motion | — |
+| `menu` | Anchored FLOOR scope, sort and transcript detail choices | `presentation` |
+| `alert` | App-wide Move to Trash and Cancel Goal confirmations | `presentation` |
+| `action-sheet` | FLOOR conversation actions, including transition to Cancel Goal alert | `presentation`, `alert` |
+| `sheet` | Quoted message, Sync Status, Agents and LINE pack navigation | `presentation` |
+| `full-screen` | MESS and FLOOR reader, statistics, immersive image viewer | `presentation` |
+
+Build order: foundation, menus and alerts, action sheet, sheets and full-screen presentations. Each migration removes superseded feature-specific geometry and input paths.
+
+### presentation
+
+- Use After Hours and Cleanroom theme tokens. Use 16 logical units of standard padding, at least 44 for interactive row height, 4 for menu/alert/action group radii, 6 for upper sheet corners, square full screens. Shared header: **Done at upper right** whenever a Close action exists. Back at upper left for nested navigation; otherwise allow a secondary action there. Cancel is for abandoning an operation, not closing a reader.
+- Animate every style up from below its presentation area to its final position, including anchored menus and centered alerts. Target 340 ms eased arrival, reverse down on dismissal. Fade dimming separately. Clip to the correct bounds and stop scheduling animation frames at rest. No stale input during transitions.
+- Default to the presenting pane. Alerts, Sync Status and immersive media span the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
+- Draw and hit-test from the same layout. Top layer owns touch, mouse, wheel, keyboard and text input within scope. Outside dismissal consumes the gesture; never activate or scroll through a covered surface. Escape dismisses the top layer safely. Restore valid underlying draft, focus and scroll position. Closing an alert cannot trigger its underlying action.
+
+### menu
+
+Anchor above or below the control with no dimming, a visible check on selected rows and scrollable overflow. Single choices apply and dismiss; multiple choices toggle in place. Support disabled rows, commands, separators, optional section titles and icons. Outside tap and Escape dismiss. Arrow keys navigate and Return chooses an enabled row.
+
+### alert
+
+Center a compact title, explanation and actions on a dim backdrop. Stack actions if horizontal labels do not fit. Use Cancel / Move to Trash and Keep Running / Cancel Goal. Emphasize the destructive verb with danger styling. Ignore outside taps. Escape cancels; Return never implicitly confirms destruction. Replace the toolbar confirmation and five-second re-tap. Revalidate the original target, capabilities and busy state before dispatch. One explicit confirmation submits at most once.
+
+### action-sheet
+
+Present allowed conversation commands as grouped full-width rows with a separate Cancel group. Bottom-align on compact displays, anchor when space allows on wide displays. Dim behind it. Outside tap or Escape cancels. Selecting Cancel Goal presents the alert, not a command submission.
+
+### sheet
+
+Bottom-align on compact displays, use a centered width-constrained form on wide displays. Support fit, medium, large and expandable heights, pinned header and optional footer, independently scrolling content, and configurable outside/swipe dismissal. Show a grabber for draggable sheets. Fit quotes and Sync Status; allow Agents and LINE to expand. Preserve quote thread navigation, agent selection, sync refresh and retry. LINE Back restores catalog position; Done exits the picker. All packs and grid assets must be reachable, including beyond one loaded window. Selection attaches without sending. Keep import explicit. Preserve loading, empty and failure feedback.
+
+### full-screen
+
+Fill the presentation area without inset edges. Scroll expanded text continuously rather than paging; Quote belongs on the left when available. Retain statistics interactions and media aspect fit. Immersive media may hide chrome but must provide a discoverable dismissal. No outside dismissal.
+
+## Verification
+
+Follow the existing `RFControls` draw/query convention in `source/shared/controls.h`, e.g. `rf_button(pass, ELEM_CLOSE_TEXT, done_box, "Done");`. Exercise geometry, input interception, transitions, restoration and guarded actions in `source/tests/render_loop_test.c`. Update modal journeys in `source/tests/system/` without changing ordinary navigation assertions. Check compact and multi-column layouts in both themes with synthetic data. From the HELM root run:
+
+```sh
+make -j4 test analyze
+podman compose run --rm ios-preview
+podman compose run --rm wasm-preview
+```
+
+Exercise both previews according to `docs/SYSTEM-TESTS.md` and the README; report any unverified target. Never use live mail or goals for destructive tests.

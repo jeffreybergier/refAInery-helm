@@ -14,7 +14,7 @@ const room = 'Fixture MESS', line = 'Fixture LINE';
 async function checkSync(d, expected) {
   await d.click('Sync Status');
   await d.label(expected);
-  await d.click('Close');
+  await d.click('Done');
   await d.wait(s=>!has(s,'Sync Status'),'dismiss sync dialog');
 }
 const pane = s => s.panes.find(p=>p.screen===s.leaf);
@@ -151,8 +151,8 @@ async function painted(d,rgb,area,box) {
   return d.wait(async s=>(await d.count(rgb,box)) >= area*s.ratio*s.ratio, `painted RGB ${rgb}, area >= ${area}`);
 }
 const sticker = async d => {
-  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await d.click('IMPORT');
-  await d.wait(s=>!has(s,'IMPORT') && has(s,'Heart'),'private import reflected in picker'); await d.click('Heart');
+  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await d.click('Import');
+  await d.wait(s=>!has(s,'Import') && has(s,'Heart'),'private import reflected in picker'); await d.click('Heart');
   await d.label(/^Sticker attached/); await d.click('Send'); await d.label('SENT');
 };
 const packRequest = e => e.kind==='mess.packs' && e.action==='media' && e.asset==='emoji_grin';
@@ -184,6 +184,7 @@ mess(23,'Received inline assets keep their order and fallback',text,async ({driv
 for (const reload of [false,true]) mess(reload?26:24,reload?'Restore outgoing artwork after reload':'Standalone sticker preserves an unrelated draft',rich,
   async ({driver:d,fixture:f,capture})=>{
     await d.open(line); if (!reload) await compose(d,'Keep me');
+    f.state.slowCatalog=!reload;
     await sticker(d); await painted(d,red,12000);
     if (reload) { await capture('sent'); await d.reload(); await d.open(line); await d.label('SENT'); await painted(d,red,12000); }
     else assert.equal((await d.edit()).editor.value,'Keep me');
@@ -260,11 +261,12 @@ mess(36,'Aggregate reactions beside their message',['RF-SYS-062','RF-SW-HELM-012
   await d.open(room); const s=await d.label(/👍×2 🎉/); const tag=labels(s,/👍×2 🎉/)[0];
   assert.ok(tag.y>labels(s,'MESS message')[0].y && tag.y<labels(s,'Refused attachment')[0].y);
 });
-mess(37,'Page through an oversized Unicode body',reading,async ({driver:d,capture})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.at(110,300); await d.label('Next'); await capture('first-page');
-  for(let i=0;i<16 && control(await d.state(),'Next');++i) await d.click('Next');
-  const last=await d.label('Prev'); assert.ok(!control(last,'Next') && labels(last,/END$/).length>=2);
-  await capture('last-page'); await d.click('Close'); await d.wait(s=>!control(s,'Close'),'reader dismissed');
+mess(37,'Scroll through an oversized Unicode body',reading,async ({driver:d,capture})=>{
+  await d.open('Photos'); await d.label(/雪 END$/); await d.at(110,300);
+  const first=await d.label('Done'); assert.ok(!control(first,'Next')); await capture('first-page');
+  await d.wheel(40000);
+  await d.wait(s=>labels(s,/END$/).length>=2 && pane(s).pos===pane(first).pos,'end of reader without scrolling chat');
+  await capture('last-page'); await d.click('Done'); await d.wait(s=>!control(s,'Done'),'reader dismissed');
 });
 mess(38,'Expand an image and dismiss it',text,async ({driver:d,capture})=>{
   await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
@@ -344,15 +346,17 @@ add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-04
     const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
   }
 });
-add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f})=>{
+add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('View'); await d.click('4 · Thinking');
   await d.wait(s=>has(s,'View') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
-  await d.click('More'); await d.click('Oldest first'); await d.label('Newest first');
+  await d.click('More'); await d.label('Oldest first'); await capture('actions');
+  await d.click('Oldest first'); await d.click('More'); await d.label('Newest first');
+  await d.click('Cancel'); await d.wait(s=>!control(s,'Newest first'),'dismiss conversation actions');
 });
 add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');
   assert.ok(has(stats,'5s') && has(stats,'Cost: not recorded'));
-  await capture('stats'); await d.click('CLOSE'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
+  await capture('stats'); await d.click('Done'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
   assert.deepEqual(f.events.filter(e=>e.op && e.op!=='detail').map(e=>e.op),['statistics']);
 });
 add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic session',detail,async ({driver:d,fixture:f})=>{

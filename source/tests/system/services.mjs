@@ -73,6 +73,11 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
           return input.id === lineRoom && input.event === '$helm-svc' ? {result:{...input}} : {status:503};
         }
         if (method === 'mess.packs' || method === 'mess.media') record({...input, kind:method});
+        // Allow the picker to navigate from the cached catalog while the worker refreshes it.
+        if (method==='mess.packs' && input.action==='list' && fixture.state.slowCatalog) {
+          fixture.state.slowCatalog=false;
+          await new Promise(resolve=>setTimeout(resolve,1800));
+        }
         if (method === 'mess.media' && input.id === photos) {
           const image = input.event === extra[0].id;
           const preview = await base.callModule(role,'mess.packs',{action:'media', id:lineRoom,

@@ -45,8 +45,6 @@ void rf_ui_purge(RFUIContext *ui)
   ui->ink_bytes = 0;
 }
 
-static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
-                         int size, int lines, int bold, SDL_Color color);
 
 typedef enum { INK, DIM, BRASS, SIGNAL } Tone;
 typedef struct { int size, bold; Tone tone; } Font;
@@ -175,8 +173,8 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
-static void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
-                         int size, int lines, int bold, SDL_Color color)
+void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
+                  int size, int lines, int bold, SDL_Color color)
 {
   if (!text[0] || width <= 0) return;
   RFInk *hit = NULL;

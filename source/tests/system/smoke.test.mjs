@@ -22,7 +22,7 @@ test('one global sync header reports partial failure, offline and recovery', {ti
     await f.online();
     await d.click('Retry Now');
     await d.label('Mail sync paused');
-    await d.click('Close');
+    await d.click('Done');
     await d.click('Fixture LINE');
     checkHeader(await d.wait(s=>s.leaf===3 && !s.moving,'settled conversation'));
     await d.click('Sync Status');
@@ -82,7 +82,7 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     } finally { release(); }
     await d.label('Up to date');
     await d.label('Sync Now');
-    await d.click('Close');
+    await d.click('Done');
     await new Promise(resolve=>setTimeout(resolve,1200));
     mailSync.enabled=false;
     await d.reload();
@@ -122,6 +122,9 @@ test('Mail toolbar targets the open item, confirms trash and keeps the list in s
     await d.wait(s=>s.controls.some(c=>c.text==='Read' && !c.disabled),'unread again');
     await d.click('Delete'); await d.click('Cancel');
     assert.ok(!f.events.some(e=>e.action==='move'));
+    await d.click('Delete'); await d.label('Move to Trash?');
+    await d.at(4,4); await d.label('Move to Trash?');
+    await d.press('Escape'); await d.wait(s=>!s.labels.some(l=>l.text==='Move to Trash?'),'cancel without trash');
     await d.click('Delete'); await d.click('Move to Trash');
     await d.wait(s=>s.leaf===4 && !s.labels.some(l=>l.text==='Test letter'),'removed from list');
     await d.click('Read letter'); await d.label('Second body'); await d.click('Archive');

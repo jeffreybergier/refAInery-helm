@@ -134,11 +134,6 @@ static void draw_pane(App *app)
   const RFTheme *theme = app->theme;
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);
-  if (app->pane->stats_open || app->pane->agents_open || app->pane->more_open) {
-    RFControls overlay = paint_pass(app,0);
-    modal_controls(app,&overlay);
-    return;
-  }
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
   if (app->slide > 0 && app->room_transition) {
@@ -212,99 +207,13 @@ static void draw_pane(App *app)
     rf_plate(app->renderer,(SDL_Rect){10,y-46,app->width-20,44},theme,RF_STATE_NORMAL);
     rf_label(&app->ui,p->toast,18,y-41,app->width-36,2,RF_FOOTER);
   }
-  if (app->pane->reply_open && app->pane->screen == DETAIL) {
-    rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);
-    rf_label(&app->ui, "QUOTED MESSAGE", 28, 86, 300, 1, RF_PANEL_TITLE);
-    rf_label(&app->ui, app->pane->reply_author, 28, 116, 304, 1, RF_SIGNAL);
-    rf_label(&app->ui, app->pane->reply_body, 28, 142, 304, 6, RF_NOTE);
-  }
-  if (app->pane->picker_view) {
-    rf_plate(app->renderer, picker_plate(app), theme, RF_STATE_NORMAL);
-    int cap = picker_row_cap(app);
-    if (app->pane->picker_view == 1) {
-      rf_label(&app->ui, "LINE PACKS", 28, 76, 300, 1, RF_PANEL_TITLE);
-      size_t n = app->pane->picker_packs_n < (size_t)cap
-        ? app->pane->picker_packs_n : (size_t)cap;
-      if (!n)
-        rf_label(&app->ui, app->pane->picker_pack_total ? "Loading packs…"
-                                          : "No packs available",
-              28, PICKER_TOP, 304, 1, RF_NOTE_MUTED);
-      for (size_t i = 0; i < n; ++i) {
-        const RFPack *pack = &app->pane->picker_packs[i];
-        char line[RF_TITLE_SIZE + 32];
-        (void)snprintf(line, sizeof line, "%s%s", pack->name,
-                       pack->imported ? "" : "  · not imported");
-        rf_label(&app->ui, line, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 3, 296, 1, RF_NOTE);
-        rf_label(&app->ui, pack->kind, 32, PICKER_TOP + (int)i * PICKER_ROW_H + 21,
-              296, 1, RF_FOOTNOTE);
-      }
-      if (app->pane->picker_pack_total > (long)n) {
-        char more[48];
-        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
-                       app->pane->picker_pack_total);
-        rf_label(&app->ui, more, 28, picker_button_row(app) - 18, 300, 1, RF_FOOTNOTE);
-      }
-    } else {
-      rf_label(&app->ui, app->pane->picker_kind[0] ? app->pane->picker_kind : "ASSETS", 28, 76,
-            300, 1, RF_PANEL_TITLE);
-      size_t n = app->pane->picker_assets_n < (size_t)cap
-        ? app->pane->picker_assets_n : (size_t)cap;
-      if (!n)
-        rf_label(&app->ui, app->pane->picker_asset_total ? "Loading assets…" : "No assets",
-              28, PICKER_TOP, 304, 1, RF_NOTE_MUTED);
-      for (size_t i = 0; i < n; ++i) {
-        int ty = PICKER_TOP + (int)i * PICKER_ROW_H;
-        int thumb = -1;
-        char event[RF_PACK_MEDIA_EVENT_SIZE];
-        /* Only ready-state textures render: the key is the same one the
-         * worker reap stored (parts.h media-key layout, pack event). */
-        if (rf_pack_media_event_of(event, sizeof event, app->pane->picker_pack,
-                                   app->pane->picker_assets[i].id) == 0) {
-          char key[MEDIA_KEY_SIZE];
-          (void)rf_media_key_of(key, sizeof key, app->pane->thread, event, 0);
-          for (int c = 0; c < PICKER_MEDIA_CACHE; ++c)
-            if (app->picker_tex[c] && !strcmp(app->picker_key[c], key)) {
-              thumb = c;
-              break;
-            }
-        }
-        if (thumb >= 0) {
-          /* 32px slot, aspect-fit, vertically centered in the row. */
-          int tw = app->picker_w[thumb] * 32 /
-                   (app->picker_h[thumb] ? app->picker_h[thumb] : 1);
-          int th = 32;
-          if (tw > 32) {
-            tw = 32;
-            th = app->picker_h[thumb] * 32 /
-                 (app->picker_w[thumb] ? app->picker_w[thumb] : 1);
-          }
-          if (tw < 8) tw = 8;
-          if (th < 8) th = 8;
-          SDL_Rect dst = { 32, ty + 4 + (32 - th) / 2, tw, th };
-          SDL_RenderCopy(app->renderer, app->picker_tex[thumb], NULL, &dst);
-        }
-        rf_label(&app->ui, app->pane->picker_assets[i].name, thumb >= 0 ? 72 : 32, ty + 11,
-              thumb >= 0 ? 256 : 296, 1, RF_NOTE);
-      }
-      if (app->pane->picker_asset_total > (long)n) {
-        char more[48];
-        (void)snprintf(more, sizeof more, "Showing %zu of %ld", n,
-                       app->pane->picker_asset_total);
-        rf_label(&app->ui, more, 28, picker_button_row(app) - 18, 300, 1, RF_FOOTNOTE);
-      }
-    }
-  }
-  RFControls pass = paint_pass(app, 0);
-  if (app->pane->tier_open) {
-    rf_plate(app->renderer, (SDL_Rect){ 12, 22, app->width - 24, 278 }, theme, RF_STATE_NORMAL);
-    rf_label(&app->ui, "TRANSCRIPT DETAIL", 28, 39, app->width - 56, 1, RF_PANEL_TITLE);
-  }
-  if (app->pane->reader.text) {
-    rf_plate(app->renderer, (SDL_Rect){ 6, 6, app->width - 12, app->height - 12 }, theme, RF_STATE_NORMAL);
-    (void)reader_page(&app->pane->reader, app->width, app->height, &app->ui);
-  }
-  modal_controls(app, &pass);
-  draw_feedback(app);
+  int layer=pane_layer(p);
+  if (layer) {
+    SDL_Rect previous=layer_begin(app,&p->presentation,layer!=PRESENT_MENU && layer!=PRESENT_TEXT && layer!=PRESENT_STATS);
+    RFControls pass=paint_pass(app,0);
+    modal_controls(app,&pass);
+    SDL_RenderSetViewport(app->renderer,&previous);
+  } else draw_feedback(app);
 }
 
 #endif

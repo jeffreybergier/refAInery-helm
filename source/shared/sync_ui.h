@@ -63,8 +63,9 @@ static void sync_row(App *app, const char *name, RFSyncRow row, int x, int y, in
 
 static void sync_dialog(App *app, RFControls *pass)
 {
-  int w=(int)fmin(388,app->viewport_w-12), h=(int)fmin(396,app->height-10);
-  int left=(app->viewport_w-w)/2, top=(app->height-h)/2, x=left+14, width=w-28;
+  int w=app->multi ? (int)fmin(388,app->viewport_w-12) : app->viewport_w;
+  int h=(int)fmin(396,app->height-10);
+  int left=(app->viewport_w-w)/2, top=(app->height-h)/(app->multi ? 2 : 1), x=left+14, width=w-28;
   int disabled=0;
   const char *action="Sync Now";
 #ifdef RF_NOC_CLIENT
@@ -75,10 +76,7 @@ static void sync_dialog(App *app, RFControls *pass)
   else if (app->sync_level==RF_SYNC_STOP) action="Retry Now";
 #endif
   if (pass->paint) {
-    SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
-    rf_fill(app->renderer,(SDL_Rect){0,0,app->viewport_w,app->height},(SDL_Color){0,0,0,140});
-    SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
-    rf_plate(app->renderer,(SDL_Rect){left,top,w,h},app->theme,RF_STATE_NORMAL);
+    surface(app,(SDL_Rect){left,top,w,h},6,!app->multi);
     rf_label(&app->ui,"Sync Status",x,top+12,width,1,RF_NAV_TITLE);
 #ifdef RF_NOC_CLIENT
     int step=(h-146)/7, y=top+79;
@@ -94,7 +92,7 @@ static void sync_dialog(App *app, RFControls *pass)
     rf_label(&app->ui,app->writable ? "Read & write · Local cache" : "Read only · Local cache",x,y+6*step,width,1,RF_CAPTION);
 #endif
   }
-  rf_button(pass,ELEM_SYNC_CLOSE,(SDL_Rect){x,top+h-52,width/2-4,40},"Close");
+  rf_button(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done");
   rf_control(pass,(RFControl){.id=ELEM_SYNC_NOW,.title=action,.disabled=disabled,
-    .frame={x+width/2+4,top+h-52,width/2-4,40}});
+    .frame={x,top+h-52,width,44}});
 }

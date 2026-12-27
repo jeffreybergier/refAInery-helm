@@ -1,0 +1,194 @@
+#ifndef HELM_PRESENTATION_CONTROLS_H
+#define HELM_PRESENTATION_CONTROLS_H
+
+static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->list_menu==ELEM_SCOPE ? 3 : 2; }
+static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->list_menu==ELEM_SCOPE ? ELEM_SCOPE_OPTION : ELEM_SORT_OPTION; }
+
+/* Register the backdrop first; actionable rows take precedence. Blank space
+ * inside a sheet consumes the tap without dismissing it. */
+static void backdrop(App *app,RFControls *pass,SDL_Rect body,int cancel)
+{
+  if (pass->paint || pass->find_id) return;
+  if (pass->x<0 || pass->x>=app->width || pass->y<0 || pass->y>=app->height) return;
+  if (pass->x<body.x || pass->x>=body.x+body.w || pass->y<body.y || pass->y>=body.y+body.h)
+    pass->result=cancel;
+}
+
+typedef struct {
+  const char *title,*icon;
+  int id,checked,disabled,heading,separator;
+} RFMenuItem;
+typedef struct {
+  RFMenuItem *items;
+  int count,focus,dismiss;
+  enum { MENU_SINGLE, MENU_MULTIPLE, MENU_COMMAND } mode;
+} RFMenu;
+
+/* A multiple-choice consumer keeps its item array and re-presents after
+ * each toggle. Commands do not change the check state. */
+static int menu_choose(RFMenu *m,int index)
+{
+  if (index<0 || index>=m->count) return 0;
+  RFMenuItem *item=&m->items[index];
+  if (!item->id || item->disabled || item->heading) return 0;
+  if (m->mode==MENU_MULTIPLE) item->checked=!item->checked;
+  if (m->mode==MENU_SINGLE)
+    for (int i=0;i<m->count;++i) m->items[i].checked=i==index;
+  m->dismiss=m->mode!=MENU_MULTIPLE;
+  return item->id;
+}
+
+static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
+{
+  int width=(int)fmin(app->width-16,preferred);
+  int count=(int)fmin(menu->count,fmax(1,(app->height-24)/44));
+  int first=(int)fmax(0,menu->focus-count+1);
+  int height=count*44+8;
+  int x=(int)fmax(8,fmin(anchor.x,app->width-width-8));
+  int y=anchor.y-height-6;
+  if (y<8) y=(int)fmax(0,fmin(anchor.y+anchor.h+6,app->height-height));
+  SDL_Rect body={x,y,width,height};
+  backdrop(app,pass,body,ELEM_LIST_DISMISS);
+  if (pass->paint) surface(app,body,4,0);
+  for (int i=0;i<count;++i) {
+    SDL_Rect b={x+4,y+4+i*44,width-8,44};
+    const RFMenuItem *item=&menu->items[first+i];
+    RFState state=rf_control(pass,(RFControl){.id=item->id,.title=item->title,.frame=b,.style=RF_CUSTOM,
+      .disabled=item->disabled || item->heading,.selected=item->checked});
+    if (!pass->paint) continue;
+    if (state!=RF_STATE_NORMAL || first+i==menu->focus) rf_fill(app->renderer,b,app->theme->edge);
+    if (item->separator) rf_fill(app->renderer,(SDL_Rect){b.x,b.y,b.w,1},app->theme->edge);
+    const char *mark=item->checked ? "✓" : item->icon;
+    if (mark) rf_label(&app->ui,mark,b.x+6,b.y+11,24,1,RF_SIGNAL);
+    rf_label(&app->ui,item->title,b.x+30,b.y+11,b.w-32,1,item->heading ? RF_CAPTION : item->disabled ? RF_BODY_MUTED : RF_BODY);
+  }
+}
+
+static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *title,int danger,int disabled)
+{
+  RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=b,.style=RF_CUSTOM,.disabled=disabled});
+  if (!pass->paint) return;
+  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
+  SDL_Color color=app->theme->brass;
+  if (danger) color=app->theme==&rf_cleanroom ? (SDL_Color){182,36,56,255} : (SDL_Color){255,133,139,255};
+  if (disabled) color=app->theme->dim;
+  int inset=(int)fmax(6,(b.w-(int)strlen(title)*8)/2);
+  rf_text_draw(&app->ui,title,b.x+inset,b.y+(b.h-20)/2,b.w-inset-3,15,1,1,color);
+}
+
+static void conversation_actions(App *app,RFControls *pass)
+{
+  Pane *p=app->pane;
+  int ids[5],n=0;
+  if (!p->request_only) ids[n++]=ELEM_ORDER;
+  if (app->writable) {
+    if (!p->request_only) ids[n++]=ELEM_TOOL0;
+    if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
+    if (!p->request_only && (p->steer || (p->can_queue && p->can_cancel && !strncmp(p->agent_id,"agent-",6)))) ids[n++]=ELEM_TOOL0+4;
+    if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
+  }
+  const char *titles[]={"Mark as read","Wrap up","Cancel goal","",p->steer ? "Return to reply" : "Steer agent"};
+  int h=44+n*46, w=(int)fmin(380,app->width-24);
+  int bottom=app->multi ? chip_box(app,3).y-6 : app->height-12;
+  if (bottom<h+60) bottom=app->height-6;
+  SDL_Rect body={app->width-w-12,bottom-h-54,w,h};
+  SDL_Rect cancel={body.x,bottom-46,w,46};
+  backdrop(app,pass,(SDL_Rect){body.x,body.y,w,h+54},ELEM_MENU_CLOSE);
+  if (pass->paint) {
+    surface(app,body,4,0);
+    surface(app,cancel,4,0);
+    rf_label(&app->ui,"Conversation",body.x+w/2-48,body.y+12,140,1,RF_DETAIL);
+  }
+  for (int i=0;i<n;++i) {
+    int id=ids[i];
+    const char *title=id==ELEM_ORDER ? (p->newest ? "Newest first" : "Oldest first") : titles[id-ELEM_TOOL0];
+    SDL_Rect row={body.x+3,body.y+43+i*46,w-6,44};
+    if (pass->paint) rf_fill(app->renderer,(SDL_Rect){row.x,row.y-1,row.w,1},app->theme->edge);
+    action_row(app,pass,row,id,title,id==ELEM_TOOL0+2,0);
+  }
+  action_row(app,pass,cancel,ELEM_MENU_CLOSE,"Cancel",0,0);
+}
+
+static int trash_allowed(App *app)
+{
+  Pane *p=app->pane;
+  const RFMailQuery *q=&p->mail.query,*target=&p->trash_target;
+  return p->workspace==MAIL_READ && mail_writable(app,p) && !p->mail.pending && !p->mail.status &&
+    !strcmp(q->account,target->account) && !strcmp(q->folder,target->folder) && !strcmp(q->key,target->key) &&
+    mail_destination(app,"trash");
+}
+
+static void confirmation(App *app,RFControls *pass)
+{
+  Pane *p=app->pane;
+  int goal=p->cancel_armed;
+  int enabled=goal ? app->writable && p->can_cancel && p->request_id[0] && !strcmp(p->request_id,p->cancel_target) : trash_allowed(app);
+  int w=(int)fmin(336,app->viewport_w-32),stack=w<300;
+  int h=158+stack*46;
+  SDL_Rect b={(app->viewport_w-w)/2,(app->height-h)/2,w,h};
+  if (pass->paint) {
+    surface(app,b,4,0);
+    rf_label(&app->ui,goal ? "Cancel Goal?" : "Move to Trash?",b.x+w/2-66,b.y+15,w-24,1,RF_NAV_TITLE);
+    rf_label(&app->ui,goal ? "This will interrupt the running goal." : "This message will move to the Trash mailbox.",b.x+16,b.y+50,w-32,2,RF_DETAIL);
+    rf_fill(app->renderer,(SDL_Rect){b.x,b.y+106,w,1},app->theme->edge);
+  }
+  SDL_Rect row={b.x+4,b.y+108,stack ? w-8 : (w-8)/2,46};
+  action_row(app,pass,row,goal ? ELEM_KEEP : ELEM_MAIL_CANCEL,goal ? "Keep Running" : "Cancel",0,0);
+  if (stack) row.y+=46; else row.x+=row.w;
+  action_row(app,pass,row,goal ? ELEM_CANCEL_GOAL : ELEM_MAIL_CONFIRM,goal ? "Cancel Goal" : "Move to Trash",1,!enabled);
+}
+
+static void sheet_header(App *app,RFControls *pass,const char *title,int done)
+{
+  SDL_Rect s=sheet_bounds(app);
+  backdrop(app,pass,s,done);
+  if (pass->paint) {
+    surface(app,s,6,!app->multi);
+    rf_fill(app->renderer,(SDL_Rect){s.x+s.w/2-20,s.y+7,40,4},app->theme->dim);
+    int left=app->pane->picker_view==2 ? 92 : 16;
+    rf_label(&app->ui,title,s.x+left,s.y+27,s.w-left-84,1,RF_PANEL_TITLE);
+    rf_fill(app->renderer,(SDL_Rect){s.x,s.y+62,s.w,1},app->theme->edge);
+  }
+  rf_control(pass,(RFControl){.id=ELEM_GRAB,.style=RF_CUSTOM,.frame={s.x,s.y,s.w,60}});
+  rf_button(pass,done,(SDL_Rect){s.x+s.w-80,s.y+15,72,44},"Done");
+}
+
+static void pack_sheet(App *app,RFControls *pass)
+{
+  Pane *p=app->pane;
+  int assets=p->picker_view==2;
+  SDL_Rect s=sheet_bounds(app);
+  sheet_header(app,pass,assets ? p->picker_kind : "LINE PACKS",ELEM_PICKERCLOSE);
+  if (assets) {
+    rf_button(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"‹ Packs");
+    if (!picker_pack_imported(app))
+      rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
+  }
+  size_t count=assets ? p->picker_assets_n : p->picker_packs_n;
+  if (!count && pass->paint) {
+    long total=assets ? p->picker_asset_total : p->picker_pack_total;
+    rf_label(&app->ui,p->notice ? p->notice : total ? "Loading…" : assets ? "No assets" : "No packs available",
+             s.x+16,s.y+80,s.w-32,2,RF_NOTE_MUTED);
+  }
+  for (int i=0;i<picker_row_cap(app) && (size_t)i<count;++i) {
+    SDL_Rect b=picker_row_box(app,i);
+    const char *name=assets ? p->picker_assets[i].name : p->picker_packs[i].name;
+    RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+i,.frame=b,.style=RF_CUSTOM,.title=name});
+    if (!pass->paint) continue;
+    if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
+    if (!assets) {
+      rf_label(&app->ui,name,b.x+4,b.y+3,b.w-8,1,RF_NOTE);
+      rf_label(&app->ui,p->picker_packs[i].imported ? p->picker_packs[i].kind : "Not imported",b.x+4,b.y+24,b.w-8,1,RF_FOOTNOTE);
+      continue;
+    }
+#ifdef RF_NOC_CLIENT
+    int thumb=pack_texture(app,p->thread,p->picker_pack,p->picker_assets[i].id,0);
+    if (thumb>=0) {
+      SDL_Rect dst=chat_fit((SDL_Rect){b.x+4,b.y,b.w-8,56},app->picker_w[thumb],app->picker_h[thumb]);
+      SDL_RenderCopy(app->renderer,app->picker_tex[thumb],NULL,&dst);
+    }
+#endif
+    rf_label(&app->ui,name,b.x+4,b.y+58,b.w-8,1,RF_FOOTNOTE);
+  }
+}
+#endif

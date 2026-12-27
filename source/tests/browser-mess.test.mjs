@@ -196,6 +196,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 's');
   await waitFor(() => seen.stats > 0, 'Stats did not reach NOC');
   await pw('press', tab, 'Escape');
+  // Non-instrumented builds have no frame probe. The dashboard retains
+  // keyboard ownership through its 340 ms exit; don't send through it.
+  await delay(500);
   await pw('press', tab, 't');
   await pw('press', tab, '4');
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');

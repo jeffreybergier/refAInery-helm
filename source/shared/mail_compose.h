@@ -120,8 +120,11 @@ static int mail_activate(App *app,int id)
     else if (m->token[0]) mail_end_review(app);
     else if (m->draft && mail_save(app,p)) { mail_close_draft(app); p->notice="Draft saved on this device"; }
   } else if (id==ELEM_MAIL_CONFIRM) {
-    if (m->confirming && mail_destination(app,"trash")) mail_submit(app,MAIL_TRASH,0);
-    else if (m->token[0]) mail_submit(app,MAIL_QUEUE,0);
+    if (m->confirming) {
+      m->confirming=0;
+      if (trash_allowed(app)) mail_submit(app,MAIL_TRASH,0);
+      else p->notice="Message changed · check before retrying";
+    } else if (m->token[0]) mail_submit(app,MAIL_QUEUE,0);
   } else if (m->draft) {
     if (m->token[0]) return 1;
     if (id==ELEM_COMPOSER) { p->notice=NULL; p->writing=1; start_text(app,composer_box(app)); }
@@ -129,7 +132,7 @@ static int mail_activate(App *app,int id)
       mail_edit_field(app,id-ELEM_MAIL_FIELD);
     else if (id==ELEM_MAIL_REVIEW) mail_submit(app,MAIL_REVIEW,0);
   } else if (!m->confirming) {
-    if (id==ELEM_MAIL_DELETE && mail_destination(app,"trash")) { m->confirming=1; p->notice="Move this message to Trash?"; }
+    if (id==ELEM_MAIL_DELETE && mail_destination(app,"trash")) { m->confirming=1; p->trash_target=m->query; p->notice=NULL; }
     else if (id==ELEM_MAIL_ARCHIVE && mail_destination(app,"archive")) mail_submit(app,MAIL_ARCHIVE,0);
     else if (id==ELEM_MAIL_READ) mail_submit(app,MAIL_SEEN,0);
     else if (id==ELEM_MAIL_REPLY || id==ELEM_MAIL_FORWARD) mail_submit(app,MAIL_DRAFT,id==ELEM_MAIL_FORWARD);

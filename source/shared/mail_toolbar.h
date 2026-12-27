@@ -21,13 +21,12 @@ static void mail_controls(App *app,RFControls *pass)
   if (!mail_writable(app,p) || m->status) return;
   int busy=m->pending!=MAIL_IDLE;
   SDL_Rect row=toolbar_box(app);
-  if (m->confirming || m->token[0]) {
+  if (m->token[0]) {
     row.y=footer_top(app)+6;
     row.w=(row.w-6)/2;
-    rf_control(pass,(RFControl){.id=ELEM_MAIL_CANCEL,.frame=row,.disabled=busy,.title=m->confirming ? "Cancel" : "Edit"});
+    rf_control(pass,(RFControl){.id=ELEM_MAIL_CANCEL,.frame=row,.disabled=busy,.title="Edit"});
     row.x+=row.w+6;
-    rf_control(pass,(RFControl){.id=ELEM_MAIL_CONFIRM,.frame=row,.disabled=busy || (m->confirming && !mail_destination(app,"trash")),
-      .title=m->confirming ? "Move to Trash" : "Queue"});
+    rf_control(pass,(RFControl){.id=ELEM_MAIL_CONFIRM,.frame=row,.disabled=busy,.title="Queue"});
     return;
   }
   if (m->draft) {

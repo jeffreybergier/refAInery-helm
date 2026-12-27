@@ -19,7 +19,9 @@ typedef struct {
 
 typedef enum {
   RF_ICON_ROBOT, RF_ICON_SUN, RF_ICON_MOON, RF_ICON_CLOSE, RF_ICON_NEXT,
-  RF_ICON_DISC, RF_ICON_HALO, RF_ICON_DOT, RF_ICON_COUNT
+  RF_ICON_DISC, RF_ICON_HALO, RF_ICON_DOT,
+  RF_ICON_INBOX, RF_ICON_DRAFTS, RF_ICON_SENT, RF_ICON_ARCHIVE,
+  RF_ICON_JUNK, RF_ICON_TRASH, RF_ICON_FOLDER, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */

@@ -41,7 +41,11 @@ export async function services({floor, sms, mailSync} = {}) {
           if (mailSync || action==='sync') return {status:503};
           if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail'},{name:'Offline'}]}};
           if (q.account !== 'Test & Mail') return {status:503};
-          if (action === 'mailboxes') return {result:{mailboxes:[{name:'Inbox',id:'in+box'}]}};
+          if (action === 'mailboxes') return {result:{mailboxes:[
+            {name:'Archive - 2026',id:'annual'}, {name:'Deleted Messages',id:'bin',role:'trash'},
+            {name:'Junk',id:'spam',role:'junk'}, {name:'Receipts',id:'other'},
+            {name:'Archive',id:'vault',role:'archive'}, {name:'Sent Messages',id:'out',role:'sent'},
+            {name:'Inbox',id:'in+box',role:'inbox'}, {name:'Drafts',id:'draft',role:'drafts'}]}};
           if (q.mailbox !== 'in+box') return {status:400};
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},

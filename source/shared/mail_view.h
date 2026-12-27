@@ -2,9 +2,30 @@
 #define RF_MAIL_VIEW_H
 /* Each Mail depth owns its local projection and scrolling state. */
 static const RFMailRow workspaces[] = {
-  { "", "Chats", "LINE, iMessage and SMS", 0 },
-  { "", "Mail", "Accounts and mailboxes", 0 }
+  { .title="Chats", .subtitle="LINE, iMessage and SMS" },
+  { .title="Mail", .subtitle="Accounts and mailboxes" }
 };
+
+/* Never infer roles from display names (e.g. Archive - 2026). */
+static const struct { const char *role; RFIcon icon; } mailbox_roles[] = {
+  {"inbox", RF_ICON_INBOX}, {"drafts", RF_ICON_DRAFTS}, {"sent", RF_ICON_SENT},
+  {"archive", RF_ICON_ARCHIVE}, {"junk", RF_ICON_JUNK}, {"trash", RF_ICON_TRASH},
+  {NULL, RF_ICON_FOLDER}
+};
+
+static void mailbox_draw(App *app, const RFMailView *m, int row, int x, int y, int width, RFState state)
+{
+  const RFMailRow *item=&m->rows[row];
+  const RFTheme *t=app->theme;
+  RFIcon icon=mailbox_roles[item->folder_rank].icon;
+  int special=icon!=RF_ICON_FOLDER;
+  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x+14,y,width-28,60},t->plate);
+  if (!special && row && m->rows[row-1].folder_rank!=item->folder_rank)
+    rf_fill(app->renderer,(SDL_Rect){x+18,y,width-36,2},t->edge);
+  rf_icon(&app->ui,icon,x+34,y+30,special ? t->brass : t->dim);
+  rf_label(&app->ui,item->title,x+60,y+20,width-103,1,special ? RF_ROW_TITLE : RF_BODY);
+  rf_icon(&app->ui,RF_ICON_NEXT,x+width-26,y+30,t->dim);
+}
 
 static const char *workspace_title(RFWorkspace w)
 {
@@ -29,6 +50,10 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
   else if (row < m->count) {
     const RFMailRow *item = &m->rows[row];
     title = item->title; sub = item->subtitle;
+    if (p->workspace == MAIL_FOLDERS) {
+      mailbox_draw(app,m,row,x,y,width,state);
+      return;
+    }
     if (p->workspace == MAIL_LIST) {
       const char *sender = strstr(sub,"  ");
       sender = sender && sender[2] ? sender+2 : title;
@@ -82,6 +107,13 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
 }
 
 #ifdef RF_NOC_CLIENT
+static int mailbox_compare(const void *left,const void *right)
+{
+  const RFMailRow *a=left, *b=right;
+  if (a->folder_rank!=b->folder_rank) return a->folder_rank-b->folder_rank;
+  return a->source_index-b->source_index;
+}
+
 static int mail_project(App *app,Pane *p,int legacy)
 {
   RFMailView *m = &p->mail;
@@ -119,9 +151,17 @@ static int mail_project(App *app,Pane *p,int legacy)
        * prefix before the date. Decode once, never test the sender or subject. */
       const char *sub=(const char *)sqlite3_column_text(s,2);
       if (!sub) sub="";
+      if (p->workspace==MAIL_FOLDERS) {
+        int rank=0;
+        while (mailbox_roles[rank].role && strcmp(mailbox_roles[rank].role,sub)) ++rank;
+        r->folder_rank=rank;
+        r->source_index=m->count-1;
+      }
       r->unread=p->workspace==MAIL_LIST && !strncmp(sub,"Unread  ",8);
       sqlite3_snprintf(sizeof r->subtitle,r->subtitle,"%!.128s",sub+(r->unread ? 8 : 0));
     }
+    if (p->workspace==MAIL_FOLDERS && m->count>1)
+      qsort(m->rows,(size_t)m->count,sizeof *m->rows,mailbox_compare);
     m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable — retry" :
       (m->count || m->next[0]) ? NULL : "Empty — refresh";
     p->count = m->status ? 1 : m->count + !!m->next[0] + 1;

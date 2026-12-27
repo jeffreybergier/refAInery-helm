@@ -9,7 +9,7 @@ typedef struct {
 } RFMailQuery;
 typedef struct {
   char id[RF_ID_SIZE], title[RF_TITLE_SIZE], subtitle[RF_TITLE_SIZE];
-  int unread;
+  int unread, folder_rank, source_index;
 } RFMailRow;
 typedef struct {
   RFMailQuery query;

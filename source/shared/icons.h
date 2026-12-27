@@ -11,6 +11,7 @@
 #pragma GCC diagnostic pop
 #endif
 #include "icon_paths.h"
+#include "mail_icon_paths.h"
 
 typedef struct {
   stbtt_vertex *path;
@@ -29,6 +30,13 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_DISC] = GLYPH(circle, 36, 256, 192, 512),
   [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
   [RF_ICON_DOT] = GLYPH(circle, 12, 256, 192, 512),
+  [RF_ICON_INBOX] = GLYPH(inbox, 22, 256, 192, 512),
+  [RF_ICON_DRAFTS] = GLYPH(drafts, 21, 256, 192, 512),
+  [RF_ICON_SENT] = GLYPH(sent, 22, 295, 199, 558),
+  [RF_ICON_ARCHIVE] = GLYPH(archive, 22, 256, 192, 512),
+  [RF_ICON_JUNK] = GLYPH(junk, 22, 256, 208, 516),
+  [RF_ICON_TRASH] = GLYPH(trash, 21, 224, 200, 528),
+  [RF_ICON_FOLDER] = GLYPH(folder, 20, 256, 208, 512),
 };
 #undef GLYPH
 

@@ -44,9 +44,26 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     mailSync.enabled=false;
     await d.reload();
     await d.click('MESS'); await d.click('Mail'); await d.click('Cached mail');
+    const folders=await d.label('Local inbox');
+    const folderNames=folders.labels.filter(l=>l.screen===folders.leaf).map(l=>l.text);
+    assert.ok(folderNames.includes('Archive') && folderNames.indexOf('Archive')<folderNames.indexOf('Archive - 2026'));
     await d.click('Local inbox'); await d.click('Cached subject'); await d.label('Offline letter');
     assert(!f.events.some(e=>e.kind==='mess.mail' && e.action!=='sync'));
   },{mailSync});
+});
+
+test('Mail groups role icons ahead of ordinary folders, including yearly archives', {timeout:30000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    const s=await d.label('Inbox');
+    const p=s.panes.find(p=>p.screen===s.leaf);
+    const names=['Inbox','Drafts','Sent Messages','Archive','Junk','Deleted Messages','Archive - 2026','Receipts'];
+    const labels=s.labels.filter(l=>l.screen===s.leaf && names.includes(l.text));
+    assert.deepEqual(labels.map(l=>l.text),names);
+    for (let i=0;i<6;++i) assert.ok(await d.count([255,163,120],{x:16,y:p.top+i*60+10,w:40,h:40})>25,names[i]);
+    assert.ok(await d.count([64,64,87],{x:24,y:p.top+358,w:300,h:5})>=275);
+    assert.equal(await d.count([255,163,120],{x:16,y:p.top+370,w:40,h:40}),0);
+  });
 });
 
 test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async () => {

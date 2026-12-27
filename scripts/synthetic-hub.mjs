@@ -202,7 +202,13 @@ const hub = {
       if (q.page===key) return {result:{messages:[{id:'1',subject:'Cached subject',hydrate:true,ref}]}};
       if (q.bodies===ref) return {result:{bodies:[{ref,text:'Offline letter',html:'<script>ignored</script>'}]}};
       if (q.since===key) return {result:{unchanged:true}};
-      return {result:{revision:key,accounts:[{name:'Cached mail',folders:[{id:'f',name:'Local inbox',pages:[{key,archive:false}]}]}]}};
+      const folders=[
+        {id:'year',name:'Archive - 2026'}, {id:'trash',name:'Deleted Messages',role:'trash'},
+        {id:'junk',name:'Junk',role:'junk'}, {id:'sent',name:'Sent Messages',role:'sent'},
+        {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
+        {id:'f',name:'Local inbox',role:'inbox',pages:[{key,archive:false}]}
+      ].map(folder=>({pages:[],...folder}));
+      return {result:{revision:key,accounts:[{name:'Cached mail',folders}]}};
     }
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },

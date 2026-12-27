@@ -4,7 +4,7 @@
 #import <AIKeychainStore.h>
 #include "account.h"
 #include "noc_platform.h"
-#include <SDL_syswm.h>
+#include "window.h"
 
 static NSString *const kAccount = @"refAInery.HELM";
 
@@ -372,13 +372,12 @@ int rf_ios_account(SDL_Window *window, const RFTheme *editing)
     int found = rf_ios_credentials(&profile);
     rf_noc_profile_clear(&profile);
     if (!editing && found == 1) return 1;
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT) return 0;
-    UIView *host = [[info.info.uikit.window rootViewController] view];
+    const RFTheme *theme = editing ? editing : &rf_after_hours;
+    rf_ios_window_theme(window, theme);
+    UIView *host = rf_ios_host_view(window);
     if (!host) return 0;
     RFAccountView *view = [[RFAccountView alloc] initWithFrame:[host bounds]
-        theme:editing ? editing : &rf_after_hours renderer:SDL_GetRenderer(window)];
+        theme:theme renderer:SDL_GetRenderer(window)];
     [host addSubview:view];
     BOOL quit = NO;
     while (![view finished] && !quit) {

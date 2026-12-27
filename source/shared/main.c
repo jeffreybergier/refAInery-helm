@@ -55,6 +55,7 @@
 #endif
 #ifdef __IPHONEOS__
 #include "../iOS/composer.h"
+#include "../iOS/window.h"
 #ifdef RF_IOS_ACCOUNT
 #include "../iOS/account.h"
 #endif
@@ -1925,6 +1926,14 @@ static void show_quote(App *app, const char *id)
   app->dirty = 1;
 }
 
+static void apply_theme(App *app, const RFTheme *theme)
+{
+  app->theme = theme;
+#ifdef __IPHONEOS__
+  rf_ios_window_theme(app->window, theme);
+#endif
+}
+
 static const RFTheme *saved_theme(App *app)
 {
   char choice[32];
@@ -1978,7 +1987,7 @@ static void activate_control(App *app, int id)
     return;
   }
   if (id == ELEM_FINISH) {
-    app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
+    apply_theme(app, app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours);
     if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
       app->pane->notice = "Theme changed for this session only";
     wake_factory(app);
@@ -3508,7 +3517,7 @@ start_session: ;
   }
 #endif
   if (!app->networked) (void)seed(&app->store);
-  app->theme = saved_theme(app);
+  apply_theme(app, saved_theme(app));
   app->animate_feedback = !snapshot;
   wake_factory(app);
   app->enter_started = app->pane->tick_last = SDL_GetTicks();
@@ -3623,6 +3632,7 @@ start_session: ;
 cleanup:
 #ifdef __IPHONEOS__
   rf_ios_editor_close();
+  rf_ios_window_theme(window, NULL);
 #endif
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {

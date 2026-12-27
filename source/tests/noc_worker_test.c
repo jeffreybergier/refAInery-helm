@@ -20,7 +20,7 @@ static void fixture(const char *prefs)
   assert(rf_noc_worker_config(&worker, prefs, path, sizeof path) == 1);
   assert(rf_noc_worker_writable(worker)); /* isolated loopback fixture only */
   assert(rf_store_open(&db, path) == SQLITE_OK && rf_noc_outbox_init(&db));
-  assert(rf_noc_worker_health(worker, RF_MESS) == 0);
+  assert(rf_noc_status(worker).mess.state == RF_CONNECTING);
   assert(rf_noc_worker_start(worker));
   RFAsset owned = { .room = "!helm-line:fixture.test", .event = "pack:emoji-helmtest/emoji_grin" };
   RFAsset received = { .room = "!helm:fixture.test", .event = "$helm-multi", .part = 1 };
@@ -33,10 +33,9 @@ static void fixture(const char *prefs)
     complete = a && b;
     free(a); free(b);
   }
-  assert(rf_noc_worker_health(worker, RF_MESS) == 1);
-  assert(rf_noc_worker_health(worker, RF_FLOOR) == 1);
   const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
   RFSyncStatus status=rf_noc_status(worker);
+  assert(status.floor.state==RF_CURRENT && status.mess.state==RF_CURRENT);
   assert(status.floor.success && status.mess.success);
   rf_noc_refresh(worker);
   for (int i=0; i<150 && rf_noc_status(worker).refreshing; ++i) SDL_Delay(100);

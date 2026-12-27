@@ -11,7 +11,6 @@ int rf_noc_worker_writable(const RFNocWorker *worker);
 /* Enqueue one action; "statistics" takes the session key as path. */
 int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path,
                          const char *json);
-int rf_noc_mail_health(RFNocWorker *w);
 unsigned rf_noc_mail_revision(RFNocWorker *w);
 void rf_noc_mail_refresh(RFNocWorker *w);
 int rf_noc_worker_mail(RFNocWorker *worker, const RFMailQuery *query);
@@ -38,9 +37,6 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *status);
 RFSyncStatus rf_noc_status(RFNocWorker *worker);
 void rf_noc_refresh(RFNocWorker *worker);
 
-/* Independent selected-history and list poll states from noc_sync.h. */
-int rf_noc_worker_detail_health(RFNocWorker *worker);
-int rf_noc_worker_health(RFNocWorker *worker, RFModule module);
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment); the worker
  * fetches and decodes off-thread; the render loop reaps ready RGBA slots

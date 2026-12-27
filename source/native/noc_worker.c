@@ -25,7 +25,7 @@ struct RFNocWorker {
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   RFMailQuery mail;
   RFMailJob *mail_job;
-  SDL_atomic_t mail_revision, mail_refresh, mail_health;
+  SDL_atomic_t mail_revision, mail_refresh;
   char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
   RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
@@ -218,7 +218,7 @@ static int work(void *opaque)
   int backlog = 0, assets = 0;
   unsigned turns = 0;
   Uint32 mail_poll=SDL_GetTicks()-60000u;
-  int mail_work=0;
+  int mail_work=0, mail_phase=0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
     int manual=SDL_AtomicSet(&w->refresh,0);
@@ -408,8 +408,10 @@ static int work(void *opaque)
       int result=rf_mail_step(&noc,&db,catalog);
       if (catalog) mail_poll=SDL_GetTicks();
       mail_work=result>0 || (catalog && result==0);
-      int health=result<0 ? -1 : mail_work ? 0 : 1;
-      int old=SDL_AtomicSet(&w->mail_health,health);
+      /* Only the worker needs the previous phase to invalidate mail views. */
+      int phase=result<0 ? -1 : mail_work ? 0 : 1;
+      int mail_changed=result==2 || phase!=mail_phase;
+      mail_phase=phase;
       SDL_LockMutex(w->lock);
       /* An unchanged catalog still schedules a local check for missing pages.
        * Only a real manifest, page or body batch starts visible activity. */
@@ -422,8 +424,8 @@ static int work(void *opaque)
         changed=1;
       }
       SDL_UnlockMutex(w->lock);
-      if (result==2 || old!=health) SDL_AtomicIncRef(&w->mail_revision);
-      if (changed || result==2 || old!=health) wake_ui(w);
+      if (mail_changed) SDL_AtomicIncRef(&w->mail_revision);
+      if (changed || mail_changed) wake_ui(w);
     } else if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       assets = enrich(&noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
@@ -499,11 +501,6 @@ int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path, con
   return kind && strcmp(kind, "mail") && strcmp(kind,"mail-action") && enqueue(w, kind, path, json, NULL, NULL);
 }
 
-int rf_noc_mail_health(RFNocWorker *w)
-{
-  return w ? SDL_AtomicGet(&w->mail_health) : -1;
-}
-
 unsigned rf_noc_mail_revision(RFNocWorker *w)
 {
   return w ? (unsigned)SDL_AtomicGet(&w->mail_revision) : 0;
@@ -560,19 +557,6 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);
-}
-
-int rf_noc_worker_detail_health(RFNocWorker *w)
-{
-  return rf_noc_status(w).history.state;
-}
-
-int rf_noc_worker_health(RFNocWorker *w, RFModule module)
-{
-  if (!w) return 0;
-  RFSyncStatus s=rf_noc_status(w);
-  int floor=s.floor.state, mess=s.mess.state;
-  return module == RF_FLOOR ? floor : module == RF_MESS ? mess : floor < mess ? floor : mess;
 }
 
 unsigned rf_noc_worker_revision(RFNocWorker *w)

@@ -54,7 +54,9 @@ Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe 
 
 In a connected FLOOR transcript, use **Tier** (`T`, then `1`–`4`) for Goal & reports, Conversation, Activity or Thinking. Goal & reports applies to managed sessions. New transcripts start at Conversation; older cached tier-1 transcripts retain their tier until changed. A tier switch replaces that session’s cached view only after the new first page succeeds. **Oldest first / Newest first** (`O`) toggles local message order without changing the session-list sort. **Stats** (`S`) requests a fresh summary; use Prev/Next on shorter screens and Escape to close. These controls work in read-only mode.
 
-On iOS the preview uses Core Text and the system keyboard via SDL. For the iOS IPA, seed the project's SDK volume once from the archives in
+On iOS the preview uses Core Text and native UIKit editors. To check the status bar, switch between After Hours and Cleanroom, open and dismiss the keyboard, then background and reopen HELM. The header should stay below the bar and fill the width. On iOS 7 and later, expect light status text in After Hours and dark text in Cleanroom, including after restoring the saved theme. On iOS 6 the black system bar stays unchanged.
+
+For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
 ```sh

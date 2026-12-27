@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 #include "composer.h"
-#include <SDL_syswm.h>
+#include "window.h"
 
 int rf_ios_open_external(const char *url)
 {
@@ -165,29 +165,12 @@ int rf_ios_open_external(const char *url)
 
 static RFComposer *editor;
 
-static UIView *host_view(SDL_Window *window)
-{
-  SDL_SysWMinfo info;
-  SDL_VERSION(&info.version);
-  if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT) return nil;
-  return [[info.info.uikit.window rootViewController] view];
-}
-
-/* SDL 2.0.3 reports backing pixels, UIKit lays out the same view in points. */
-void rf_ios_view_points(SDL_Window *window, int *width, int *height)
-{
-  UIView *host = host_view(window);
-  if (!host || CGRectIsEmpty([host bounds])) return;
-  *width = (int)CGRectGetWidth([host bounds]);
-  *height = (int)CGRectGetHeight([host bounds]);
-}
-
 int rf_ios_editor_show(SDL_Window *window, void *context, SDL_Rect box,
                        int width, int height, SDL_Color ink, const char *draft,
                        int search)
 {
   if (width <= 0 || height <= 0) return 0;
-  UIView *host = host_view(window);
+  UIView *host = rf_ios_host_view(window);
   if (!host) return 0;
   if (!editor) editor = [[RFComposer alloc] initWithHost:host context:context
                                                      ink:ink search:!!search];

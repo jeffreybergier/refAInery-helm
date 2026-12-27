@@ -55,6 +55,7 @@
 #endif
 #ifdef __IPHONEOS__
 #include "../iOS/composer.h"
+#include "../iOS/window.h"
 #ifdef RF_IOS_ACCOUNT
 #include "../iOS/account.h"
 #endif
@@ -1464,9 +1465,12 @@ static void draw(App *app)
   rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
 #endif
   rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
+  /* Clear the entire backbuffer, including pixels outside the viewport. */
+  SDL_Color bg = app->theme->soot;
+  (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
+  (void)SDL_RenderClear(app->renderer);
   if (app->multi) {
     SDL_Rect surface = { 0, 0, app->viewport_w, app->height };
-    rf_fill(app->renderer, surface, app->theme->soot);
     for (int i = HOME; i <= (int)app->leaf; ++i) {
       SDL_Rect bounds = { pane_x(app, i), 0, app->width, app->height };
       if (bounds.x >= app->viewport_w || bounds.x + bounds.w <= 0) continue;
@@ -1956,6 +1960,14 @@ static void show_quote(App *app, const char *id)
   app->dirty = 1;
 }
 
+static void apply_theme(App *app, const RFTheme *theme)
+{
+  app->theme = theme;
+#ifdef __IPHONEOS__
+  rf_ios_window_theme(app->window, theme);
+#endif
+}
+
 static const RFTheme *saved_theme(App *app)
 {
   char choice[32];
@@ -2009,7 +2021,7 @@ static void activate_control(App *app, int id)
     return;
   }
   if (id == ELEM_FINISH) {
-    app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
+    apply_theme(app, app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours);
     if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
       app->pane->notice = "Theme changed for this session only";
     wake_factory(app);
@@ -2653,6 +2665,10 @@ static void layout(App *app, SDL_Window *window)
   int width = (int)(w * scale + 0.5), full = (int)(h * scale + 0.5);
   int height = full - (int)(full * app->keyboard_fraction + 0.5);
   int multi = w >= 2 * MIN_PANE;
+  /* A temporary window size during suspension can leave SDL inset even
+   * when the final layout is unchanged. Refit the whole drawable first. */
+  (void)SDL_RenderSetViewport(app->renderer, NULL);
+  (void)SDL_RenderSetLogicalSize(app->renderer, width, full);
   if (width == app->viewport_w && full == app->viewport_h && height == app->height && multi == app->multi) return;
   cancel_pointer(app);
   clear_hover(app);
@@ -2664,7 +2680,6 @@ static void layout(App *app, SDL_Window *window)
    * push the factory offscreen when three usable columns fit. */
   app->width = multi ? width / (width >= 3 * MIN_PANE ? 3 : 2) : width;
   if (multi && app->width > MAX_PANE) app->width = MAX_PANE;
-  (void)SDL_RenderSetLogicalSize(app->renderer, width, full);
   app->slide = 0;
   app->strip_from = app->strip_shift = app->panel_gap = 0;
   ghost_clear(&app->ghost);
@@ -2727,9 +2742,17 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       draft_flush(app);
       release_textures(app);
       break;
-    case SDL_APP_DIDENTERFOREGROUND: app->background = 0; app->dirty = 1; break;
+    case SDL_APP_DIDENTERFOREGROUND:
+      app->background = 0;
+      layout(app, window);
+      app->dirty = 1;
+      break;
     case SDL_WINDOWEVENT:
-      if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) layout(app, window);
+      if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+          event->window.event == SDL_WINDOWEVENT_RESTORED) {
+        layout(app, window);
+        app->dirty = 1;
+      }
       if (event->window.event == SDL_WINDOWEVENT_EXPOSED) app->dirty = 1;
       if (event->window.event == SDL_WINDOWEVENT_LEAVE) clear_hover(app);
       if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST) cancel_pointer(app);
@@ -3458,14 +3481,12 @@ int main(int argc, char **argv)
     return 1;
   }
   (void)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-  Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #if defined(__IPHONEOS__)
   (void)SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
-  flags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
 #endif
   boot("boot: sdl-init-ok\n");
   SDL_Window *window = SDL_CreateWindow("refAInery / Foundry", SDL_WINDOWPOS_CENTERED,
-    SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, flags);
+    SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
   boot("boot: window=%p\n", (void *)window);
 #ifdef RF_IOS_ACCOUNT
   const RFTheme *edit_account = NULL;
@@ -3541,7 +3562,7 @@ start_session: ;
   }
 #endif
   if (!app->networked) (void)seed(&app->store);
-  app->theme = saved_theme(app);
+  apply_theme(app, saved_theme(app));
   app->animate_feedback = !snapshot;
   wake_factory(app);
   app->enter_started = app->pane->tick_last = SDL_GetTicks();
@@ -3656,6 +3677,7 @@ start_session: ;
 cleanup:
 #ifdef __IPHONEOS__
   rf_ios_editor_close();
+  rf_ios_window_theme(window, NULL);
 #endif
   if (status) SDL_Log("preview: %s", SDL_GetError());
   if (app) {

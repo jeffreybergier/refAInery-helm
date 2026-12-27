@@ -43,6 +43,27 @@ test('only Read acknowledges the selected room, and failed receipts remain actio
   });
 });
 
+test('Messages combines SMS and iMessage, leaving unrelated Matrix rooms in ALL', {timeout:30000}, async () => {
+  await withBrowser(async ({driver:d}) => {
+    await d.click('MESS');
+    const all = await d.label('SMS');
+    assert.ok(all.labels.some(l => l.text === 'Sam'));
+    assert.ok(!all.controls.some(c => ['Matrix','iMessage','SMS'].includes(c.text)));
+    await d.click('Messages');
+    const grouped = s => ['Fixture iMessage','Sam'].every(name => s.labels.some(l => l.text === name)) &&
+      !s.labels.some(l => ['Fixture MESS','Fixture LINE','SMS','iMessage','Sam (iMessage)'].includes(l.text));
+    await d.wait(grouped, 'both Apple services only');
+    await d.reload();
+    await d.click('MESS');
+    await d.wait(grouped, 'Messages restored');
+    await d.click('Sam');
+    await d.label('SMS history');
+    await d.click('< Back');
+    await d.click('ALL');
+    await d.label('Fixture MESS');
+  }, {sms:true});
+});
+
 test('Cleanroom survives reload and both finishes open real lists', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
     const light = s => s.controls.some(c => c.text === 'Use After Hours');

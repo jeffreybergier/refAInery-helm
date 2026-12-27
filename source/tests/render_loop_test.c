@@ -185,6 +185,11 @@ int main(void)
   CHECK(!strcmp(conversation_name(&line,display),line.title));
   strcpy(line.title,"Mina (iMessage)");
   CHECK(!strcmp(conversation_name(&line,display),"Mina"));
+  strcpy(line.provider,"sms");
+  CHECK(!strcmp(conversation_name(&line,display),"Mina"));
+  CHECK(!strcmp(service_badge(&line,""),"SMS") && !service_badge(&line,"messages"));
+  CHECK(!strcmp(saved_service("matrix"), ""));
+  CHECK(!strcmp(saved_service("imessage"), "messages"));
   CHECK(hit(app, floor.x + floor.w - 1, floor.y + 1) == ELEM_FLOOR);
 
   /* Geometry and input must agree even before the next draw. */
@@ -232,7 +237,9 @@ int main(void)
   CHECK(!box_for(app, ELEM_COMPOSER, &frame) && !compose_ready(app));
   app->pane->draft[0] = 0;
   app->pane->module = RF_MESS;
-  CHECK(box_for(app, ELEM_SERVICE0, &frame) && frame.y == chip_box(app, 3).y);
+  CHECK(box_for(app, ELEM_SERVICE0 + 2, &frame) && frame.x + frame.w == find_button.x + find_button.w);
+  CHECK(!box_for(app, ELEM_SERVICE0 + 3, &frame));
+  CHECK(box_for(app, ELEM_SERVICE0, &frame) && frame.y == find_button.y);
   CHECK(frame.y == find_button.y && list_top(app) + list_height(app) <= frame.y);
   app->pane = &app->panes[DETAIL];
   app->pane->screen = DETAIL;

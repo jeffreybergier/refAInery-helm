@@ -36,7 +36,7 @@ static void list_controls(App *app, RFControls *pass)
         .style = RF_SEARCH, .placeholder = !p->search[0], .title = title });
     }
   } else if (service_filter_on(app)) {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < SERVICE_COUNT; ++i)
       rf_control(pass, (RFControl){ .id = ELEM_SERVICE0 + i, .frame = chip_box(app, i),
         .title = service_labels[i], .style = RF_COMPACT,
         .selected = !strcmp(p->service, service_values[i]) });

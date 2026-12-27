@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor} = {}) {
+export async function services({floor, sms} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -46,6 +46,8 @@ export async function services({floor} = {}) {
           preview.result.kind = image ? 'image' : 'sticker';
           return preview;
         }
+        if (sms && method === 'mess.history' && input.id === '!sms:fixture.test')
+          return {result:{messages:[event(1,'SMS history')],next:null}};
         if (method === 'mess.history' && [archive,photos].includes(input.id)) {
           const messages = input.id === archive ? history : extra;
           record({kind:'history', count:messages.length});
@@ -61,6 +63,8 @@ export async function services({floor} = {}) {
         if (method === 'mess.conversations') {
           const conversations = response.result.conversations;
           conversations.find(r => r.id === room).timestamp = echo ? 901 : 900;
+          if (sms) conversations.push({id:'!sms:fixture.test',title:'Sam (iMessage)',service:'sms',
+            provider:'matrix',account:'fixture',timestamp:800,sendText:false});
           const line = conversations.find(r => r.id === lineRoom);
           line.title = 'Fixture LINE (LINE)';
           line.unread = true;

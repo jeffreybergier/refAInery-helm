@@ -11,6 +11,7 @@
  * Legacy seen_event was automatic and is not proof of an explicit receipt. */
 #define NEEDS_RECEIPT "((threads.unread=1 OR (threads.unread=-1 AND NOT e.from_me)) " \
   "AND e.id<>threads.receipt_event AND e.id<>threads.synced_event)"
+#define MESSAGE_SERVICES "provider IN ('imessage','sms')"
 #define THREAD_COLUMNS \
   "SELECT time,id,title,provider,kind,coalesce((SELECT " NEEDS_RECEIPT \
   " FROM entries e WHERE e.module=threads.module AND e.thread=threads.id " \
@@ -198,7 +199,11 @@ static int migrate(RFStore *store)
    * provider column only exists after the migration above. */
   if (rc == SQLITE_OK)
     rc = exec(store, "CREATE INDEX IF NOT EXISTS threads_service "
-                     "ON threads(module,provider,time DESC,id DESC)");
+                     "ON threads(module,provider,time DESC,id DESC);");
+  /* One ordered index across both services, even on deep pages. */
+  if (rc == SQLITE_OK)
+    rc = exec(store, "CREATE INDEX IF NOT EXISTS threads_messages "
+                     "ON threads(module,time DESC,id DESC) WHERE " MESSAGE_SERVICES);
   return rc;
 }
 
@@ -1070,6 +1075,9 @@ int rf_store_thread_count_service(RFStore *store, RFModule module,
 {
   if (!provider || !*provider)
     return rf_store_thread_count(store, module, count);
+  if (!strcmp(provider, "messages"))
+    return count_rows(store, "SELECT COUNT(*) FROM threads WHERE module=?1 AND " MESSAGE_SERVICES,
+                      module, NULL, count);
   return count_rows(store,
                     "SELECT COUNT(*) FROM threads WHERE module=?1 AND provider=?2",
                     module, provider, count);
@@ -1230,9 +1238,11 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
     return rf_store_threads_at(store, module, offset, rows, limit, count);
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  int rc = window(store, THREAD_COLUMNS " AND provider=?2"
-                  " ORDER BY time DESC,id DESC"
-                  " LIMIT ?4 OFFSET ?3", module, provider, offset, limit, &stmt);
+  int messages = !strcmp(provider, "messages");
+  const char *sql = messages ?
+    THREAD_COLUMNS " AND " MESSAGE_SERVICES " ORDER BY time DESC,id DESC LIMIT ?4 OFFSET ?3" :
+    THREAD_COLUMNS " AND provider=?2 ORDER BY time DESC,id DESC LIMIT ?4 OFFSET ?3";
+  int rc = window(store, sql, module, messages ? NULL : provider, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFThread *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);

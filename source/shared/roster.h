@@ -5,8 +5,10 @@
 static const char *service_badge(const RFThread *row, const char *filter)
 {
   if (*filter || !*row->provider) return NULL;
-  for (int i = 1; i < 4; ++i)
-    if (!SDL_strcasecmp(row->provider, service_values[i])) return service_labels[i];
+  if (!SDL_strcasecmp(row->provider,"line")) return "LINE";
+  if (!SDL_strcasecmp(row->provider,"imessage")) return "iMessage";
+  if (!SDL_strcasecmp(row->provider,"sms")) return "SMS";
+  if (!SDL_strcasecmp(row->provider,"matrix")) return "Matrix";
   return row->provider;
 }
 
@@ -14,9 +16,14 @@ static const char *conversation_name(const RFThread *row, char *out)
 {
   const char *label = service_badge(row, "");
   if (!label) return row->title;
+  /* The Apple bridge also appends (iMessage) to SMS room titles. */
+  size_t n = strlen(row->title);
+  const size_t apple = sizeof " (iMessage)" - 1;
+  if (!strcmp(label,"SMS") && n > apple && !SDL_strcasecmp(row->title+n-apple," (iMessage)"))
+    label = "iMessage";
   char suffix[RF_SMALL_SIZE + 4];
   snprintf(suffix, sizeof suffix, " (%s)", label);
-  size_t n = strlen(row->title), tail = strlen(suffix);
+  size_t tail = strlen(suffix);
   if (n <= tail || SDL_strcasecmp(row->title + n - tail, suffix)) return row->title;
   memcpy(out, row->title, n - tail);
   out[n - tail] = 0;

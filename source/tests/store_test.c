@@ -615,6 +615,16 @@ static void test_service_filter(RFStore *store)
          !strcmp(rows[1].id, "svc-line-0000"));
   /* Deep filtered windows stay index-local: no table scan, no sort. */
   assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  OK(rf_store_thread(store, RF_MESS, "svc-sms", 5001, "SMS one"));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-sms", "sms", "chat", 0));
+  OK(rf_store_thread_count_service(store, RF_MESS, "messages", &count));
+  assert(count == 2);
+  plan = (Plan){0, 0, 0};
+  OK(sqlite3_trace_v2(store->db, SQLITE_TRACE_PROFILE, measure_page, &plan));
+  OK(rf_store_threads_at_service(store, RF_MESS, "messages", 0, rows, 2, &n));
+  OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
+  assert(n == 2 && !strcmp(rows[0].id,"svc-sms") && !strcmp(rows[1].id,"svc-imessage-1"));
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
   /* Preferences persist selections; missing keys read back empty. */
   OK(rf_store_pref_set(store, "mess.service", "line"));
   OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));

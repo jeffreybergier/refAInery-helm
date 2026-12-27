@@ -389,7 +389,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
             (cJSON_IsTrue(get(row, "sendArtwork")) &&
              !rf_asset_schedule(db, id, "", -2, RF_CATALOG)) ||
             rf_store_thread_meta(db, RF_MESS, id,
-                                 str_or(row, "provider"),
+                                 !strcmp(str_or(row, "service"), "sms") ? "sms" : str_or(row, "provider"),
                                  str_or(row, "kind"),
                                  cJSON_IsBool(get(row, "unread")) ? cJSON_IsTrue(get(row, "unread")) :
                                  RF_UNREAD_LOCAL) != SQLITE_OK) {

@@ -624,13 +624,18 @@ static int sessions_mode(const App *app)
 {
   return floor_list(app->pane) && app->networked;
 }
-/* MESS conversation service filter (NOC web parity): provider chips below
- * the committed conversation window. The synthetic preview has no
- * providers, so the control only appears with a NOC profile. Values are
- * the lowercase provider ids stored in threads.provider; "" means all. */
+/* Messages is a display group, never a routing provider. */
 #define SERVICE_PREF "mess.service"
-static const char *const service_values[] = { "", "line", "imessage", "matrix" };
-static const char *const service_labels[] = { "ALL", "LINE", "iMessage", "Matrix" };
+static const char *const service_values[] = { "", "line", "messages" };
+static const char *const service_labels[] = { "ALL", "LINE", "Messages" };
+enum { SERVICE_COUNT = SDL_arraysize(service_values) };
+static const char *saved_service(const char *pref)
+{
+  if (!strcmp(pref,"imessage") || !strcmp(pref,"sms")) return "messages";
+  for (int i = 1; i < SERVICE_COUNT; ++i)
+    if (!strcmp(pref,service_values[i])) return service_values[i];
+  return ""; /* Retired Matrix filter and unknown preferences show ALL. */
+}
 static int service_filter_on(const App *app)
 {
   return app->pane->screen == LIST && app->pane->module == RF_MESS && app->networked;
@@ -653,7 +658,8 @@ static SDL_Rect chip_box(const App *app, int i)
 {
   SDL_Rect row = toolbar_box(app);
   int gap = 4, span = row.w + gap;
-  int left = i * span / 4, right = (i + 1) * span / 4;
+  int slots = service_filter_on(app) ? SERVICE_COUNT : 4;
+  int left = i * span / slots, right = (i + 1) * span / slots;
   return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
 }
 static SDL_Rect search_box(const App *app)
@@ -1454,7 +1460,7 @@ static void refresh_list(App *app)
     if (service_filter_on(app)) {
       char pref[RF_SMALL_SIZE] = "";
       if (rf_store_pref_get(&app->store, SERVICE_PREF, pref, sizeof pref) == SQLITE_OK)
-        (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", pref);
+        (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", saved_service(pref));
     }
     if (rf_store_thread_count_service(&app->store, app->pane->module,
                                       app->pane->service[0] ? app->pane->service : NULL,
@@ -2135,7 +2141,7 @@ static void activate_control(App *app, int id)
     }
   }
   if (service_filter_on(app)) {
-    if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + 4) {
+    if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + SERVICE_COUNT) {
       int i = id - ELEM_SERVICE0;
       (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", service_values[i]);
       (void)rf_store_pref_set(&app->store, SERVICE_PREF, app->pane->service);

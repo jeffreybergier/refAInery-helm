@@ -28,6 +28,7 @@ typedef struct {
   RFKey key;
   char id[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
+  char preview[RF_TITLE_SIZE];
   char provider[RF_SMALL_SIZE];
   char kind[RF_SMALL_SIZE];
   int unread;

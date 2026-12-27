@@ -64,7 +64,8 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 {
   Pane *p = app->pane;
   if (screen == HOME) {
-    if (live) rf_button(pass, ELEM_FINISH, finish_box(app), "Switch finish");
+    if (live) rf_button(pass, ELEM_FINISH, finish_box(app),
+                        app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
     return;
   }
   rf_control(pass, (RFControl){ .id = ELEM_BACK, .frame = back_box(),
@@ -121,12 +122,12 @@ static void session_menu(App *app, RFControls *pass)
       SDL_Rect box = {16+indent,78+i*58,w-32-indent,52};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
-      rf_plate(app->renderer,box,app->theme,state);
+      identity(app,box,state,"",1,0);
       const char *name = child ? child->participant : root->participant;
       char label[196];
       snprintf(label,sizeof label,"%s  ·  %s%s",*name ? name : "Agent",child ? child->agent : "Lead",selected ? "  ·  Viewing" : "");
-      rf_label(&app->ui,label,box.x+12,box.y+6,box.w-24,1,selected ? RF_SIGNAL : RF_ACCENT);
-      rf_label(&app->ui,child ? child->title : root->title,box.x+12,box.y+26,box.w-24,1,RF_DETAIL);
+      rf_label(&app->ui,label,box.x+52,box.y+6,box.w-60,1,selected ? RF_SIGNAL : RF_ACCENT);
+      rf_label(&app->ui,child ? child->title : root->title,box.x+52,box.y+26,box.w-60,1,RF_DETAIL);
     }
     if (p->agent_first) rf_button(pass,ELEM_PREV,(SDL_Rect){16,bottom,80,36},"Prev");
     if (p->agent_first+cap<p->agent_count) rf_button(pass,ELEM_NEXT,(SDL_Rect){w-96,bottom,80,36},"Next");

@@ -1,13 +1,14 @@
 # refAInery Foundry
 
-Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). The default finish is soot, oxidized brass and enamel. **Switch finish** demonstrates that palette and chrome live apart from navigation, text layout and data. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). The default **After Hours** factory switches to **Cleanroom** with the button below the rooms. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room; wider windows keep the factory interactive alongside the centered list and detail panes. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
 ## Adding a control
 
 Declare controls once in `source/shared/controls.h`, using pane-local logical coordinates. For example:
 
 ```c
-rf_button(pass, ELEM_FINISH, finish_box(app), "Switch finish");
+rf_button(pass, ELEM_FINISH, finish_box(app),
+          app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
 rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
   .title = "Queue", .disabled = !compose_ready(app) });
 ```

@@ -34,7 +34,7 @@ int main(void)
   CHECK(app->window);
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
-  app->theme = &rf_foundry;
+  app->theme = &rf_after_hours;
   /* A mixed label must not reuse a differently colored text texture. */
   rf_ui_begin(&app->ui, app->renderer, app->theme, 0, 3);
   rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
@@ -331,10 +331,25 @@ int main(void)
   SDL_SetWindowSize(app->window, 800, 440);
   layout(app, app->window);
   CHECK(app->multi && app->width == 400 && app->leaf == HOME);
+  CHECK(saved_theme(app) == &rf_after_hours);
+  activate_control(app, ELEM_FINISH);
+  CHECK(app->theme == &rf_cleanroom && saved_theme(app) == &rf_cleanroom);
+  CHECK(app->theme->ink.r < app->theme->soot.r);
+  draw(app);
+  CHECK(app->factory.texture != NULL);
+  activate_control(app, ELEM_FINISH);
+  CHECK(saved_theme(app) == &rf_after_hours);
+  CHECK(pane_x(app, HOME) == 200 && !pane_at(app, 199));
+  CHECK(pane_at(app, 200) == app->pane && !pane_at(app, 600));
+  CHECK(app->factory_moving);
+  advance_effects(app, app->factory_start + 4600);
+  CHECK(!app->factory_moving);
   SDL_Rect mess = card_box(app, 0);
+  mess.x += pane_x(app, HOME);
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
   CHECK(app->leaf == LIST && app->offset == 0);
+  CHECK(list_top(app) == 66);
   /* iPhone 5: visible rows plus overscan exceed the store page limit. */
   SDL_SetWindowSize(app->window, 640, 1136);
   layout(app, app->window);
@@ -397,7 +412,7 @@ int main(void)
   prepare_rows(app);
   save_anchor(app->pane, reopened);
   CHECK(!strcmp(successor, reopened));
-  int list_y = HEAD + 15;
+  int list_y = 66 + 15;
   RFListView *list = &app->panes[LIST].lv, *history = &app->panes[DETAIL].lv;
   CHECK(!list->bar && !history->bar);
   wheel_at(app, 40, 0, -2);
@@ -466,7 +481,8 @@ int main(void)
   CHECK(text_cluster("🇯🇵A", strlen("🇯🇵A")) == strlen("🇯🇵"));
   SDL_SetWindowSize(app->window, 1370, 740);
   layout(app, app->window);
-  CHECK(app->multi && app->offset == 0 && pane_at(app, 2 * app->width + 20) == app->pane);
+  CHECK(app->multi && app->offset == 0 && pane_x(app, HOME) == 25);
+  CHECK(pane_at(app, 25 + 2 * app->width + 20) == app->pane);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   SDL_SetWindowSize(app->window, 719, 740);
   layout(app, app->window);
@@ -585,6 +601,7 @@ int main(void)
   CHECK(!app->pane->can_cancel && !app->pane->can_wrap);
   rf_session_clear(&app->panes[LIST].smodel);
   rf_store_close(&app->store);
+  rf_factory_clear(&app->factory);
   SDL_DestroyRenderer(app->renderer);
   SDL_DestroyWindow(app->window);
   free(app);

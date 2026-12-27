@@ -8,7 +8,13 @@
   sqlite3_bind_text((stmt), (index), (text), -1, SQLITE_STATIC)
 
 #define THREAD_COLUMNS \
-  "SELECT time,id,title,provider,kind,unread FROM threads WHERE module=?1"
+  "SELECT time,id,title,provider,kind,unread,coalesce((" \
+  "SELECT CASE WHEN m.redacted THEN '[Message redacted]' " \
+  "WHEN e.body='' THEN coalesce(m.media_kind,'') ELSE " \
+  "substr(CASE WHEN e.from_me THEN 'You: ' ELSE '' END || e.body,1,120) END " \
+  "FROM entries e LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread AND m.id=e.id " \
+  "WHERE e.module=threads.module AND e.thread=threads.id ORDER BY e.time DESC,e.id DESC LIMIT 1" \
+  "),'') FROM threads WHERE module=?1"
 #define ENTRY_COLUMNS \
   "SELECT e.time,e.id,e.author,e.body,m.edited,m.redacted,m.thread_root,"
 #define ENTRY_COLUMNS2 \
@@ -1140,6 +1146,18 @@ int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread)
   return write_and_finish(stmt, rc);
 }
 
+/* The correlated preview uses entries_page, not a history walk per row.
+ * 120 Unicode scalars fit even at four bytes each. */
+static int thread_preview(sqlite3_stmt *stmt, RFThread *row)
+{
+  row->unread = sqlite3_column_int(stmt, 5);
+  int rc = copy_column(stmt, 6, row->preview, sizeof row->preview);
+  if (rc == SQLITE_OK) {
+    for (char *s = row->preview; *s; ++s) if (*s == '\n' || *s == '\r') *s = ' ';
+  }
+  return rc;
+}
+
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
                         RFThread *rows, size_t limit, size_t *count)
 {
@@ -1153,7 +1171,7 @@ int rf_store_threads_at(RFStore *store, RFModule module, long offset,
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->title, sizeof row->title);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->provider, sizeof row->provider);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->kind, sizeof row->kind);
-    if (rc == SQLITE_OK) row->unread = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) rc = thread_preview(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);
@@ -1176,7 +1194,7 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->title, sizeof row->title);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 3, row->provider, sizeof row->provider);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->kind, sizeof row->kind);
-    if (rc == SQLITE_OK) row->unread = sqlite3_column_int(stmt, 5);
+    if (rc == SQLITE_OK) rc = thread_preview(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);

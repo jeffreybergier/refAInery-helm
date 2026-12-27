@@ -171,7 +171,9 @@ typedef struct {
 typedef struct {
   SDL_Window *window;
   SDL_Renderer *renderer;
-  SDL_Texture *backdrop;
+  RFFactory factory;
+  Uint32 factory_start, factory_phase;
+  int factory_moving, room_transition;
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
@@ -229,14 +231,18 @@ static void boot(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static int pane_x(const App *app, Screen screen)
 {
-  return app->multi ? (int)screen * app->width - app->offset : 0;
+  if (!app->multi) return 0;
+  int spare = app->viewport_w - ((int)app->leaf + 1) * app->width;
+  return (spare > 0 ? spare/2 : 0) + (int)screen * app->width - app->offset;
 }
 
 static Pane *pane_at(App *app, int x)
 {
   if (x < 0 || x >= app->viewport_w) return NULL;
   if (!app->multi) return &app->panes[app->leaf];
-  int index = (x + app->offset) / app->width;
+  x -= pane_x(app, HOME);
+  if (x < 0) return NULL;
+  int index = x / app->width;
   return index <= (int)app->leaf ? &app->panes[index] : NULL;
 }
 
@@ -342,6 +348,7 @@ static void destroy_texture(SDL_Texture *texture)
 
 static void release_textures(App *app)
 {
+  rf_factory_clear(&app->factory);
   rf_ui_purge(&app->ui);
   for (int i = 0; i < MEDIA_CACHE; ++i) {
     destroy_texture(app->media_tex[i]); app->media_tex[i] = NULL;
@@ -555,12 +562,12 @@ static void reap_media(App *app)
 
 static void fmt_age(char *out, size_t size, int64_t t)
 {
-  int64_t now = (int64_t)time(NULL), d = t > 0 ? now - t : -1;
-  if (d < 0) (void)snprintf(out, size, "--");
-  else if (d < 60) (void)snprintf(out, size, "%llds ago", (long long)d);
-  else if (d < 3600) (void)snprintf(out, size, "%lldm ago", (long long)(d / 60));
-  else if (d < 86400) (void)snprintf(out, size, "%lldh ago", (long long)(d / 3600));
-  else (void)snprintf(out, size, "%lldd ago", (long long)(d / 86400));
+  time_t now = time(NULL), stamp = (time_t)t;
+  struct tm today, then;
+  if (t <= 0 || !localtime_r(&now,&today) || !localtime_r(&stamp,&then)) return;
+  const char *format = today.tm_year != then.tm_year ? "%Y-%m" :
+                       today.tm_yday == then.tm_yday ? "%H:%M" : "%b %d";
+  (void)strftime(out,size,format,&then);
 }
 
 static int row_height(const App *app) { return app->pane->screen == LIST ? 60 : 86; }
@@ -628,7 +635,7 @@ static int service_filter_on(const App *app)
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  return floor_list(app->pane) || service_filter_on(app) ? 66 : HEAD;
+  return 66;
 }
 static int list_height(const App *app)
 {
@@ -665,11 +672,11 @@ static SDL_Rect finish_box(const App *app)
 { return (SDL_Rect){ 24, app->height - FOOT - 48, 158, 36 }; }
 static SDL_Rect card_box(const App *app, int i)
 {
-  int compact = app->height < 560;
-  int top = compact ? 126 : 211, gap = compact ? 6 : 21;
-  int h = (finish_box(app).y - 2 - top - gap) / 2;
-  if (h > 101) h = 101;
-  return (SDL_Rect){ 23, top + i * (h + gap), app->width - 46, h };
+  int top = app->height < 560 ? 65 : 100;
+  int mid = app->height / 2;
+  int y = i ? mid + 3 : top;
+  int bottom = i ? finish_box(app).y - 5 : mid - 3;
+  return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
 static SDL_Rect stats_close_box(const App *app)
 { return (SDL_Rect){ app->width - 90, 12, 76, 34 }; }
@@ -924,6 +931,7 @@ static const char *outbox_label(RFSendState status)
 }
 
 #include "chat.h"
+#include "roster.h"
 
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
@@ -941,16 +949,14 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     int idx = rf_rows_slot(rows, row);
     if (idx < 0) return;
     const RFUnit *u = &rows.units[idx];
-    rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
-             theme, row_state(ctx, row));
-    if (u->unread) rf_fill(renderer, (SDL_Rect){22 + dx, y + 23, 6, 6}, theme->signal);
+    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), u->title, 1, u->unread);
     char age[32] = "";
     if (u->updated) fmt_age(age, sizeof age, u->updated);
-    int right = width - 104 + dx;
-    rf_label(&app->ui, u->title, 33 + dx, y + 9, width - 145, 1, RF_HEADLINE);
+    int right = width - 95 + dx;
+    rf_label(&app->ui, u->title, 66 + dx, y + 8, width - 168, 1, RF_HEADLINE);
     rf_label(&app->ui, age, right, y + 11, 82, 1, RF_CAPTION);
     const char *preview = u->preview[0] ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session";
-    rf_label(&app->ui, preview, 33 + dx, y + 33, width - 145, 1, RF_CAPTION);
+    rf_label(&app->ui, preview, 66 + dx, y + 31, width - 168, 1, RF_NOTE_MUTED);
     int alert = !strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
     rf_label(&app->ui, u->status[0] ? u->status : "Pi", right, y + 33, 84, 1,
              alert ? RF_CAPTION_ALERT : !strcmp(u->status,"running") ? RF_STATUS : RF_CAPTION);
@@ -960,11 +966,15 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     int idx = rf_rows_slot(rows, row);
     if (idx < 0) return;
     const RFThread *item = &rows.threads[idx];
-    rf_plate(renderer, (SDL_Rect){ 16 + dx, y + 4, width - 32, height - 9 },
-             theme, row_state(ctx, row));
-    if (item->unread) rf_fill(renderer, (SDL_Rect){ 22 + dx, y + 24, 6, 6 }, theme->signal);
-    rf_label(&app->ui, item->title, 33 + dx, y + 18, 265 + extra, 1, RF_ROW_TITLE);
-    rf_label(&app->ui, ">", width - 50 + dx, y + 18, 20, 1, RF_DISCLOSURE);
+    int agent = rc->view->module == RF_FLOOR || !strcmp(item->kind,"agent") || !strcmp(item->kind,"bot");
+    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), item->title, agent, item->unread);
+    char age[32] = "";
+    if (item->key.time) fmt_age(age,sizeof age,item->key.time);
+    rf_label(&app->ui,item->title,66+dx,y+7,width-157,1,item->unread ? RF_ROW_TITLE : RF_HEADLINE);
+    rf_label(&app->ui,age,width-84+dx,y+10,72,1,item->unread ? RF_ACCENT : RF_CAPTION);
+    const char *preview = *item->preview ? item->preview : *item->provider ? item->provider : "No cached messages";
+    RFTextStyle tone = RF_NOTE_MUTED;
+    char text[48];
     /* MESS only: a small outbox marker projected from committed SQLite
      * state (one bounded index-local read per visible row, the same
      * pattern as the reaction summaries). Accepted sends never mark. */
@@ -974,11 +984,12 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       if (rf_store_thread_send_state(&app->store, rc->view->module, item->id,
                                      (int64_t)time(NULL) - 86400,
                                      &urgent, &mark) == SQLITE_OK && urgent) {
-        char text[48];
         (void)snprintf(text, sizeof text, "OUTBOX · %s", outbox_label(mark));
-        rf_label(&app->ui, text, 33 + dx, y + 40, 265, 1, mark == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION);
+        preview = text;
+        tone = mark == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION;
       }
     }
+    rf_label(&app->ui,preview,66+dx,y+31,width-84,1,tone);
   } else if ((long)row < rc->view->count) {
     int idx = rf_rows_slot(rows, rc->view->count - 1 - (long)row);
     if (idx < 0) return;
@@ -1357,6 +1368,7 @@ static void draw(App *app)
       app->pane = &app->panes[i];
       (void)SDL_RenderSetViewport(app->renderer, &bounds);
       draw_pane(app);
+      if (i > HOME) rf_fill(app->renderer,(SDL_Rect){0,0,1,app->height},app->theme->edge);
     }
     (void)SDL_RenderSetViewport(app->renderer, &surface);
     int content = strip_width(app);
@@ -1720,7 +1732,9 @@ static int go(App *app, Screen next)
   }
   reveal_leaf(app);
   app->dir = push ? 1 : -1;
+  app->room_transition = next == HOME || origin->screen == HOME;
   app->slide = app->multi ? 0 : SLIDE_FRAMES;
+  if (app->room_transition) wake_factory(app);
   app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
   app->entering = 1;
@@ -1777,6 +1791,13 @@ static void show_quote(App *app, const char *id)
     app->pane->reply_open = 1;
   }
   app->dirty = 1;
+}
+
+static const RFTheme *saved_theme(App *app)
+{
+  char choice[32];
+  return rf_store_pref_get(&app->store,"ui.theme",choice,sizeof choice) == SQLITE_OK &&
+    !strcmp(choice,"cleanroom") ? &rf_cleanroom : &rf_after_hours;
 }
 
 static void activate_control(App *app, int id);
@@ -1871,9 +1892,10 @@ static void activate_control(App *app, int id)
   }
   if (app->pane->screen == HOME) {
     if (id == ELEM_FINISH) {
-      app->theme = app->theme == &rf_foundry ? &rf_blueprint : &rf_foundry;
-      destroy_texture(app->backdrop);
-      app->backdrop = rf_backdrop(app->renderer, WIDTH, HEIGHT, app->theme);
+      app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
+      if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
+        app->pane->notice = "Theme changed for this session only";
+      wake_factory(app);
       if (app->animate_feedback) {
         app->fade = FADE_FRAMES;
         app->fade_started = SDL_GetTicks();
@@ -2169,6 +2191,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     } else if (!app->pane->down && mouse) {
       int id = hit(app, x, y);
       if (id != app->pane->hover) {
+        if (id == ELEM_MESS || id == ELEM_FLOOR) wake_factory(app);
         app->pane->hover = id;
         app->dirty = 1;
       }
@@ -2548,12 +2571,21 @@ static unsigned phase_at(Uint32 now, Uint32 start, unsigned limit)
 
 static void advance_effects(App *app, Uint32 now)
 {
+  if (app->factory_moving) {
+    if (app->background || (!app->multi && app->leaf != HOME && !app->slide) ||
+        now - app->factory_start >= 4500) app->factory_moving = 0;
+    else if (app->factory_phase != now / 42) {
+      app->factory_phase = now / 42;
+      app->dirty = 1;
+    }
+  }
   if (app->entering) {
     unsigned age = phase_at(now, app->enter_started, ENTER_MAX);
     if (app->enter_t != age) app->dirty = 1;
     app->enter_t = age;
     if (app->slide) {
-      app->slide = age < SLIDE_FRAMES ? SLIDE_FRAMES - (int)age : 0;
+      unsigned step = app->room_transition ? age / 2 : age;
+      app->slide = step < SLIDE_FRAMES ? SLIDE_FRAMES - (int)step : 0;
       if (!app->slide) ghost_clear(&app->ghost);
     }
     if (age == ENTER_MAX) app->entering = 0;
@@ -2580,7 +2612,7 @@ static void advance_effects(App *app, Uint32 now)
 
 static int animating(const App *app)
 {
-  if (app->entering || app->fade) return 1;
+  if (app->entering || app->fade || app->factory_moving) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
     if (pane->pop_id != ELEM_NONE || pane->lv.fling ||
@@ -2941,6 +2973,7 @@ static int seed(RFStore *store)
     "Collected the run logs and verified the fixture.",
     "Waiting for the coordinator to dispatch the next task."
   };
+  int64_t latest = (int64_t)time(NULL);
   for (int module = RF_MESS; rc == SQLITE_OK && module <= RF_FLOOR; ++module) {
     for (int i = 0; rc == SQLITE_OK && i < 120; ++i) {
       char thread[24];
@@ -2951,7 +2984,7 @@ static int seed(RFStore *store)
       else
         (void)snprintf(title, sizeof title, "%s %03d",
                        module == RF_MESS ? "Dispatch line" : "Foundry run", i + 1);
-      rc = rf_store_thread(store, (RFModule)module, thread, 2000 - i, title);
+      rc = rf_store_thread(store, (RFModule)module, thread, latest - i * 900, title);
       int total = i == 0 ? 12000 : 12;
       for (int j = 0; rc == SQLITE_OK && j < total; ++j) {
         char event[24];
@@ -3133,9 +3166,9 @@ int main(int argc, char **argv)
   }
 #endif
   if (!app->networked) (void)seed(&app->store);
-  app->theme = &rf_foundry;
-  app->backdrop = rf_backdrop(app->renderer, WIDTH, HEIGHT, app->theme);
+  app->theme = saved_theme(app);
   app->animate_feedback = !snapshot;
+  wake_factory(app);
   app->enter_started = app->pane->tick_last = SDL_GetTicks();
   app->entering = 1;
   layout(app, window);
@@ -3241,7 +3274,6 @@ cleanup:
     rf_noc_worker_close(app->noc);
 #endif
     rf_store_close(&app->store);
-    destroy_texture(app->backdrop);
     release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     reader_close(&app->panes[DETAIL].reader);

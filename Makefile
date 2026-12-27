@@ -29,7 +29,7 @@ all: build/refainery-preview
 studies: build/studies
 	./build/studies --test
 
-build/studies: source/studies/main.c $(wildcard source/studies/*.h) | build
+build/studies: source/studies/main.c source/shared/rooms.h $(wildcard source/studies/*.h) | build
 	$(CC) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $< -o $@ $(SDL_LIBS) $(TEXT_LIBS) -lm
 
 build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
@@ -53,9 +53,9 @@ build/store-test: source/tests/store_test.c source/shared/store.c source/shared/
 build/viewport-test: source/tests/viewport_test.c source/shared/viewport.c source/shared/viewport.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/viewport_test.c source/shared/viewport.c $(LDFLAGS) -o $@
 
-build/listview-test: source/tests/listview_test.c source/shared/listview.c source/shared/listview.h | build
+build/listview-test: source/tests/listview_test.c source/shared/listview.c source/shared/theme.c $(HEADERS) $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) source/tests/listview_test.c source/shared/listview.c \
-	  source/shared/theme.c source/shared/viewport.c $(LDFLAGS) $(SDL_LIBS) -o $@
+	  source/shared/theme.c source/shared/viewport.c $(GFX) $(LDFLAGS) $(SDL_LIBS) -lm -o $@
 
 build/noc-probe: source/tests/noc_transport_test.c source/native/noc_transport.c $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) -o $@

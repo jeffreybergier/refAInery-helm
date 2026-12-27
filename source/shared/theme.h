@@ -9,15 +9,23 @@ typedef struct {
 
 typedef enum { RF_STATE_NORMAL = 0, RF_STATE_HOVER, RF_STATE_PRESSED } RFState;
 
-extern const RFTheme rf_foundry;
-extern const RFTheme rf_blueprint;
+extern const RFTheme rf_after_hours;
+extern const RFTheme rf_cleanroom;
 
 void rf_fill(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color);
 void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme,
               RFState state);
 void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color,
              Uint8 alpha);
-SDL_Texture *rf_backdrop(SDL_Renderer *renderer, int width, int height,
-                         const RFTheme *theme);
+typedef struct {
+  SDL_Texture *texture;
+  SDL_Surface *surface;
+  SDL_Renderer *brush;
+  const RFTheme *theme;
+  Uint32 phase;
+} RFFactory;
+void rf_factory_clear(RFFactory *factory);
+void rf_factory_draw(RFFactory *factory, SDL_Renderer *renderer, const RFTheme *theme,
+                     int room, SDL_Rect dest, Uint32 phase);
 
 #endif

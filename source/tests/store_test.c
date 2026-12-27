@@ -46,6 +46,10 @@ static void test_windows(RFStore *store)
   assert(count == 1);
   OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
   assert(n == 2 && !strcmp(rows[0].id, "b") && !strcmp(rows[1].id, "a"));
+  assert(!strcmp(rows[0].preview, "煤煙 🔧") && !rows[1].preview[0]);
+  OK(rf_store_entry_meta(store, RF_MESS, "b", "event-09999", 0, 1, "", "", "", 0, "", ""));
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(!strcmp(rows[0].preview, "[Message redacted]"));
   OK(rf_store_threads_at(store, RF_MESS, 2, rows, 2, &n));
   assert(n == 1 && !strcmp(rows[0].id, "c"));
   OK(rf_store_threads_at(store, RF_MESS, 3, rows, 2, &n));

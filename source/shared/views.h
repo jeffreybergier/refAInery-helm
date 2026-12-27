@@ -2,31 +2,56 @@
 #define HELM_VIEWS_H
 
 /* Private pane rendering. Input and painting share controls.h. */
-static void home(App *app, int dx, int anim)
+static void wake_factory(App *app)
+{
+  app->factory_start = SDL_GetTicks();
+  app->factory_moving = app->animate_feedback;
+}
+
+static void room_view(App *app, int i, double zoom)
+{
+  SDL_Rect box = card_box(app,i);
+  if (box.h < 1) return;
+  int tower = app->theme == &rf_after_hours;
+  int side = tower || card_box(app,1).h < 140;
+  RFState state = state_for(app,i ? ELEM_FLOOR : ELEM_MESS);
+  int w = (int)fmin(box.w - (side ? 102 : 0), (box.h - (side ? 0 : 32))*1.62);
+  int x = box.x + box.w/2 + (side ? 42 : 0);
+  int y = box.y + box.h/2 - (side ? 0 : 16);
+  if (state != RF_STATE_NORMAL) w += 8;
+  /* With multiple panes the room stays usable beside its list. Ease the
+   * selected diorama forward and back, rather than covering the strip. */
+  if (app->multi && app->room_transition && app->entering &&
+      i == (app->panes[LIST].module == RF_FLOOR))
+    w += (int)(.11*w*sin(3.14159265*app->enter_t/ENTER_MAX));
+  w = (int)(w*(1+1.7*zoom));
+  int h = w*23/36;
+  x += (int)((app->width/2-x)*zoom);
+  y += (int)((app->height/2-y)*zoom);
+  rf_factory_draw(&app->factory,app->renderer,app->theme,i,
+                  (SDL_Rect){x-w/2,y-h/2,w,h},app->factory_phase);
+  if (zoom > 0) return;
+  int baseline = side ? y-20 : box.y+box.h-32;
+  rf_label(&app->ui,i ? "FLOOR" : "MESS",22,baseline,86,1,
+           state == RF_STATE_NORMAL ? RF_ROW_TITLE : RF_CARD_SMALL);
+  rf_label(&app->ui,i ? "Sessions" : "Conversations",side ? 22 : 112,
+           baseline+(side ? 25 : 2),104,1,RF_CAPTION);
+  if (!side) rf_label(&app->ui,"›",app->width-40,baseline-4,20,1,RF_NAV_TITLE);
+}
+
+static void home(App *app)
 {
   int compact = app->height < 560;
-  rf_label(&app->ui, "PLANT CONTROL", 23 + dx, compact ? 69 : 116, app->width - 46, 1, compact ? RF_SMALL_TITLE : RF_LARGE_TITLE);
-  rf_label(&app->ui, "Select a department", 24 + dx, compact ? 99 : 158,
-        app->width - 46, 1, RF_SUBTITLE);
-  static const char *const sections[] = { "MESS", "FLOOR" };
-  static const char *const descriptions[] = {
-    "Conversations and dispatch", "Runs and agent transcripts"
-  };
-  for (int i = 0; i < 2; ++i) {
-    SDL_Rect box = card_box(app, i);
-    box.x += dx;
-    if (anim >= 0) box.y += rf_list_drop(anim - i * 2);
-    rf_plate(app->renderer, box, app->theme,
-             state_for(app, i ? ELEM_FLOOR : ELEM_MESS));
-    int short_card = box.h < 66;
-    int y = box.y + (short_card ? 7 : 16);
-    if (box.h > 88)
-      rf_fill(app->renderer, (SDL_Rect){ box.x + 18, box.y + 80, 5, 5 }, app->theme->signal);
-    rf_label(&app->ui, sections[i], box.x + 18, y, box.w - 70, 1, short_card ? RF_CARD_SMALL : RF_CARD_TITLE);
-    if (box.h >= 50)
-      rf_label(&app->ui, descriptions[i], box.x + 18, box.y + (short_card ? 27 : 47),
-            box.w - 70, 1, RF_BODY);
-    rf_label(&app->ui, ">", box.x + box.w - 45, y, 27, 1, short_card ? RF_DISCLOSURE : RF_NAV_TITLE);
+  rf_label(&app->ui,"PLANT CONTROL",22,compact ? 6 : 18,160,1,RF_ACCENT);
+  rf_label(&app->ui,"Foundry",21,compact ? 26 : 42,app->width-44,1,RF_LARGE_TITLE);
+  for (int i=0;i<2;i++) room_view(app,i,0);
+  if (app->theme == &rf_after_hours) {
+    SDL_Rect first = card_box(app,0), last = card_box(app,1);
+    int start = first.y + first.h/2, span = last.y - first.y;
+    int lift = start + (int)(span*(.5+.5*sin(app->factory_phase/32.)));
+    rf_fill(app->renderer,(SDL_Rect){app->width-21,start,2,span},app->theme->edge);
+    rf_fill(app->renderer,(SDL_Rect){app->width-25,lift-8,10,16},app->theme->brass);
+    rf_fill(app->renderer,(SDL_Rect){app->width-23,lift-5,6,5},app->theme->soot);
   }
 }
 
@@ -35,7 +60,7 @@ static void draw_feedback(App *app)
 {
   rf_fill(app->renderer, (SDL_Rect){ app->width - 21, footer_top(app) + 8, 4, 4 },
           app->theme->signal);
-  if (app->pane->pop_id != ELEM_NONE) {
+  if (app->pane->pop_id != ELEM_NONE && app->pane->screen != HOME) {
     SDL_Rect box = { 0, 0, 0, 0 };
     if (box_for(app, app->pane->pop_id, &box)) {
       int grow = app->pane->pop_age + 1;
@@ -61,14 +86,13 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
                         double exitp, int live)
 {
   const RFTheme *theme = app->theme;
-  rf_plate(app->renderer, (SDL_Rect){ 12 + dx, 10, app->width - 24, 50 }, theme, RF_STATE_NORMAL);
-  rf_label(&app->ui, v->screen == HOME ? "refAInery / FOUNDRY" : module_name(v->module),
-        (v->screen == HOME ? 29 : 88) + dx, 22, app->width - (v->screen == HOME ? 55 : 109), 1, RF_NAV_TITLE);
+  if (v->screen != HOME)
+    rf_label(&app->ui,module_name(v->module),88+dx,22,app->width-109,1,RF_NAV_TITLE);
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
   screen_controls(app, &pass, v->screen, v->module, live);
   if (v->screen == HOME) {
-    home(app, dx, anim);
+    home(app);
     return;
   }
   if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, 77, app->width - 32, 1, RF_DETAIL_TITLE);
@@ -105,7 +129,6 @@ static void draw_pane(App *app)
   const RFTheme *theme = app->theme;
   SDL_Rect bounds = { 0, 0, app->width, app->height };
   rf_fill(app->renderer, bounds, theme->soot);
-  if (app->backdrop) (void)SDL_RenderCopy(app->renderer, app->backdrop, NULL, &bounds);
   if (app->pane->stats_open || app->pane->agents_open || app->pane->more_open) {
     RFControls overlay = paint_pass(app,0);
     modal_controls(app,&overlay);
@@ -113,7 +136,20 @@ static void draw_pane(App *app)
   }
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
-  if (app->slide > 0) {
+  if (app->slide > 0 && app->room_transition) {
+    View live = live_view(app);
+    int push = app->dir > 0;
+    const View *list = push ? &live : &app->ghost.view;
+    double t = (double)app->enter_t / (2*SLIDE_FRAMES);
+    double z = push ? t : 1-t;
+    if (z < .5) room_view(app,list->module == RF_FLOOR,2*z);
+    else draw_screen(app,list,0,push ? (int)app->enter_t : -1,-1, push);
+    SDL_Color veil = theme->soot;
+    veil.a = (Uint8)(255*(1-fabs(2*z-1)));
+    SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
+    rf_fill(app->renderer,bounds,veil);
+    SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
+  } else if (app->slide > 0) {
     /* Push/pop: both screens move with a gentle ease. */
     double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
     int off = (int)(ease(p) * app->width);

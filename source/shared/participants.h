@@ -71,9 +71,7 @@ static void dashboard_action(App *app, int id)
 {
   Pane *p = app->pane;
   app->dirty = 1;
-  int page = (int)fmax(60,app->height-stats_top(p)-52);
   if (id == ELEM_STATCLOSE) p->stats_open = 0;
-  else if (id == ELEM_NEXT || id == ELEM_PREV) stats_move(app,id == ELEM_NEXT ? page : -page);
   else if (id == ELEM_SINGLE || id == ELEM_COMBINED) {
     p->stats_scope = id == ELEM_COMBINED && p->stats.combined;
     p->bucket = p->span = -1;

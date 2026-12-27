@@ -197,7 +197,8 @@ int main(void)
   CHECK(app->slide == 4 && app->pane->pop_age == 6 && app->fade == 1);
   advance_effects(app, start + 550);
   CHECK(!animating(app) && app->enter_t == ENTER_MAX && !app->slide && !app->pane->presentation.offset);
-  dismiss_presentation(app,ELEM_TIER_CLOSE,start+550);
+  CHECK(dismiss_id(app->pane)==ELEM_LIST_DISMISS);
+  dismiss_presentation(app,dismiss_id(app->pane),start+550);
   advance_effects(app,start+710);
   CHECK(app->pane->presentation.offset>0 && animating(app));
   advance_effects(app,start+900);
@@ -316,9 +317,10 @@ int main(void)
   layer_key(app,SDLK_DOWN);
   CHECK(app->pane->menu_focus==(focus+1)%4);
   for (int i = ELEM_TIER1; i <= ELEM_TIER4; ++i) CHECK(box_for(app, i, &frame) && frame.h>=44);
-  CHECK(!box_for(app,ELEM_TIER_CLOSE,&frame));
+  CHECK(!box_for(app,ELEM_LIST_DISMISS,&frame));
   CHECK(hit(app,1,1)==ELEM_LIST_DISMISS);
-  activate_control(app, ELEM_TIER_CLOSE);
+  activate_control(app,hit(app,1,1));
+  CHECK(!app->pane->tier_open);
   CHECK(!box_for(app, ELEM_ORDER, &frame));
   activate_control(app, ELEM_MORE);
   CHECK(box_for(app, ELEM_ORDER, &frame) && frame.h >= 30);
@@ -386,7 +388,7 @@ int main(void)
   start_text(app,composer_box(app));
   activate_control(app, ELEM_ROWS);
   CHECK(app->pane->reader.text && !strcmp(app->pane->reader.text, answer));
-  CHECK(!box_for(app, ELEM_NEXT, &frame));
+  CHECK(dismiss_id(app->pane)==ELEM_CLOSE_TEXT);
   CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame) && frame.y<24 && frame.x>app->width/2);
   double behind=app->pane->lv.pos;
   wheel_at(app,100,0,-1);

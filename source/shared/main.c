@@ -777,19 +777,14 @@ typedef enum {
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
   ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
-  /* Service chips follow the reply-inspector close button; the service-filter
-   * slice originally claimed 1031, renumbered here to keep both sets. */
   ELEM_SERVICE0 = 1032,
-  /* LINE pack picker: open button, overlay close, gated import, and back-to-
-   * catalog. Pack/asset rows are hit-tested by geometry, not per-row ids.
+  /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
    * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
    * it clears the selection instead of opening the picker. */
   ELEM_PICKER = 1036, ELEM_PICKERCLOSE = 1037, ELEM_PICKERIMPORT = 1038,
   ELEM_PICKERBACK = 1039, ELEM_PICKERCLEAR = 1040,
-  /* Thread-browsing entry point in the reply inspector; renumbered from
-   * 1036 to 1041 because the compose-rich picker now owns 1036-1040. */
-  ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
-  ELEM_ORDER, ELEM_TIER, ELEM_TIER_CLOSE, ELEM_TIER1, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
+  ELEM_THREADOPEN = 1041, ELEM_CLOSE_TEXT = 1044, ELEM_QUOTE,
+  ELEM_ORDER, ELEM_TIER, ELEM_TIER1 = 1049, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
   ELEM_GRAB, ELEM_KEEP, ELEM_CANCEL_GOAL, ELEM_PHOTO_DONE,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
@@ -1955,7 +1950,7 @@ static void activate_control(App *app, int id)
     return;
   }
   Pane *list = app->pane;
-  if (pane_layer(list)==PRESENT_MENU && id!=ELEM_LIST_DISMISS && id!=ELEM_TIER_CLOSE) {
+  if (pane_layer(list)==PRESENT_MENU && id!=ELEM_LIST_DISMISS) {
     RFMenuItem items[4];
     RFMenu menu=floor_menu(list,items);
     if (!menu_choose(&menu,id-menu_base(list)) || !menu.dismiss) return;
@@ -2007,10 +2002,7 @@ static void activate_control(App *app, int id)
     return;
   }
   if (detail->agents_open) {
-    int cap = agent_capacity(app);
-    if (id == ELEM_NEXT && detail->agent_first+cap < detail->agent_count) detail->agent_first += cap;
-    else if (id == ELEM_PREV) detail->agent_first = (int)fmax(0,detail->agent_first-cap);
-    else if (id >= ELEM_AGENT) select_agent(app,detail->agent_first+id-ELEM_AGENT,0);
+    if (id >= ELEM_AGENT) select_agent(app,detail->agent_first+id-ELEM_AGENT,0);
     app->dirty = 1;
     return;
   }

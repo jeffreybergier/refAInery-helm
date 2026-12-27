@@ -48,7 +48,7 @@ Fill the presentation area without inset edges. Scroll expanded text continuousl
 
 ## Verification
 
-Follow the existing `RFControls` draw/query convention in `source/shared/controls.h`, e.g. `rf_button(pass, ELEM_CLOSE_TEXT, done_box, "Done");`. Exercise geometry, input interception, transitions, restoration and guarded actions in `source/tests/render_loop_test.c`. Update modal journeys in `source/tests/system/` without changing ordinary navigation assertions. Check compact and multi-column layouts in both themes with synthetic data. From the HELM root run:
+Follow the existing `RFControls` draw/query convention in `source/shared/controls.h`, e.g. `rf_header_action(pass, ELEM_CLOSE_TEXT, done_box, "Done", 0);`. Exercise geometry, input interception, transitions, restoration and guarded actions in `source/tests/render_loop_test.c`. Update modal journeys in `source/tests/system/` without changing ordinary navigation assertions. Check compact and multi-column layouts in both themes with synthetic data. From the HELM root run:
 
 ```sh
 make -j4 test analyze

@@ -1215,6 +1215,18 @@ static int thread_preview(sqlite3_stmt *stmt, RFThread *row)
   return rc;
 }
 
+int rf_store_room(RFStore *store,const char *id,RFThread *room)
+{
+  sqlite3_stmt *s=NULL;
+  int ok=sqlite3_prepare_v2(store->db,"SELECT title,provider,kind FROM threads WHERE module=1 AND id=?1",-1,&s,NULL)==SQLITE_OK &&
+    BIND_TEXT(s,1,id)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW &&
+    copy_column(s,0,room->title,sizeof room->title)==SQLITE_OK &&
+    copy_column(s,1,room->provider,sizeof room->provider)==SQLITE_OK &&
+    copy_column(s,2,room->kind,sizeof room->kind)==SQLITE_OK;
+  sqlite3_finalize(s);
+  return ok;
+}
+
 int rf_store_threads_at(RFStore *store, RFModule module, long offset,
                         RFThread *rows, size_t limit, size_t *count)
 {

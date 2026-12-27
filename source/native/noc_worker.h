@@ -25,6 +25,9 @@ typedef struct {
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+/* Latest-only navigation mailbox. A NULL request cancels pending reads. */
+void rf_noc_worker_link(RFNocWorker *worker,const RFRoute *route);
+int rf_noc_link_result(RFNocWorker *worker);
 /* One consistent worker snapshot. Success times are Unix seconds this run. */
 typedef struct { int state; int64_t success; } RFSyncRow;
 typedef struct {

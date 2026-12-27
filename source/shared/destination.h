@@ -1,0 +1,130 @@
+#ifndef RF_DESTINATION_H
+#define RF_DESTINATION_H
+#include "store.h"
+#include <string.h>
+
+// @relation(RF-SW-HELM-018, scope=range_start, role=Implementation)
+/* The browser owns the origin, mount point and fragment delimiter. Each
+ * source ID is one segment, never a pre-escaped string or a path. */
+enum { RF_URL_SIZE = 32 + 4 * RF_ID_SIZE };
+typedef enum {
+  LINK_HOME, LINK_MESS, LINK_CHATS, LINK_ROOM, LINK_MESSAGE, LINK_THREAD, LINK_REPLY,
+  LINK_MAIL, LINK_ACCOUNT, LINK_FOLDER, LINK_EMAIL, LINK_FLOOR, LINK_JOB, LINK_RUN,
+  LINK_SESSION, LINK_CARD, LINK_COUNT
+} RFDestination;
+typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
+static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
+  {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/chats",1}, {"/mess/chats",2},
+  {"/mess/threads",2}, {"/mess/threads",3}, {"/mess/mail",0}, {"/mess/mail",1},
+  {"/mess/mail",2}, {"/mess/mail",3}, {"/floor",0}, {"/floor/jobs",1},
+  {"/floor/runs",1}, {"/floor/sessions",1}, {"/floor/entries",3}
+};
+static const char route_alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/* 0 invalid, 1 literal, 2 needs Base64url. A literal tilde is always
+ * encoded so an ID cannot impersonate another ID's encoded spelling. */
+static int route_encoding(const char *id)
+{
+  const unsigned char *s=(const unsigned char *)id;
+  unsigned remaining=0, lo=128, hi=191;
+  int encoding=1;
+  if (!*s) return 0;
+  for (size_t i=0;s[i];++i) {
+    unsigned c=s[i];
+    if (i>=RF_ID_SIZE-1 || c<32 || c==127) return 0;
+    if (c!='.' && !strchr(route_alphabet,(int)c)) encoding=2;
+    if (remaining) {
+      if (c<lo || c>hi) return 0;
+      --remaining; lo=128; hi=191;
+    } else if (c>=128) {
+      if (c<194 || c>244) return 0;
+      remaining=c<224 ? 1 : c<240 ? 2 : 3;
+      if (c==224) lo=160;
+      if (c==237) hi=159;
+      if (c==240) lo=144;
+      if (c==244) hi=143;
+    }
+  }
+  return remaining ? 0 : encoding;
+}
+
+static int route_segment(const char **cursor,char *out)
+{
+  const char *s=*cursor;
+  int encoded=*s=='~';
+  if (encoded) ++s;
+  unsigned n=0, bits=0, acc=0;
+  while (*s && *s!='/') {
+    if (n>=RF_ID_SIZE-1) return 0;
+    if (!encoded) { out[n++]=*s++; continue; }
+    const char *digit=strchr(route_alphabet,*s++);
+    if (!digit) return 0;
+    acc=(acc<<6) | (unsigned)(digit-route_alphabet);
+    bits+=6;
+    if (bits>=8) {
+      bits-=8;
+      unsigned byte=(acc>>bits)&255;
+      if (!byte) return 0;
+      out[n++]=(char)byte;
+    }
+  }
+  /* No dangling sextet, nonzero padding bits or redundant encodings. */
+  if (bits==6 || (acc & ((1u<<bits)-1))) return 0;
+  out[n]=0;
+  *cursor=s;
+  return route_encoding(out)==1+encoded;
+}
+
+static inline int rf_route_parse(const char *url,RFRoute *r)
+{
+  for (int k=0;k<LINK_COUNT;++k) {
+    size_t len=strlen(rf_paths[k].path);
+    if (strncmp(url,rf_paths[k].path,len)) continue;
+    const char *s=url+len;
+    memset(r,0,sizeof *r);
+    r->kind=(RFDestination)k;
+    int i=0;
+    for (;i<rf_paths[k].count && *s=='/';++i) {
+      ++s;
+      if (!route_segment(&s,r->id[i])) return 0;
+    }
+    if (*s || i!=rf_paths[k].count) continue;
+    return k!=LINK_CARD || (r->id[1][0]>='1' && r->id[1][0]<='4' && !r->id[1][1]);
+  }
+  return 0;
+}
+
+static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
+{
+  if ((unsigned)r->kind>=LINK_COUNT) return 0;
+  const char *base=rf_paths[r->kind].path;
+  size_t n=strlen(base);
+  memcpy(out,base,n);
+  for (int i=0;i<rf_paths[r->kind].count;++i) {
+    const char *id=r->id[i];
+    int encoding=route_encoding(id);
+    if (!encoding) return 0;
+    out[n++]='/';
+    if (encoding==1) {
+      size_t len=strlen(id);
+      memcpy(out+n,id,len);
+      n+=len;
+      continue;
+    }
+    out[n++]='~';
+    unsigned acc=0,bits=0;
+    for (const unsigned char *s=(const unsigned char *)id;*s;++s) {
+      acc=(acc<<8)|*s;
+      bits+=8;
+      while (bits>=6) {
+        bits-=6;
+        out[n++]=route_alphabet[(acc>>bits)&63];
+      }
+    }
+    if (bits) out[n++]=route_alphabet[(acc<<(6-bits))&63];
+  }
+  out[n]=0;
+  return 1;
+}
+// @relation(RF-SW-HELM-018, scope=range_end)
+#endif

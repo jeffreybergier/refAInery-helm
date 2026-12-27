@@ -63,10 +63,20 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
+          if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',text:'Not the requested object'}};
           if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,
             subject:q.id==='seen' ? 'Read letter' : 'Test letter',from:[{email:'test@example.org'}],date:'2026-12-27',
             text:q.id==='seen' ? 'Second body' : 'Hello mail\r\n'+'日本語 and English\n'.repeat(36)+'End of letter'}};
           return {status:400};
+        }
+        if (method==='mess.event' && input.id===room) {
+          record({kind:method,event:input.event});
+          if (input.event==='$helm-reply-one') return {result:{id:input.event,threadRoot:'$helm-root',timestamp:510,
+            sender:'Fixture replier',text:'First thread reply under the root'}};
+          if (input.event==='$outside') return {result:{id:'$outside',timestamp:1,sender:'Reader',text:'Outside the history window'}};
+          const page=await base.callModule(role,'mess.history',{id:room});
+          const result=page.result.messages.find(m=>m.id===input.event);
+          return result ? {result} : {status:404};
         }
         if (method === 'mess.read') {
           record({...input, kind:method});
@@ -122,8 +132,12 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
           record({kind:method, goal:input.goal, operationId:input.operationId});
         if (method === 'floor.sessionSnapshot') {
           const row = response.result.rows[0].session;
-          row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', agentId:'agent-001'};
+          row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', runId:'run-sdl', agentId:'agent-001'};
           row.unread = true;
+          if (fixture.state.queuedLink) {
+            response.result.requests=[{id:'request-sdl',title:'Queued fixture',status:'queued',rootAgent:'root'}];
+            response.result.rows=[];
+          }
           // Creation order deliberately opposes modification order.
           row.job = {receivedAt:'2026-12-20T12:00:00Z'};
           response.result.rows.push({revision:'1',session:{key:'2'.repeat(64),title:'Standalone Pi',modified:400,

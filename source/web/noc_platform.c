@@ -14,6 +14,35 @@ EM_JS(void, rf_web_editor, (const char *draft, int x, int y, int w, int h,
   Module.editing(draft ? UTF8ToString(draft) : null, x, y, w, h, viewport_w, viewport_h, color, limit, !!search);
 });
 
+/* Observe once per frame. This covers initial load, typed fragments and
+ * traversal without echoing our own pushState as inbound navigation. */
+EM_JS(int, read_fragment, (char *url, int capacity), {
+  const hash = location.hash;
+  if (Module.lastFragment === hash) return 0;
+  Module.lastFragment = hash;
+  const path = hash.slice(1) || '/';
+  if (lengthBytesUTF8(path) >= capacity) return -1;
+  stringToUTF8(path,url,capacity);
+  return 1;
+});
+
+int rf_web_location(char *url,int capacity)
+{
+#ifdef RF_SYSTEM_TEST
+  if (EM_ASM_INT({ return Module.ignoreInputFragment(location.hash) ? 1 : 0; })) return 0;
+#endif
+  return read_fragment(url,capacity);
+}
+
+EM_JS(void, rf_web_history, (const char *url, int replace), {
+  const hash = '#' + UTF8ToString(url);
+  if (location.hash !== hash) {
+    if (replace) history.replaceState(null,"",hash);
+    else history.pushState(null,"",hash);
+  }
+  Module.lastFragment = hash;
+});
+
 void rf_web_observe_viewport(void)
 {
   EM_ASM({ Module.observeViewport(); });

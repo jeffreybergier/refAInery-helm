@@ -65,6 +65,34 @@ int main(int argc, char **argv)
   CHECK(rf_noc_outbox_init(&store));
   const char *room = "!helm:fixture.test";
   const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
+  // @relation(RF-SWT-HELM-009, scope=range_start, role=Test)
+  if (!strcmp(argv[4],"links")) {
+    RFRoute r;
+    CHECK(rf_route_parse("/mess/chats/~IWhlbG06Zml4dHVyZS50ZXN0/~JG91dHNpZGU",&r));
+    CHECK(!strcmp(r.id[0],room) && !strcmp(r.id[1],"$outside"));
+    CHECK(rf_noc_resolve(&noc,&store,&r,0)==1);
+    char *body=rf_store_body(&store,RF_MESS,room,"",r.id[1]);
+    CHECK(body && !strcmp(body,"Outside the history window"));
+    sqlite3_free(body);
+    strcpy(r.id[1],"$mismatch");
+    CHECK(!rf_noc_resolve(&noc,&store,&r,0));
+    strcpy(r.id[0],"!missing:fixture.test");
+    strcpy(r.id[1],"$outside");
+    CHECK(!rf_noc_resolve(&noc,&store,&r,0));
+    r.kind=LINK_CARD;
+    strcpy(r.id[0],session);
+    strcpy(r.id[1],"2");
+    strcpy(r.id[2],"1:000000");
+    CHECK(rf_noc_resolve(&noc,&store,&r,0)==1);
+    body=rf_store_body(&store,RF_FLOOR,session,"",r.id[2]);
+    CHECK(body && !strcmp(body,"A cached FLOOR transcript"));
+    sqlite3_free(body);
+    rf_store_close(&store);
+    curl_global_cleanup();
+    puts("HELM cold links passed");
+    return 0;
+  }
+  // @relation(RF-SWT-HELM-009, scope=range_end)
   if (!strcmp(argv[4], "online")) {
     CHECK(rf_noc_floor(&noc, &store));
     CHECK(rf_noc_mess(&noc, &store));

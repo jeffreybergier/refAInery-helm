@@ -16,8 +16,11 @@
   });
   // Only raw browser geometry and DOM input absent from pw's CLI. No SDL
   // entry points, screen names, element IDs, or business operations here.
-  window.addEventListener('hashchange', () => {
+  Module.ignoreInputFragment = hash => new URLSearchParams(hash.slice(1)).has('step');
+  window.addEventListener('hashchange', event => {
     const q = new URLSearchParams(location.hash.slice(1));
+    if (!q.has('step')) return;
+    history.replaceState(null,'',event.oldURL);
     const x = Number(q.get('x')), y = Number(q.get('y'));
     if (q.has('width')) viewport.style.width = `min(${Number(q.get('width'))}px, 100vw)`;
     if (q.has('x')) {

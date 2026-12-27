@@ -20,6 +20,7 @@ typedef struct {
   char agent[RF_SMALL_SIZE];
   char preview[RF_TITLE_SIZE], participant[RF_SMALL_SIZE];
   char session_key[RF_ID_SIZE];
+  char request_id[RF_OPERATION_SIZE], run_id[RF_OPERATION_SIZE];
   int managed;
   int unread;
   int has_session;

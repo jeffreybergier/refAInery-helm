@@ -163,6 +163,7 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
 /* Row counts are immediate; windows are virtualized fetches (OFFSET/LIMIT)
  * so the UI can load only the cells it is about to show, UITableView-style. */
 int rf_store_thread_count(RFStore *store, RFModule module, long *count);
+int rf_store_room(RFStore *store,const char *id,RFThread *room);
 int rf_group_contains(RFStore *store, const char *thread, const char *child);
 int rf_group_count(RFStore *store, const char *thread, int tier, long *out);
 long rf_group_position(RFStore *store, const char *thread, int tier, const char *id, int newest);

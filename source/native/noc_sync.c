@@ -433,7 +433,7 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
 {
   if (q->kind==MAIL_LIST && q->key[0]=='@' && key_ok(q->key+1))
     return mail_fetch(db,noc,q->key+1,NULL,NULL)>0 ? 2 : 0;
-  if (q->kind==MAIL_READ) {
+  if (q->kind==MAIL_READ && !q->link_read) {
     char *query=sqlite3_mprintf("SELECT ref FROM mail_items JOIN mail_pages ON page=k WHERE a=%Q AND f=%Q AND id=%Q ORDER BY old LIMIT 1",q->account,q->folder,q->key);
     char *ref=query ? mail_scalar(db,query) : NULL;
     sqlite3_free(query);
@@ -465,6 +465,7 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
   sqlite3_free(path);
   const cJSON *rows = field ? get(doc,field) : NULL;
   if (!(field ? cJSON_IsArray(rows) : cJSON_IsString(get(doc,"text"))) ||
+      (!field && q->link_read && strcmp(str_or(doc,"id"),q->key)) ||
       number(doc,"errorCount") || cJSON_GetArraySize(rows) > 4096 ||
       rf_store_begin(db) != SQLITE_OK) { cJSON_Delete(doc); return 0; }
   sqlite3_stmt *s = NULL;
@@ -1346,6 +1347,61 @@ int rf_noc_poll(const RFNoc *noc, RFStore *db, RFModule module, const char *deta
   }
   return ok ? RF_CURRENT : failure;
 }
+
+// @relation(RF-SW-HELM-018, scope=range_start, role=Implementation)
+/* An explicit link is not proof of access. Revalidate the source index and
+ * fetch the exact event, even when an old copy remains in the local store. */
+static cJSON *linked_event(const RFNoc *noc,const char *room,const char *event)
+{
+  char a[3*RF_ID_SIZE], b[3*RF_ID_SIZE];
+  if (!encode(a,sizeof a,room) || !encode(b,sizeof b,event)) return NULL;
+  char *path=sqlite3_mprintf("/api/mess/event?id=%s&event=%s",a,b);
+  cJSON *row=path ? json_get(noc,path) : NULL;
+  sqlite3_free(path);
+  if (strcmp(str_or(row,"id"),event) || cJSON_IsTrue(get(row,"redacted")) || cJSON_IsTrue(get(row,"stale"))) {
+    cJSON_Delete(row);
+    return NULL;
+  }
+  return row;
+}
+
+/* -1 yields to the worker between pages, 0 unavailable, 1 committed. */
+int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continuation)
+{
+  const char *key=r->id[0];
+  if (r->kind>=LINK_JOB) {
+    if (!continuation && rf_noc_poll(noc,db,RF_FLOOR,"")!=RF_CURRENT) return 0;
+    if (r->kind!=LINK_CARD) return 1;
+    int tier=r->id[1][0]-'0', actual=0, failure=0;
+    char cursor[RF_CURSOR_SIZE];
+    long long older=0;
+    if (!key_ok(key) || tier<1 || tier>4 || !history(noc,db,RF_FLOOR,key,NULL,1,continuation ? 0 : tier,&failure) ||
+        !transcript_get(db,key,cursor,&older,&actual) || tier!=actual) return 0;
+    if (rf_store_position(db,RF_FLOOR,key,"",r->id[2],0)>=0) return 1;
+    return older ? -1 : 0;
+  }
+  if (r->kind<LINK_ROOM || r->kind>LINK_REPLY || rf_noc_poll(noc,db,RF_MESS,"")!=RF_CURRENT) return 0;
+  RFThread room={0};
+  if (!rf_store_room(db,key,&room)) return 0;
+  if (r->kind==LINK_ROOM) return 1;
+  cJSON *event=linked_event(noc,key,r->id[1]);
+  if (!event) return 0;
+  cJSON *doc=cJSON_CreateObject(), *messages=doc ? cJSON_AddArrayToObject(doc,"messages") : NULL;
+  int ok=messages && cJSON_AddItemToArray(messages,event);
+  if (!ok) cJSON_Delete(event);
+  else ok=save_history(db,noc,RF_MESS,key,doc,0,0,NULL,0);
+  cJSON_Delete(doc);
+  if (ok && r->kind==LINK_REPLY) {
+    cJSON *reply=linked_event(noc,key,r->id[2]);
+    ok=reply && !strcmp(str_or(reply,"threadRoot"),r->id[1]) &&
+      rf_store_thread_reply(db,RF_MESS,key,r->id[1],r->id[2],number(reply,"timestamp"),
+                            str_or(reply,"sender"),str_or(reply,"text"))==SQLITE_OK;
+    cJSON_Delete(reply);
+  }
+  return ok;
+}
+
+// @relation(RF-SW-HELM-018, scope=range_end)
 
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change)
 {

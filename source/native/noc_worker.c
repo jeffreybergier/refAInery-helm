@@ -15,6 +15,9 @@
 
 struct RFNocWorker {
   RFNocProfile profile;
+  RFRoute link;
+  unsigned link_generation;
+  int link_pending, link_result;
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
@@ -261,6 +264,22 @@ static int work(void *opaque)
     previous_module = module;
     memcpy(previous, selected, sizeof previous);
     if (before != sqlite3_total_changes(db.db)) publish_revision(w);
+    SDL_LockMutex(w->lock);
+    unsigned generation=w->link_generation;
+    int work=w->link_pending;
+    RFRoute link;
+    if (work) link=w->link;
+    SDL_UnlockMutex(w->lock);
+    if (work) {
+      int rc=rf_noc_resolve(&noc,&db,&link,work==2);
+      SDL_LockMutex(w->lock);
+      if (generation==w->link_generation) {
+        w->link_pending=rc<0 ? 2 : 0;
+        w->link_result=rc<0 ? 0 : rc ? 1 : -1;
+      }
+      SDL_UnlockMutex(w->lock);
+      publish_revision(w);
+    }
     char kind[16], path[RF_ID_SIZE], body[2048];
     SDL_LockMutex(w->lock);
     int pending = w->a_pending;
@@ -453,7 +472,7 @@ static int work(void *opaque)
        * fetch so the picker and previews stay responsive instead of waiting
        * out the full inter-sync pause. */
       int changed = module != w->module || strcmp(selected, w->selected) ||
-                    w->a_pending || w->m_req_n > 0;
+                    w->link_pending || w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
       if (changed || backlog || assets || mail_work || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
     }
@@ -557,6 +576,24 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);
+}
+
+void rf_noc_worker_link(RFNocWorker *w,const RFRoute *route)
+{
+  SDL_LockMutex(w->lock);
+  ++w->link_generation;
+  if (route) w->link=*route;
+  w->link_pending=route!=NULL;
+  w->link_result=0;
+  SDL_UnlockMutex(w->lock);
+}
+
+int rf_noc_link_result(RFNocWorker *w)
+{
+  SDL_LockMutex(w->lock);
+  int result=w->link_result;
+  SDL_UnlockMutex(w->lock);
+  return result;
 }
 
 unsigned rf_noc_worker_revision(RFNocWorker *w)

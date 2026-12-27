@@ -213,6 +213,8 @@ const hub = {
     }
     if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
         input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};
+    if (method==='mess.event' && ['$outside','$mismatch'].includes(input.event))
+      return {result:{id:'$outside',timestamp:1,sender:'Reader',text:'Outside the history window'}};
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---

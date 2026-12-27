@@ -168,6 +168,8 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     (void)snprintf(it->unit.agent, sizeof it->unit.agent, "%s", requests[i].root);
     it->unit.managed = 1;
     it->unit.has_request = 1;
+    snprintf(it->unit.request_id,sizeof it->unit.request_id,"%s",requests[i].id);
+    snprintf(it->unit.run_id,sizeof it->unit.run_id,"%s",requests[i].run);
     it->unit.created_ms = rf_iso_ms(requests[i].received);
     it->unit.updated = it->unit.created_ms / 1000;
     Lookup *slot = lookup(keys, capacity_keys, it->unit.key);
@@ -209,8 +211,11 @@ int rf_session_build(const RFSession *sessions, size_t ns,
     it->unit.managed = it->unit.managed || managed;
     if (it->session_ix < 0 || sessions[it->session_ix].modified < s->modified)
       it->session_ix = (int)i;
-    if (it->session_ix == (int)i)
+    if (it->session_ix == (int)i) {
       (void)snprintf(it->unit.session_key, sizeof it->unit.session_key, "%s", s->key);
+      if (!it->unit.has_request) snprintf(it->unit.request_id,sizeof it->unit.request_id,"%s",s->m_request);
+      if (*s->m_run) snprintf(it->unit.run_id,sizeof it->unit.run_id,"%s",s->m_run);
+    }
     if (managed) {
       if (!it->unit.status[0] && s->m_status[0])
         (void)snprintf(it->unit.status, sizeof it->unit.status, "%s", s->m_status);

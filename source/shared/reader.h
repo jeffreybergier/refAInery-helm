@@ -8,6 +8,8 @@ typedef struct {
   size_t *starts, lines, capacity;
   int width, scroll;
   char quote[RF_ID_SIZE];
+  char selection[RF_ID_SIZE], source[RF_ID_SIZE];
+  int source_tier;
 } RFReader;
 
 static void reader_close(RFReader *r)

@@ -25,7 +25,7 @@ if [ ! -f "$cjson/cJSON.c" ] || [ ! -f source/deps/stb/stb_image.h ]; then
 fi
 emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
-emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native \
+emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native $flags \
   -c source/web/noc_platform.c -o "$src/noc_platform.o"
 gfx=source/deps/SDL2_gfx
 for unit in SDL2_gfxPrimitives SDL2_rotozoom; do

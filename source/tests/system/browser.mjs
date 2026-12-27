@@ -86,6 +86,17 @@ class Browser {
     await this.press('Tab');
     return this.wait(s=>s.editor?.focused,'native composer');
   }
+  async fragment() { return (await this.read('({hash:location.hash})')).hash; }
+  async follow(fragment) {
+    assert.match(fragment,/^#\//);
+    await pw('goto',this.tab,this.url+fragment);
+  }
+  async fresh(fragment,verify) {
+    assert.match(fragment,/^#\/[a-zA-Z0-9._~/-]*$/);
+    const tab=String((await pw('open',this.url+fragment)).tabId);
+    try { await verify(new Browser(tab,this.url)); }
+    finally { await pw('close',tab); }
+  }
   async reload() {
     // Explicit full navigation even if the current URL has a test fragment.
     await this.state();

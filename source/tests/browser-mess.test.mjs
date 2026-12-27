@@ -123,6 +123,10 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 'Enter');
   await waitFor(() => seen.history.includes(room), 'opening the SDL row did not request matching MESS history');
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Fixture MESS', 'SDL did not open the real row');
+  const address = async () => (await pw('evaljs',tab,'({url:location.href})')).url;
+  const copied = await address();
+  assert.equal(new URL(copied).hash, '#/mess/chats/~'+Buffer.from(room).toString('base64url'));
+  assert.ok(!copied.includes('%'));
   await waitFor(() => seen.media.some(([id, event, part]) => id === room && event === '$welcome' && part == null),
     'the shared visual pipeline did not request the photo');
   await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
@@ -202,6 +206,13 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 't');
   await pw('press', tab, '4');
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
+  // Reopen the actual address in a new document, without the system-test
+  // input adapter or per-tab cache override. No implicit send or receipt.
+  await pw('goto',tab,'about:blank');
+  await pw('goto',tab,copied);
+  await waitFor(() => titleIs('Fixture MESS'), 'the copied room URL did not reopen');
+  assert.equal(await address(),copied);
+  assert.equal(seen.sent.length,1);
   if (!trustedLocal) {
     tokenValid = false;
     await pats.refresh();

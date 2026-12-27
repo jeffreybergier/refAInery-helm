@@ -11,6 +11,7 @@
 #include "parts.h"
 #include "screen_rows.h"
 #include "session_model.h"
+#include "destination.h"
 #include "statistics.h"
 #include "text.h"
 #include "ui.h"
@@ -174,7 +175,9 @@ typedef struct {
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
   RFReader reader;
-  char photo[RF_ID_SIZE];
+  RFDestination floor_destination;
+  char floor_id[RF_OPERATION_SIZE];
+  char photo[RF_ID_SIZE], selection_root[RF_ID_SIZE];
   double parent_pos;
   RFReading parent_anchor;
   char reply_author[RF_TITLE_SIZE];
@@ -198,6 +201,14 @@ typedef struct {
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
   unsigned noc_revision;
+  struct {
+    int (*read)(char *,int);
+    void (*write)(const char *,int);
+    RFRoute target;
+    char current[RF_URL_SIZE], buffer[RF_URL_SIZE];
+    int pending, started;
+    Uint32 since;
+  } navigation;
   RFSyncStatus sync;
 #endif
   int networked, writable;
@@ -1917,6 +1928,26 @@ static void activate_control(App *app, int id);
 #include "mail_compose.h"
 #include "presentation_input.h"
 
+static int open_unit(App *app,const RFUnit *u,RFDestination destination)
+{
+  const char *thread=u->session_key[0] ? u->session_key : u->key;
+  if (!go(app,DETAIL)) return 0;
+  Pane *p=app->pane;
+  snprintf(p->thread,sizeof p->thread,"%s",thread);
+  snprintf(p->title,sizeof p->title,"%s",u->title);
+  snprintf(p->group,sizeof p->group,"%s",u->key);
+  snprintf(p->participant,sizeof p->participant,"%s",u->participant);
+  p->session_detail=1;
+  p->session_managed=u->managed;
+  p->request_only=!u->has_session;
+  snprintf(p->request_id,sizeof p->request_id,"%s",u->has_request ? u->key : "");
+  snprintf(p->agent_id,sizeof p->agent_id,"%s",u->agent);
+  p->floor_destination=destination;
+  strcpy(p->floor_id,destination==LINK_RUN ? u->run_id : u->request_id);
+  open_detail(app);
+  return 1;
+}
+
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
@@ -2251,6 +2282,8 @@ static void activate_control(App *app, int id)
       if (slot < 0 || slot >= p->win_n) return;
       const RFEntry *item = &p->win_entries[slot];
       if (item->redacted) return;
+      /* An event reached through the room and the thread has one URL. */
+      snprintf(p->selection_root,sizeof p->selection_root,"%s",*p->view_root ? p->view_root : item->thread_root);
       if (p->module == RF_MESS && item->media_available && chat_art(item)) {
         suspend_editor(app);
         snprintf(p->photo,sizeof p->photo,"%s",item->id);
@@ -2270,6 +2303,12 @@ static void activate_control(App *app, int id)
       if (!reader->text) p->notice = "Message unavailable";
       else {
         suspend_editor(app);
+        snprintf(reader->selection,sizeof reader->selection,"%s",split ? split+1 : item->id);
+        snprintf(reader->source,sizeof reader->source,"%s",split ? item->origin : p->thread);
+        reader->source_tier=p->tier;
+#ifdef RF_NOC_CLIENT
+        if (split) reader->source_tier=rf_noc_tier(&app->store,item->origin);
+#endif
         snprintf(reader->quote, sizeof reader->quote, "%s", item->reply_to);
       }
       app->dirty = 1;
@@ -2320,19 +2359,7 @@ static void activate_control(App *app, int id)
       const RFUnit *u = &app->pane->smodel.units[i];
       const char *thread = u->session_key[0] ? u->session_key : u->key;
       if (reveal_existing(app, DETAIL, app->pane->module, thread)) return;
-      if (!go(app, DETAIL)) return;
-      (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", thread);
-      (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", u->title);
-      snprintf(app->pane->group, sizeof app->pane->group, "%s", u->key);
-      snprintf(app->pane->participant, sizeof app->pane->participant, "%s", u->participant);
-      app->pane->session_detail = 1;
-      app->pane->session_managed = u->managed;
-      app->pane->request_only = !u->has_session;
-      (void)snprintf(app->pane->request_id, sizeof app->pane->request_id, "%s",
-                     u->has_request ? u->key : "");
-      (void)snprintf(app->pane->agent_id, sizeof app->pane->agent_id, "%s", u->agent);
-      app->pane->steer = 0;
-      open_detail(app);
+      open_unit(app,u,*u->request_id ? LINK_JOB : *u->run_id ? LINK_RUN : LINK_SESSION);
       return;
     }
     prepare_rows(app);
@@ -2347,6 +2374,10 @@ static void activate_control(App *app, int id)
     open_detail(app);
   }
 }
+
+#ifdef RF_NOC_CLIENT
+#include "navigation.h"
+#endif
 
 static void click(App *app, int x, int y)
 {
@@ -2949,11 +2980,13 @@ static int advance(App *app, int snapshot_chat)
       if (app->pane->screen==LIST && app->pane->workspace==CHAT_LIST) refresh_list(app);
     }
     app->pane = &app->panes[app->leaf];
+    if (app->pane->request_only && !app->captured && !pane_layer(app->pane)) navigation_promote_job(app);
     if (app->pane->screen == DETAIL) refresh_visible_detail(app);
     /* Pack catalog/asset staging and the import re-fetch all bump the
      * revision; refresh the open picker from committed state here. */
     if (app->pane->picker_view) picker_refresh(app);
   }
+  if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
 #endif
   if (snapshot_chat && app->pane->screen == LIST && app->pane->count > 0)
@@ -3156,6 +3189,8 @@ void rf_ios_keyboard(void *context, double fraction, double editor)
 #if defined(__EMSCRIPTEN__)
 static App *browser_app;
 extern void rf_web_observe_viewport(void);
+extern int rf_web_location(char *url,int capacity);
+extern void rf_web_history(const char *url,int replace);
 extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
                           int viewport_w, int viewport_h, int color, int limit, int search);
 static char browser_text[RF_TEXT_SIZE];
@@ -3454,6 +3489,10 @@ int main(int argc, char **argv)
   if (!snapshot) {
     browser_app = app;
     rf_web_observe_viewport();
+#ifdef RF_NOC_CLIENT
+    app->navigation.read=rf_web_location;
+    app->navigation.write=rf_web_history;
+#endif
     emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
   }
 #endif

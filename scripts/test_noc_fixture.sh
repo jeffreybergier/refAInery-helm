@@ -35,6 +35,7 @@ start
 probe
 [[ $(printf 'rfn_%064d\n' 0 | build/noc-probe "$origin" "$work/cert.pem" || :) == 'transport=1 status=401' ]]
 [[ $(build/noc-probe "https://localhost:$port" "$work/cert.pem" < "$work/pat" || :) == 'transport=0 status=0' ]]
+build/noc-sync-test "$origin" "$work/cert.pem" "$work/links.sqlite" links < "$work/pat"
 sync online
 cp "$work/cert.pem" "$work/fixture-ca.pem"
 { printf '%s\n' "$origin"; tr -d '\r\n' < "$work/pat"; printf '\n'; } > "$work/noc.profile"

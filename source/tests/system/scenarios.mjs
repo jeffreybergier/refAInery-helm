@@ -167,7 +167,10 @@ mess(21,'Retina density and full-color face pixels',text,async ({driver:d})=>{
   assert.ok(ink.yellow>100*s.ratio*s.ratio && ink.dark>5 && ink.top>0 && ink.bottom<ink.height-1,JSON.stringify(ink));
 });
 mess(22,'Received sticker occupies an aspect-fit image region',text,async ({driver:d})=>{
-  await d.open('Photos'); await d.wheel(-4000); await painted(d,red,12000);
+  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
+  // The photo is taller than half the compact pane. Bring the sticker
+  // below it into view before applying the unchanged pixel threshold.
+  await d.wheel(360); await painted(d,red,12000);
 });
 mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d})=>{
   await d.open(room); const s=await d.label('❤');
@@ -257,8 +260,88 @@ mess(35,'Quote, inspect both replies and restore parent position',['RF-SYS-059',
   await d.wait(s=>has(s,/^First thread/) && has(s,/^Second thread/) && !control(s,'Send'),'two distinct replies');
   await capture('thread'); await d.click('< Back'); await d.wait(s=>has(s,'MESS message') && pane(s).pos===pane(before).pos,'parent position');
 });
+// @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_end)
+// @relation(RF-SYST-HELM-008, scope=range_start, role=Test)
+mess(41,'Restore a message from browser history and open an uncached event',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d,fixture:f})=>{
+  const chat='#/mess/chats/~IWhlbG06Zml4dHVyZS50ZXN0';
+  await d.open(room); await d.label('Refused attachment'); await d.wheel(-4000);
+  await d.click('MESS message'); await d.label('Done');
+  assert.equal(await d.fragment(),chat+'/~JGhlbG0tdGVzdA');
+  await d.read('(history.back(),true)');
+  await d.wait(s=>s.title===room && !has(s,'Done'),'back to conversation');
+  await d.read('(history.forward(),true)'); await d.label('Done');
+  await d.click('Done'); await d.wait(s=>!has(s,'Done') && s.title===room,'close selected message');
+  await d.wheel(-4000); await d.click('The quoted root message'); await d.label('Done');
+  assert.equal(await d.fragment(),chat+'/~JGhlbG0tcm9vdA');
+  await d.fresh(chat+'/~JG91dHNpZGU',async other=>{
+    await other.label('Outside the history window'); await other.label('Done');
+    assert.equal(await other.fragment(),chat+'/~JG91dHNpZGU');
+  });
+  await d.follow(chat+'/~JG91dHNpZGU');
+  await d.follow('#/floor'); await d.label('Goals');
+  await d.wait(s=>s.title==='FLOOR' && !has(s,'Done'),'superseding navigation wins');
+  await d.follow('#/mess/chats/%00');
+  await d.label('Link unavailable');
+  assert.equal(sends(f).length,0);
+});
+mess(42,'Share a mail placement without percent escapes',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
+  await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+  await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+  const link=await d.fragment();
+  assert.equal(link,'#/mess/mail/~VGVzdCAmIE1haWw/~aW4rYm94/~YS9i');
+  await d.fresh(link,async other=>{
+    await other.label('Hello mail'); assert.equal(await other.fragment(),link);
+    await other.click('< Back'); await other.label('Test letter');
+    assert.equal(await other.fragment(),link.slice(0,link.lastIndexOf('/')));
+    await other.follow((await other.fragment())+'/mismatch');
+    await other.label('Link unavailable');
+  });
+});
+add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
+  await transcript(d);
+  const job=await d.fragment();
+  assert.equal(job,'#/floor/jobs/request-sdl');
+  await d.click('A cached FLOOR transcript'); await d.label('Done');
+  const card=await d.fragment();
+  assert.equal(card,`#/floor/entries/${'1'.repeat(64)}/2/~MTowMDAwMDA`);
+  await d.fresh(card,async other=>{
+    await other.label('Done'); await other.label('A cached FLOOR transcript');
+    assert.equal(await other.fragment(),card);
+    await other.follow(job); await other.wait(s=>has(s,'A cached FLOOR transcript') && !has(s,'Done'),'job restored');
+    assert.equal(await other.fragment(),job);
+    await other.follow('#/floor'); await other.label('Goals');
+    await other.follow('#/floor/runs/run-sdl'); await other.label('A cached FLOOR transcript');
+    assert.equal(await other.fragment(),'#/floor/runs/run-sdl');
+  });
+});
+add('HELM-FLOOR-009','Keep a queued job link when its session appears',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d,fixture:f})=>{
+  f.state.queuedLink=true;
+  await d.click('FLOOR'); await d.click('Queued fixture');
+  const link=await d.fragment();
+  assert.equal(link,'#/floor/jobs/request-sdl');
+  f.state.queuedLink=false;
+  await d.label('A cached FLOOR transcript');
+  assert.equal(await d.fragment(),link);
+});
+mess(43,'Restore a thread reply and reject missing events',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
+  const roomPath='~IWhlbG06Zml4dHVyZS50ZXN0';
+  const thread=`#/mess/threads/${roomPath}/~JGhlbG0tcm9vdA`;
+  await d.follow(thread+'/~JGhlbG0tcmVwbHktb25l');
+  await d.label('Done'); await d.label('First thread reply under the root');
+  await d.click('Done'); await d.wait(s=>has(s,'Thread · read only') && !has(s,'Done'),'reader closed');
+  assert.equal(await d.fragment(),thread);
+  // A Matrix event can also be present in the main room history.
+  await d.follow(`#/mess/chats/${roomPath}/~JGhlbG0tcmVwbHktb25l`);
+  await d.label('Done');
+  assert.equal(await d.fragment(),thread+'/~JGhlbG0tcmVwbHktb25l');
+  await d.follow(`#/mess/chats/${roomPath}/~JG1pc3Npbmc`);
+  await d.label('Link unavailable');
+});
+// @relation(RF-SYST-HELM-008, scope=range_end)
+// @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_start, role=Test)
 mess(36,'Aggregate reactions beside their message',['RF-SYS-062','RF-SW-HELM-012'],async ({driver:d})=>{
-  await d.open(room); const s=await d.label(/👍×2 🎉/); const tag=labels(s,/👍×2 🎉/)[0];
+  await d.open(room); await d.label('Refused attachment'); await d.wheel(-4000);
+  const s=await d.label(/👍×2 🎉/); const tag=labels(s,/👍×2 🎉/)[0];
   assert.ok(tag.y>labels(s,'MESS message')[0].y && tag.y<labels(s,'Refused attachment')[0].y);
 });
 mess(37,'Scroll through an oversized Unicode body',reading,async ({driver:d,capture})=>{

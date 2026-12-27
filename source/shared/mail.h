@@ -5,6 +5,7 @@
 typedef enum { CHAT_LIST, MESS_MENU, MAIL_ACCOUNTS, MAIL_FOLDERS, MAIL_LIST, MAIL_READ } RFWorkspace;
 typedef struct {
   RFWorkspace kind;
+  int link_read; /* Require a fresh, scoped response for external navigation. */
   char account[RF_ID_SIZE], folder[RF_ID_SIZE], key[RF_ID_SIZE];
 } RFMailQuery;
 typedef struct {

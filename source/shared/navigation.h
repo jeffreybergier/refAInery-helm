@@ -1,0 +1,232 @@
+#ifndef RF_NAVIGATION_H
+#define RF_NAVIGATION_H
+// @relation(RF-SW-HELM-018, scope=range_start, role=Implementation)
+/* Shared navigation operates on the normal pane stack. Never simulate an
+ * arbitrary tap from URL data: in particular outbox rows are actionable. */
+static int navigation_url(const Pane *p,char *url)
+{
+  RFRoute r={0};
+  const RFMailQuery *q=&p->mail.query;
+  const RFReader *reader=&p->reader;
+  if (p->screen==HOME) r.kind=LINK_HOME;
+  else if (p->module==RF_FLOOR) {
+    if (p->screen==LIST) r.kind=LINK_FLOOR;
+    else if (*reader->selection) {
+      r.kind=LINK_CARD;
+      strcpy(r.id[0],reader->source);
+      r.id[1][0]=(char)('0'+reader->source_tier);
+      strcpy(r.id[2],reader->selection);
+    } else {
+      r.kind=p->floor_destination ? p->floor_destination : LINK_SESSION;
+      strcpy(r.id[0],r.kind==LINK_SESSION ? p->thread : p->floor_id);
+    }
+  } else if (p->screen==DETAIL) {
+    const char *entry=*p->photo ? p->photo : reader->selection;
+    strcpy(r.id[0],p->thread);
+    const char *root=*entry ? p->selection_root : p->view_root;
+    if (*root) {
+      r.kind=*entry ? LINK_REPLY : LINK_THREAD;
+      strcpy(r.id[1],root);
+      strcpy(r.id[2],entry);
+    } else {
+      r.kind=*entry ? LINK_MESSAGE : LINK_ROOM;
+      strcpy(r.id[1],entry);
+    }
+  } else if (p->workspace==MESS_MENU) r.kind=LINK_MESS;
+  else if (p->workspace==CHAT_LIST) r.kind=LINK_CHATS;
+  else {
+    r.kind=(RFDestination)(LINK_MAIL+p->workspace-MAIL_ACCOUNTS);
+    strcpy(r.id[0],q->account);
+    strcpy(r.id[1],q->folder);
+    if (r.kind==LINK_EMAIL) strcpy(r.id[2],q->key);
+  }
+  return rf_route_format(&r,url);
+}
+
+/* Only a source-matched row inside the committed timeline may open a reader.
+ * Measure the window first, then check the identity again after scrolling. */
+static int navigation_reader(App *app,const char *id)
+{
+  Pane *p=app->pane;
+  RFReading anchor={0};
+  strcpy(anchor.id,id);
+  if (!restore_reading(app,&anchor)) return 0;
+  prepare_rows(app);
+  long row=reading_position(app,id), slot=p->count-1-row-p->win_first;
+  if (row<0 || row>=p->count || row>INT_MAX-ELEM_ROWS || slot<0 || slot>=p->win_n ||
+      strcmp(p->win_entries[slot].id,id)) return 0;
+  activate_control(app,ELEM_ROWS+(int)row);
+  return p->reader.text || *p->photo;
+}
+
+static int navigation_room(App *app,const RFRoute *r)
+{
+  RFThread room={0};
+  char title[RF_TITLE_SIZE];
+  if (!rf_store_room(&app->store,r->id[0],&room) || !go(app,app->leaf+1)) return 0;
+  Pane *p=app->pane;
+  strcpy(p->thread,r->id[0]);
+  snprintf(p->title,sizeof p->title,"%s",conversation_name(&room,title));
+  open_detail(app);
+  if (r->kind==LINK_ROOM) return 1;
+  if (r->kind==LINK_MESSAGE) return navigation_reader(app,r->id[1]);
+  RFReading anchor={0};
+  strcpy(anchor.id,r->id[1]);
+  if (!restore_reading(app,&anchor)) return 0;
+  strcpy(p->reply_root,r->id[1]);
+  open_thread(app);
+  return r->kind==LINK_THREAD ? p->count>0 : navigation_reader(app,r->id[2]);
+}
+
+/* Resolve only the original request. Filtering and session arrival order
+ * must never transfer a queued pane to another job. */
+static void navigation_promote_job(App *app)
+{
+  RFSessionModel all={0};
+  RFSessionQuery query={.scope=RF_SCOPE_ALL};
+  if (rf_session_refresh(&app->store,&query,&all)==SQLITE_OK) {
+    for (size_t i=0;i<all.count;++i) {
+      RFUnit *unit=&all.units[i];
+      if (unit->has_session && !strcmp(unit->request_id,app->pane->request_id)) {
+        open_unit(app,unit,app->pane->floor_destination);
+        break;
+      }
+    }
+  }
+  rf_session_clear(&all);
+}
+
+static int navigation_floor(App *app,const RFRoute *r)
+{
+  Pane *list=&app->panes[LIST];
+  list->q.scope=RF_SCOPE_ALL;
+  sessions_rebuild(app);
+  RFSessionModel *model=&list->smodel;
+  for (size_t i=0;i<model->count;++i) {
+    const RFUnit *u=&model->units[i];
+    const char *key=r->kind==LINK_JOB ? u->request_id : r->kind==LINK_RUN ? u->run_id : u->session_key;
+    if (strcmp(key,r->id[0])) continue;
+    if (!open_unit(app,u,r->kind==LINK_CARD ? LINK_SESSION : r->kind)) return 0;
+    return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
+  }
+  if (r->kind==LINK_SESSION || r->kind==LINK_CARD) {
+    for (size_t i=0;i<model->children_count;++i) {
+      const RFUnitChild *child=&model->children[i];
+      if (strcmp(child->key,r->id[0])) continue;
+      RFUnit unit=model->units[child->unit];
+      strcpy(unit.session_key,child->key);
+      strcpy(unit.agent,child->agent);
+      strcpy(unit.participant,child->participant);
+      strcpy(unit.title,child->title);
+      unit.has_session=1;
+      unit.has_request=0;
+      if (!open_unit(app,&unit,LINK_SESSION)) return 0;
+      return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
+    }
+  }
+  return 0;
+}
+
+/* Resolve account and folder using source IDs, never rendered names. The
+ * requested email need not appear on the first page (or any cached page). */
+static int navigation_mail(App *app,const RFRoute *r)
+{
+  Pane *p=app->pane;
+  RFMailView *m=&p->mail;
+  if (m->loading || rf_noc_worker_busy(app->noc)) return 0;
+  int level=p->workspace-MAIL_ACCOUNTS;
+  if (level<0 || level>3) return -1;
+  if ((int)r->kind==LINK_MAIL+level) return level==3 && !m->document.text ? -1 : 1;
+  int i=0;
+  while (i<m->count && strcmp(m->rows[i].id,r->id[level])) ++i;
+  if (level<2) {
+    if (i==m->count || m->status) return -1;
+    activate_control(app,ELEM_ROWS+i);
+  } else {
+    if (!go(app,READER_DEPTH)) return -1;
+    RFMailView *child=&app->pane->mail;
+    child->query=m->query;
+    child->local=m->local;
+    child->unread=i<m->count && m->rows[i].unread;
+    mail_request(app,MAIL_READ,r->id[2]);
+    select_screen(app);
+  }
+  return p==app->pane ? -1 : 0;
+}
+
+static int navigation_start(App *app,const RFRoute *r)
+{
+  if (r->kind==LINK_HOME) return 1;
+  activate_control(app,r->kind>=LINK_FLOOR ? ELEM_FLOOR : ELEM_MESS);
+  if (app->leaf!=LIST) return -1;
+  if (r->kind==LINK_MESS || r->kind==LINK_FLOOR) return 1;
+  if (r->kind<LINK_FLOOR) {
+    activate_control(app,ELEM_ROWS+(r->kind>=LINK_MAIL));
+    if (app->leaf!=WORKSPACE_DEPTH) return -1;
+    if (r->kind==LINK_CHATS || r->kind==LINK_MAIL) return 1;
+    if (r->kind>=LINK_MAIL) return 0;
+  }
+  rf_noc_worker_link(app->noc,r);
+  return 0;
+}
+
+static int navigation_continue(App *app,const RFRoute *r)
+{
+  if (r->kind>=LINK_MAIL && r->kind<LINK_FLOOR) return navigation_mail(app,r);
+  int result=rf_noc_link_result(app->noc);
+  if (result<=0) return result;
+  int ok=r->kind>=LINK_JOB ? navigation_floor(app,r) : navigation_room(app,r);
+  return ok ? 1 : -1;
+}
+
+/* While restoring, intermediate panes are not new history entries. Explicit
+ * local navigation and a newer fragment both supersede an outstanding read. */
+static void navigation_tick(App *app)
+{
+  if (!app->navigation.read) return;
+  char *url=app->navigation.buffer, *current=app->navigation.current;
+  RFRoute *r=&app->navigation.target;
+  int incoming=app->navigation.read(url,RF_URL_SIZE);
+  int result=0;
+  if (incoming) {
+    rf_noc_worker_link(app->noc,NULL);
+    app->navigation.pending=1;
+    app->navigation.since=SDL_GetTicks();
+    app->navigation.started=0;
+    if (incoming<0 || !rf_route_parse(url,r)) r->kind=LINK_COUNT;
+  } else if (!app->navigation.pending || app->navigation.started) {
+    if (!navigation_url(&app->panes[app->leaf],url)) return;
+    if (strcmp(current,url)) {
+      if (app->navigation.pending) rf_noc_worker_link(app->noc,NULL);
+      app->navigation.pending=0;
+      app->navigation.write(url,0);
+      strcpy(current,url);
+    }
+  }
+  if (!app->navigation.pending) return;
+  if (r->kind==LINK_COUNT || SDL_GetTicks()-app->navigation.since>60000u) result=-1;
+  if (!app->navigation.started) {
+    if (app->captured || app->pane->mail.pending || rf_noc_worker_busy(app->noc)) return;
+    if (app->leaf!=HOME && !go(app,HOME)) {
+      app->navigation.pending=0;
+      app->navigation.write(current,1);
+      return;
+    }
+    app->sync_open=0;
+    app->pane->notice=NULL;
+    select_screen(app);
+    app->navigation.started=1;
+    if (!result) result=navigation_start(app,r);
+  } else if (!result) result=navigation_continue(app,r);
+  if (result<0) {
+    rf_noc_worker_link(app->noc,NULL);
+    if (app->leaf!=HOME && go(app,HOME)) select_screen(app);
+    app->pane->notice="Link unavailable";
+    app->pane->toast[0]=0;
+    app->dirty=1;
+  }
+  if (result) app->navigation.pending=0;
+  if (navigation_url(&app->panes[app->leaf],current) && result>0) app->navigation.write(current,1);
+}
+// @relation(RF-SW-HELM-018, scope=range_end)
+#endif

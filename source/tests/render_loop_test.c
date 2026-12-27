@@ -52,8 +52,37 @@ static void check_done(App *app)
   rf_ui_purge(&app->ui);
 }
 
+// @relation(RF-SWT-HELM-009, scope=range_start, role=Test)
+static void check_routes(void)
+{
+  RFRoute r;
+  char url[RF_URL_SIZE];
+  const char *cases[]={"/", "/mess", "/mess/chats", "/mess/chats/~IWE6Yg", "/mess/chats/r/~JGU",
+    "/mess/threads/r/root", "/mess/threads/r/root/reply", "/mess/mail", "/mess/mail/a",
+    "/mess/mail/a/~SU4vQk9Y", "/mess/mail/a/~SU4vQk9Y/~6ZuqIyU", "/mess/mail/~fllR", "/mess/mail/~JTJG", "/floor",
+    "/floor/jobs/request", "/floor/runs/run", "/floor/sessions/s", "/floor/entries/s/2/~NDU6MDAwMDAx"};
+  for (size_t i=0;i<SDL_arraysize(cases);++i) {
+    CHECK(rf_route_parse(cases[i],&r));
+    CHECK(rf_route_format(&r,url) && !strcmp(url,cases[i]));
+  }
+  CHECK(rf_route_parse("/mess/mail/a/~SU4vQk9Y/~6ZuqIyU",&r));
+  CHECK(!strcmp(r.id[1],"IN/BOX") && !strcmp(r.id[2],"雪#%"));
+  CHECK(rf_route_parse("/mess/mail/~fllR",&r) && !strcmp(r.id[0],"~YQ"));
+  memset(r.id[0],'?',RF_ID_SIZE-1);
+  CHECK(rf_route_format(&r,url) && !strchr(url,'%') && rf_route_parse(url,&r));
+  CHECK(strlen(r.id[0])==RF_ID_SIZE-1 && r.id[0][RF_ID_SIZE-2]=='?');
+  const char *bad[]={"/mess/mail/~", "/mess/mail/~a", "/mess/mail/~YQ", "/mess/mail/~Lx", "/mess/mail/~Lw==",
+    "/mess/mail/~AA", "/mess/mail/~wIA", "/mess/mail/%2F", "/mess/", "/mess/chats//e", "/mess/mail/a/b/c/d", "/floor/jobs/%00", "/floor/jobs/%",
+    "/floor/jobs/%GG", "/mess/mail/%0A", "/mess/mail/%C0%80", "/floor/entries/s/5/x", "/floor/jobs/a?token=x"};
+  for (size_t i=0;i<SDL_arraysize(bad);++i) CHECK(!rf_route_parse(bad[i],&r));
+  memset(url,'z',sizeof url); memcpy(url,"/floor/jobs/",12); url[sizeof url-1]=0;
+  CHECK(!rf_route_parse(url,&r));
+}
+// @relation(RF-SWT-HELM-009, scope=range_end)
+
 int main(void)
 {
+  check_routes();
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
   App *app = calloc(1, sizeof *app);
   CHECK(app);

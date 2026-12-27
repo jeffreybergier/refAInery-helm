@@ -97,7 +97,8 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   m->status = "Mail unavailable";
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
-    if (mail_project(app,p,0)) { app->dirty=1; return; }
+    m->query.link_read=app->navigation.pending;
+    if (!m->query.link_read && mail_project(app,p,0)) { app->dirty=1; return; }
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
     if (m->loading) app->mail_pending=p;
     m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
@@ -187,7 +188,11 @@ static void mail_complete(App *app,int legacy)
   if (!p || !p->mail.loading) return;
   RFMailView *m=&p->mail;
   m->loading=0;
-  if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
+  if (m->query.link_read) {
+    /* A denied or missing target must not fall back to a stale body. */
+    m->query.link_read=0;
+    if (legacy && mail_project(app,p,1)) return;
+  } else if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
   m->status=m->query.kind==MAIL_READ ? "Message unavailable" : "Mail unavailable — retry";
   app->dirty=1;
 }

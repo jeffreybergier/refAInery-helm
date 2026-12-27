@@ -3,6 +3,7 @@
 
 #include <SDL.h>
 #include <curl/curl.h>
+#include <cJSON.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/crypto.h>
@@ -18,6 +19,40 @@ static int append(char *out, size_t size, const char *prefix, const char *name)
   return n > 0 && (size_t)n < size;
 }
 
+int rf_noc_profile_set(RFNocProfile *w, const char *origin, const char *pat)
+{
+  if (!origin || !pat || strlen(pat) != 68 || strncmp(pat, "rfn_", 4) ||
+      strspn(pat + 4, "0123456789abcdef") != 64) return 0;
+  size_t n = strlen(origin);
+  if (n && origin[n-1] == '/') --n;
+  if (n >= sizeof w->origin) return 0;
+  memcpy(w->origin, origin, n);
+  w->origin[n] = 0;
+  if (!rf_noc_origin_valid(w->origin)) return 0;
+  memcpy(w->pat, pat, sizeof w->pat);
+  return 1;
+}
+
+long rf_noc_profile_check(const RFNocProfile *w, const char *ca)
+{
+  if (!rf_noc_platform_init()) return 0;
+  RFNoc noc = {w->origin, w->pat, ca};
+  RFResponse response = {0};
+  long status = 0;
+  if (rf_noc_request(&noc, "/api/status", NULL, &response)) {
+    status = response.status;
+    if (status == 200) {
+      cJSON *body = response.data ? cJSON_Parse(response.data) : NULL;
+      if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body, "available"))) status = 0;
+      cJSON_Delete(body);
+    }
+  }
+  rf_noc_response_free(&response);
+  rf_noc_platform_shutdown();
+  return status;
+}
+
+#ifndef RF_IOS_ACCOUNT
 static int line(FILE *file, char *out, size_t cap)
 {
   char buffer[300];
@@ -29,7 +64,7 @@ static int line(FILE *file, char *out, size_t cap)
   return ok;
 }
 
-int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
+static int file_credentials(RFNocProfile *w, const char *prefs)
 {
   char profile[2048];
   if (!append(profile, sizeof profile, prefs, "noc.profile")) return -1;
@@ -57,7 +92,19 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
   }
   if (ferror(file)) ok = 0;
   fclose(file);
-  if (ok) {
+  return ok ? 1 : -1;
+}
+#endif
+
+int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
+{
+#ifdef RF_IOS_ACCOUNT
+  int ok = rf_ios_credentials(w);
+#else
+  int ok = file_credentials(w, prefs);
+#endif
+  if (ok <= 0) return ok;
+  {
     char auth_scope[sizeof w->origin + sizeof w->pat + 1], name[80];
     unsigned char digest[SHA256_DIGEST_LENGTH];
     snprintf(auth_scope, sizeof auth_scope, "%s|%s", w->origin, w->pat);
@@ -69,11 +116,13 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
     ok = append(w->db, sizeof w->db, prefs, name) &&
          base && append(w->ca, sizeof w->ca, base, "cacert.pem");
     SDL_free(base);
+#ifndef RF_IOS_ACCOUNT
     char ca[2048];
     if (ok && !strncmp(w->origin, "https://127.0.0.1:", 18) &&
         append(ca, sizeof ca, prefs, "fixture-ca.pem") && !access(ca, R_OK)) {
       ok = append(w->ca, sizeof w->ca, ca, "");
     }
+#endif
   }
   w->writable = ok;
   return ok ? 1 : -1;

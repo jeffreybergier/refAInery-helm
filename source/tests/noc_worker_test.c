@@ -1,4 +1,5 @@
 #include "noc_worker.h"
+#include "noc_platform.h"
 #include "noc_assets.h"
 #include "noc_outbox.h"
 #include <SDL.h>
@@ -17,6 +18,12 @@ static void fixture(const char *prefs)
   RFNocWorker *worker = NULL;
   char path[4096];
   RFStore db;
+  RFNocProfile account = {0};
+  assert(rf_noc_profile_load(&account, prefs) == 1);
+  assert(rf_noc_profile_check(&account, account.ca) == 200);
+  account.pat[4] = account.pat[4] == 'a' ? 'b' : 'a';
+  assert(rf_noc_profile_check(&account, account.ca) == 401);
+  rf_noc_profile_clear(&account);
   assert(rf_noc_worker_config(&worker, prefs, path, sizeof path) == 1);
   assert(rf_noc_worker_writable(worker)); /* isolated loopback fixture only */
   assert(rf_store_open(&db, path) == SQLITE_OK && rf_noc_outbox_init(&db));
@@ -100,6 +107,18 @@ static void sync_status(void)
 
 int main(int argc, char **argv)
 {
+  RFNocProfile profile = {0};
+  char token[69] = "rfn_";
+  memset(token + 4, 'a', 64);
+  assert(rf_noc_profile_set(&profile, "https://example.org:8443/", token));
+  assert(!strcmp(profile.origin, "https://example.org:8443"));
+  assert(!strcmp(profile.pat, token));
+  assert(!rf_noc_profile_set(&profile, "https://example.org/path", token));
+  assert(!rf_noc_profile_set(&profile, "http://example.org", token));
+  assert(!rf_noc_profile_set(&profile, "https://example.org", token + 1));
+  token[67] = 'G';
+  assert(!rf_noc_profile_set(&profile, "https://example.org", token));
+  rf_noc_profile_clear(&profile);
   sync_status();
   if (argc == 2) fixture(argv[1]);
   char path[1600];

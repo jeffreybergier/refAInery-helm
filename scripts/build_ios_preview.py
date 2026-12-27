@@ -168,6 +168,11 @@ def build():
     sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 
+    account = not any(os.environ.get(key) == '1' for key in ('HELM_BENCHMARK', 'HELM_FILE_FIXTURE'))
+    cocoa = Path('/altivec/libs/cocoa/build-phone')
+    if account:
+        sources.append(ROOT / 'source/iOS/account.m')
+        libraries.append(cocoa / 'lib/libAltivecCocoa.a')
     binaries = []
     for arch, target in TARGETS:
         base = ['clang', '-target', target, '-isysroot', str(SDK),
@@ -192,6 +197,8 @@ def build():
         run(TOOLS / 'ar', 'rcs', archive, *vendor)
         flags = [*external, '-isystem', str(gfx), '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
                  '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
+        if account:
+            flags.extend(['-DRF_IOS_ACCOUNT', '-isystem', str(cocoa / 'include')])
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
             flags.append('-DRF_TRACE_FRAMES')
         if os.environ.get('HELM_BENCHMARK') == '1':
@@ -243,6 +250,7 @@ def build():
     entitlements = OUT / f'{NAME}.entitlements'
     entitlements.write_bytes(plistlib.dumps({
         'application-identifier': BUNDLE_ID,
+        'keychain-access-groups': [BUNDLE_ID],
         'com.apple.private.security.container-required': BUNDLE_ID,
     }))
     run('ldid', f'-S{entitlements}', binary)

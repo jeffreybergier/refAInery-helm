@@ -93,6 +93,13 @@ static void sync_dialog(App *app, RFControls *pass)
 #endif
   }
   rf_header_action(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done",0);
+#ifdef RF_IOS_ACCOUNT
+  int half=(width-8)/2;
+  rf_control(pass,(RFControl){.id=ELEM_ACCOUNT,.title="Account",
+    .frame={x,top+h-52,half,44}});
+  x+=half+8;
+  width-=half+8;
+#endif
   rf_control(pass,(RFControl){.id=ELEM_SYNC_NOW,.title=action,.disabled=disabled,
     .frame={x,top+h-52,width,44}});
 }

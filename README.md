@@ -92,7 +92,15 @@ For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-pr
 
 Export `Documents/rf-boot.log` and run `python3 scripts/summarize_benchmark.py BEFORE.log AFTER.log`. The report separates main-thread work before present, active present spacing, scripted input-to-first-present latency, window-query time, and text cache misses that require baking. Compare repeated runs with the same flags and VM configuration. These are regression measurements, not physical iPhone frame rates. Run the isolated NOC fixture separately for worker-triggered updates and artwork.
 
-## Native NOC on the disposable VM
+## Connect on iOS
+
+On first launch enter your HTTPS NOC origin (for example `https://noc.example.com:8443`) and paste a personal access token. **Connect** checks NOC before saving the server and token as one Internet Password in the unlocked, device-only Keychain. Later launches can open the saved cache offline.
+
+Tap the sync icon → **Account** to replace the token or sign out. Sign out before changing servers. Signing out deletes the Keychain item, not local caches or pending sends. A different token selects a separate cache; settle pending work before rotating. The normal IPA does not read or remove old `noc.profile` files. Discard legacy test containers and revoke their tokens.
+
+## File-based fixtures on the disposable VM
+
+Only use `podman compose run --rm -e HELM_FILE_FIXTURE=1 ios-preview` for the following legacy test flow. This replaces the normal IPA with a fixture build that bypasses Keychain. Rebuild without the flag afterward.
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
 
@@ -111,7 +119,7 @@ The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `
 
 ## Still to do before real use
 
-- Keychain-backed provisioning and account lifecycle UI; large-cache memory and quota testing; MESS live invalidation and richer projections.
+- Large-cache memory and quota testing; MESS live invalidation and richer projections.
 - Mobile IME and full-body reader acceptance on both targets. Timeline rows remain bounded excerpts; previously truncated cache entries need a new fetch to recover missing text.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 

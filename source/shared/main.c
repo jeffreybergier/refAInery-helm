@@ -55,6 +55,9 @@
 #endif
 #ifdef __IPHONEOS__
 #include "../iOS/composer.h"
+#ifdef RF_IOS_ACCOUNT
+#include "../iOS/account.h"
+#endif
 #endif
 #include "reader.h"
 #include "mail.h"
@@ -214,6 +217,9 @@ typedef struct {
   int networked, writable;
   RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
+#ifdef RF_IOS_ACCOUNT
+  int edit_account;
+#endif
   Uint32 sync_tick;
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
@@ -800,7 +806,7 @@ typedef enum {
   ELEM_GRAB, ELEM_KEEP, ELEM_CANCEL_GOAL, ELEM_PHOTO_DONE,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
-  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW,
+  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -2502,6 +2508,9 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
         if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
         else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+#ifdef RF_IOS_ACCOUNT
+        else if (pass.result==ELEM_ACCOUNT) app->edit_account=1;
+#endif
 #endif
       }
       app->sync_pressed=0;
@@ -3413,10 +3422,21 @@ int main(int argc, char **argv)
   SDL_Window *window = SDL_CreateWindow("refAInery / Foundry", SDL_WINDOWPOS_CENTERED,
     SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, flags);
   boot("boot: window=%p\n", (void *)window);
+#ifdef RF_IOS_ACCOUNT
+  const RFTheme *edit_account = NULL;
+start_session: ;
+#endif
   App *app = calloc(1, sizeof *app);
   if (app) app->pane = &app->panes[HOME];
   char *pref = NULL;
   int status = 1;
+  if (!window || !app) goto cleanup;
+  app->window = window;
+  app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  if (!app->renderer) boot("boot: renderer-acc err=%s\n", SDL_GetError());
+  if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+  boot("boot: renderer=%p err=%s\n", (void *)app->renderer, SDL_GetError());
+  if (!app->renderer) goto cleanup;
 #if defined(__IPHONEOS__) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
   char local_path[2048];
 #endif
@@ -3433,7 +3453,15 @@ int main(int argc, char **argv)
     if (!pref) goto cleanup;
 #ifdef RF_NOC_CLIENT
     if (!app) goto cleanup;
+#ifdef RF_IOS_ACCOUNT
+    const RFTheme *edit = edit_account;
+    edit_account = NULL;
+    if (!rf_ios_account(window, edit)) goto cleanup;
+#endif
     int mode = rf_noc_worker_config(&app->noc, pref, local_path, sizeof local_path);
+#ifdef RF_IOS_ACCOUNT
+    if (!mode) goto cleanup;
+#endif
     if (mode < 0) { SDL_SetError("Invalid native NOC profile"); goto cleanup; }
     app->networked = mode;
 #endif
@@ -3452,12 +3480,6 @@ int main(int argc, char **argv)
     path = local_path;
   }
 #endif
-  if (!window || !app) goto cleanup;
-  app->window = window;
-  app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-  if (!app->renderer) boot("boot: renderer-acc err=%s\n", SDL_GetError());
-  if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-  boot("boot: renderer=%p err=%s\n", (void *)app->renderer, SDL_GetError());
   boot("boot: store-open path=%s\n", path);
   rf_store_trace = trace_stage;
   int open_rc = rf_store_open(&app->store, path);
@@ -3514,6 +3536,13 @@ int main(int argc, char **argv)
 #endif
     int redraw = advance(app, snapshot_chat);
     if (redraw < 0) break;
+#ifdef RF_IOS_ACCOUNT
+    if (app->edit_account) {
+      if (draft_flush(app)) { edit_account = app->theme; break; }
+      app->edit_account = app->sync_open = 0;
+      app->dirty = 1;
+    }
+#endif
     if (redraw) {
 #ifdef RF_TRACE_FRAMES
       if (idle) {
@@ -3606,8 +3635,14 @@ cleanup:
     chat_clear(&app->panes[CHAT_DEPTH]);
     free(app);
   }
-  if (window) SDL_DestroyWindow(window);
   SDL_free(pref);
+#ifdef RF_IOS_ACCOUNT
+  if (!status && edit_account) {
+    path = ":memory:";
+    goto start_session;
+  }
+#endif
+  if (window) SDL_DestroyWindow(window);
   SDL_Quit();
   return status;
 }

@@ -143,7 +143,7 @@ static void sheet_header(App *app,RFControls *pass,const char *title,int done)
   SDL_Rect s=sheet_bounds(app);
   backdrop(app,pass,s,done);
   if (pass->paint) {
-    surface(app,s,6,!app->multi);
+    surface(app,s,6,1);
     rf_fill(app->renderer,(SDL_Rect){s.x+s.w/2-20,s.y+7,40,4},app->theme->dim);
     int left=app->pane->picker_view==2 ? 92 : 16;
     rf_label(&app->ui,title,s.x+left,s.y+27,s.w-left-84,1,RF_PANEL_TITLE);

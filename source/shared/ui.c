@@ -263,13 +263,16 @@ void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,S
   draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,1);
 }
 
-/* Plain modal actions retain the entire hit rectangle without painting a
- * tile. Only a press, not mouse hover, changes the label's appearance. */
+/* Inset feedback without reducing the full header hit target. */
 void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled)
 {
   RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=frame,.style=RF_CUSTOM,.disabled=disabled});
   if (!pass->paint) return;
   const RFTheme *theme=pass->paint->theme;
   frame.x+=pass->dx;
+  if (state!=RF_STATE_NORMAL) {
+    SDL_Rect tile={frame.x+4,frame.y+5,frame.w-8,frame.h-10};
+    rf_round_fill(pass->paint->renderer,tile,theme->edge,4,0);
+  }
   rf_center_label(pass->paint,frame,title,16,disabled ? theme->dim : state==RF_STATE_PRESSED ? theme->signal : theme->brass);
 }

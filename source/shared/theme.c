@@ -23,6 +23,17 @@ void rf_fill(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color value)
   (void)SDL_RenderFillRect(renderer, &rect);
 }
 
+void rf_round_fill(SDL_Renderer *renderer,SDL_Rect b,SDL_Color c,int radius,int square_bottom)
+{
+  int bottom=square_bottom ? 0 : radius;
+  rf_fill(renderer,(SDL_Rect){b.x,b.y+radius,b.w,b.h-radius-bottom},c);
+  for (int y=0;y<radius;++y) {
+    int dx=radius-(int)SDL_sqrt((double)radius*radius-(radius-y-.5)*(radius-y-.5));
+    rf_fill(renderer,(SDL_Rect){b.x+dx,b.y+y,b.w-2*dx,1},c);
+    if (bottom) rf_fill(renderer,(SDL_Rect){b.x+dx,b.y+b.h-y-1,b.w-2*dx,1},c);
+  }
+}
+
 void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme, RFState state)
 {
   rf_fill(renderer, rect, state == RF_STATE_NORMAL ? theme->plate : theme->edge);

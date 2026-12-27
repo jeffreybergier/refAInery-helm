@@ -37,7 +37,12 @@ static SDL_Rect sheet_bounds(const App *app)
   const Pane *p=app->pane;
   int w=app->width, h=app->height;
   int inset=app->multi ? 10 : 0;
-  int height=p->expanded ? h-20 : (int)fmax(286,h*.62);
+  int large=h-20,small=(int)fmin(large,fmax(286,h*.62));
+  int height=p->expanded ? large : small;
+  if (p->presentation.resizing) {
+    int remaining=(int)round((large-small)*p->presentation.resize_remaining);
+    height+=p->expanded ? -remaining : remaining;
+  }
   if (p->reply_open) {
     size_t length=strlen(p->reply_body),off=0;
     int lines=0,used;
@@ -49,7 +54,7 @@ static SDL_Rect sheet_bounds(const App *app)
     height=160+lines*21;
   }
   height=(int)fmin(h-8,height);
-  return (SDL_Rect){inset,app->multi ? (h-height)/2 : h-height,w-2*inset,height};
+  return (SDL_Rect){inset,h-height,w-2*inset,height};
 }
 
 static int picker_columns(const App *app) { return app->pane->picker_view==2 ? 3 : 1; }
@@ -71,14 +76,7 @@ static SDL_Rect picker_row_box(const App *app,int i)
 /* Small corner cuts, matching the two Foundry palettes. */
 static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
 {
-  SDL_Color c=app->theme->plate;
-  int bottom=square_bottom ? 0 : radius;
-  rf_fill(app->renderer,(SDL_Rect){b.x,b.y+radius,b.w,b.h-radius-bottom},c);
-  for (int y=0;y<radius;++y) {
-    int dx=radius-(int)sqrt((double)radius*radius-(radius-y-.5)*(radius-y-.5));
-    rf_fill(app->renderer,(SDL_Rect){b.x+dx,b.y+y,b.w-2*dx,1},c);
-    if (bottom) rf_fill(app->renderer,(SDL_Rect){b.x+dx,b.y+b.h-y-1,b.w-2*dx,1},c);
-  }
+  rf_round_fill(app->renderer,b,app->theme->plate,radius,square_bottom);
 }
 
 static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)

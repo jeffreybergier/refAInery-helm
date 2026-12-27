@@ -40,6 +40,16 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
   }
   if (!layer->moving) return;
   double t=fmin(1.,(double)(now-layer->start)/PRESENT_MS);
+  if (layer->resizing) {
+    /* Change the sheet's height, not its viewport or the backdrop opacity. */
+    layer->resize_remaining=(1.-t)*(1.-t)*(1.-t);
+    app->dirty=1;
+    if (t>=1.) {
+      layer->moving=layer->resizing=0;
+      if (kind==PRESENT_PACKS) picker_prefetch(app);
+    }
+    return;
+  }
   double fraction=layer->dismiss ? t : 1.-t;
   layer->offset=(int)round(app->height*fraction*fraction*fraction);
   app->dirty=1;
@@ -86,8 +96,15 @@ static void sheet_resize(App *app,int distance)
     return;
   }
   if (!p->reply_open) {
-    p->expanded=distance ? distance<0 : !p->expanded;
-    if (p->picker_view) picker_prefetch(app);
+    int expand=distance ? distance<0 : !p->expanded;
+    if (expand==p->expanded) return;
+    p->expanded=expand;
+    RFPresentation *layer=&p->presentation;
+    if (app->animate_feedback && !layer->moving && layer->kind==pane_layer(p)) {
+      layer->start=SDL_GetTicks();
+      layer->moving=layer->resizing=1;
+      layer->resize_remaining=1.;
+    } else if (p->picker_view) picker_prefetch(app);
   }
   app->dirty=1;
 }

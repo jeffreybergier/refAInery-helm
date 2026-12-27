@@ -63,7 +63,8 @@
 #define ENTER_MAX 32
 enum { PRESENT_MS=340 };
 typedef struct {
-  int kind, offset, moving, dismiss;
+  int kind, offset, moving, dismiss, resizing;
+  double resize_remaining;
   Uint32 start;
 } RFPresentation;
 #define FRAME_WAIT_MS 16

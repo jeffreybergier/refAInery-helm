@@ -35,7 +35,10 @@ static void check_done(App *app)
     CHECK(modal_controls(app,&pass));
     CHECK(!SDL_RenderReadPixels(app->renderer,&box,SDL_PIXELFORMAT_RGBA32,pixels[hover],sizeof pixels[0][0]));
   }
-  CHECK(!memcmp(pixels[0],pixels[1],sizeof pixels[0]));
+  /* The inset hover surface has clipped corners and leaves the text centered. */
+  CHECK(!memcmp(&pixels[0][5][4],&pixels[1][5][4],sizeof(SDL_Color)));
+  CHECK(memcmp(&pixels[0][5][36],&pixels[1][5][36],sizeof(SDL_Color)));
+  CHECK(memcmp(&pixels[0][22][4],&pixels[1][22][4],sizeof(SDL_Color)));
   int left=72,right=-1,top=44,bottom=-1;
   for (int y=0;y<44;++y) for (int x=0;x<72;++x) {
     if (pixels[0][y][x].r<100) continue;
@@ -431,6 +434,23 @@ int main(void)
   CHECK(small.h<large.h && small.y+small.h==app->height);
   sheet_resize(app,-60);
   CHECK(sheet_bounds(app).h==large.h);
+  int multi=app->multi;
+  app->multi=app->animate_feedback=1;
+  RFPresentation *motion=&app->pane->presentation;
+  *motion=(RFPresentation){.kind=PRESENT_PACKS};
+  for (int expand=0;expand<=1;++expand) {
+    int from=sheet_bounds(app).h,to=expand ? large.h : small.h;
+    activate_control(app,ELEM_GRAB);
+    CHECK(motion->moving && sheet_bounds(app).h==from);
+    tick_presentation(app,motion,PRESENT_PACKS,motion->start+PRESENT_MS/2);
+    SDL_Rect mid=sheet_bounds(app);
+    CHECK(mid.h>small.h && mid.h<large.h && mid.y+mid.h==app->height && !motion->offset);
+    tick_presentation(app,motion,PRESENT_PACKS,motion->start+PRESENT_MS);
+    SDL_Rect end=sheet_bounds(app);
+    CHECK(!motion->moving && end.h==to && end.y+end.h==app->height);
+  }
+  app->multi=multi;
+  app->animate_feedback=0;
   CHECK(rf_store_packs_clear(&app->store,"fixture")==SQLITE_OK);
   picker_refresh(app);
   CHECK(!app->pane->pack_first);

@@ -200,9 +200,16 @@ int main(void)
   CHECK(SDL_PushEvent(&lifecycle) == 1 && SDL_PushEvent(&exposed) == 1);
   CHECK(advance(app, 0) == 0 && app->dirty);
   CHECK(!app->media_tex[0] && !app->picker_tex[0]);
+  /* A temporary system bar can leave the renderer letterboxed even when
+   * the window returns to exactly its original dimensions. */
+  SDL_Rect inset = { 11, 0, WIDTH - 22, HEIGHT - 40 };
+  CHECK(!SDL_RenderSetViewport(app->renderer, &inset));
   lifecycle.type = SDL_APP_DIDENTERFOREGROUND;
   CHECK(SDL_PushEvent(&lifecycle) == 1);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
+  SDL_Rect restored;
+  SDL_RenderGetViewport(app->renderer, &restored);
+  CHECK(!restored.x && !restored.y && restored.w == WIDTH && restored.h == HEIGHT);
   /* Re-bake purged labels over bounded frames, then return to idle. */
   for (int i = 0; app->dirty && i < 8; ++i)
     CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
@@ -826,6 +833,13 @@ int main(void)
   app->editor_fraction = 148.0 / 740;
   layout(app, app->window);
   CHECK(app->viewport_h == 740 && app->height == 480);
+  /* A short pane must not leave pixels from an earlier frame underneath. */
+  SDL_Rect edge = {389,739,1,1};
+  SDL_Color pixel;
+  rf_fill(app->renderer, edge, (SDL_Color){255,0,255,255});
+  draw(app);
+  CHECK(!SDL_RenderReadPixels(app->renderer,&edge,SDL_PIXELFORMAT_RGBA32,&pixel,sizeof pixel));
+  CHECK(pixel.r == app->theme->soot.r && pixel.g == app->theme->soot.g && pixel.b == app->theme->soot.b);
   CHECK(editor_input(app, NULL, 0, 1) && !compose_ready(app));
   CHECK(!strcmp(app->pane->draft, "keep this on resize"));
   const char *native = "first\n日本語";

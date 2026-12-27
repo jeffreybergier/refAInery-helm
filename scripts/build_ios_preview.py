@@ -85,6 +85,10 @@ def prepare_sdl():
                '- (BOOL)shouldAutorotateToInterfaceOrientation:')
         change(source, path, '[self supportedInterfaceOrientations]', '[self XPOrientationMask]')
     change(source, 'include/SDL_config_iphoneos.h', '#define SDL_AUDIO_DRIVER_COREAUDIO 1\n', '')
+    # HELM uses its own native editors. SDL's unused keyboard handler moves
+    # their host view back to (0,0), underneath the visible status bar.
+    change(source, 'include/SDL_config_iphoneos.h', '#define SDL_IPHONE_KEYBOARD 1',
+           '#define SDL_IPHONE_KEYBOARD 0')
     # The X86 CPUID abstraction has four outputs even when callers need only one.
     for code, indent in (('00000000', '            '), ('00000001', '        '),
                          ('80000005', '        ')):

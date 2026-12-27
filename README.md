@@ -1,14 +1,15 @@
 # refAInery Foundry
 
-Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). The default **After Hours** factory switches to **Cleanroom** with the button below the rooms. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room; wider windows keep the factory interactive alongside the centered list and detail panes. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in any pane header. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room and uses Back. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+
+Unread rows have a tinted background, accent stripe, dot and bold title in both lists. MESS shows service names separately in ALL and omits them in a single-service view. If a chat provider omits unread state, HELM uses the last incoming message seen at the end of that conversation in this local profile. An incoming message without a local record starts unread; an outgoing last message does not. This never sends a receipt to the provider. Explicit source flags take precedence.
 
 ## Adding a control
 
 Declare controls once in `source/shared/controls.h`, using pane-local logical coordinates. For example:
 
 ```c
-rf_button(pass, ELEM_FINISH, finish_box(app),
-          app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
+theme_button(app, pass, app->multi && screen != HOME);
 rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
   .title = "Queue", .disabled = !compose_ready(app) });
 ```

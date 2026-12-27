@@ -55,6 +55,9 @@ export async function services({floor} = {}) {
         if (method === 'mess.conversations') {
           const conversations = response.result.conversations;
           conversations.find(r => r.id === room).timestamp = echo ? 901 : 900;
+          const line = conversations.find(r => r.id === lineRoom);
+          line.title = 'Fixture LINE (LINE)';
+          line.unread = true;
           conversations.push(...[ [archive,'Archive',history.length], [photos,'Photos',1] ].map(([id,title,revision]) =>
             ({id,title,provider:'matrix',account:'fixture',timestamp:500+revision,historyRevision:revision,sendText:false})));
         }

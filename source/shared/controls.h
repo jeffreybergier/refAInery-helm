@@ -60,15 +60,49 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
     .title = floor_list(p) ? "Goal" : p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
 }
 
+/* Keep a generous hit box and a semantic title even though only the icon
+ * is painted. Rightmost slot is reserved for close on desktop panels. */
+static void header_button(App *app, RFControls *pass, int slot, int id, const char *title)
+{
+  SDL_Rect box = header_icon(app,slot);
+  RFState state = rf_control(pass,(RFControl){.id=id,.frame=box,.style=RF_CUSTOM,.title=title});
+  if (!pass->paint) return;
+  int x = box.x+22+pass->dx, y = box.y+22;
+  const RFTheme *t = app->theme;
+  SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
+  SDL_Color ink = id == ELEM_FINISH || state != RF_STATE_NORMAL ? t->brass : t->dim;
+  SDL_Renderer *r = app->renderer;
+  if (state != RF_STATE_NORMAL) disc(r,x,y,18,bg);
+  if (id != ELEM_FINISH) {
+    thickLineRGBA(r,x-7,y-7,x+7,y+7,2,ink.r,ink.g,ink.b,255);
+    thickLineRGBA(r,x-7,y+7,x+7,y-7,2,ink.r,ink.g,ink.b,255);
+  } else if (t == &rf_cleanroom) {
+    disc(r,x,y,10,ink);
+    disc(r,x+5,y-4,9,bg);
+  } else {
+    disc(r,x,y,5,ink);
+    for (int i=0;i<8;++i) {
+      double a = i * .7853981634;
+      thickLineRGBA(r,x+round(8*cos(a)),y+round(8*sin(a)),x+round(11*cos(a)),y+round(11*sin(a)),
+                    2,ink.r,ink.g,ink.b,255);
+    }
+  }
+  SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_NONE);
+}
+
+static void theme_button(App *app, RFControls *pass, int slot)
+{
+  header_button(app,pass,slot,ELEM_FINISH,
+                app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
+}
+
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
 {
   Pane *p = app->pane;
-  if (screen == HOME) {
-    if (live) rf_button(pass, ELEM_FINISH, finish_box(app),
-                        app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
-    return;
-  }
-  rf_control(pass, (RFControl){ .id = ELEM_BACK, .frame = back_box(),
+  if (live) theme_button(app,pass,app->multi && screen != HOME);
+  if (screen == HOME) return;
+  if (app->multi) header_button(app,pass,0,ELEM_BACK,screen == LIST ? "Close list" : "Close detail");
+  else rf_control(pass, (RFControl){ .id = ELEM_BACK, .frame = back_box(),
     .title = "< Back", .style = RF_NAVIGATION });
   if (!live) {
     if (screen == DETAIL && !app->networked && !p->view_root[0])
@@ -106,9 +140,11 @@ static void session_menu(App *app, RFControls *pass)
   int w = app->width, bottom = app->height-54;
   if (pass->paint) {
     rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
-    rf_label(&app->ui,p->agents_open ? "Agents" : "Conversation",20,16,w-40,1,RF_NAV_TITLE);
+    rf_label(&app->ui,p->agents_open ? "Agents" : "Conversation",20,16,w-126,1,RF_NAV_TITLE);
     rf_label(&app->ui,p->title,20,51,w-40,1,RF_CAPTION);
   }
+  theme_button(app,pass,app->multi);
+  if (app->multi) header_button(app,pass,0,ELEM_MENU_CLOSE,"Close menu");
   if (p->agents_open) {
     int cap = agent_capacity(app);
     if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",22,90,w-44,1,RF_DETAIL);
@@ -147,7 +183,7 @@ static void session_menu(App *app, RFControls *pass)
       y += step;
     }
   }
-  rf_button(pass,ELEM_MENU_CLOSE,(SDL_Rect){w/2-44,bottom,88,36},"Close");
+  if (!app->multi) rf_button(pass,ELEM_MENU_CLOSE,(SDL_Rect){w/2-44,bottom,88,36},"Close");
 }
 
 static void list_choices(App *app, RFControls *pass)
@@ -193,6 +229,7 @@ static int modal_controls(App *app, RFControls *pass)
     rf_button(pass, ELEM_TIER_CLOSE, (SDL_Rect){28, 250, app->width - 56, 36}, "Close");
   } else if (p->stats_open) {
     dashboard(app,pass);
+    theme_button(app,pass,app->multi ? 1 : 2);
   } else if (p->agents_open || p->more_open) {
     session_menu(app,pass);
   } else if (p->reply_open) {

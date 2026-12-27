@@ -109,7 +109,7 @@ typedef struct {
   int chat_width;
   RFReading reading;
   RFSend win_pending[OUTBOX_MAX];
-  char thread[RF_ID_SIZE];
+  char thread[RF_ID_SIZE], seen_event[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char draft[RF_TEXT_SIZE];
   int composing;
@@ -204,6 +204,7 @@ typedef struct {
 #endif
   Ghost ghost;
   int slide, dir, entering;
+  int strip_from, strip_shift, panel_gap;
   unsigned enter_t;
   RFUIContext ui;
   /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
@@ -232,18 +233,20 @@ static void boot(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static int pane_x(const App *app, Screen screen)
 {
   if (!app->multi) return 0;
-  int spare = app->viewport_w - ((int)app->leaf + 1) * app->width;
-  return (spare > 0 ? spare/2 : 0) + (int)screen * app->width - app->offset;
+  int center = app->leaf == HOME ? (app->viewport_w - app->width)/2 : 0;
+  return center + app->strip_shift + (int)screen * app->width - app->offset +
+    (screen == app->leaf ? app->panel_gap : 0);
 }
 
 static Pane *pane_at(App *app, int x)
 {
   if (x < 0 || x >= app->viewport_w) return NULL;
   if (!app->multi) return &app->panes[app->leaf];
-  x -= pane_x(app, HOME);
-  if (x < 0) return NULL;
-  int index = x / app->width;
-  return index <= (int)app->leaf ? &app->panes[index] : NULL;
+  for (int i = HOME; i <= (int)app->leaf; ++i) {
+    int left = pane_x(app, (Screen)i);
+    if (x >= left && x < left + app->width) return &app->panes[i];
+  }
+  return NULL;
 }
 
 static int strip_width(const App *app)
@@ -668,18 +671,18 @@ static size_t total_rows(const App *app)
 static double ease(double p) { return p * p * (3.0 - 2.0 * p); }
 
 static SDL_Rect back_box(void) { return (SDL_Rect){ 12, 10, 72, 50 }; }
-static SDL_Rect finish_box(const App *app)
-{ return (SDL_Rect){ 24, app->height - FOOT - 48, 158, 36 }; }
+static SDL_Rect header_icon(const App *app, int slot)
+{ return (SDL_Rect){ app->width - 54 - slot*46, 11, 44, 44 }; }
 static SDL_Rect card_box(const App *app, int i)
 {
   int top = app->height < 560 ? 65 : 100;
   int mid = app->height / 2;
   int y = i ? mid + 3 : top;
-  int bottom = i ? finish_box(app).y - 5 : mid - 3;
+  int bottom = i ? app->height - FOOT - 8 : mid - 3;
   return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
 static SDL_Rect stats_close_box(const App *app)
-{ return (SDL_Rect){ app->width - 90, 12, 76, 34 }; }
+{ return app->multi ? header_icon(app,0) : (SDL_Rect){ app->width - 90, 12, 76, 34 }; }
 enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 static SDL_Rect composer_box(const App *app)
 {
@@ -953,10 +956,10 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     char age[32] = "";
     if (u->updated) fmt_age(age, sizeof age, u->updated);
     int right = width - 95 + dx;
-    rf_label(&app->ui, u->title, 66 + dx, y + 8, width - 168, 1, RF_HEADLINE);
-    rf_label(&app->ui, age, right, y + 11, 82, 1, RF_CAPTION);
+    rf_label(&app->ui, u->title, 66 + dx, y + 8, width - 168, 1, u->unread ? RF_ROW_TITLE : RF_BODY);
+    rf_label(&app->ui, age, right, y + 11, 82, 1, u->unread ? RF_ACCENT : RF_CAPTION);
     const char *preview = u->preview[0] ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session";
-    rf_label(&app->ui, preview, 66 + dx, y + 31, width - 168, 1, RF_NOTE_MUTED);
+    rf_label(&app->ui, preview, 66 + dx, y + 31, width - 168, 1, u->unread ? RF_NOTE : RF_NOTE_MUTED);
     int alert = !strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
     rf_label(&app->ui, u->status[0] ? u->status : "Pi", right, y + 33, 84, 1,
              alert ? RF_CAPTION_ALERT : !strcmp(u->status,"running") ? RF_STATUS : RF_CAPTION);
@@ -967,13 +970,17 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     if (idx < 0) return;
     const RFThread *item = &rows.threads[idx];
     int agent = rc->view->module == RF_FLOOR || !strcmp(item->kind,"agent") || !strcmp(item->kind,"bot");
-    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), item->title, agent, item->unread);
+    char name[RF_TITLE_SIZE];
+    const char *title = conversation_name(item,name);
+    const char *badge = service_badge(item,app->panes[LIST].service);
+    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), title, agent, item->unread);
     char age[32] = "";
     if (item->key.time) fmt_age(age,sizeof age,item->key.time);
-    rf_label(&app->ui,item->title,66+dx,y+7,width-157,1,item->unread ? RF_ROW_TITLE : RF_HEADLINE);
+    rf_label(&app->ui,title,66+dx,y+7,width-157,1,item->unread ? RF_ROW_TITLE : RF_BODY);
     rf_label(&app->ui,age,width-84+dx,y+10,72,1,item->unread ? RF_ACCENT : RF_CAPTION);
-    const char *preview = *item->preview ? item->preview : *item->provider ? item->provider : "No cached messages";
-    RFTextStyle tone = RF_NOTE_MUTED;
+    if (badge) rf_label(&app->ui,badge,width-84+dx,y+32,72,1,RF_SIGNAL);
+    const char *preview = *item->preview ? item->preview : "No cached messages";
+    RFTextStyle tone = item->unread ? RF_NOTE : RF_NOTE_MUTED;
     char text[48];
     /* MESS only: a small outbox marker projected from committed SQLite
      * state (one bounded index-local read per visible row, the same
@@ -989,7 +996,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
         tone = mark == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION;
       }
     }
-    rf_label(&app->ui,preview,66+dx,y+31,width-84,1,tone);
+    rf_label(&app->ui,preview,66+dx,y+31,width-(badge ? 157 : 84),1,tone);
   } else if ((long)row < rc->view->count) {
     int idx = rf_rows_slot(rows, rc->view->count - 1 - (long)row);
     if (idx < 0) return;
@@ -1626,6 +1633,15 @@ static void remember_reading(App *app)
     int y = (int)p->lv.pos;
     next.inset = y - rf_list_y(&p->lv, rf_list_index(&p->lv, y, 86), 86);
   }
+  /* Only acknowledge the exact newest cached message when the user reaches
+   * the end, never on selection, overscan, or a restored older position. */
+  if (p->module == RF_MESS && !next.id[0] && !p->win_first && area_height(app) > 0 &&
+      !app->photo[0] && !p->reader.text && !p->picker_view && !p->reply_open &&
+      strcmp(p->seen_event,p->win_entries[0].id) &&
+      rf_store_mess_seen(&app->store,p->thread,p->win_entries[0].id) == SQLITE_OK) {
+    snprintf(p->seen_event,sizeof p->seen_event,"%s",p->win_entries[0].id);
+    app->panes[LIST].win_n = 0;
+  }
   if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
   if (rf_store_reading(&app->store, p->module, p->thread, &next, 1) == SQLITE_OK) p->reading = next;
 }
@@ -1714,6 +1730,7 @@ static int go(App *app, Screen next)
     app->pane = active;
   }
   Pane *origin = app->pane;
+  int from = pane_x(app,HOME);
   RFModule module = origin->module;
   int push = next > origin->screen || (next == DETAIL && origin->screen == DETAIL);
   boot("nav: %d->%d dir=%d\n", origin->screen, next, push ? 1 : -1);
@@ -1732,6 +1749,11 @@ static int go(App *app, Screen next)
   }
   reveal_leaf(app);
   app->dir = push ? 1 : -1;
+  app->strip_shift = app->panel_gap = app->strip_from = 0;
+  if (app->multi && app->animate_feedback) {
+    app->strip_from = app->strip_shift = from - pane_x(app,HOME);
+    app->panel_gap = push ? 56 : 0;
+  }
   app->room_transition = next == HOME || origin->screen == HOME;
   app->slide = app->multi ? 0 : SLIDE_FRAMES;
   if (app->room_transition) wake_factory(app);
@@ -1806,6 +1828,18 @@ static void activate_control(App *app, int id);
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
+  if (id == ELEM_FINISH) {
+    app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
+    if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
+      app->pane->notice = "Theme changed for this session only";
+    wake_factory(app);
+    if (app->animate_feedback) {
+      app->fade = FADE_FRAMES;
+      app->fade_started = SDL_GetTicks();
+    }
+    app->dirty = 1;
+    return;
+  }
   Pane *list = app->pane;
   if (list->list_menu) {
     list->list_menu = ELEM_NONE;
@@ -1891,18 +1925,6 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == HOME) {
-    if (id == ELEM_FINISH) {
-      app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
-      if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
-        app->pane->notice = "Theme changed for this session only";
-      wake_factory(app);
-      if (app->animate_feedback) {
-        app->fade = FADE_FRAMES;
-        app->fade_started = SDL_GetTicks();
-      }
-      app->dirty = 1;
-      return;
-    }
     if (id == ELEM_FLOOR || id == ELEM_MESS) {
       RFModule module = id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
       if (reveal_existing(app, LIST, module, NULL)) return;
@@ -2143,7 +2165,8 @@ static void activate_control(App *app, int id)
     if (reveal_existing(app, DETAIL, app->pane->module, row->id)) return;
     if (!go(app, DETAIL)) return;
     (void)snprintf(app->pane->thread, sizeof app->pane->thread, "%s", row->id);
-    (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", row->title);
+    char name[RF_TITLE_SIZE];
+    (void)snprintf(app->pane->title, sizeof app->pane->title, "%s", conversation_name(row,name));
     open_detail(app);
   }
 }
@@ -2361,10 +2384,13 @@ static void layout(App *app, SDL_Window *window)
   app->multi = multi;
   app->viewport_w = width;
   app->viewport_h = full;
-  app->width = multi ? width / 2 : width;
+  /* Pick the same width for the entire path, so adding detail doesn't
+   * push the factory offscreen when three usable columns fit. */
+  app->width = multi ? width / (width >= 3 * MIN_PANE ? 3 : 2) : width;
   if (multi && app->width > MAX_PANE) app->width = MAX_PANE;
   (void)SDL_RenderSetLogicalSize(app->renderer, width, full);
   app->slide = 0;
+  app->strip_from = app->strip_shift = app->panel_gap = 0;
   ghost_clear(&app->ghost);
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     app->pane = &app->panes[i];
@@ -2502,7 +2528,10 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         /* Let the IME handle navigation, confirmation and cancellation. */
         break;
       } else if (event->key.keysym.sym == SDLK_ESCAPE && app->pane->screen != HOME) {
-        click(app, 30, 27);
+        if (app->multi) {
+          SDL_Rect close = header_icon(app,0);
+          click(app,close.x+22,close.y+22);
+        } else click(app, 30, 27);
       } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
                  !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) &&
                  (event->key.keysym.sym == SDLK_s || event->key.keysym.sym == SDLK_o ||
@@ -2583,6 +2612,11 @@ static void advance_effects(App *app, Uint32 now)
     unsigned age = phase_at(now, app->enter_started, ENTER_MAX);
     if (app->enter_t != age) app->dirty = 1;
     app->enter_t = age;
+    if (app->multi) {
+      double left = 1.0 - ease(fmin(1.0,age/18.0));
+      app->strip_shift = (int)round(left*app->strip_from);
+      if (app->panel_gap) app->panel_gap = (int)round(56*left);
+    }
     if (app->slide) {
       unsigned step = app->room_transition ? age / 2 : age;
       app->slide = step < SLIDE_FRAMES ? SLIDE_FRAMES - (int)step : 0;
@@ -2702,13 +2736,15 @@ static int advance(App *app, int snapshot_chat)
     if (rf_list_bar_tick(&pane->lv, pane->down || pane->lv.fling, now)) app->dirty = 1;
   }
   if (app->dirty && !app->background) {
-    for (int i = LIST; i <= (int)app->leaf; ++i) {
+    /* Prepare detail first so a new local read marker reaches the adjacent
+     * list in this same frame. */
+    for (int i = (int)app->leaf; i >= LIST; --i) {
       if (i != (int)app->leaf && !app->multi) continue;
       int x = pane_x(app, (Screen)i);
       if (x + app->width <= 0 || x >= app->viewport_w) continue;
       app->pane = &app->panes[i];
       prepare_rows(app);
-      if (!app->slide) remember_reading(app);
+      if (!app->slide && !app->panel_gap && !app->strip_shift) remember_reading(app);
     }
     app->pane = &app->panes[app->leaf];
     return 1;

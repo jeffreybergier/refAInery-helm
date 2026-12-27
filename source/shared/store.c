@@ -8,7 +8,10 @@
   sqlite3_bind_text((stmt), (index), (text), -1, SQLITE_STATIC)
 
 #define THREAD_COLUMNS \
-  "SELECT time,id,title,provider,kind,unread,coalesce((" \
+  "SELECT time,id,title,provider,kind,CASE WHEN unread=-1 THEN coalesce((" \
+  "SELECT NOT e.from_me AND e.id<>threads.seen_event FROM entries e " \
+  "WHERE e.module=threads.module AND e.thread=threads.id ORDER BY e.time DESC,e.id DESC LIMIT 1" \
+  "),0) ELSE unread END,coalesce((" \
   "SELECT CASE WHEN m.redacted THEN '[Message redacted]' " \
   "WHEN e.body='' THEN coalesce(m.media_kind,'') ELSE " \
   "substr(CASE WHEN e.from_me THEN 'You: ' ELSE '' END || e.body,1,120) END " \
@@ -156,6 +159,7 @@ static int migrate(RFStore *store)
     { "provider", "TEXT NOT NULL DEFAULT ''" },
     { "kind", "TEXT NOT NULL DEFAULT ''" },
     { "unread", "INTEGER NOT NULL DEFAULT 0" },
+    { "seen_event", "TEXT NOT NULL DEFAULT ''" },
   };
   static const char *const entry_cols[][2] = {
     { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
@@ -987,6 +991,20 @@ int rf_store_thread_reply_count(RFStore *store, RFModule module,
   if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
   if (rc == SQLITE_ROW) *count = (long)sqlite3_column_int64(stmt, 0);
   return finish(stmt, rc == SQLITE_ROW ? SQLITE_OK : rc);
+}
+
+int rf_store_mess_seen(RFStore *store, const char *thread, const char *event)
+{
+  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(event, RF_ID_SIZE) || !*event)
+    return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "UPDATE threads SET seen_event=?1 WHERE module=?2 AND id=?3 AND seen_event<>?1",
+    -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, event);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, RF_MESS);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, thread);
+  return write_and_finish(stmt, rc);
 }
 
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,

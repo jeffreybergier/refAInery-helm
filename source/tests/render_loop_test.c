@@ -149,7 +149,16 @@ int main(void)
   SDL_RenderGetLogicalSize(app->renderer, &logical_w, &logical_h);
   CHECK(logical_w == 820 && logical_h == 440);
   SDL_Rect floor = card_box(app, 1);
-  CHECK(floor.y + floor.h < finish_box(app).y);
+  CHECK(floor.y + floor.h < footer_top(app));
+  CHECK(hit(app,app->width-30,30) == ELEM_FINISH);
+  char display[RF_TITLE_SIZE];
+  RFThread line = {.title="Aki (team) (LINE)",.provider="line"};
+  CHECK(!strcmp(conversation_name(&line,display),"Aki (team)"));
+  CHECK(!strcmp(service_badge(&line,""),"LINE") && !service_badge(&line,"line"));
+  strcpy(line.provider,"imessage");
+  CHECK(!strcmp(conversation_name(&line,display),line.title));
+  strcpy(line.title,"Mina (iMessage)");
+  CHECK(!strcmp(conversation_name(&line,display),"Mina"));
   CHECK(hit(app, floor.x + floor.w - 1, floor.y + 1) == ELEM_FLOOR);
 
   /* Geometry and input must agree even before the next draw. */
@@ -350,6 +359,14 @@ int main(void)
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
   CHECK(app->leaf == LIST && app->offset == 0);
   CHECK(list_top(app) == 66);
+  CHECK(hit(app,app->width-30,30) == ELEM_BACK);
+  CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
+  CHECK(pane_x(app, HOME) == 200);
+  advance_effects(app,app->enter_started+130);
+  CHECK(pane_x(app, HOME) > 0 && pane_x(app, HOME) < 200);
+  CHECK(pane_at(app,pane_x(app,LIST)+5) == app->pane);
+  advance_effects(app,app->enter_started+600);
+  CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
   /* iPhone 5: visible rows plus overscan exceed the store page limit. */
   SDL_SetWindowSize(app->window, 640, 1136);
   layout(app, app->window);
@@ -479,10 +496,15 @@ int main(void)
   chat_text(&mixed, "ABか\u3099雪", strlen("ABか\u3099雪"));
   CHECK(mixed.line == 1 && mixed.used == 32);
   CHECK(text_cluster("🇯🇵A", strlen("🇯🇵A")) == strlen("🇯🇵"));
+  SDL_SetWindowSize(app->window, 1180, 740);
+  layout(app, app->window);
+  CHECK(app->offset == 0 && app->width == 393 && pane_x(app, HOME) == 0);
   SDL_SetWindowSize(app->window, 1370, 740);
   layout(app, app->window);
-  CHECK(app->multi && app->offset == 0 && pane_x(app, HOME) == 25);
-  CHECK(pane_at(app, 25 + 2 * app->width + 20) == app->pane);
+  CHECK(app->multi && app->offset == 0 && pane_x(app, HOME) == 0);
+  CHECK(pane_at(app, 2 * app->width + 20) == app->pane);
+  CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
+  CHECK(hit(app,app->width-30,30) == ELEM_BACK);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   SDL_SetWindowSize(app->window, 719, 740);
   layout(app, app->window);

@@ -60,7 +60,8 @@ static void draw_feedback(App *app)
 {
   rf_fill(app->renderer, (SDL_Rect){ app->width - 21, footer_top(app) + 8, 4, 4 },
           app->theme->signal);
-  if (app->pane->pop_id != ELEM_NONE && app->pane->screen != HOME) {
+  if (app->pane->pop_id != ELEM_NONE && app->pane->screen != HOME &&
+      app->pane->pop_id != ELEM_FINISH && app->pane->pop_id != ELEM_BACK) {
     SDL_Rect box = { 0, 0, 0, 0 };
     if (box_for(app, app->pane->pop_id, &box)) {
       int grow = app->pane->pop_age + 1;
@@ -86,8 +87,10 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
                         double exitp, int live)
 {
   const RFTheme *theme = app->theme;
-  if (v->screen != HOME)
-    rf_label(&app->ui,module_name(v->module),88+dx,22,app->width-109,1,RF_NAV_TITLE);
+  if (v->screen != HOME) {
+    int left = app->multi ? 20 : 88;
+    rf_label(&app->ui,module_name(v->module),left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
+  }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
   screen_controls(app, &pass, v->screen, v->module, live);

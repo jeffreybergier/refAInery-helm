@@ -17,15 +17,25 @@ test('a trusted canvas click changes the painted screen and a real frame is read
 
 test('Cleanroom survives reload and both finishes open real lists', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
+    const light = s => s.controls.some(c => c.text === 'Use After Hours');
     await d.click('Use Cleanroom');
-    await d.label('Use After Hours');
+    await d.wait(light, 'moon icon');
     await d.wait(async () => await d.count([255,255,255],{x:0,y:0,w:12,h:40}) > 200, 'white backdrop');
     await d.reload();
-    await d.label('Use After Hours');
+    await d.wait(light, 'moon icon after reload');
     await d.click('MESS');
-    await d.label('Fixture MESS');
-    await d.click('< Back');
+    const all = await d.label('Fixture LINE');
+    const row = all.labels.find(l => l.text === 'Fixture LINE');
+    assert.ok(all.labels.some(l => l.text === 'LINE' && l.y > row.y && l.y < row.y+40));
+    const bar = {x:8,y:row.y,w:7,h:32};
+    assert.ok(await d.count([0,95,225],bar) > 60, 'blue unread bar');
+    await d.click('LINE');
+    const filtered = await d.wait(s => !s.labels.some(l => l.text === 'Fixture MESS') &&
+      s.labels.some(l => l.text === 'Fixture LINE'), 'filtered service');
+    assert.equal(filtered.labels.filter(l => l.text === 'LINE').length,1,'only the filter remains');
     await d.click('Use After Hours');
+    await d.wait(async () => await d.count([255,163,120],{...bar,y:76}) > 60, 'amber unread bar');
+    await d.click('< Back');
     await d.click('FLOOR');
     await d.label('Fixture FLOOR');
   });

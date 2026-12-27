@@ -390,7 +390,8 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
             rf_store_thread_meta(db, RF_MESS, id,
                                  str_or(row, "provider"),
                                  str_or(row, "kind"),
-                                 cJSON_IsTrue(get(row, "unread"))) != SQLITE_OK) {
+                                 cJSON_IsBool(get(row, "unread")) ? cJSON_IsTrue(get(row, "unread")) :
+                                 RF_UNREAD_LOCAL) != SQLITE_OK) {
           ok = 0; break;
         }
       }

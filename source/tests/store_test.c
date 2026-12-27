@@ -50,6 +50,12 @@ static void test_windows(RFStore *store)
   OK(rf_store_entry_meta(store, RF_MESS, "b", "event-09999", 0, 1, "", "", "", 0, "", ""));
   OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
   assert(!strcmp(rows[0].preview, "[Message redacted]"));
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "matrix", "group", RF_UNREAD_LOCAL));
+  OK(rf_store_threads_at_service(store, RF_MESS, "matrix", 0, rows, 2, &n));
+  assert(n == 1 && rows[0].unread);
+  OK(rf_store_mess_seen(store, "b", "event-09999"));
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(!rows[0].unread);
   OK(rf_store_threads_at(store, RF_MESS, 2, rows, 2, &n));
   assert(n == 1 && !strcmp(rows[0].id, "c"));
   OK(rf_store_threads_at(store, RF_MESS, 3, rows, 2, &n));
@@ -60,6 +66,15 @@ static void test_windows(RFStore *store)
   assert(n == 2 && !strcmp(entries[0].id, "event-09999"));
   assert(!strcmp(entries[1].id, "event-09998"));
   OK(rf_store_entry(store, RF_MESS, "b", "new", 6000, "Ada", "New"));
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(rows[0].unread);
+  OK(rf_store_owner(store, "b", NULL, "new", 1));
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(!rows[0].unread);
+  OK(rf_store_owner(store, "b", NULL, "new", 0));
+  OK(rf_store_thread_meta(store, RF_MESS, "b", "", "", 0));
+  OK(rf_store_threads_at(store, RF_MESS, 0, rows, 2, &n));
+  assert(!rows[0].unread);
   OK(rf_store_entries_at(store, RF_MESS, "b", 0, entries, 1, &n));
   assert(n == 1 && !strcmp(entries[0].id, "new"));
   OK(rf_store_entries_at(store, RF_MESS, "b", 10000, entries, 2, &n));

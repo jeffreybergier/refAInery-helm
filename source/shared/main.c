@@ -2001,6 +2001,9 @@ static void activate_control(App *app, int id)
         refresh_list(app);
       } else if (w == MESS_MENU) mail_request(app,MAIL_ACCOUNTS,"");
       else if (m->status || i >= m->count) {
+#ifdef RF_NOC_CLIENT
+        if (m->status || !m->next[0] || i!=m->count) rf_noc_mail_refresh(app->noc);
+#endif
         mail_request(app,w,!m->status && i == m->count ? m->next : "");
       } else if (w == MAIL_ACCOUNTS) {
         snprintf(m->query.account,sizeof m->query.account,"%s",m->rows[i].id);
@@ -2798,6 +2801,7 @@ static int advance(App *app, int snapshot_chat)
     }
     app->dirty = 1;
   }
+  if (app->networked) mail_updates(app);
   unsigned revision = rf_noc_worker_revision(app->noc);
   if (revision != app->noc_revision) {
     app->noc_revision = revision;

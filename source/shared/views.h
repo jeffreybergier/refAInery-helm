@@ -202,10 +202,13 @@ static void draw_pane(App *app)
     if (app->pane->screen == LIST && !app->pane->count && health > 0)
       rf_label(&app->ui, sessions_mode(app) ? "No matching sessions" : "No conversations",
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
+    if (p->workspace>=MAIL_ACCOUNTS) {
+      int mail=rf_noc_mail_health(app->noc);
+      status=app->mail.loading ? "Loading mail…" : mail<0 ? "Mail · sync paused · cached data may be stale" :
+        !mail ? "Mail · read only · syncing…" : "Mail · read only";
+    }
   }
 #endif
-  if (app->pane->workspace >= MAIL_ACCOUNTS && app->networked)
-    status = app->mail.loading ? "Loading mail…" : "Mail · read only · refresh to update";
   if (tools_visible(app) && !app->pane->notice && !app->pane->writing && !strncmp(status,"NOC  /",6)) {
     const char *tiers[] = {"", "Goal & reports", "Conversation", "Activity", "Thinking"};
     if (app->pane->tier >= 1 && app->pane->tier <= 4) {

@@ -11,6 +11,9 @@ int rf_noc_worker_writable(const RFNocWorker *worker);
 /* Enqueue one action; "statistics" takes the session key as path. */
 int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path,
                          const char *json);
+int rf_noc_mail_health(RFNocWorker *w);
+unsigned rf_noc_mail_revision(RFNocWorker *w);
+void rf_noc_mail_refresh(RFNocWorker *w);
 int rf_noc_worker_mail(RFNocWorker *worker, const RFMailQuery *query);
 int rf_noc_worker_busy(const RFNocWorker *worker);
 typedef struct {

@@ -15,6 +15,15 @@ static RFStore db;
 
 int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
 {
+  if (noc->origin && !strncmp(noc->origin, "mail", 4)) {
+    assert(!body && sqlite3_get_autocommit(db.db));
+    const char *reply = !strcmp(noc->origin,"mail-empty") ? "{\"revision\":\"" KEY "\",\"accounts\":[]}" :
+      !strcmp(noc->origin,"mail-bad") ? "{\"revision\":\"" KEY "\",\"accounts\":[{}]}" :
+      strstr(path,"?page=") ? "{\"messages\":[{\"id\":\"1\",\"ref\":\"" KEY "\",\"subject\":\"Test\",\"hydrate\":true}]}" :
+      strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"text\":\"Letter\",\"html\":\"<img>\"}]}" :
+      "{\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
+    r->data=strdup(reply); r->length=strlen(reply); r->status=200; return 1;
+  }
   if (noc->origin && !strcmp(noc->origin, "offline")) return 0;
   if (noc->origin && !strcmp(noc->origin, "expired")) { r->status = 401; return 1; }
   if (noc->origin && !strcmp(noc->origin, "crash")) {
@@ -146,6 +155,33 @@ int main(void)
   assert(rf_noc_action(&noc, "cancel", "/api/requests/request-a/cancel", NULL) == RF_ACTION_ACCEPTED);
   assert(rf_noc_action(&noc, "wrap-up", "/api/requests/request-a/wrap-up", NULL) == RF_ACTION_ACCEPTED);
   assert(rf_store_open(&db, file) == SQLITE_OK);
+  RFNoc mail = {.origin="mail"};
+  assert(rf_mail_step(&mail,&db,1)>0);
+  assert(rf_mail_step(&mail,&db,0)>0);
+  rf_store_close(&db);
+  assert(rf_store_open(&db,file)==SQLITE_OK);
+  assert(rf_mail_step(&mail,&db,0)>0);
+  assert(rf_mail_step(&mail,&db,0)==0);
+  assert(rf_mail_step(&(RFNoc){.origin="mail-bad"},&db,1)<0);
+  RFMailQuery query = {.kind=MAIL_READ,.account="a",.folder="f",.key="1"};
+  sqlite3_stmt *cached=rf_mail_cached(&db,&query);
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && strstr((const char *)sqlite3_column_text(cached,1),"Letter"));
+  sqlite3_finalize(cached);
+  assert(count("SELECT count(*) FROM mail_bodies WHERE html='<img>'")==1);
+  query.kind=MAIL_LIST; query.key[0]=0;
+  cached=rf_mail_cached(&db,&query);
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(cached,1),"Test"));
+  sqlite3_finalize(cached);
+  assert(sqlite3_exec(db.db,"DELETE FROM mail_items; UPDATE mail_pages SET ready=0,archive=1",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_mail_step(&mail,&db,0)==0);
+  cached=rf_mail_cached(&db,&query);
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(cached,0),"@" KEY));
+  sqlite3_finalize(cached);
+  strcpy(query.key,"@" KEY);
+  assert(rf_noc_mail(&mail,&db,&query)==2);
+  assert(count("SELECT count(*) FROM mail_items")==1);
+  assert(rf_mail_step(&(RFNoc){.origin="mail-empty"},&db,1)>0);
+  assert(!count("SELECT count(*) FROM mail_bodies"));
   assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
     "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_outbox_init(&db));

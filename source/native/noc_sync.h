@@ -3,6 +3,9 @@
 #include "noc_transport.h"
 #include "store.h"
 #include "mail.h"
+/* One bounded manifest, metadata or body operation; -1 failed, 0 idle, >0 committed. */
+int rf_mail_step(const RFNoc *noc, RFStore *db, int manifest);
+sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 #include "statistics.h"
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);

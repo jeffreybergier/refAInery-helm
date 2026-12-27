@@ -418,9 +418,23 @@ static const char *mail_sender(const cJSON *message)
   return cJSON_IsString(from) ? from->valuestring : str_or(from, "email");
 }
 
-/* Only the current page is staged. Never reconcile these rows as rooms. */
+#include "mail_sync.h"
+
+/* Keep explicit reads for cold starts, remote accounts and archive misses. */
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
 {
+  if (q->kind==MAIL_LIST && q->key[0]=='@' && key_ok(q->key+1))
+    return mail_fetch(db,noc,q->key+1,NULL,NULL)>0 ? 2 : 0;
+  if (q->kind==MAIL_READ) {
+    char *query=sqlite3_mprintf("SELECT ref FROM mail_items JOIN mail_pages ON page=k WHERE a=%Q AND f=%Q AND id=%Q ORDER BY old LIMIT 1",q->account,q->folder,q->key);
+    char *ref=query ? mail_scalar(db,query) : NULL;
+    sqlite3_free(query);
+    if (ref) {
+      int ok=mail_fetch(db,noc,NULL,ref,NULL)>0;
+      sqlite3_free(ref);
+      if (ok) return 2;
+    }
+  }
   char account[3*RF_ID_SIZE], folder[3*RF_ID_SIZE], key[3*RF_ID_SIZE];
   if (!encode(account,sizeof account,q->account) || !encode(folder,sizeof folder,q->folder) ||
       !encode(key,sizeof key,q->key)) return 0;

@@ -197,6 +197,13 @@ const hub = {
   },
   callModule: async (module, method, input) => {
     if (module !== 'mess') return { status: 404 };
+    if (method === 'mess.mail' && input.action==='sync') {
+      const key='a'.repeat(64), ref='b'.repeat(64), q=input.input;
+      if (q.page===key) return {result:{messages:[{id:'1',subject:'Cached subject',hydrate:true,ref}]}};
+      if (q.bodies===ref) return {result:{bodies:[{ref,text:'Offline letter',html:'<script>ignored</script>'}]}};
+      if (q.since===key) return {result:{unchanged:true}};
+      return {result:{revision:key,accounts:[{name:'Cached mail',folders:[{id:'f',name:'Local inbox',pages:[{key,archive:false}]}]}]}};
+    }
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---

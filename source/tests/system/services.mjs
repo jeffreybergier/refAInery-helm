@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, sms} = {}) {
+export async function services({floor, sms, mailSync} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -36,7 +36,9 @@ export async function services({floor, sms} = {}) {
         if (role !== 'mess') throw new Error('Unexpected module');
         if (method === 'mess.mail') {
           const {action, input:q} = input;
-          record({kind:method, action});
+          record({kind:method, action, batch:Boolean(q.bodies)});
+          if (action==='sync' && mailSync?.enabled) return base.callModule(role,method,input);
+          if (mailSync || action==='sync') return {status:503};
           if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail'},{name:'Offline'}]}};
           if (q.account !== 'Test & Mail') return {status:503};
           if (action === 'mailboxes') return {result:{mailboxes:[{name:'Inbox',id:'in+box'}]}};

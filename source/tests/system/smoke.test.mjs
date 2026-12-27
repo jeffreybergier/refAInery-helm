@@ -16,6 +16,20 @@ test('a trusted canvas click changes the painted screen and a real frame is read
   });
 });
 
+test('Mail hydrates while Home is open and reads locally after reload without MESS', {timeout:45000}, async()=>{
+  const mailSync={enabled:true};
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.label('PLANT CONTROL');
+    await d.wait(()=>f.events.some(e=>e.batch),'background body batch');
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    mailSync.enabled=false;
+    await d.reload();
+    await d.click('MESS'); await d.click('Mail'); await d.click('Cached mail');
+    await d.click('Local inbox'); await d.click('Cached subject'); await d.label('Offline letter');
+    assert(!f.events.some(e=>e.kind==='mess.mail' && e.action!=='sync'));
+  },{mailSync});
+});
+
 test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async () => {
   await withBrowser(async ({driver:d,fixture:f}) => {
     await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
@@ -25,7 +39,7 @@ test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async 
     await d.click('Offline'); await d.label(/^Mail unavailable/);
     await d.click('< Back'); await d.label('Test & Mail'); await d.click('< Back');
     await d.click('Chats'); await d.label('Fixture LINE');
-    assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail').map(e=>e.action),
+    assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail' && e.action!=='sync').map(e=>e.action),
       ['accounts','mailboxes','list','read','list','mailboxes','accounts','mailboxes','accounts']);
   });
 });

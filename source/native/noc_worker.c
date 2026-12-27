@@ -23,6 +23,7 @@ struct RFNocWorker {
   RFModule module;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   RFMailQuery mail;
+  SDL_atomic_t mail_revision, mail_refresh, mail_health;
   char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
   RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
@@ -157,6 +158,8 @@ static int work(void *opaque)
   char previous[RF_ID_SIZE] = "";
   int backlog = 0, assets = 0;
   unsigned turns = 0;
+  Uint32 mail_poll=SDL_GetTicks()-60000u;
+  int mail_work=0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
     int poll = SDL_GetTicks() - last_poll >= 2000u;
@@ -216,7 +219,7 @@ static int work(void *opaque)
       if (!strcmp(kind, "mail")) {
         /* The slot remains exclusively owned until outcome consumption. */
         int ok = rf_noc_mail(&noc, &db, &w->mail);
-        snprintf(result, sizeof result, "%s", ok ? "MAIL READY" : "MAIL FAILED");
+        snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
       } else if (!strcmp(kind, "tier")) {
         snprintf(report->session, sizeof report->session, "%s", path);
         int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
@@ -330,7 +333,16 @@ static int work(void *opaque)
     /* One background operation per turn. Give visible artwork first use
      * of the connection but still advance on every fourth busy turn. */
     ++turns;
-    if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
+    int catalog=SDL_GetTicks()-mail_poll>=60000u || SDL_AtomicGet(&w->mail_refresh);
+    if ((catalog || mail_work) && !pending && !fetch && (!backlog || turns%3!=0) && !SDL_AtomicGet(&w->stop)) {
+      if (catalog) SDL_AtomicSet(&w->mail_refresh,0);
+      int result=rf_mail_step(&noc,&db,catalog);
+      if (catalog) mail_poll=SDL_GetTicks();
+      mail_work=result>0 || (catalog && result==0);
+      int health=result<0 ? -1 : mail_work ? 0 : 1;
+      int old=SDL_AtomicSet(&w->mail_health,health);
+      if (result==2 || old!=health) SDL_AtomicIncRef(&w->mail_revision);
+    } else if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       assets = enrich(&noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
@@ -353,7 +365,7 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed || backlog || assets || SDL_GetTicks() - last_poll >= 2000u) break;
+      if (changed || backlog || assets || mail_work || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
   rf_store_close(&db);
@@ -396,6 +408,21 @@ static int enqueue(RFNocWorker *w, const char *kind, const char *path,
 int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path, const char *json)
 {
   return kind && strcmp(kind, "mail") && enqueue(w, kind, path, json, NULL);
+}
+
+int rf_noc_mail_health(RFNocWorker *w)
+{
+  return w ? SDL_AtomicGet(&w->mail_health) : -1;
+}
+
+unsigned rf_noc_mail_revision(RFNocWorker *w)
+{
+  return w ? (unsigned)SDL_AtomicGet(&w->mail_revision) : 0;
+}
+
+void rf_noc_mail_refresh(RFNocWorker *w)
+{
+  if (w) SDL_AtomicSet(&w->mail_refresh,1);
 }
 
 int rf_noc_worker_mail(RFNocWorker *w, const RFMailQuery *query)

@@ -135,6 +135,6 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 - [ ] Simplify MESS quote/thread navigation and distinguish a retry status check from an unknown delivery outcome.
 
-MESS now separates Chats and a read-only Mail browser. Remaining Mail work: search and coverage, thread navigation, HTML and body continuation, attachments, triage, drafts, reviewed sending and outbox status. Keep the legacy Mail route until parity is verified.
+MESS separates Chats and Mail. The reader supports explicit Read/Unread, Archive, confirmed Trash, local reply/forward drafts and reviewed queueing. Remaining Mail work: search and coverage, thread navigation, HTML and body continuation, attachment downloads and additions, flag/move/restore, new mail, Cc/Bcc and Reply All, larger drafts and outbox status. Keep the legacy Mail route until parity is verified.
 
 Defer new modules, expanded media, additional themes, specialized controls, unrelated replication optimizations and retirement of legacy NOC. Prior engineering backlog is in Git history; release invariants still apply.

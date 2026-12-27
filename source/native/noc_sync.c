@@ -419,6 +419,7 @@ static const char *mail_sender(const cJSON *message)
 }
 
 #include "mail_sync.h"
+#include "mail_action.h"
 
 /* Keep explicit reads for cold starts, remote accounts and archive misses. */
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
@@ -469,7 +470,8 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
     char subtitle[RF_TITLE_SIZE];
     if (q->kind == MAIL_LIST)
       sqlite3_snprintf(sizeof subtitle,subtitle,"%s%.10s  %!.120s",cJSON_IsTrue(get(row,"seen")) ? "" : "Unread  ",str_or(row,"date"),mail_sender(row));
-    else utf8_copy(subtitle,sizeof subtitle,q->kind == MAIL_ACCOUNTS ? "Mailboxes" : str_or(row,"role"));
+    else if (q->kind==MAIL_ACCOUNTS) utf8_copy(subtitle,sizeof subtitle,cJSON_IsTrue(get(row,"local")) ? "local" : "remote");
+    else utf8_copy(subtitle,sizeof subtitle,str_or(row,"role"));
     if (!ok || !id || !*id || strlen(id) >= RF_ID_SIZE) { ok = 0; break; }
     ok = sqlite3_bind_text(s,1,id,-1,SQLITE_TRANSIENT) == SQLITE_OK &&
       sqlite3_bind_text(s,2,*title ? title : "(No subject)",-1,SQLITE_TRANSIENT) == SQLITE_OK &&

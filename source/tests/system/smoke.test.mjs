@@ -70,6 +70,69 @@ test('Mail groups role icons ahead of ordinary folders, including yearly archive
   });
 });
 
+test('Mail toolbar targets the open item, confirms trash and keeps the list in sync', {timeout:60000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.resize(800);
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+    await d.click('Read'); await d.click('Unread');
+    await d.wait(s=>s.controls.some(c=>c.text==='Read' && !c.disabled),'unread again');
+    await d.click('Delete'); await d.click('Cancel');
+    assert.ok(!f.events.some(e=>e.action==='move'));
+    await d.click('Delete'); await d.click('Move to Trash');
+    await d.wait(s=>s.leaf===4 && !s.labels.some(l=>l.text==='Test letter'),'removed from list');
+    await d.click('Read letter'); await d.label('Second body'); await d.click('Archive');
+    await d.wait(s=>s.leaf===4,'archived');
+    const writes=f.events.filter(e=>['flag','move'].includes(e.action)).map(e=>e.q);
+    const target={account:'Test & Mail',mailbox:'in+box',id:'a/b'};
+    assert.deepEqual(writes,[{...target,flag:'seen',value:true},{...target,flag:'seen',value:false},
+      {...target,role:'trash'},{...target,id:'seen',role:'archive'}]);
+  });
+});
+
+test('Mail toolbar drafts replies and forwards; only reviewed mail may queue', {timeout:75000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+    await d.click('Reply'); await d.click('Write reply'); await d.fill('Reply body');
+    await d.click('Review'); await d.label('Reply body'); await d.label(/To: test@example.org/);
+    await d.click('Edit'); await d.click('Cancel');
+    await d.click('Forward'); await d.click('Recipient email'); await d.fill('friend@example.org');
+    await d.click('Body'); await d.click('Write message'); await d.fill('Forward body');
+    await d.click('Review'); await d.label(/To: friend@example.org/);
+    await d.label(/Attachment: note.txt/);
+    assert.equal(f.events.find(e=>e.action==='review' && e.q.forward).q.body,'Forward body\n\n'+'> Original\n'.repeat(300));
+    assert.ok(!f.events.some(e=>e.action==='queue'));
+    await d.click('Queue'); await d.label(/^Queued ·/);
+    assert.deepEqual(f.events.filter(e=>e.action==='queue').map(e=>e.q),[{token:'once'}]);
+    await d.click('Reply'); await d.click('Reply body'); await d.fill('Edited reply');
+    await d.click('Review'); await d.label('Edited reply');
+  });
+});
+
+test('Mail blocks mutations for remote-only accounts', {timeout:30000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+    const s=await d.label('Mail · read only');
+    assert(!s.controls.some(c=>['Read','Unread','Delete','Archive','Reply','Forward'].includes(c.text)));
+  },{mailReadOnly:true});
+});
+
+test('Uncertain queue invalidates review without losing the draft or retrying', {timeout:45000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+    await d.click('Reply'); await d.click('Write reply'); await d.fill('Keep me');
+    await d.click('Review'); await d.click('Queue');
+    const s=await d.label(/^Queue uncertain/);
+    assert(!s.controls.some(c=>c.text==='Queue'));
+    assert(s.controls.some(c=>c.text==='Keep me'));
+    await d.click('Cancel'); await d.click('Reply'); await d.label('Keep me');
+    assert.equal(f.events.filter(e=>e.action==='queue').length,1);
+  },{mailUnknown:true});
+});
+
 test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async () => {
   await withBrowser(async ({driver:d,fixture:f}) => {
     await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
@@ -95,8 +158,11 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     assert.ok(state.labels.some(l=>l.screen===5 && l.text==='Message'));
     assert.ok(state.controls.some(c=>c.screen===5 && c.text==='Close detail'));
     assert.ok(!state.controls.some(c=>c.screen===5 && ['Prev','Next','Close'].includes(c.text)));
+    const actions=s=>s.controls.filter(c=>c.screen===5 && ['Read','Unread','Reply','Forward','Delete','Archive'].includes(c.text));
+    assert.deepEqual(actions(state).map(c=>c.text),['Delete','Archive','Reply','Forward','Read']);
     await d.wheel(4000);
     const bottom=await d.label('End of letter');
+    assert.deepEqual(actions(bottom),actions(state));
     assert.ok(bottom.panes.find(p=>p.screen===5).pos>0);
     assert.equal(bottom.panes.find(p=>p.screen===4).pos,list.pos);
     await d.press('PageUp');
@@ -109,9 +175,10 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     await d.resize(390);
     const narrow=await d.label('Second body');
     assert.deepEqual(narrow.panes.map(p=>p.screen),[5]);
+    assert.equal(actions(narrow).at(-1).text,'Unread');
     await d.resize(800);
     await d.click('Close detail');
-    const after=await d.label('Read letter');
+    const after=await d.wait(s=>s.leaf===4 && s.labels.some(l=>l.screen===4 && l.text==='Read letter'),'reader closed');
     assert.equal(after.leaf,4);
     assert.ok(after.labels.some(l=>l.screen===3 && l.text==='Inbox'));
   });

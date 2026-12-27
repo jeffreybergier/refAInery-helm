@@ -23,6 +23,7 @@ struct RFNocWorker {
   RFModule module;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
   RFMailQuery mail;
+  RFMailJob *mail_job;
   SDL_atomic_t mail_revision, mail_refresh, mail_health;
   char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
@@ -216,7 +217,11 @@ static int work(void *opaque)
       };
       RFNocReport *report = &w->staging;
       memset(report, 0, sizeof *report);
-      if (!strcmp(kind, "mail")) {
+      if (!strcmp(kind,"mail-action")) {
+        report->mail_job=w->mail_job;
+        if (w->profile.writable) rf_noc_mail_action(&noc,&db,w->mail_job);
+        snprintf(result,sizeof result,"MAIL ACTION");
+      } else if (!strcmp(kind, "mail")) {
         /* The slot remains exclusively owned until outcome consumption. */
         int ok = rf_noc_mail(&noc, &db, &w->mail);
         snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
@@ -385,7 +390,7 @@ int rf_noc_worker_start(RFNocWorker *w)
 int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->profile.writable; }
 
 static int enqueue(RFNocWorker *w, const char *kind, const char *path,
-                   const char *json, const RFMailQuery *mail)
+                   const char *json, const RFMailQuery *mail, RFMailJob *job)
 {
   if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
       strlen(path) >= sizeof w->a_path) return 0;
@@ -395,6 +400,7 @@ static int enqueue(RFNocWorker *w, const char *kind, const char *path,
   SDL_LockMutex(w->lock);
   if (!w->a_pending && !w->a_running && !w->outcome[0]) {
     if (mail) w->mail = *mail;
+    w->mail_job=job;
     (void)snprintf(w->a_kind, sizeof w->a_kind, "%s", kind);
     (void)snprintf(w->a_path, sizeof w->a_path, "%s", path);
     (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? json : "");
@@ -407,7 +413,7 @@ static int enqueue(RFNocWorker *w, const char *kind, const char *path,
 
 int rf_noc_worker_action(RFNocWorker *w, const char *kind, const char *path, const char *json)
 {
-  return kind && strcmp(kind, "mail") && enqueue(w, kind, path, json, NULL);
+  return kind && strcmp(kind, "mail") && strcmp(kind,"mail-action") && enqueue(w, kind, path, json, NULL, NULL);
 }
 
 int rf_noc_mail_health(RFNocWorker *w)
@@ -427,7 +433,12 @@ void rf_noc_mail_refresh(RFNocWorker *w)
 
 int rf_noc_worker_mail(RFNocWorker *w, const RFMailQuery *query)
 {
-  return query && enqueue(w, "mail", "", NULL, query);
+  return query && enqueue(w, "mail", "", NULL, query, NULL);
+}
+
+int rf_noc_worker_mail_action(RFNocWorker *w,RFMailJob *job)
+{
+  return job && enqueue(w,"mail-action","",NULL,NULL,job);
 }
 
 int rf_noc_worker_busy(const RFNocWorker *w)
@@ -448,6 +459,7 @@ int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size, RFNocReport *r
   if (w->outcome[0]) {
     (void)snprintf(out, size, "%s", w->outcome);
     *report = w->report;
+    w->mail_job=NULL;
     w->outcome[0] = '\0';
     has = 1;
   }
@@ -549,5 +561,6 @@ void rf_noc_worker_close(RFNocWorker *w)
   for (int i = 0; i < w->m_ready_n; ++i) free(w->m_ready[i].rgba);
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);
+  free(w->mail_job);
   free(w);
 }

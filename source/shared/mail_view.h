@@ -146,12 +146,17 @@ static int mail_project(App *app,Pane *p,int legacy)
         m->capacity = cap; m->rows = rows;
       }
       RFMailRow *r = &m->rows[m->count++];
+      r->local=0;
       snprintf(r->id,sizeof r->id,"%s",id);
       sqlite3_snprintf(sizeof r->title,r->title,"%!.128s",title);
       /* Both the pre-existing SQLite cache and cold reads encode this fixed
        * prefix before the date. Decode once, never test the sender or subject. */
       const char *sub=(const char *)sqlite3_column_text(s,2);
       if (!sub) sub="";
+      if (p->workspace==MAIL_ACCOUNTS) {
+        r->local=legacy ? !strcmp(sub,"local") : sqlite3_column_int(s,3)==1;
+        sub=r->local ? "Mailboxes" : "Read only";
+      }
       if (p->workspace==MAIL_FOLDERS) {
         int rank=0;
         while (mailbox_roles[rank].role && strcmp(mailbox_roles[rank].role,sub)) ++rank;
@@ -203,6 +208,17 @@ static void mail_updates(App *app)
 {
   unsigned revision=rf_noc_mail_revision(app->noc);
   for (int i=WORKSPACE_DEPTH;i<=app->leaf;++i) mail_update_pane(app,&app->panes[i],revision);
+  if (app->leaf==READER_DEPTH) {
+    RFMailView *reader=&app->panes[READER_DEPTH].mail;
+    RFMailView *list=&app->panes[READER_DEPTH-1].mail;
+    if (reader->revision==list->revision) return;
+    reader->revision=list->revision;
+    for (int i=0;i<list->count;++i) if (!strcmp(list->rows[i].id,reader->query.key)) {
+      if (reader->unread!=list->rows[i].unread) app->panes[READER_DEPTH].pressed=ELEM_NONE;
+      reader->unread=list->rows[i].unread;
+      break;
+    }
+  }
 }
 #endif
 #endif

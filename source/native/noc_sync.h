@@ -7,6 +7,7 @@
 int rf_mail_step(const RFNoc *noc, RFStore *db, int manifest);
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
+void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);
 #include "statistics.h"
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
 

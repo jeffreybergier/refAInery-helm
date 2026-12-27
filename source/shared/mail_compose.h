@@ -1,0 +1,202 @@
+/* One local draft per profile, source placement and operation. No review token
+ * is persisted or reused when editing, navigating or restoring a draft. */
+static int mail_save(App *app,Pane *p)
+{
+  RFMailView *m=&p->mail;
+  RFMailDraft *d=m->draft;
+  if (!d) return 1;
+  memcpy(d->fields[m->field],p->draft,strlen(p->draft)+1);
+  const RFMailQuery *q=&m->query;
+  char *sql=sqlite3_mprintf("INSERT OR REPLACE INTO mail_drafts VALUES(%Q,%Q,%Q,%d,%Q,%Q,%Q)",
+    q->account,q->folder,q->key,d->forward,d->fields[0],d->fields[1],d->fields[2]);
+  int ok=sql && sqlite3_exec(app->store.db,sql,NULL,NULL,NULL)==SQLITE_OK;
+  sqlite3_free(sql);
+  if (!ok) p->notice="Could not save draft";
+  return ok;
+}
+
+static void mail_cleanup(RFMailView *m)
+{
+  mail_document_clear(&m->document);
+  mail_document_clear(&m->original);
+  free(m->draft);
+}
+
+#ifdef RF_NOC_CLIENT
+static int mail_saved(App *app,RFMailDraft *d,int remove)
+{
+  const RFMailQuery *q=&app->pane->mail.query;
+  char *sql=sqlite3_mprintf("%s FROM mail_drafts WHERE account=%Q AND folder=%Q AND message=%Q AND forward=%d",
+    remove ? "DELETE" : "SELECT recipient,subject,body",q->account,q->folder,q->key,d->forward);
+  sqlite3_stmt *s=NULL;
+  int rc=sql ? sqlite3_prepare_v2(app->store.db,sql,-1,&s,NULL) : SQLITE_NOMEM;
+  sqlite3_free(sql);
+  if (rc==SQLITE_OK) rc=sqlite3_step(s);
+  if (rc==SQLITE_ROW) for (int i=0;i<MAIL_FIELDS;++i) {
+    const char *v=(const char *)sqlite3_column_text(s,i);
+    if (!v || strlen(v)>TEXT_LIMIT) { rc=SQLITE_ERROR; break; }
+    memcpy(d->fields[i],v,strlen(v)+1);
+  }
+  sqlite3_finalize(s);
+  return rc==SQLITE_ROW ? 1 : rc==SQLITE_DONE ? 0 : -1;
+}
+
+static void mail_edit_field(App *app,int field)
+{
+  Pane *p=app->pane;
+  stop_text(app);
+  p->mail.field=field;
+  const char *text=p->mail.draft->fields[field];
+  memcpy(p->draft,text,strlen(text)+1);
+  p->notice=NULL;
+}
+
+static void mail_end_review(App *app)
+{
+  Pane *p=app->pane;
+  RFMailView *m=&p->mail;
+  m->token[0]=0;
+  mail_document_clear(&m->document);
+  m->document=m->original;
+  m->original=(RFMailDocument){0};
+  m->status=NULL;
+  p->count=m->original_count;
+  rf_list_reset(&p->lv);
+  p->lv.pos=m->original_pos;
+  mail_reflow(p,app->width);
+}
+
+static void mail_close_draft(App *app)
+{
+  Pane *p=app->pane;
+  stop_text(app);
+  free(p->mail.draft);
+  p->mail.draft=NULL;
+  p->draft[0]=0;
+}
+
+static void mail_submit(App *app,RFMailOp op,int forward)
+{
+  Pane *p=app->pane;
+  RFMailView *m=&p->mail;
+  if (p->composing || !mail_writable(app,p) || m->pending || m->status) return;
+  stop_text(app);
+  if (op==MAIL_REVIEW) {
+    if (!mail_save(app,p)) return;
+    const RFMailDraft *d=m->draft;
+    if (strlen(d->fields[MAIL_TO])>1500 || strpbrk(d->fields[MAIL_TO],"\r\n")) { p->notice="Check recipient addresses"; return; }
+    if (strlen(d->fields[MAIL_SUBJECT])>500 || strpbrk(d->fields[MAIL_SUBJECT],"\r\n")) { p->notice="Check subject length or line breaks"; return; }
+    if (d->quote[0] && strlen(d->quote)+2+strlen(d->fields[MAIL_BODY])>10000) { p->notice="Body and quote exceed 10,000 bytes"; return; }
+  }
+  RFMailJob *job=calloc(1,sizeof *job);
+  if (!job) { p->notice="Mail action unavailable"; return; }
+  job->op=op;
+  job->target=m->query;
+  job->seen=m->unread;
+  if (m->draft) job->draft=*m->draft;
+  else job->draft.forward=forward;
+  if (op==MAIL_QUEUE) memcpy(job->token,m->token,sizeof job->token);
+  if (!rf_noc_worker_mail_action(app->noc,job)) {
+    free(job);
+    p->notice="Busy · try again";
+    return;
+  }
+  m->pending=op;
+  p->notice=op==MAIL_DRAFT ? "Preparing draft…" : op==MAIL_REVIEW ? "Preparing review…" :
+    op==MAIL_QUEUE ? "Queueing…" : "Updating message…";
+}
+
+static int mail_activate(App *app,int id)
+{
+  Pane *p=app->pane;
+  RFMailView *m=&p->mail;
+  if (m->pending) return 1;
+  if (id==ELEM_BACK && (m->draft || m->confirming)) id=ELEM_MAIL_CANCEL;
+  if (id==ELEM_BACK) return 0;
+  app->dirty=1;
+  if (id==ELEM_MAIL_CANCEL) {
+    p->notice=NULL;
+    if (m->confirming) m->confirming=0;
+    else if (m->token[0]) mail_end_review(app);
+    else if (m->draft && mail_save(app,p)) { mail_close_draft(app); p->notice="Draft saved on this device"; }
+  } else if (id==ELEM_MAIL_CONFIRM) {
+    if (m->confirming && mail_destination(app,"trash")) mail_submit(app,MAIL_TRASH,0);
+    else if (m->token[0]) mail_submit(app,MAIL_QUEUE,0);
+  } else if (m->draft) {
+    if (m->token[0]) return 1;
+    if (id==ELEM_COMPOSER) { p->notice=NULL; p->writing=1; start_text(app,composer_box(app)); }
+    else if (id>=ELEM_MAIL_FIELD && id<ELEM_MAIL_FIELD+MAIL_FIELDS && !p->composing && mail_save(app,p))
+      mail_edit_field(app,id-ELEM_MAIL_FIELD);
+    else if (id==ELEM_MAIL_REVIEW) mail_submit(app,MAIL_REVIEW,0);
+  } else if (!m->confirming) {
+    if (id==ELEM_MAIL_DELETE && mail_destination(app,"trash")) { m->confirming=1; p->notice="Move this message to Trash?"; }
+    else if (id==ELEM_MAIL_ARCHIVE && mail_destination(app,"archive")) mail_submit(app,MAIL_ARCHIVE,0);
+    else if (id==ELEM_MAIL_READ) mail_submit(app,MAIL_SEEN,0);
+    else if (id==ELEM_MAIL_REPLY || id==ELEM_MAIL_FORWARD) mail_submit(app,MAIL_DRAFT,id==ELEM_MAIL_FORWARD);
+  }
+  return 1;
+}
+
+static void mail_finished(App *app,RFMailJob *job)
+{
+  Pane *p=&app->panes[READER_DEPTH];
+  RFMailView *m=&p->mail;
+  if (app->leaf!=READER_DEPTH || m->pending!=job->op || strcmp(m->query.account,job->target.account) ||
+      strcmp(m->query.folder,job->target.folder) || strcmp(m->query.key,job->target.key)) return;
+  app->pane=p;
+  m->pending=MAIL_IDLE;
+  p->pressed=ELEM_NONE;
+  p->notice=NULL;
+  m->confirming=0;
+  if (job->op==MAIL_QUEUE) {
+    mail_end_review(app);
+    if (job->ok) {
+      int cleared=mail_saved(app,m->draft,1);
+      mail_close_draft(app);
+      p->notice=cleared<0 ? "Queued · local draft not cleared" : "Queued · delivery not confirmed";
+    } else p->notice=job->expired ? "Review expired · review again" : "Queue uncertain · check Outbox first";
+  } else if (!job->ok) {
+    p->notice=job->op==MAIL_DRAFT ? "Draft unavailable · try NOC Mail" :
+      job->op==MAIL_REVIEW ? "Review failed · check draft" : "Change unconfirmed · refresh before retry";
+  } else if (job->op==MAIL_DRAFT) {
+    RFMailDraft *d=malloc(sizeof *d);
+    if (!d) { p->notice="Draft unavailable"; return; }
+    *d=job->draft;
+    if (mail_saved(app,d,0)<0) { free(d); p->notice="Cannot load local draft"; return; }
+    m->draft=d;
+    mail_edit_field(app,d->forward ? MAIL_TO : MAIL_BODY);
+  } else if (job->op==MAIL_REVIEW) {
+    m->original=m->document;
+    m->original_pos=p->lv.pos;
+    m->original_count=p->count;
+    m->document=(RFMailDocument){0};
+    rf_list_reset(&p->lv);
+    mail_document_open(p,app->width,m->draft->forward ? "Review forward" : "Review reply",m->query.account,job->preview);
+    if (m->status) { mail_end_review(app); p->notice="Review unavailable"; return; }
+    memcpy(m->token,job->token,sizeof m->token);
+    p->notice="Check recipients and content before queueing";
+  } else {
+    Pane *list=&app->panes[READER_DEPTH-1];
+    RFMailView *l=&list->mail;
+    list->pressed=ELEM_NONE;
+    for (int i=0;i<l->count;++i) if (!strcmp(l->rows[i].id,m->query.key)) {
+      if (job->op==MAIL_SEEN) l->rows[i].unread=!job->seen;
+      else {
+        --l->count;
+        memmove(l->rows+i,l->rows+i+1,(size_t)(l->count-i)*sizeof *l->rows);
+        if (!l->count && !l->next[0]) l->status="Empty — refresh";
+        list->count=l->status ? 1 : l->count+!!l->next[0]+1;
+      }
+      break;
+    }
+    rf_noc_mail_refresh(app->noc);
+    if (job->op==MAIL_SEEN) {
+      m->unread=!job->seen;
+      p->notice=job->queued ? "Read state queued for sync" : "Read state updated";
+    } else if (go(app,READER_DEPTH-1)) {
+      select_screen(app);
+      list->notice=job->queued ? "Move queued for sync" : "Message moved";
+    }
+  }
+}
+#endif

@@ -301,8 +301,11 @@ static void host_append(App *app, const char *text)
 static int floor_list(const Pane *p)
 { return p->screen == LIST && p->module == RF_FLOOR; }
 
+static int mail_writable(const App *app,const Pane *p)
+{ return app->networked && app->writable && p->workspace==MAIL_READ && p->mail.local; }
+
 static int has_composer(const Pane *p)
-{ return p->screen == DETAIL || (floor_list(p) && !p->search_on); }
+{ return p->mail.draft || p->screen == DETAIL || (floor_list(p) && !p->search_on); }
 
 static void stop_text(App *app)
 {
@@ -607,7 +610,12 @@ static int packs_toolbar(const App *app)
 
 /* The MESS list has no composer, so its filters fit in the base footer. */
 static int toolbar_height(const App *app)
-{ return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0; }
+{
+  const RFMailView *m=&app->pane->mail;
+  if (mail_writable(app,app->pane) && !m->status)
+    return m->confirming || m->token[0] ? 0 : m->draft ? CTRL_H : 13;
+  return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
+}
 
 static int composer_extra(const App *app)
 {
@@ -775,6 +783,8 @@ typedef enum {
   ELEM_THREADOPEN = 1041, ELEM_PREV, ELEM_NEXT, ELEM_CLOSE_TEXT, ELEM_QUOTE,
   ELEM_ORDER, ELEM_TIER, ELEM_TIER_CLOSE, ELEM_TIER1, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
+  ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
+  ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -1637,9 +1647,11 @@ static void draft_load(App *app)
 /* Persist the current draft whenever the composer closes or the conversation
  * changes: navigation back, backgrounding and quit all funnel through here.
  * An empty buffer clears the row so a stale draft never reappears. */
+static int mail_save(App *app,Pane *p);
 static int draft_flush(App *app)
 {
   Pane *p = app->pane;
+  if (p->workspace==MAIL_READ) return mail_save(app,p);
   if (p->screen != DETAIL && !(floor_list(p) && app->writable)) return 1;
   if (!p->draft[0]) p->emoji_n = 0;
   char bindings[sizeof p->emoji_tokens + 1] = "";
@@ -1753,9 +1765,12 @@ static void freeze_outgoing(App *app)
 }
 
 /* A push from an ancestor replaces its descendants; a pop keeps the parent. */
+static void mail_cleanup(RFMailView *m);
 static int go(App *app, int next)
 {
   if (next<HOME || next>READER_DEPTH) return 0;
+  Pane *leaf=&app->panes[app->leaf];
+  if (leaf->workspace==MAIL_READ && (leaf->mail.pending || !mail_save(app,leaf))) return 0;
   if (app->leaf >= LIST && next <= LIST && floor_list(&app->panes[LIST])) {
     Pane *active = app->pane;
     app->pane = &app->panes[LIST];
@@ -1793,7 +1808,7 @@ static int go(App *app, int next)
     reader_close(&app->pane->reader);
     rf_session_clear(&app->pane->smodel);
     chat_clear(app->pane);
-    mail_document_clear(&app->pane->mail.document);
+    mail_cleanup(&app->pane->mail);
     free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
@@ -1879,6 +1894,7 @@ static const RFTheme *saved_theme(App *app)
 
 static void activate_control(App *app, int id);
 #include "participants.h"
+#include "mail_compose.h"
 
 static void activate_control(App *app, int id)
 {
@@ -1999,6 +2015,9 @@ static void activate_control(App *app, int id)
     RFMailView *m = &list->mail;
     RFWorkspace w = list->workspace;
     int depth = depth_of(app,list);
+#ifdef RF_NOC_CLIENT
+    if (w==MAIL_READ && mail_activate(app,id)) return;
+#endif
     if (id >= ELEM_ROWS && w != CHAT_LIST) {
       int i = id - ELEM_ROWS;
       if (i >= list->count || m->loading || w == MAIL_READ) return;
@@ -2016,6 +2035,8 @@ static void activate_control(App *app, int id)
         if (!go(app,depth+1)) return;
         RFMailView *child=&app->pane->mail;
         child->query=m->query;
+        child->local=w==MAIL_ACCOUNTS ? m->rows[i].local : m->local;
+        if (w==MAIL_LIST) { child->unread=m->rows[i].unread; list->notice=NULL; }
         if (w==MAIL_ACCOUNTS) snprintf(child->query.account,sizeof child->query.account,"%s",m->rows[i].id);
         if (w==MAIL_FOLDERS) {
           snprintf(child->folder_name,sizeof child->folder_name,"%s",m->rows[i].title);
@@ -2779,7 +2800,11 @@ static int advance(App *app, int snapshot_chat)
   RFNocReport *report = &app->outcome_report;
   if (app->networked &&
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
-    if (!strncmp(app->outcome_buf,"MAIL ",5)) {
+    if (report->mail_job) {
+      mail_finished(app,report->mail_job);
+      free(report->mail_job);
+      report->mail_job=NULL;
+    } else if (!strncmp(app->outcome_buf,"MAIL ",5)) {
       mail_complete(app,!strcmp(app->outcome_buf,"MAIL READY"));
     } else if (report->session[0]) {
       Pane *p = app->pane;
@@ -2948,7 +2973,7 @@ static int editor_visible(App *app)
 {
   Pane *p = app->text_pane;
   if (p && floor_list(p) && p->search_on) return !p->list_menu;
-  return p && composer_allowed(app, p) && p->writing &&
+  return p && (composer_allowed(app,p) || (mail_writable(app,p) && p->mail.draft && !p->mail.pending && !p->mail.token[0])) && p->writing &&
     !app->photo[0] && !p->reader.text && !p->reply_open && !p->picker_view &&
     !p->tier_open && !p->stats_open && !p->view_root[0] && !p->artwork[0];
 }
@@ -3433,7 +3458,7 @@ cleanup:
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
     for (int i=LIST;i<=READER_DEPTH;++i) {
       reader_close(&app->panes[i].reader);
-      mail_document_clear(&app->panes[i].mail.document);
+      mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].mail.rows);
     }
     rf_session_clear(&app->panes[LIST].smodel);

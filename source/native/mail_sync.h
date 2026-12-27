@@ -19,6 +19,9 @@ static int mail_schema(RFStore *db)
   return sql(db,
     "CREATE TABLE IF NOT EXISTS mail_state(revision TEXT PRIMARY KEY);"
     "CREATE TABLE IF NOT EXISTS mail_catalog(a TEXT,f TEXT,title TEXT,role TEXT,PRIMARY KEY(a,f));"
+    "DELETE FROM mail_state WHERE EXISTS(SELECT 1 FROM mail_catalog WHERE f='' AND role='Mailboxes');"
+    "CREATE TABLE IF NOT EXISTS mail_ack(page TEXT,id TEXT,state INTEGER,until INTEGER,PRIMARY KEY(page,id));"
+    "DELETE FROM mail_ack WHERE until<=strftime('%s','now');"
     "CREATE TABLE IF NOT EXISTS mail_pages(k TEXT PRIMARY KEY,a TEXT,f TEXT,pos INTEGER,archive INTEGER,ready INTEGER DEFAULT 0,old INTEGER DEFAULT 0);"
     "CREATE INDEX IF NOT EXISTS mail_scope ON mail_pages(a,f,old,pos);"
     "CREATE TABLE IF NOT EXISTS mail_items(page TEXT,id TEXT,title TEXT,subtitle TEXT,ref TEXT,hydrate INTEGER,retry INTEGER DEFAULT 0,PRIMARY KEY(page,id));"
@@ -46,7 +49,7 @@ static int mail_manifest(RFStore *db,const cJSON *doc)
     const char *a=str_or(account,"name");
     const cJSON *folders=get(account,"folders");
     if (!*a || strlen(a)>=RF_ID_SIZE || (!cJSON_IsArray(folders) && !cJSON_IsFalse(get(account,"local"))) ||
-        !mail_sql(db,"INSERT INTO mail_catalog VALUES(%Q,'',%Q,'Mailboxes')",a,a)) return 0;
+        !mail_sql(db,"INSERT INTO mail_catalog VALUES(%Q,'',%Q,%Q)",a,a,cJSON_IsTrue(get(account,"local")) ? "local" : "remote")) return 0;
     cJSON_ArrayForEach(folder,folders) {
       const char *f=str_or(folder,"id");
       const cJSON *pages=get(folder,"pages");
@@ -154,7 +157,7 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
 {
   char *query=NULL;
   sqlite3_stmt *s=NULL;
-  if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,role FROM mail_catalog WHERE f='' ORDER BY rowid");
+  if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,CASE role WHEN 'local' THEN 'Mailboxes' ELSE 'Read only' END,role='local' FROM mail_catalog WHERE f='' ORDER BY rowid");
   if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf("SELECT f,title,role FROM mail_catalog WHERE a=%Q AND f!='' ORDER BY role='inbox' DESC,rowid",q->account);
   /* Reader projections return subject, plain body and envelope details separately. */
   if (q->kind==MAIL_READ) query=sqlite3_mprintf("SELECT i.title,"
@@ -164,9 +167,13 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
   if (q->kind==MAIL_LIST && (!*q->key || (q->key[0]=='@' && key_ok(q->key+1)))) {
     query=sqlite3_mprintf("WITH cur AS (SELECT * FROM mail_pages WHERE a=%Q AND f=%Q AND ready=1 AND "
       "((%Q='' AND pos=0) OR k=substr(%Q,2)) ORDER BY old LIMIT 1) "
-      "SELECT i.id,i.title,i.subtitle,i.rowid AS n FROM mail_items i JOIN cur ON page=cur.k "
-      "UNION ALL SELECT '@'||p.k,NULL,NULL,9223372036854775807 FROM mail_pages p JOIN cur c USING(a,f,old) "
-      "WHERE p.pos=c.pos+1 UNION ALL SELECT coalesce('@'||p.k,''),NULL,NULL,0 FROM mail_catalog m LEFT JOIN mail_pages p "
+      "SELECT i.id,i.title,CASE ack.state WHEN 1 THEN CASE WHEN substr(i.subtitle,1,8)='Unread  ' THEN substr(i.subtitle,9) ELSE i.subtitle END "
+      "WHEN 0 THEN CASE WHEN substr(i.subtitle,1,8)='Unread  ' THEN i.subtitle ELSE 'Unread  '||i.subtitle END ELSE i.subtitle END AS subtitle,"
+      "i.rowid AS n FROM mail_items i JOIN cur ON i.page=cur.k LEFT JOIN mail_ack ack ON ack.page=i.page AND ack.id=i.id "
+      "AND ack.until>strftime('%%s','now') WHERE coalesce(ack.state,0)!=2 "
+      "UNION ALL SELECT coalesce('@'||p.k,''),NULL,NULL,9223372036854775807 FROM cur c LEFT JOIN mail_pages p "
+      "ON p.a=c.a AND p.f=c.f AND p.old=c.old AND p.pos=c.pos+1 "
+      "UNION ALL SELECT coalesce('@'||p.k,''),NULL,NULL,0 FROM mail_catalog m LEFT JOIN mail_pages p "
       "ON p.a=m.a AND p.f=m.f AND p.pos=0 AND p.old=0 WHERE m.a=%Q AND m.f=%Q AND m.f!='' AND %Q='' "
       "AND (p.k IS NULL OR (p.archive=1 AND p.ready=0)) AND NOT EXISTS(SELECT 1 FROM cur) ORDER BY n",
       q->account,q->folder,q->key,q->key,q->account,q->folder,q->key);

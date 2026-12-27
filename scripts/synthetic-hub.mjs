@@ -209,8 +209,10 @@ const hub = {
         {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
         {id:'f',name:'Local inbox',role:'inbox',pages:[{key,archive:false}]}
       ].map(folder=>({pages:[],...folder}));
-      return {result:{revision:key,accounts:[{name:'Cached mail',folders}]}};
+      return {result:{revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
     }
+    if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
+        input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};
     if (method === 'mess.conversations') return { result: { conversations: [
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---

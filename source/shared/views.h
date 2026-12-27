@@ -86,6 +86,8 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     if (v->screen == LIST && v->module == RF_MESS) {
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
+      if (column->workspace==MAIL_READ && column->mail.draft)
+        heading=column->mail.token[0] ? "Review" : column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
     rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
@@ -207,8 +209,15 @@ static void draw_pane(App *app)
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
     if (p->workspace>=MAIL_ACCOUNTS) {
       int mail=rf_noc_mail_health(app->noc);
-      status=p->mail.loading ? "Loading mail…" : mail<0 ? "Mail · sync paused · cached data may be stale" :
-        !mail ? "Mail · read only · syncing…" : "Mail · read only";
+      status=p->mail.loading ? "Loading mail…" :
+        !app->writable || (p->workspace>MAIL_ACCOUNTS && !p->mail.local) ? "Mail · read only" :
+        mail<0 ? "Mail · sync paused · cached data may be stale" : !mail ? "Mail · syncing…" : "Mail";
+      if (p->mail.draft) {
+        const RFMailDraft *d=p->mail.draft;
+        sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);
+        status=p->mail.field==MAIL_TO ? "To · separate addresses with commas" :
+          p->mail.field==MAIL_SUBJECT ? "Subject" : p->notice_buf;
+      }
     }
   }
 #endif

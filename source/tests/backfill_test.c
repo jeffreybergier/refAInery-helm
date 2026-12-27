@@ -117,6 +117,14 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
 int rf_noc_request_kind(const RFNoc *n, const char *path, const char *kind,
                         const char *body, RFResponse *r)
 {
+  if (!strcmp(kind,"mess-mail")) {
+    assert(!strcmp(path,"/api/mess/mail"));
+    assert(strstr(body,"\"account\":\"a\"") && strstr(body,"\"mailbox\":\"f\"") && strstr(body,"\"id\":\"1\""));
+    r->status=200;
+    r->data=strdup(!strcmp(n->origin,"unknown") ? "{}" : "{\"status\":\"queued\"}");
+    r->length=strlen(r->data);
+    return 1;
+  }
   if (!strcmp(kind, "cancel") || !strcmp(kind, "wrap-up")) {
     assert(body && !strcmp(body, "{}"));
     r->status = 200;
@@ -168,9 +176,20 @@ int main(void)
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && strstr((const char *)sqlite3_column_text(cached,1),"Letter"));
   sqlite3_finalize(cached);
   assert(count("SELECT count(*) FROM mail_bodies WHERE html='<img>'")==1);
+  RFMailJob action={.target=query,.op=MAIL_SEEN,.seen=1};
+  rf_noc_mail_action(&mail,&db,&action);
+  assert(action.ok && action.queued);
   query.kind=MAIL_LIST; query.key[0]=0;
   cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(cached,1),"Test"));
+  sqlite3_finalize(cached);
+  action.op=MAIL_TRASH;
+  rf_noc_mail_action(&(RFNoc){.origin="unknown"},&db,&action);
+  assert(!action.ok && count("SELECT count(*) FROM mail_ack WHERE state=1")==1);
+  rf_noc_mail_action(&mail,&db,&action);
+  assert(action.ok && count("SELECT count(*) FROM mail_items")==1);
+  cached=rf_mail_cached(&db,&query);
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && sqlite3_column_type(cached,1)==SQLITE_NULL);
   sqlite3_finalize(cached);
   assert(sqlite3_exec(db.db,"DELETE FROM mail_items; UPDATE mail_pages SET ready=0,archive=1",NULL,NULL,NULL)==SQLITE_OK);
   assert(rf_mail_step(&mail,&db,0)==0);

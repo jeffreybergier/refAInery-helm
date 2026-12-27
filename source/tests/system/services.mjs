@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, sms, mailSync} = {}) {
+export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -36,17 +36,27 @@ export async function services({floor, sms, mailSync} = {}) {
         if (role !== 'mess') throw new Error('Unexpected module');
         if (method === 'mess.mail') {
           const {action, input:q} = input;
-          record({kind:method, action, batch:Boolean(q.bodies)});
+          record({kind:method, action, batch:Boolean(q.bodies), q});
           if (action==='sync' && mailSync?.enabled) return base.callModule(role,method,input);
           if (mailSync || action==='sync') return {status:503};
-          if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail'},{name:'Offline'}]}};
+          if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail',local:!mailReadOnly},{name:'Offline'}]}};
+          if (action==='queue') return q.token==='once' ? {result:{status:mailUnknown ? 'unknown' : 'queued'}} : {status:404};
           if (q.account !== 'Test & Mail') return {status:503};
           if (action === 'mailboxes') return {result:{mailboxes:[
             {name:'Archive - 2026',id:'annual'}, {name:'Deleted Messages',id:'bin',role:'trash'},
             {name:'Junk',id:'spam',role:'junk'}, {name:'Receipts',id:'other'},
             {name:'Archive',id:'vault',role:'archive'}, {name:'Sent Messages',id:'out',role:'sent'},
             {name:'Inbox',id:'in+box',role:'inbox'}, {name:'Drafts',id:'draft',role:'drafts'}]}};
+          if (action==='draft' || action==='review') {
+            const source=q.reply ?? q.forward;
+            if (source?.mailbox!=='in+box' || source.id!=='a/b') return {status:400};
+            const template={from:{email:'me@example.org'},cc:[],bcc:[],attachments:q.forward ? [{name:'note.txt',size:42}] : [],
+              to:q.to ? [{email:q.to}] : q.reply ? [{email:'test@example.org'}] : [],
+              subject:q.reply ? 'Re: Test letter' : 'Fwd: Test letter',body:q.body ?? (q.forward ? '> Original\n'.repeat(300) : '')};
+            return {result:action==='draft' ? template : {preview:template,token:'once'}};
+          }
           if (q.mailbox !== 'in+box') return {status:400};
+          if (action==='move' || action==='flag') return {result:{status:'queued'}};
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};

@@ -83,6 +83,8 @@ static void theme_button(App *app, RFControls *pass, int slot)
                 app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
 }
 
+#include "mail_toolbar.h"
+
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
 {
   Pane *p = app->pane;
@@ -98,6 +100,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     return;
   }
   if (screen == LIST) {
+    if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
     list_controls(app, pass);
     if (composer_allowed(app, p)) composer_controls(app, pass, module, 1);
     return;

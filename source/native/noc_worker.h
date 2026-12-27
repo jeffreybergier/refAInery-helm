@@ -15,8 +15,10 @@ int rf_noc_mail_health(RFNocWorker *w);
 unsigned rf_noc_mail_revision(RFNocWorker *w);
 void rf_noc_mail_refresh(RFNocWorker *w);
 int rf_noc_worker_mail(RFNocWorker *worker, const RFMailQuery *query);
+int rf_noc_worker_mail_action(RFNocWorker *worker, RFMailJob *job);
 int rf_noc_worker_busy(const RFNocWorker *worker);
 typedef struct {
+  RFMailJob *mail_job; /* caller frees after consuming the report */
   char session[RF_ID_SIZE];
   RFStatistics stats;
   size_t count;

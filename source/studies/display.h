@@ -148,7 +148,69 @@ static void home(double t, int room) {
         arrow(372, y + 97, 1);
     }
 }
+static const struct {
+    const char *name, *initials, *preview, *time;
+    bool agent;
+} chats[] = {
+    {"Scout", NULL, "The west line is ready for review.", "10:42", true},
+    {"Mina Park", "MP", "See you at the lift in ten?", "10:26", false},
+    {"Kai Chen", "KC", "I left the keys at the desk.", "09:51", false},
+    {"Jun Ito", "JI", "The new gauges look great.", "09:12", false},
+    {"Relay", NULL, "All quiet on the night shift.", "08:34", true},
+    {"Rae Kim", "RK", "Noodles tomorrow?", "Mon", false},
+    {"Forge", NULL, "Build passed. I attached the log.", "Mon", true},
+    {"Lou Davis", "LD", "You: I'll bring the spare parts.", "Sun", false},
+    {"Piper", NULL, "Your weekly report is ready.", "Fri", true},
+};
+
+static double chat_center(int i, double t) {
+    return 137 + 71 * i + (1 - t) * (42 + 10 * i);
+}
+
+static void conversations(double t) {
+    Color muted = mix(p.ink, p.bg, .27), rule = mix(p.ink, p.bg, .13);
+    arrow(24, 29, -1);
+    type(40, 34, 15, p.accent, "Foundry", true, 0);
+    type(378, 34, 14, p.accent, counts[0], true, 2);
+    type(21, 80, 30, p.ink, "Conversations", true, 0);
+    type(378, 78, 12, muted, "MESS", true, 2);
+    line(22, 100, 378, 100, 1, rule);
+    for (int i = 0; i < (int)(sizeof chats / sizeof chats[0]); i++) {
+        double y = chat_center(i, t);
+        bool unread = i < 3;
+        if (chats[i].agent) {
+            dot(42, y, 20, mix(p.bg, p.accent, .13));
+            line(42, y - 10, 42, y - 5, 2, p.accent);
+            dot(42, y - 10, 2, p.accent);
+            line(37, y + 1, 47, y + 1, 13, p.accent);
+            dot(38, y + 1, 2, p.bg);
+            dot(46, y + 1, 2, p.bg);
+        } else {
+            dot(42, y, 20, mix(p.bg, i % 2 ? p.metal : 0x57ae95, .26));
+            type(42, y + 5, 14, p.ink, chats[i].initials, true, 1);
+        }
+        if (unread) {
+            dot(57, y + 14, 7, p.bg);
+            dot(57, y + 14, 4.5, p.accent);
+        }
+        type(76, y - 4, 17, p.ink, chats[i].name, unread, 0);
+        if (chats[i].agent) {
+            cairo_text_extents_t name;
+            cairo_text_extents(c, chats[i].name, &name);
+            type(84 + name.x_advance, y - 5, 11, p.accent, "AGENT", true, 0);
+        }
+        type(378, y - 5, 13, unread ? p.accent : muted, chats[i].time, unread, 2);
+        type(76, y + 17, 15, muted, chats[i].preview, false, 0);
+        if (style == 4 && i < 8)
+            line(76, y + 35, 378, y + 35, .8, rule);
+    }
+}
+
 static void detail(int room, double t) {
+    if (room == 0 && style >= 3) {
+        conversations(t);
+        return;
+    }
     static const char *rows[][6] = {
         {"Shift handover", "Mina Park", "Tool library", "Jun Ito", "Night crew", "Lunch club"},
         {"Cooling loop", "Packaging line", "Intake valve", "Boiler feed", "Pump service",

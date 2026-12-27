@@ -54,6 +54,10 @@ static int proof(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--test")) {
         test();
+        assert(sizeof chats / sizeof chats[0] == 9);
+        assert(chat_center(8, 1) + 32 < 748);
+        assert(chat_center(1, 1) - chat_center(0, 1) >= 60);
+        assert(chats[0].agent && !chats[1].agent);
         cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 400, 800);
         c = cairo_create(surface);
         for (int i = 0; i < 5; i++)
@@ -88,6 +92,8 @@ int main(int argc, char **argv) {
     c = cairo_create(surface);
     cairo_scale(c, 2, 2);
     View v = {0};
+    if (argc == 2 && !strcmp(argv[1], "--mess"))
+        v = (View){.style = 4, .enter = true, .zoom = 1};
     bool run = true, paused = false;
     Uint32 last = SDL_GetTicks();
     while (run) {

@@ -23,6 +23,36 @@ static void count_present(SDL_Renderer *renderer)
   fprintf(stderr, "render loop:%d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
 
+/* Sample the actual framebuffer, not the viewport SDL reports back. */
+static void check_sliding_layer(App *app)
+{
+  SDL_Renderer *r = app->renderer;
+  SDL_Rect full;
+  SDL_RenderGetViewport(r, &full);
+  int old_height = app->height;
+  app->height = full.h - 32; /* Leave room below the pane, as for a keyboard. */
+  RFPresentation layer = {.offset = app->height / 2};
+  SDL_Rect pane = {24, 0, full.w - 24, app->height};
+  CHECK(!SDL_SetRenderDrawColor(r, 0, 0, 0, 255) && !SDL_RenderClear(r));
+  CHECK(!SDL_RenderSetViewport(r, &pane));
+  layer_begin(app, &layer, 0);
+  SDL_Rect header = {0, 0, pane.w, 40}, clip = {4, 8, 12, 12};
+  rf_fill(r, header, (SDL_Color){255, 0, 0, 255});
+  CHECK(!SDL_RenderSetClipRect(r, &clip));
+  rf_fill(r, header, (SDL_Color){0, 255, 0, 255});
+  CHECK(!SDL_RenderSetClipRect(r, NULL));
+  CHECK(!SDL_RenderSetViewport(r, &full));
+  app->height = old_height;
+
+  SDL_Rect scan = {pane.x + 5, layer.offset - 1, 1, 22};
+  Uint32 pixels[22];
+  CHECK(!SDL_RenderReadPixels(r, &scan, SDL_PIXELFORMAT_ARGB8888, pixels, sizeof *pixels));
+  CHECK((pixels[0] & 0xffffff) == 0);
+  CHECK((pixels[1] & 0xffffff) == 0xff0000);
+  CHECK((pixels[9] & 0xffffff) == 0x00ff00);
+  CHECK((pixels[21] & 0xffffff) == 0xff0000);
+}
+
 static void check_done(App *app)
 {
   SDL_Rect box=stats_close_box(app);
@@ -93,6 +123,7 @@ int main(void)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_after_hours;
+  check_sliding_layer(app);
   /* A mixed label must not reuse a differently colored text texture. */
   rf_ui_begin(&app->ui, app->renderer, app->theme, 0, 3);
   rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);

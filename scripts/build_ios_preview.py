@@ -62,6 +62,32 @@ def prepare_sdl():
            '        data->glShaderSource(entry->id, 1, &source, NULL);')
     change(source, 'src/render/opengles2/SDL_render_gles2.c',
            '            if (!shader->instances)\n                continue;\n', '')
+    # SDL 2.0.3's GLES drivers pass top-left window coordinates straight to
+    # GL. Flip against the drawable in pixels (not the shrinking viewport),
+    # and move viewport-relative clips with it. Leave texture targets alone.
+    for suffix in ('', '2'):
+        path = f'src/render/opengles{suffix}/SDL_render_gles{suffix}.c'
+        change(source, path, '''    data->glViewport(renderer->viewport.x, renderer->viewport.y,
+               renderer->viewport.w, renderer->viewport.h);''',
+               '''    SDL_Rect viewport = renderer->viewport;
+    if (!renderer->target) {
+        int height;
+        SDL_GL_GetDrawableSize(renderer->window, NULL, &height);
+        viewport.y = height - viewport.y - viewport.h;
+    }
+    data->glViewport(viewport.x, viewport.y, viewport.w, viewport.h);
+    if (!SDL_RectEmpty(&renderer->clip_rect)) {
+        renderer->UpdateClipRect(renderer);
+    }''')
+        change(source, path,
+               '        data->glScissor(rect->x, renderer->viewport.h - rect->y - rect->h, rect->w, rect->h);',
+               '''        int x = rect->x, top = renderer->viewport.h;
+        if (!renderer->target) {
+            SDL_GL_GetDrawableSize(renderer->window, NULL, &top);
+            top -= renderer->viewport.y;
+            x += renderer->viewport.x;
+        }
+        data->glScissor(x, top - rect->y - rect->h, rect->w, rect->h);''')
     change(source, 'src/video/uikit/SDL_uikitopenglview.m',
            '            return NO;', '            return nil;')
     change(source, 'src/video/uikit/SDL_uikitopengles.m',

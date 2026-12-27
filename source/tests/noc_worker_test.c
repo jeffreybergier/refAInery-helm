@@ -36,6 +36,11 @@ static void fixture(const char *prefs)
   assert(rf_noc_worker_health(worker, RF_MESS) == 1);
   assert(rf_noc_worker_health(worker, RF_FLOOR) == 1);
   const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
+  RFSyncStatus status=rf_noc_status(worker);
+  assert(status.floor.success && status.mess.success);
+  rf_noc_refresh(worker);
+  for (int i=0; i<150 && rf_noc_status(worker).refreshing; ++i) SDL_Delay(100);
+  assert(!rf_noc_status(worker).refreshing);
   assert(rf_noc_worker_action(worker, "statistics", session, NULL));
   char outcome[96] = "";
   RFNocReport report = {0};
@@ -56,8 +61,40 @@ static void fixture(const char *prefs)
   puts("Unselected worker prefetched artwork; owned pack survived reopen and clear");
 }
 
+// @relation(RF-SWT-HELM-008, scope=line, role=Test)
+static void sync_status(void)
+{
+  RFSyncStatus s = {0};
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.floor.state=s.mess.state=RF_CURRENT;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.mail.state=RF_CURRENT;
+  s.queued=2;
+  assert(rf_sync_level(&s)==RF_SYNC_OK);
+  s.selected=1;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.history.state=RF_CURRENT;
+  assert(rf_sync_level(&s)==RF_SYNC_OK);
+  s.history.state=RF_STALE;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.selected=0;
+  s.unknown=1;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.unknown=0; s.failed=1;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.failed=0; s.mail.state=RF_STALE;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.mail.state=RF_CURRENT; s.floor.state=RF_OFFLINE;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.mess.state=RF_UNAUTHORIZED;
+  assert(rf_sync_level(&s)==RF_SYNC_STOP);
+  s.floor.state=s.mess.state=RF_CURRENT; s.stopped=1;
+  assert(rf_sync_level(&s)==RF_SYNC_STOP);
+}
+
 int main(int argc, char **argv)
 {
+  sync_status();
   if (argc == 2) fixture(argv[1]);
   char path[1600];
 

@@ -26,6 +26,17 @@ typedef struct {
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+/* One consistent worker snapshot. Success times are Unix seconds this run. */
+typedef struct { int state; int64_t success; } RFSyncRow;
+typedef struct {
+  RFSyncRow floor, mess, mail, history;
+  int selected, stopped, refreshing, queued, unknown, failed, counts_missing;
+} RFSyncStatus;
+typedef enum { RF_SYNC_OK, RF_SYNC_WARN, RF_SYNC_STOP } RFSyncLevel;
+RFSyncLevel rf_sync_level(const RFSyncStatus *status);
+RFSyncStatus rf_noc_status(RFNocWorker *worker);
+void rf_noc_refresh(RFNocWorker *worker);
+
 /* Independent selected-history and list poll states from noc_sync.h. */
 int rf_noc_worker_detail_health(RFNocWorker *worker);
 int rf_noc_worker_health(RFNocWorker *worker, RFModule module);

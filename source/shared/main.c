@@ -36,7 +36,7 @@
 #define WIDTH 360
 #define HEIGHT 640
 #define HEAD 110
-#define FOOT 68
+#define FOOT 48
 #ifndef RF_TEXTURE_BYTES
 #define RF_TEXTURE_BYTES (8u * 1024 * 1024)
 #endif
@@ -174,6 +174,8 @@ typedef struct {
    * replies under that root instead of the conversation history. */
   char view_root[RF_ID_SIZE];
   const char *notice;
+  char toast[256];
+  Uint32 toast_until;
 } Pane;
 
 typedef struct {
@@ -186,8 +188,11 @@ typedef struct {
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
   unsigned noc_revision;
+  RFSyncStatus sync;
 #endif
   int networked, writable;
+  int sync_open, sync_level, sync_pressed;
+  Uint32 sync_tick;
   char photo[RF_ID_SIZE];
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
@@ -617,13 +622,17 @@ static int toolbar_height(const App *app)
   return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
 }
 
+/* Only contextual controls need a caption; sync never reserves a row. */
+static int caption_height(const App *app)
+{ return tools_visible(app) || app->pane->mail.draft ? 20 : 0; }
+
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
   if (!has_composer(p) || !p->writing) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
-    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - toolbar_height(app) - 48));
+    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - caption_height(app) - toolbar_height(app) - 48));
   }
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
@@ -634,7 +643,12 @@ static int composer_extra(const App *app)
 }
 
 static int footer_top(const App *app)
-{ return app->height - FOOT - toolbar_height(app) - composer_extra(app); }
+{
+  int base=FOOT;
+  if (app->networked && (app->pane->screen==HOME || app->pane->workspace==MESS_MENU ||
+      (app->pane->workspace>=MAIL_ACCOUNTS && app->pane->workspace<MAIL_READ))) base=6;
+  return app->height - base - caption_height(app) - toolbar_height(app) - composer_extra(app);
+}
 
 static int area_height(const App *app)
 { return (int)fmax(0, footer_top(app) - detail_top(app)); }
@@ -686,7 +700,7 @@ static SDL_Rect chip_box(const App *app, int i)
 static SDL_Rect search_box(const App *app)
 {
   SDL_Rect row = toolbar_box(app);
-  return (SDL_Rect){ row.x, footer_top(app) + 25, row.w, 35 };
+  return (SDL_Rect){ row.x, footer_top(app) + caption_height(app) + 5, row.w, 35 };
 }
 static size_t total_rows(const App *app)
 {
@@ -705,7 +719,7 @@ static SDL_Rect card_box(const App *app, int i)
   int top = app->height < 560 ? 65 : 100;
   int mid = app->height / 2;
   int y = i ? mid + 3 : top;
-  int bottom = i ? app->height - FOOT - 8 : mid - 3;
+  int bottom = i ? footer_top(app) - 8 : mid - 3;
   return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
 static SDL_Rect stats_close_box(const App *app)
@@ -720,9 +734,9 @@ static SDL_Rect composer_box(const App *app)
 }
 static SDL_Rect queue_box(const App *app)
 {
-  int h = app->editor_fraction > 0 ? (int)fmax(35, composer_box(app).h / 2) : 35;
-  SDL_Rect row = toolbar_box(app);
-  return (SDL_Rect){ row.x + row.w - SEND_WIDTH, app->height - FOOT - toolbar_height(app) + 60 - h, SEND_WIDTH, h };
+  SDL_Rect field=composer_box(app);
+  int h = app->editor_fraction > 0 ? (int)fmax(35, field.h / 2) : 35;
+  return (SDL_Rect){ field.x + field.w + SEND_GAP, field.y + field.h - h, SEND_WIDTH, h };
 }
 static SDL_Rect reply_plate(void) { return (SDL_Rect){ 12, 70, 336, 280 }; }
 static SDL_Rect reply_close_box(void) { return (SDL_Rect){ 128, 306, 80, 30 }; }
@@ -785,6 +799,7 @@ typedef enum {
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
+  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -1350,6 +1365,7 @@ static int compose_ready(const App *app)
      app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
 }
 
+#include "sync_ui.h"
 #include "controls.h"
 
 static int hit(App *app, int x, int y)
@@ -1423,6 +1439,13 @@ static void draw(App *app)
     app->pane = &app->panes[app->leaf];
   } else {
     draw_pane(app);
+  }
+  if (app->sync_open) {
+#ifdef RF_SYSTEM_TEST
+    rf_observe_overlay();
+#endif
+    RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
+    sync_dialog(app,&dialog);
   }
   if (app->photo[0]) {
     SDL_Rect frame = {0, 0, app->viewport_w, app->height};
@@ -1899,6 +1922,12 @@ static void activate_control(App *app, int id);
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
+  if (id == ELEM_SYNC) {
+    stop_text(app);
+    app->sync_open=app->dirty=1;
+    app->sync_pressed=0;
+    return;
+  }
   if (id == ELEM_FINISH) {
     app->theme = app->theme == &rf_after_hours ? &rf_cleanroom : &rf_after_hours;
     if (rf_store_pref_set(&app->store,"ui.theme",app->theme == &rf_cleanroom ? "cleanroom" : "after-hours") != SQLITE_OK)
@@ -2396,6 +2425,7 @@ static void clear_hover(App *app)
 
 static void cancel_pointer(App *app)
 {
+  app->sync_pressed=0;
   if (app->captured) {
     app->captured->down = 0;
     app->captured->pressed = ELEM_NONE;
@@ -2409,6 +2439,22 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
+  if (app->sync_open) {
+    RFControls pass={.x=x,.y=y};
+    sync_dialog(app,&pass);
+    if (event==0) app->sync_pressed=pass.result;
+    if (event==2) {
+      if (pass.result==app->sync_pressed) {
+        if (pass.result==ELEM_SYNC_CLOSE) app->sync_open=0;
+#ifdef RF_NOC_CLIENT
+        if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+#endif
+      }
+      app->sync_pressed=0;
+    }
+    if (event!=1) app->dirty=1;
+    return;
+  }
   if (mouse) app->mouse_x = x;
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
@@ -2546,6 +2592,14 @@ static void layout(App *app, SDL_Window *window)
 
 static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
+  if (app->sync_open) {
+    if (event->type==SDL_KEYDOWN && event->key.keysym.sym==SDLK_ESCAPE) {
+      app->sync_open=app->sync_pressed=0;
+      app->dirty=1;
+    }
+    if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT ||
+        event->type==SDL_TEXTEDITING || event->type==SDL_MOUSEWHEEL) return 1;
+  }
   if (app->photo[0]) {
     if (event->type == SDL_MOUSEBUTTONUP || event->type == SDL_FINGERUP ||
         (event->type == SDL_KEYDOWN && event->key.keysym.sym == SDLK_ESCAPE)) {
@@ -2771,6 +2825,10 @@ static void advance_effects(App *app, Uint32 now)
       pane->pop_age = age;
       if (age == POP_FRAMES) pane->pop_id = ELEM_NONE;
     }
+    if (pane->toast_until && SDL_TICKS_PASSED(now,pane->toast_until)) {
+      pane->toast_until=0;
+      app->dirty=1;
+    }
     if (pane->cancel_armed && SDL_TICKS_PASSED(now, pane->cancel_until)) {
       pane->cancel_armed = 0;
       app->dirty = 1;
@@ -2797,6 +2855,15 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
+  if (app->networked) {
+    app->sync=rf_noc_status(app->noc);
+    int level=rf_sync_level(&app->sync);
+    if (level!=app->sync_level || (app->sync_open && SDL_GetTicks()-app->sync_tick>=1000u)) {
+      app->sync_tick=SDL_GetTicks();
+      app->dirty=1;
+    }
+    app->sync_level=level;
+  }
   RFNocReport *report = &app->outcome_report;
   if (app->networked &&
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
@@ -3419,6 +3486,15 @@ int main(int argc, char **argv)
         wait = elapsed < FRAME_WAIT_MS ? FRAME_WAIT_MS - (int)elapsed : 0;
       } else if (app->pane->cancel_armed) {
         wait = SDL_TICKS_PASSED(now, app->pane->cancel_until) ? 0 : (int)(app->pane->cancel_until - now);
+      }
+    }
+    if (!app->background) {
+      if (app->sync_open && (wait<0 || wait>1000)) wait=1000;
+      for (int i=HOME;i<=app->leaf;++i) {
+        Pane *p=&app->panes[i];
+        if (!p->toast[0] || !p->toast_until) continue;
+        int until=SDL_TICKS_PASSED(now,p->toast_until) ? 0 : (int)(p->toast_until-now);
+        if (wait<0 || until<wait) wait=until;
       }
     }
     if (snapshot && (wait < 0 || (Uint32)wait > deadline - now))

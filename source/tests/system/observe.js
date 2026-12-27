@@ -17,6 +17,10 @@ Module.probe = (() => {
       pane = {screen, x, width, top, height, pos, bar};
       state.panes.push(pane);
     },
+    overlay() {
+      pane = {screen:state.leaf, x:0};
+      state.controls = [];
+    },
     control(text, id, x, y, w, h, disabled, selected) {
       state.controls.push({screen:pane.screen, text, id, x:x+pane.x, y, w, h, disabled:!!disabled, selected:!!selected});
     },

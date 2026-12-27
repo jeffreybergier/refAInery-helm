@@ -11,6 +11,12 @@ const draft = ['RF-SYS-HELM-001','RF-SW-HELM-016'];
 const delivery = ['RF-SYS-063','RF-SW-HELM-017'];
 const rich = ['RF-SYS-061','RF-SW-HELM-013'];
 const room = 'Fixture MESS', line = 'Fixture LINE';
+async function checkSync(d, expected) {
+  await d.click('Sync Status');
+  await d.label(expected);
+  await d.click('Close');
+  await d.wait(s=>!has(s,'Sync Status'),'dismiss sync dialog');
+}
 const pane = s => s.panes.find(p=>p.screen===s.leaf);
 const matches = (l,re) => typeof re === 'string' ? l.text === re : re.test(l.text);
 const labels = (s,re) => s.labels.filter(l=>l.screen===s.leaf && matches(l,re));
@@ -107,12 +113,12 @@ for (const retry of [false,true]) mess(retry?14:13,retry?'Retry checks the origi
   });
 for (const reconnect of [false,true]) mess(reconnect?16:15,reconnect?'Reconnect and drain the queue in order':'Queue while disconnected',delivery,
   async ({driver:d,fixture:f,capture})=>{
-    await d.open(room); await d.label('Refused attachment'); await f.offline(); await d.label(/^Offline/);
+    await d.open(room); await d.label('Refused attachment'); await f.offline(); await checkSync(d,/^Offline ·/);
     await submit(d,'First'); await d.wait(s=>has(s,'First') && has(s,/QUEUED|OUTCOME UNKNOWN/),'offline bubble');
     if (reconnect) await submit(d,'Second');
     await capture('offline'); assert.equal(sends(f).length,0);
     if (reconnect) {
-      await f.online(); await pair(d,f); assert.ok(!has(await d.state(),/^Offline/));
+      await f.online(); await pair(d,f); await checkSync(d,'Mail sync paused');
     }
   });
 for (const reload of [false,true]) mess(reload?18:17,reload?'Reload with a send in flight':'Recover a lost acknowledgement',delivery,
@@ -201,7 +207,7 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
     assert.ok(!f.events.some(e=>e.kind==='mess.packs' && e.action==='media' && e.pack==='sticker-42'));
     if (offline) {
       await d.reload(); await d.open(line); await d.label(/^A cached message/);
-      await f.offline(); await d.label(/^Offline/);
+      await f.offline(); await checkSync(d,/^Offline ·/);
     } else await d.open(line);
     await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
     assert.equal(f.events.filter(packRequest).length,1);

@@ -142,6 +142,9 @@ static void test_outbox(RFStore *store)
    * dispatcher runs the status lookup before any re-dispatch. A second
    * retry of an already re-queued row is NOTFOUND, never a duplicate. */
   OK(rf_store_send_state(store, "op1", RF_UNKNOWN, RF_FAILED));
+  int queued,unknown,failed;
+  OK(rf_store_outbox_counts(store,&queued,&unknown,&failed));
+  assert(!queued && !unknown && failed==1);
   assert(rf_store_send_state(store, "op1", RF_FAILED, RF_QUEUED) == SQLITE_MISUSE);
   assert(rf_store_send_state(store, "op1", RF_FAILED, RF_SENDING) == SQLITE_MISUSE);
   assert(rf_store_send_state(store, "op1", RF_FAILED, RF_ACCEPTED) == SQLITE_MISUSE);
@@ -163,11 +166,17 @@ static void test_outbox(RFStore *store)
   OK(rf_store_send(store, &third));
   OK(rf_store_send(store, &fourth));
   OK(rf_store_send_state(store, "op2", RF_QUEUED, RF_SENDING));
+  OK(rf_store_outbox_counts(store,&queued,&unknown,&failed));
+  assert(queued==3 && unknown==1 && !failed); /* sending + two queued */
   OK(rf_store_send_state(store, "op2", RF_SENDING, RF_ACCEPTED));
+  OK(rf_store_outbox_counts(store,&queued,&unknown,&failed));
+  assert(queued==2 && unknown==1 && !failed);
   OK(rf_store_send_state(store, "op3", RF_QUEUED, RF_SENDING));
   OK(rf_store_send_state(store, "op3", RF_SENDING, RF_UNKNOWN));
   OK(rf_store_send_state(store, "op4", RF_QUEUED, RF_SENDING));
   OK(rf_store_send_state(store, "op4", RF_SENDING, RF_FAILED));
+  OK(rf_store_outbox_counts(store,&queued,&unknown,&failed));
+  assert(!queued && unknown==2 && failed==1);
   int urgent = 1;
   RFSendState state = RF_QUEUED;
   OK(rf_store_thread_send_state(store, RF_MESS, "d", 0, &urgent, &state));

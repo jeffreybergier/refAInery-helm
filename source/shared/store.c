@@ -51,6 +51,7 @@ static const char *const schema =
   "body TEXT NOT NULL,created INTEGER NOT NULL,state INTEGER NOT NULL);"
   "CREATE INDEX IF NOT EXISTS outbox_page "
   "ON outbox(module,thread,created DESC,operation DESC);"
+  "CREATE INDEX IF NOT EXISTS outbox_active ON outbox(state) WHERE state<>3;"
   "CREATE TABLE IF NOT EXISTS entry_meta("
   "module INTEGER NOT NULL,thread TEXT NOT NULL,id TEXT NOT NULL,"
   "edited INTEGER NOT NULL DEFAULT 0,redacted INTEGER NOT NULL DEFAULT 0,"
@@ -1382,6 +1383,26 @@ int rf_store_send_state(RFStore *store, const char *operation,
   rc = write_and_finish(stmt, rc);
   if (rc == SQLITE_OK && sqlite3_changes(store->db) != 1) rc = SQLITE_NOTFOUND;
   return rc;
+}
+
+/* The partial index excludes the accumulated RF_ACCEPTED receipts. */
+int rf_store_outbox_counts(RFStore *store, int *queued, int *unknown, int *failed)
+{
+  sqlite3_stmt *q=NULL;
+  int rc=sqlite3_prepare_v2(store->db,
+    "SELECT state,count(*) FROM outbox WHERE state<>3 GROUP BY state",-1,&q,NULL);
+  *queued=*unknown=*failed=0;
+  if (rc!=SQLITE_OK) return rc;
+  while ((rc=sqlite3_step(q))==SQLITE_ROW) {
+    int count=sqlite3_column_int(q,1);
+    switch (sqlite3_column_int(q,0)) {
+      case RF_QUEUED: case RF_SENDING: *queued+=count; break;
+      case RF_UNKNOWN: *unknown=count; break;
+      case RF_FAILED: *failed=count; break;
+    }
+  }
+  sqlite3_finalize(q);
+  return rc==SQLITE_DONE ? SQLITE_OK : rc;
 }
 
 int rf_store_outbox(RFStore *store, RFModule module, const char *thread,

@@ -88,7 +88,13 @@ static void theme_button(App *app, RFControls *pass, int slot)
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
 {
   Pane *p = app->pane;
-  if (live) theme_button(app,pass,app->multi && screen != HOME);
+  int slot=app->multi && screen!=HOME;
+  if (live) theme_button(app,pass,slot);
+  if (live && sync_header(app)) {
+    SDL_Rect box=header_icon(app,slot+1);
+    rf_control(pass,(RFControl){.id=ELEM_SYNC,.frame=box,.style=RF_CUSTOM,.title="Sync Status"});
+    if (pass->paint) sync_mark(app,app->sync_level,box.x+22+pass->dx,box.y+22);
+  }
   if (screen == HOME) return;
   if (app->multi) header_button(app,pass,0,ELEM_BACK,
     screen == LIST && p->workspace!=MAIL_READ ? "Close list" : "Close detail");

@@ -47,11 +47,8 @@ static void home(App *app)
   for (int i=0;i<2;i++) room_view(app,i,0);
 }
 
-/* The status dot is steady; only explicit interactions animate. */
 static void draw_feedback(App *app)
 {
-  rf_fill(app->renderer, (SDL_Rect){ app->width - 21, footer_top(app) + 8, 4, 4 },
-          app->theme->signal);
   if (app->pane->pop_id != ELEM_NONE && app->pane->screen != HOME &&
       app->pane->pop_id != ELEM_FINISH && app->pane->pop_id != ELEM_BACK) {
     SDL_Rect box = { 0, 0, 0, 0 };
@@ -90,7 +87,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
         heading=column->mail.token[0] ? "Review" : column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
-    rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
+    rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58)-(sync_header(app)?46:0),1,RF_NAV_TITLE);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
@@ -173,63 +170,46 @@ static void draw_pane(App *app)
     rf_list_bar(&app->pane->lv, &model, app->renderer, theme, list_top(app),
                 app->width, list_height(app));
   }
-  const char *status = app->pane->notice ? app->pane->notice : app->networked ?
-    (app->writable ? "NOC  /  LOCAL CACHE" : "NOC  /  READ ONLY  /  LOCAL CACHE") :
-    "PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
-#ifdef __EMSCRIPTEN__
-  const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
-  if (app->pane->writing && !app->pane->notice) status = send_hint;
-#elif defined(__IPHONEOS__)
-  const char *send_hint = "Return: new line · Tap history to hide keyboard";
-  if (app->pane->writing && !app->pane->notice) status = send_hint;
-#elif defined(RF_NOC_CLIENT)
-  const char *send_hint = "Enter: new line · Ctrl/⌘+Enter: send";
-#endif
+  Pane *p=app->pane;
+  const char *hint=NULL;
 #ifdef RF_NOC_CLIENT
-  if (app->networked && !app->pane->notice) {
-    int health = rf_noc_worker_health(app->noc, app->pane->screen == HOME ? 0 : app->pane->module);
-    if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
-      status = app->pane->view_root[0] ? "Thread · read only" : app->pane->can_queue ?
-        send_hint : app->writable ?
+  if (app->networked) {
+    int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
+    if (p->screen==DETAIL && !p->request_only && !p->view_root[0] && !p->count && !p->pending_n &&
+        health>0 && app->sync.history.state>0)
+      rf_label(&app->ui,p->module==RF_MESS ? "No messages yet" : "Empty transcript",
+               24,detail_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+    if (p->screen==LIST && p->workspace==CHAT_LIST && !p->count && health>0)
+      rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
+               24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+    if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
+      hint=p->view_root[0] ? "Thread · read only" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
-    Pane *p = app->pane;
-    int detail = p->screen == DETAIL && p->thread[0] && !p->request_only;
-    int head = detail ? rf_noc_worker_detail_health(app->noc) : RF_CURRENT;
-    if (health == RF_UNAUTHORIZED || head == RF_UNAUTHORIZED) status = "Access denied · check NOC credentials";
-    else if (health == RF_OFFLINE || head == RF_OFFLINE) status = "Offline · showing cached data";
-    else if (head == RF_STALE) status = "History refresh failed · cached data may be stale";
-    else if (health == RF_STALE) status = "List refresh failed · cached data may be stale";
-    else if (!health) status = "Connecting to NOC…";
-    else if (!head) status = "Refreshing history…";
-    else if (detail && !p->view_root[0] && !p->count && !p->pending_n)
-      rf_label(&app->ui, p->module == RF_MESS ? "No messages yet" : "Empty transcript",
-               24, detail_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
-    if (app->pane->screen == LIST && !app->pane->count && health > 0)
-      rf_label(&app->ui, sessions_mode(app) ? "No matching sessions" : "No conversations",
-               24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
-    if (p->workspace>=MAIL_ACCOUNTS) {
-      int mail=rf_noc_mail_health(app->noc);
-      status=p->mail.loading ? "Loading mail…" :
-        !app->writable || (p->workspace>MAIL_ACCOUNTS && !p->mail.local) ? "Mail · read only" :
-        mail<0 ? "Mail · sync paused · cached data may be stale" : !mail ? "Mail · syncing…" : "Mail";
-      if (p->mail.draft) {
-        const RFMailDraft *d=p->mail.draft;
-        sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);
-        status=p->mail.field==MAIL_TO ? "To · separate addresses with commas" :
-          p->mail.field==MAIL_SUBJECT ? "Subject" : p->notice_buf;
-      }
+    if (p->workspace==MAIL_READ && !mail_writable(app,p)) hint="Mail · read only";
+    if (p->mail.draft && !p->mail.token[0]) {
+      const RFMailDraft *d=p->mail.draft;
+      sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);
+      hint=p->mail.field==MAIL_TO ? "To · separate addresses with commas" :
+        p->mail.field==MAIL_SUBJECT ? "Subject" : p->notice_buf;
     }
   }
 #endif
-  if (tools_visible(app) && !app->pane->notice && !app->pane->writing && !strncmp(status,"NOC  /",6)) {
-    const char *tiers[] = {"", "Goal & reports", "Conversation", "Activity", "Thinking"};
-    if (app->pane->tier >= 1 && app->pane->tier <= 4) {
-      snprintf(app->pane->notice_buf,sizeof app->pane->notice_buf,"%s  ·  %s",tiers[app->pane->tier],
-               app->pane->steer ? "Steering" : app->pane->can_queue ? "Connected" : "Read only");
-      status = app->pane->notice_buf;
-    }
+  if (tools_visible(app) && p->tier>=1 && p->tier<=4) {
+    const char *tiers[]={"","Goal & reports","Conversation","Activity","Thinking"};
+    snprintf(p->notice_buf,sizeof p->notice_buf,"%s%s",tiers[p->tier],
+             p->steer ? " · Steering" : p->can_queue ? "" : " · Read only");
+    hint=p->notice_buf;
   }
-  rf_label(&app->ui, status, 17, y + 5, app->width - 43, 1, RF_FOOTER);
+  if (!app->networked && p->screen==HOME) hint="PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
+  if (hint) rf_label(&app->ui,hint,17,y+3,app->width-34,1,RF_FOOTER);
+  if (p->notice && strcmp(p->toast,p->notice)) {
+    snprintf(p->toast,sizeof p->toast,"%s",p->notice);
+    p->toast_until=SDL_GetTicks()+4000;
+  } else if (!p->notice) p->toast[0]=0;
+  if (p->toast[0] && p->toast_until && !SDL_TICKS_PASSED(SDL_GetTicks(),p->toast_until)) {
+    rf_plate(app->renderer,(SDL_Rect){10,y-46,app->width-20,44},theme,RF_STATE_NORMAL);
+    rf_label(&app->ui,p->toast,18,y-41,app->width-36,2,RF_FOOTER);
+  }
   if (app->pane->reply_open && app->pane->screen == DETAIL) {
     rf_plate(app->renderer, reply_plate(), theme, RF_STATE_NORMAL);
     rf_label(&app->ui, "QUOTED MESSAGE", 28, 86, 300, 1, RF_PANEL_TITLE);

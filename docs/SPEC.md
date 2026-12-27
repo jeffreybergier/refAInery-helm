@@ -24,6 +24,12 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 - The default art direction is oxidized brass, old enamel, and soot, with readable text, conventional controls and minimal motion in dense screens. Theme tokens and ornamental rendering are separate from app state. Keep all workflows usable independently of color.
 - Use Altivec conventions, warning-as-error Clang builds and zero Clang Static Analyzer findings. Both target builds and the packaged SDL code must meet the agreed warning policy. The iOS 6 VM proves runtime behavior, not iOS 5 compatibility or real-device performance.
 
+## Global sync health (RF-SW-HELM-008)
+
+Show one tappable header icon across the connected pane strip, none in synthetic previews. Green circle: FLOOR, MESS, Mail catalog and selected history are current. Yellow triangle: a check is pending or stale, one subsystem is unavailable, or outbox reconciliation needs attention. Red octagon takes precedence when both core lists are unreachable or denied, or the worker stops. Routine polling, background hydration, queued sends and profile permissions do not change the color.
+
+The live dialog names the condition and shows each check, last successful check this run, profile access and global local-outbox counts. Manual refresh schedules reads only. Close and Escape preserve drafts and navigation. Test with `make test`, `bash scripts/test_noc_fixture.sh` and the isolated system smoke suite, including partial Mail failure, loss of NOC, retry and recovery.
+
 ## Acceptance
 
 On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, browse older history, see new data without jumping the viewport, and send text. Kill/restart mid-send and reconcile without duplicates. Verify bounded work with a large SQLite fixture and collect frame intervals and window-fetch latency during scroll and updates; compare on an authorized physical device against a 16.7 ms frame budget before claiming 60 Hz. No test sends to real chat rooms or writes live goal state.

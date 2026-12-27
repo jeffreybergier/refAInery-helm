@@ -7,6 +7,7 @@ EM_JS(void, rf_observe_begin, (int frame, int width, int height, int leaf, int p
 EM_JS(void, rf_observe_pane, (int screen, int x, int width, int top, int height, double pos, int bar), {
   Module.probe.pane(screen, x, width, top, height, pos, bar);
 });
+EM_JS(void, rf_observe_overlay, (), { Module.probe.overlay(); });
 EM_JS(void, rf_observe_present, (int moving), { Module.probe.present(moving); });
 EM_JS(void, observe_control, (const char *title, int id, int x, int y, int w, int h, int disabled, int selected), {
   Module.probe.control(title ? UTF8ToString(title) : "", id, x, y, w, h, disabled, selected);

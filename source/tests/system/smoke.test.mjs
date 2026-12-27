@@ -3,6 +3,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser.mjs';
 
+// @relation(RF-SWT-HELM-008, scope=line, role=Test)
+test('one global sync header reports partial failure, offline and recovery', {timeout:45000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.resize(1100);
+    await d.click('MESS'); await d.click('Chats');
+    const list=await d.label('Fixture LINE');
+    assert.equal(list.controls.filter(c=>c.text==='Sync Status').length,1);
+    await d.click('Sync Status');
+    await d.label('Mail sync paused');
+    await d.label(/^Outbox:/);
+    await f.offline();
+    await d.label(/^Offline ·/);
+    await f.online();
+    await d.click('Retry Now');
+    await d.label('Mail sync paused');
+    await d.click('Close');
+    await d.click('Fixture LINE');
+    await d.click('Sync Status');
+    await d.label('History');
+    await d.press('Escape');
+    await d.wait(s=>s.title==='Fixture LINE' && !s.labels.some(l=>l.text==='Sync Status'),'restored detail');
+  });
+});
+
 test('a trusted canvas click changes the painted screen and a real frame is readable', {timeout:30000}, async () => {
   await withBrowser(async ({driver}) => {
     await driver.wait(s => s.labels.some(l => l.text === 'PLANT CONTROL'), 'home');
@@ -40,6 +64,11 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.label('PLANT CONTROL');
     await d.wait(()=>f.events.some(e=>e.batch),'background body batch');
+    await d.click('Sync Status');
+    await d.label('Up to date');
+    await d.click('Sync Now');
+    await d.label('Sync Now');
+    await d.click('Close');
     await new Promise(resolve=>setTimeout(resolve,1200));
     mailSync.enabled=false;
     await d.reload();

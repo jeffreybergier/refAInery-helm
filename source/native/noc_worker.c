@@ -18,7 +18,8 @@ struct RFNocWorker {
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision, floor_health, mess_health, detail_health;
+  SDL_atomic_t stop, revision, refresh;
+  RFSyncStatus sync;
   Uint32 wake_event;
   RFModule module;
   /* Single in-flight action slot; the UI enqueues and the worker executes. */
@@ -143,13 +144,67 @@ static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
   return rf_asset_defer(db, &key, due);
 }
 
+// @relation(RF-SW-HELM-008, scope=line, role=Implementation)
+RFSyncLevel rf_sync_level(const RFSyncStatus *s)
+{
+  if (s->stopped || (s->floor.state <= RF_OFFLINE && s->mess.state <= RF_OFFLINE))
+    return RF_SYNC_STOP;
+  if (s->floor.state != RF_CURRENT || s->mess.state != RF_CURRENT ||
+      s->mail.state != RF_CURRENT || (s->selected && s->history.state != RF_CURRENT) ||
+      s->unknown || s->failed || s->counts_missing) return RF_SYNC_WARN;
+  return RF_SYNC_OK;
+}
+
+RFSyncStatus rf_noc_status(RFNocWorker *w)
+{
+  if (!w) return (RFSyncStatus){ .stopped=1 };
+  SDL_LockMutex(w->lock);
+  RFSyncStatus status=w->sync;
+  status.stopped |= !w->thread;
+  SDL_UnlockMutex(w->lock);
+  return status;
+}
+
+void rf_noc_refresh(RFNocWorker *w)
+{
+  if (!w) return;
+  SDL_LockMutex(w->lock);
+  if (w->thread && !w->sync.stopped && !w->sync.refreshing) {
+    w->sync.refreshing=1;
+    SDL_AtomicSet(&w->refresh,1);
+  }
+  SDL_UnlockMutex(w->lock);
+}
+
+static int record_poll(RFSyncRow *row, int state)
+{
+  int changed=row->state!=state;
+  row->state=state;
+  if (state==RF_CURRENT) row->success=time(NULL);
+  return changed;
+}
+
+static void count_outbox(RFNocWorker *w, RFStore *db)
+{
+  int queued,unknown,failed;
+  int missing=rf_store_outbox_counts(db,&queued,&unknown,&failed)!=SQLITE_OK;
+  SDL_LockMutex(w->lock);
+  RFSyncStatus *s=&w->sync;
+  int changed=s->queued!=queued || s->unknown!=unknown || s->failed!=failed || s->counts_missing!=missing;
+  s->queued=queued; s->unknown=unknown; s->failed=failed; s->counts_missing=missing;
+  SDL_UnlockMutex(w->lock);
+  if (changed) wake_ui(w);
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
   RFStore db;
   if (rf_store_open(&db, w->profile.db) != SQLITE_OK) {
-    SDL_AtomicSet(&w->floor_health, -1);
-    SDL_AtomicSet(&w->mess_health, -1);
+    SDL_LockMutex(w->lock);
+    w->sync.stopped=1;
+    w->sync.floor.state=w->sync.mess.state=RF_STALE;
+    SDL_UnlockMutex(w->lock);
     publish_revision(w);
     return 1;
   }
@@ -163,19 +218,23 @@ static int work(void *opaque)
   int mail_work=0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
-    int poll = SDL_GetTicks() - last_poll >= 2000u;
+    int manual=SDL_AtomicSet(&w->refresh,0);
+    int poll = manual || SDL_GetTicks() - last_poll >= 2000u;
     int before = sqlite3_total_changes(db.db);
     if (poll) {
-      if (w->profile.writable) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
+      if (!manual && w->profile.writable) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
+      count_outbox(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
       int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
       if (SDL_AtomicGet(&w->stop)) break;
       int mess = rf_noc_poll(&noc, &db, RF_MESS, "");
       backlog = floor > 0 || mess > 0;
       assets = mess > 0;
-      int old_floor = SDL_AtomicSet(&w->floor_health, floor);
-      int old_mess = SDL_AtomicSet(&w->mess_health, mess);
-      if (old_floor != floor || old_mess != mess ||
+      SDL_LockMutex(w->lock);
+      int changed=record_poll(&w->sync.floor,floor);
+      changed |= record_poll(&w->sync.mess,mess);
+      SDL_UnlockMutex(w->lock);
+      if (changed ||
           before != sqlite3_total_changes(db.db)) publish_revision(w);
     }
     SDL_LockMutex(w->lock);
@@ -189,11 +248,13 @@ static int work(void *opaque)
       int result = rf_noc_poll(&noc, &db, module, selected);
       SDL_LockMutex(w->lock);
       int changed = module == w->module && !strcmp(selected, w->selected) &&
-        SDL_AtomicSet(&w->detail_health, result) != result;
+        record_poll(&w->sync.history,result);
       SDL_UnlockMutex(w->lock);
       if (changed) publish_revision(w);
     }
-    if (poll) last_poll = SDL_GetTicks();
+    /* A manual read must neither dispatch nor reset the ordinary send timer. */
+    if (manual) rf_noc_mail_refresh(w);
+    else if (poll) last_poll = SDL_GetTicks();
     previous_module = module;
     memcpy(previous, selected, sizeof previous);
     if (before != sqlite3_total_changes(db.db)) publish_revision(w);
@@ -346,7 +407,16 @@ static int work(void *opaque)
       mail_work=result>0 || (catalog && result==0);
       int health=result<0 ? -1 : mail_work ? 0 : 1;
       int old=SDL_AtomicSet(&w->mail_health,health);
+      SDL_LockMutex(w->lock);
+      int changed=0;
+      if (catalog || result<0) changed=record_poll(&w->sync.mail,result<0 ? RF_STALE : RF_CURRENT);
+      if (catalog && w->sync.refreshing && !SDL_AtomicGet(&w->refresh)) {
+        w->sync.refreshing=0;
+        changed=1;
+      }
+      SDL_UnlockMutex(w->lock);
       if (result==2 || old!=health) SDL_AtomicIncRef(&w->mail_revision);
+      if (changed || result==2 || old!=health) wake_ui(w);
     } else if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       assets = enrich(&noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
@@ -370,7 +440,7 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed || backlog || assets || mail_work || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
+      if (changed || backlog || assets || mail_work || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
   rf_store_close(&db);
@@ -472,7 +542,8 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   if (!w) return;
   SDL_LockMutex(w->lock);
   if (module != w->module || strcmp(thread, w->selected))
-    SDL_AtomicSet(&w->detail_health, RF_CONNECTING);
+    w->sync.history=(RFSyncRow){0};
+  w->sync.selected=!!*thread;
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);
@@ -480,13 +551,14 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
 
 int rf_noc_worker_detail_health(RFNocWorker *w)
 {
-  return w ? SDL_AtomicGet(&w->detail_health) : RF_CONNECTING;
+  return rf_noc_status(w).history.state;
 }
 
 int rf_noc_worker_health(RFNocWorker *w, RFModule module)
 {
   if (!w) return 0;
-  int floor = SDL_AtomicGet(&w->floor_health), mess = SDL_AtomicGet(&w->mess_health);
+  RFSyncStatus s=rf_noc_status(w);
+  int floor=s.floor.state, mess=s.mess.state;
   return module == RF_FLOOR ? floor : module == RF_MESS ? mess : floor < mess ? floor : mess;
 }
 

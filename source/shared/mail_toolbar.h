@@ -22,7 +22,7 @@ static void mail_controls(App *app,RFControls *pass)
   int busy=m->pending!=MAIL_IDLE;
   SDL_Rect row=toolbar_box(app);
   if (m->confirming || m->token[0]) {
-    row.y=footer_top(app)+26;
+    row.y=footer_top(app)+6;
     row.w=(row.w-6)/2;
     rf_control(pass,(RFControl){.id=ELEM_MAIL_CANCEL,.frame=row,.disabled=busy,.title=m->confirming ? "Cancel" : "Edit"});
     row.x+=row.w+6;
@@ -54,7 +54,7 @@ static void mail_controls(App *app,RFControls *pass)
   const RFTheme *t=app->theme;
   for (int i=0;i<5;++i) {
     int left=(row.w+4)*i/5, right=(row.w+4)*(i+1)/5;
-    SDL_Rect box={row.x+left,footer_top(app)+24,right-left-4,49};
+    SDL_Rect box={row.x+left,footer_top(app)+4,right-left-4,49};
     int disabled=busy || (i==0 && !mail_destination(app,"trash")) || (i==1 && !mail_destination(app,"archive"));
     RFState state=rf_control(pass,(RFControl){.id=ELEM_MAIL_DELETE+i,.frame=box,.style=RF_CUSTOM,
       .title=titles[i],.disabled=disabled});

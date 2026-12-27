@@ -79,6 +79,7 @@ static void header_button(App *app, RFControls *pass, int slot, int id, const ch
 
 static void theme_button(App *app, RFControls *pass, int slot)
 {
+  if (!global_header(app)) return;
   header_button(app,pass,slot,ELEM_FINISH,
                 app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
 }
@@ -90,7 +91,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   Pane *p = app->pane;
   int slot=app->multi && screen!=HOME;
   if (live) theme_button(app,pass,slot);
-  if (live && sync_header(app)) {
+  if (live && app->networked && global_header(app)) {
     SDL_Rect box=header_icon(app,slot+1);
     rf_control(pass,(RFControl){.id=ELEM_SYNC,.frame=box,.style=RF_CUSTOM,.title="Sync Status"});
     if (pass->paint) sync_mark(app,app->sync_level,box.x+22+pass->dx,box.y+22);

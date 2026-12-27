@@ -87,7 +87,9 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
         heading=column->mail.token[0] ? "Review" : column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
-    rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58)-(sync_header(app)?46:0),1,RF_NAV_TITLE);
+    int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
+    if (global_header(app)) right+=app->networked ? 92 : 46;
+    rf_label(&app->ui,heading,left+dx,22,app->width-left-right,1,RF_NAV_TITLE);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;

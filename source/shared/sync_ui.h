@@ -1,8 +1,7 @@
-/* One header control on the rightmost visible header, even when the strip
- * has been scrolled away from the leaf. The dialog uses viewport coordinates. */
-static int sync_header(const App *app)
+/* Theme and sync share the rightmost visible header, even when the strip
+ * has been scrolled away from the leaf. Previews still have a theme switch. */
+static int global_header(const App *app)
 {
-  if (!app->networked) return 0;
   if (!app->multi) return 1;
   for (int i=app->leaf;i>=HOME;--i) {
     int right=pane_x(app,i)+app->width;

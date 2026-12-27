@@ -432,7 +432,8 @@ int main(void)
   CHECK(app->leaf == LIST && app->offset == 0);
   CHECK(list_top(app) == 66);
   CHECK(hit(app,app->width-30,30) == ELEM_BACK);
-  CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
+  /* The incoming pane's header is still outside the viewport. */
+  CHECK(hit(app,app->width-76,30) != ELEM_FINISH);
   CHECK(pane_x(app, HOME) == 200);
   advance_effects(app,app->enter_started+130);
   CHECK(pane_x(app, HOME) > 0 && pane_x(app, HOME) < 200);
@@ -443,6 +444,10 @@ int main(void)
   CHECK(pixels[0].r == app->theme->edge.r);
   advance_effects(app,app->enter_started+600);
   CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
+  CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
+  app->pane=&app->panes[HOME];
+  CHECK(hit(app,app->width-30,30) != ELEM_FINISH);
+  app->pane=&app->panes[LIST];
   CHECK(app->pane->count == 2);
   activate_control(app, ELEM_ROWS + 1);
   CHECK(app->leaf == WORKSPACE_DEPTH && app->pane->count == 1 && !app->mail_pending);

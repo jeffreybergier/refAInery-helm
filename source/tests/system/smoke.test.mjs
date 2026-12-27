@@ -9,7 +9,11 @@ test('one global sync header reports partial failure, offline and recovery', {ti
     await d.resize(1100);
     await d.click('MESS'); await d.click('Chats');
     const list=await d.label('Fixture LINE');
-    assert.equal(list.controls.filter(c=>c.text==='Sync Status').length,1);
+    const checkHeader=s=>{
+      for (const name of ['Sync Status','Use Cleanroom'])
+        assert.deepEqual(s.controls.filter(c=>c.text===name).map(c=>c.screen),[s.leaf]);
+    };
+    checkHeader(list);
     await d.click('Sync Status');
     await d.label('Mail sync paused');
     await d.label(/^Outbox:/);
@@ -20,10 +24,13 @@ test('one global sync header reports partial failure, offline and recovery', {ti
     await d.label('Mail sync paused');
     await d.click('Close');
     await d.click('Fixture LINE');
+    checkHeader(await d.wait(s=>s.leaf===3 && !s.moving,'settled conversation'));
     await d.click('Sync Status');
     await d.label('History');
     await d.press('Escape');
     await d.wait(s=>s.title==='Fixture LINE' && !s.labels.some(l=>l.text==='Sync Status'),'restored detail');
+    await d.click('Close detail');
+    checkHeader(await d.wait(s=>s.leaf===2,'theme and sync return to Chats'));
   });
 });
 

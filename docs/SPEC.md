@@ -26,7 +26,7 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 
 ## Global sync health (RF-SW-HELM-008)
 
-Show one tappable header icon across the connected pane strip, none in synthetic previews. Green circle: FLOOR, MESS, Mail catalog and selected history are current. Yellow triangle: a check is pending or stale, one subsystem is unavailable, or outbox reconciliation needs attention. Red octagon takes precedence when both core lists are unreachable or denied, or the worker stops. Routine polling, background hydration, queued sends and profile permissions do not change the color.
+Show one tappable header icon across the connected pane strip, none in synthetic previews. Green circle: current and idle. Static green arrows: connecting, loading selected history, manually refreshing or actively replicating history or Mail. Routine unchanged checks do not trigger the arrows. Yellow triangle overrides both green icons when a check is stale, one subsystem is unavailable, or outbox reconciliation needs attention. Red octagon takes precedence when both core lists are unreachable or denied, or the worker stops. Routine polling, background hydration, queued sends and profile permissions do not change the color.
 
 The live dialog names the condition and shows each check, last successful check this run, profile access and global local-outbox counts. Manual refresh schedules reads only. Close and Escape preserve drafts and navigation. Test with `make test`, `bash scripts/test_noc_fixture.sh` and the isolated system smoke suite, including partial Mail failure, loss of NOC, retry and recovery.
 

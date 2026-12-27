@@ -13,10 +13,12 @@ static int sync_header(const App *app)
 
 static void sync_mark(App *app, int level, int x, int y)
 {
-  static const RFIcon icons[]={RF_ICON_HALO,RF_ICON_WARNING,RF_ICON_STOP};
+  /* RFSyncLevel order. Both healthy states share the same green. */
+  static const RFIcon icons[]={RF_ICON_HALO,RF_ICON_SYNC,RF_ICON_WARNING,RF_ICON_STOP};
   static const SDL_Color dark[]={{56,214,137,255},{255,209,63,255},{255,89,85,255}};
   static const SDL_Color light[]={{0,139,76,255},{204,145,0,255},{199,39,47,255}};
-  rf_icon(&app->ui,icons[level],x,y,(app->theme==&rf_cleanroom ? light : dark)[level]);
+  int color=level>0 ? level-1 : 0;
+  rf_icon(&app->ui,icons[level],x,y,(app->theme==&rf_cleanroom ? light : dark)[color]);
 }
 
 #ifdef RF_NOC_CLIENT
@@ -26,13 +28,18 @@ static const char *sync_summary(const RFSyncStatus *s)
   if (rf_sync_level(s)==RF_SYNC_STOP)
     return s->floor.state==RF_UNAUTHORIZED || s->mess.state==RF_UNAUTHORIZED ?
       "Access denied · check NOC credentials" : "Offline · showing cached data";
-  if (s->floor.state==RF_CONNECTING || s->mess.state==RF_CONNECTING) return "Connecting to NOC…";
   if (s->floor.state<0 || s->mess.state<0) return "Some lists may be out of date";
-  if (s->selected && s->history.state!=RF_CURRENT)
-    return s->history.state<0 ? "History may be out of date" : "Refreshing history…";
-  if (s->mail.state!=RF_CURRENT) return s->mail.state<0 ? "Mail sync paused" : "Checking mail…";
+  if (s->selected && s->history.state<0) return "History may be out of date";
+  if (s->mail.state<0) return "Mail sync paused";
   if (s->counts_missing) return "Outbox status unavailable";
   if (s->failed || s->unknown) return "Check outgoing operations";
+  if (s->floor.state==RF_CONNECTING || s->mess.state==RF_CONNECTING) return "Connecting to NOC…";
+  if (s->selected && s->history.state==RF_CONNECTING) return "Refreshing history…";
+  if (s->mail.state==RF_CONNECTING) return "Checking mail…";
+  if (s->refreshing) return "Refreshing…";
+  if (s->backfilling && s->hydrating) return "Syncing history and mail…";
+  if (s->backfilling) return "Syncing history…";
+  if (s->hydrating) return "Syncing mail…";
   return "Up to date";
 }
 
@@ -47,7 +54,8 @@ static void sync_row(App *app, const char *name, RFSyncRow row, int x, int y, in
                 seconds<60 ? "s" : seconds<3600 ? "m" : seconds<86400 ? "h" : "d");
   const char *state=row.state==RF_UNAUTHORIZED ? "Denied" : row.state==RF_OFFLINE ? "Offline" :
     row.state==RF_STALE ? "Stale" : row.state==RF_CONNECTING ? "Checking" : "Current";
-  sync_mark(app,row.state<=RF_OFFLINE ? RF_SYNC_STOP : row.state==RF_CURRENT ? RF_SYNC_OK : RF_SYNC_WARN,x+10,y+9);
+  sync_mark(app,row.state<=RF_OFFLINE ? RF_SYNC_STOP : row.state<0 ? RF_SYNC_WARN :
+            row.state==RF_CONNECTING ? RF_SYNC_BUSY : RF_SYNC_OK,x+10,y+9);
   rf_label(&app->ui,name,x+27,y,79,1,RF_CAPTION);
   rf_label(&app->ui,state,x+108,y,75,1,RF_CAPTION);
   rf_label(&app->ui,age,x+width-86,y,86,1,RF_CAPTION);

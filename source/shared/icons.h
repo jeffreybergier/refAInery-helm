@@ -14,6 +14,7 @@
 #include "mail_icon_paths.h"
 #include "mail_action_paths.h"
 #include "sync_icon_paths.h"
+#include "arrows_icon_paths.h"
 
 typedef struct {
   stbtt_vertex *path;
@@ -31,6 +32,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_NEXT] = GLYPH(chevron, 14, 192, 192, 456),
   [RF_ICON_DISC] = GLYPH(circle, 36, 256, 192, 512),
   [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
+  [RF_ICON_SYNC] = GLYPH(arrows_rotate, 20, 256, 192, 512),
   [RF_ICON_WARNING] = GLYPH(warning, 21, 256, 208, 516),
   [RF_ICON_STOP] = GLYPH(stop, 18, 224, 192, 448),
   [RF_ICON_DOT] = GLYPH(circle, 12, 256, 192, 512),

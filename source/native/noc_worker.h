@@ -30,9 +30,10 @@ unsigned rf_noc_worker_revision(RFNocWorker *worker);
 typedef struct { int state; int64_t success; } RFSyncRow;
 typedef struct {
   RFSyncRow floor, mess, mail, history;
-  int selected, stopped, refreshing, queued, unknown, failed, counts_missing;
+  int selected, stopped, refreshing, backfilling, hydrating;
+  int queued, unknown, failed, counts_missing;
 } RFSyncStatus;
-typedef enum { RF_SYNC_OK, RF_SYNC_WARN, RF_SYNC_STOP } RFSyncLevel;
+typedef enum { RF_SYNC_OK, RF_SYNC_BUSY, RF_SYNC_WARN, RF_SYNC_STOP } RFSyncLevel;
 RFSyncLevel rf_sync_level(const RFSyncStatus *status);
 RFSyncStatus rf_noc_status(RFNocWorker *worker);
 void rf_noc_refresh(RFNocWorker *worker);

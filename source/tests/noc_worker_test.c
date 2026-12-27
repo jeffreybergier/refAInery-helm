@@ -65,16 +65,23 @@ static void fixture(const char *prefs)
 static void sync_status(void)
 {
   RFSyncStatus s = {0};
-  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
   s.floor.state=s.mess.state=RF_CURRENT;
-  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
   s.mail.state=RF_CURRENT;
   s.queued=2;
   assert(rf_sync_level(&s)==RF_SYNC_OK);
-  s.selected=1;
-  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.backfilling=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.backfilling=0; s.hydrating=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.hydrating=0; s.selected=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
   s.history.state=RF_CURRENT;
   assert(rf_sync_level(&s)==RF_SYNC_OK);
+  s.refreshing=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  /* Active refresh must never mask any of the following failures. */
   s.history.state=RF_STALE;
   assert(rf_sync_level(&s)==RF_SYNC_WARN);
   s.selected=0;

@@ -66,7 +66,14 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     await d.wait(()=>f.events.some(e=>e.batch),'background body batch');
     await d.click('Sync Status');
     await d.label('Up to date');
-    await d.click('Sync Now');
+    let release;
+    mailSync.gate=new Promise(resolve=>{ release=resolve; });
+    try {
+      await d.click('Sync Now');
+      await d.label('Refreshing…');
+      assert.ok((await d.state()).controls.some(c=>c.text==='Refreshing…' && c.disabled));
+    } finally { release(); }
+    await d.label('Up to date');
     await d.label('Sync Now');
     await d.click('Close');
     await new Promise(resolve=>setTimeout(resolve,1200));

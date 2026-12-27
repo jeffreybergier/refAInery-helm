@@ -149,9 +149,12 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *s)
 {
   if (s->stopped || (s->floor.state <= RF_OFFLINE && s->mess.state <= RF_OFFLINE))
     return RF_SYNC_STOP;
-  if (s->floor.state != RF_CURRENT || s->mess.state != RF_CURRENT ||
-      s->mail.state != RF_CURRENT || (s->selected && s->history.state != RF_CURRENT) ||
-      s->unknown || s->failed || s->counts_missing) return RF_SYNC_WARN;
+  if (s->floor.state<0 || s->mess.state<0 || s->mail.state<0 ||
+      (s->selected && s->history.state<0) || s->unknown || s->failed || s->counts_missing)
+    return RF_SYNC_WARN;
+  if (s->refreshing || s->backfilling || s->hydrating || s->floor.state==RF_CONNECTING ||
+      s->mess.state==RF_CONNECTING || s->mail.state==RF_CONNECTING ||
+      (s->selected && s->history.state==RF_CONNECTING)) return RF_SYNC_BUSY;
   return RF_SYNC_OK;
 }
 
@@ -408,8 +411,12 @@ static int work(void *opaque)
       int health=result<0 ? -1 : mail_work ? 0 : 1;
       int old=SDL_AtomicSet(&w->mail_health,health);
       SDL_LockMutex(w->lock);
-      int changed=0;
-      if (catalog || result<0) changed=record_poll(&w->sync.mail,result<0 ? RF_STALE : RF_CURRENT);
+      /* An unchanged catalog still schedules a local check for missing pages.
+       * Only a real manifest, page or body batch starts visible activity. */
+      int hydrating=result>0 || (catalog && result==0 && w->sync.hydrating);
+      int changed=w->sync.hydrating!=hydrating;
+      w->sync.hydrating=hydrating;
+      if (catalog || result<0) changed |= record_poll(&w->sync.mail,result<0 ? RF_STALE : RF_CURRENT);
       if (catalog && w->sync.refreshing && !SDL_AtomicGet(&w->refresh)) {
         w->sync.refreshing=0;
         changed=1;
@@ -424,10 +431,16 @@ static int work(void *opaque)
       backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
       /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
       SDL_LockMutex(w->lock);
+      /* backlog is speculative on each list poll. Only committed history
+       * starts the indicator, and an empty work queue clears it. */
+      int backfilling=backlog && (*change.id || w->sync.backfilling);
+      int activity_changed=w->sync.backfilling!=backfilling;
+      w->sync.backfilling=backfilling;
       int relevant = *change.id && change.module == w->module && *w->selected;
       char current[RF_ID_SIZE];
       snprintf(current,sizeof current,"%s",w->selected);
       SDL_UnlockMutex(w->lock);
+      if (activity_changed) wake_ui(w);
       if (relevant && (!strcmp(change.id,current) || (change.module == RF_FLOOR &&
           rf_noc_tier(&db,current) >= 3 && rf_group_contains(&db,current,change.id)))) publish_revision(w);
     }

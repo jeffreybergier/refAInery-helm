@@ -37,7 +37,10 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown}
         if (method === 'mess.mail') {
           const {action, input:q} = input;
           record({kind:method, action, batch:Boolean(q.bodies), q});
-          if (action==='sync' && mailSync?.enabled) return base.callModule(role,method,input);
+          if (action==='sync' && mailSync?.enabled) {
+            if (mailSync.gate) await mailSync.gate;
+            return base.callModule(role,method,input);
+          }
           if (mailSync || action==='sync') return {status:503};
           if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail',local:!mailReadOnly},{name:'Offline'}]}};
           if (action==='queue') return q.token==='once' ? {result:{status:mailUnknown ? 'unknown' : 'queued'}} : {status:404};

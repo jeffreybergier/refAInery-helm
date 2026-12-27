@@ -18,7 +18,7 @@ Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in 
 
 ## Previews
 
-On a connected client, tap the header circle (current), triangle (connecting or degraded) or stop sign (sync unavailable) for **Sync Status**. Times show the last successful check during this run, not how old the newest message is. **Sync Now** checks the lists, selected history and mail catalog without submitting sends. Close or Escape returns to the same screen.
+On a connected client, tap the header circle (current), static green arrows (connecting or syncing), triangle (degraded) or stop sign (sync unavailable) for **Sync Status**. Times show the last successful check during this run, not how old the newest message is. **Sync Now** checks the lists, selected history and mail catalog without submitting sends. Close or Escape returns to the same screen.
 
 **Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted WASM build attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
 
@@ -30,7 +30,7 @@ Keep imported libraries as pinned Git submodules under `source/deps/`. Clone wit
 git submodule update --init --recursive
 ```
 
-- `stb` supplies `stb_image.h` for media decoding and `stb_truetype.h` for icon rasterization on all targets. The shared renderer uses Font Awesome 7 Free Solid outlines (Fonticons, Inc.; see `source/shared/LICENSE-Font-Awesome.txt`), extracted with `stbtt_GetCodepointShape`. `source/shared/*icon_paths.h` stores paths only. The sync indicator reuses Circle, adds Triangle Exclamation and adapts Stop with beveled corners for an octagon. Masks are baked at drawable density, cached per renderer and tinted for each theme. No installed fonts, downloads or Objective-C runtime are needed for icons.
+- `stb` supplies `stb_image.h` for media decoding and `stb_truetype.h` for icon rasterization on all targets. The shared renderer uses Font Awesome 7 Free Solid outlines (Fonticons, Inc.; see `source/shared/LICENSE-Font-Awesome.txt`), extracted with `stbtt_GetCodepointShape`. `source/shared/*icon_paths.h` stores paths only. The sync indicator reuses Circle, adds Arrows Rotate and Triangle Exclamation and adapts Stop with beveled corners for an octagon. Masks are baked at drawable density, cached per renderer and tinted for each theme. No installed fonts, downloads or Objective-C runtime are needed for icons.
 - `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
 - `SDL2_gfx` v1.0.4 is pinned and linked for the shared FLOOR charts. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
 

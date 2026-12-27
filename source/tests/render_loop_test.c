@@ -466,6 +466,15 @@ int main(void)
   prepare_rows(app);
   save_anchor(app->pane, reopened);
   CHECK(!strcmp(reading, reopened) && app->pane->lv.pos == anchored);
+  /* Returning from replies must use the measured parent row and inset,
+   * not reinterpret the old pixel position as uniform 86-point rows. */
+  strcpy(app->pane->reply_root, "quoted-root");
+  open_thread(app);
+  prepare_rows(app);
+  activate_control(app, ELEM_BACK);
+  prepare_rows(app);
+  save_anchor(app->pane, reopened);
+  CHECK(!strcmp(reading, reopened) && app->pane->lv.pos == anchored);
   /* If the anchor itself disappears, keep its successor at the same inset. */
   int current = (int)(app->pane->count - 1 - rf_list_index(&app->pane->lv, (int)anchored, 86) - app->pane->win_first);
   CHECK(current > 0 && current < app->pane->win_n);

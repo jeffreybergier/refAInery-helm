@@ -158,7 +158,7 @@ typedef struct {
   int reply_open;
   RFReader reader;
   double parent_pos;
-  char parent_anchor[RF_ID_SIZE];
+  RFReading parent_anchor;
   char reply_author[RF_TITLE_SIZE];
   char reply_body[RF_TEXT_SIZE];
   char reply_root[RF_ID_SIZE];
@@ -1633,6 +1633,30 @@ static int draft_flush(App *app)
   return rc == SQLITE_OK;
 }
 
+static void capture_reading(Pane *p, RFReading *reading)
+{
+  save_anchor(p, reading->id);
+  int y = (int)p->lv.pos;
+  reading->inset = y - rf_list_y(&p->lv, rf_list_index(&p->lv, y, 86), 86);
+}
+
+/* Measure the destination window before applying the saved inset. The
+ * estimated row heights can incorrectly pin a short chat to the bottom. */
+static int restore_reading(App *app, const RFReading *reading)
+{
+  Pane *p = app->pane;
+  long row = reading->id[0] ? reading_position(app, reading->id) : -1;
+  if (row < 0) return 0;
+  p->lv.pos = rf_list_y(&p->lv, row, 86);
+  prepare_rows(app);
+  int top = rf_list_y(&p->lv, row, 86);
+  int h = rf_list_y(&p->lv, row + 1, 86) - top;
+  RowCtx rc = {.app = app};
+  RFListModel model = make_model(&rc);
+  rf_list_scroll_to(&p->lv, &model, area_height(app), top + fmin(h - 1, reading->inset));
+  return 1;
+}
+
 static void remember_reading(App *app)
 {
   Pane *p = app->pane;
@@ -1641,10 +1665,8 @@ static void remember_reading(App *app)
   RowCtx rc = {.app = app};
   RFListModel model = make_model(&rc);
   if (p->newest ? p->lv.pos > 2 : p->lv.pos < rf_list_max(&p->lv, &model, area_height(app)) - 2) {
-    save_anchor(p, next.id);
+    capture_reading(p, &next);
     if (!next.id[0]) return;
-    int y = (int)p->lv.pos;
-    next.inset = y - rf_list_y(&p->lv, rf_list_index(&p->lv, y, 86), 86);
   }
   if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
   if (rf_store_reading(&app->store, p->module, p->thread, &next, 1) == SQLITE_OK) p->reading = next;
@@ -1662,16 +1684,8 @@ static void open_detail(App *app)
   draft_load(app);
   refresh_visible_detail(app);
   Pane *p = app->pane;
-  if (p->count && rf_store_reading(&app->store, p->module, p->thread, &p->reading, 0) == SQLITE_OK && p->reading.id[0]) {
-    long row = reading_position(app,p->reading.id);
-    if (row < 0) return;
-    p->lv.pos = rf_list_y(&p->lv, row, 86);
-    prepare_rows(app);
-    int h = rf_list_y(&p->lv, row + 1, 86) - rf_list_y(&p->lv, row, 86);
-    RowCtx rc = {.app = app};
-    RFListModel model = make_model(&rc);
-    rf_list_scroll_to(&p->lv, &model, area_height(app), rf_list_y(&p->lv, row, 86) + fmin(h - 1, p->reading.inset));
-  }
+  if (p->count && rf_store_reading(&app->store, p->module, p->thread, &p->reading, 0) == SQLITE_OK)
+    restore_reading(app, &p->reading);
 }
 
 /* Thread browsing: swap the detail list to the committed replies under the
@@ -1681,7 +1695,7 @@ static void open_detail(App *app)
 static void open_thread(App *app)
 {
   app->pane->parent_pos = app->pane->lv.pos;
-  save_anchor(app->pane, app->pane->parent_anchor);
+  capture_reading(app->pane, &app->pane->parent_anchor);
   (void)snprintf(app->pane->view_root, sizeof app->pane->view_root, "%s", app->pane->reply_root);
   app->pane->reply_open = 0;
   refresh_detail(app);
@@ -1948,7 +1962,8 @@ static void activate_control(App *app, int id)
       app->pane->view_root[0] = '\0';
       refresh_detail(app);
       rf_list_reset(&app->pane->lv);
-      restore_anchor(app, app->pane->parent_anchor, app->pane->parent_pos);
+      if (!restore_reading(app, &app->pane->parent_anchor))
+        app->pane->lv.pos = app->pane->parent_pos;
       return;
     }
     if (!go(app, last == LIST ? HOME : LIST)) return;

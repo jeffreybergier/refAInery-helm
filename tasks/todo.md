@@ -11,11 +11,11 @@ For each numbered slice first reproduce the missing behavior in `source/tests/re
 - [x] 5. After 1: quoted message sheet (`presentation.h`, `controls.h`, `views.h`, `main.c`): verify Done, thread action, grabber, scroll and safe dismissal.
 - [x] 6. After 5: sync and Agents (`sync_ui.h`, `controls.h`, `main.c`, `views.h`): verify app vs pane scope, refresh and participant switching.
 - [x] 7. After 5: LINE (`main.c`, `views.h`, `controls.h`, `store.c` if necessary): verify later windows, thumbnails, Back restores catalog, explicit import and attach without send.
-- [ ] Checkpoint: exercise sheets in both themes with synthetic data.
+- [x] Checkpoint: exercised sheets with synthetic data in both themes. Reviewed Cleanroom captures of Agents, LINE assets, quoted messages and Sync Status. Theme-switch and reload checks passed.
 - [x] 8. After 1: reader (`reader.h`, `main.c`, `views.h`, `controls.h`): reach final line by scroll, Done right, Quote left; preserve source position.
 - [x] 9. After 8: statistics and media (`dashboard.h`, `main.c`, `controls.h`, `views.h`): verify chart hits, aspect fit, dismissal and underlying context.
 - [x] Checkpoint: audit all old input exceptions and obsolete close controls.
 - [x] 10. After 1–9: update `source/tests/system/{scenarios.mjs,smoke.test.mjs}` for new journeys, retaining nonmodal navigation checks. Run `bash scripts/test_noc_fixture.sh`, `podman compose run --rm wasm-preview system-test`, `node --test source/tests/system/smoke.test.mjs`, `node source/tests/system/run.mjs`.
 - [x] 11. Build `podman compose run --rm ios-preview` and `podman compose run --rm wasm-preview`; verify the browser with synthetic data.
 - [ ] Native visual verification: the iOS 15 VM failed SDL renderer initialization; the iOS 6 VM had an existing session. Recheck on a graphics-capable test VM.
-- [ ] 12. After checks and review, publish tested main and deploy to NOC following `plan.md`. Record commit, service status and asset verification.
+- [x] 12. Published `8d1629e` to main. Restarted idle NOC; the service was active, the coordinator was available, and all eight served `/helm/` assets matched the release build byte for byte. WASM SHA-256: `0f4bb091a3bd74cadc95298087402d31a57982e175c8c3c914f1f70f1e7becde`.

@@ -1,11 +1,20 @@
 #include "ui.h"
 #include "text.h"
+#include "icons.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef RF_SYSTEM_TEST
 extern void rf_observe_control(RFControl c, int dx);
 extern void rf_observe_text(const char *text, SDL_Rect r, int size, int pixels);
 #endif
+
+static void purge_icons(RFUIContext *ui)
+{
+  for (int i = 0; i < RF_ICON_COUNT; ++i) {
+    if (ui->icons[i]) SDL_DestroyTexture(ui->icons[i]);
+    ui->icons[i] = NULL;
+  }
+}
 
 void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
                  unsigned frame, int budget)
@@ -16,8 +25,9 @@ void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
    * instead of magnifying a low-resolution glyph texture on every draw. */
   float sx, sy;
   SDL_RenderGetScale(renderer, &sx, &sy);
-  ui->scale = sx < sy ? sx : sy;
-  if (ui->scale < 1) ui->scale = 1;
+  float scale = SDL_max(1.f, SDL_min(sx, sy));
+  if (scale != ui->scale) purge_icons(ui);
+  ui->scale = scale;
   ui->frame = frame;
   ui->bake_budget = budget;
   ui->next_frame = ui->misses = 0;
@@ -31,6 +41,7 @@ void rf_ui_purge(RFUIContext *ui)
     item->texture = NULL;
     item->bytes = 0;
   }
+  purge_icons(ui);
   ui->ink_bytes = 0;
 }
 

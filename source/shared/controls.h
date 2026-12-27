@@ -71,23 +71,10 @@ static void header_button(App *app, RFControls *pass, int slot, int id, const ch
   const RFTheme *t = app->theme;
   SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
   SDL_Color ink = id == ELEM_FINISH || state != RF_STATE_NORMAL ? t->brass : t->dim;
-  SDL_Renderer *r = app->renderer;
-  if (state != RF_STATE_NORMAL) disc(r,x,y,18,bg);
-  if (id != ELEM_FINISH) {
-    thickLineRGBA(r,x-7,y-7,x+7,y+7,2,ink.r,ink.g,ink.b,255);
-    thickLineRGBA(r,x-7,y+7,x+7,y-7,2,ink.r,ink.g,ink.b,255);
-  } else if (t == &rf_cleanroom) {
-    disc(r,x,y,10,ink);
-    disc(r,x+5,y-4,9,bg);
-  } else {
-    disc(r,x,y,5,ink);
-    for (int i=0;i<8;++i) {
-      double a = i * .7853981634;
-      thickLineRGBA(r,x+round(8*cos(a)),y+round(8*sin(a)),x+round(11*cos(a)),y+round(11*sin(a)),
-                    2,ink.r,ink.g,ink.b,255);
-    }
-  }
-  SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_NONE);
+  if (state != RF_STATE_NORMAL) rf_icon(&app->ui,RF_ICON_DISC,x,y,bg);
+  RFIcon icon = id != ELEM_FINISH ? RF_ICON_CLOSE :
+                t == &rf_cleanroom ? RF_ICON_MOON : RF_ICON_SUN;
+  rf_icon(&app->ui,icon,x,y,ink);
 }
 
 static void theme_button(App *app, RFControls *pass, int slot)

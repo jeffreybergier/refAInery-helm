@@ -34,7 +34,7 @@ build/studies: source/studies/main.c source/shared/rooms.h $(wildcard source/stu
 
 build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
 
-source/deps/stb/stb_image.h:
+source/deps/stb/stb_image.h source/deps/stb/stb_truetype.h:
 	@test -f "$@" || { echo 'Missing stb: run git submodule update --init --recursive' >&2; exit 1; }
 
 build:
@@ -43,7 +43,7 @@ build:
 $(GFX): build/%.o: source/deps/SDL2_gfx/%.c $(wildcard source/deps/SDL2_gfx/*.h) | build
 	$(CC) -O2 $(SDL_FLAGS) -c $< -o $@
 
-build/refainery-preview build/render-loop-test build/helm-benchmark: $(GFX)
+build/refainery-preview build/render-loop-test build/helm-benchmark: $(GFX) source/deps/stb/stb_truetype.h
 build/refainery-preview: $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 

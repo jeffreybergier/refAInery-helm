@@ -17,11 +17,17 @@ typedef struct {
   char text[3073];
 } RFInk;
 
+typedef enum {
+  RF_ICON_ROBOT, RF_ICON_SUN, RF_ICON_MOON, RF_ICON_CLOSE, RF_ICON_NEXT,
+  RF_ICON_DISC, RF_ICON_HALO, RF_ICON_DOT, RF_ICON_COUNT
+} RFIcon;
+
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
 typedef struct {
   SDL_Renderer *renderer;
   const RFTheme *theme;
   RFInk cache[RF_INK_SLOTS];
+  SDL_Texture *icons[RF_ICON_COUNT];
   size_t ink_bytes;
   float scale;
   unsigned frame, misses;
@@ -31,6 +37,8 @@ typedef struct {
 void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
                  unsigned frame, int budget);
 void rf_ui_purge(RFUIContext *ui);
+int rf_icon_size(RFIcon icon);
+void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink);
 typedef enum {
   RF_LARGE_TITLE, RF_SMALL_TITLE, RF_NAV_TITLE, RF_PANEL_TITLE, RF_SUBTITLE,
   RF_CARD_TITLE, RF_CARD_SMALL, RF_DISCLOSURE, RF_ROW_TITLE, RF_HEADLINE,

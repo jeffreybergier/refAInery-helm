@@ -28,7 +28,7 @@ Keep imported libraries as pinned Git submodules under `source/deps/`. Clone wit
 git submodule update --init --recursive
 ```
 
-- `stb` supplies `stb_image.h` for media decoding on all targets.
+- `stb` supplies `stb_image.h` for media decoding and `stb_truetype.h` for icon rasterization on all targets. The shared renderer uses six Font Awesome 7 Free Solid outlines (Fonticons, Inc.; see `source/shared/LICENSE-Font-Awesome.txt`), extracted from Retro-DLP’s `FA7-Solid-900.otf` with `stbtt_GetCodepointShape`. `source/shared/icon_paths.h` stores only those paths. Masks are baked at drawable density, cached per renderer and tinted for each theme. No installed fonts, downloads or Objective-C runtime are needed for icons.
 - `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
 - `SDL2_gfx` v1.0.4 is pinned and linked for the shared FLOOR charts. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
 

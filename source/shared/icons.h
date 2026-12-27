@@ -1,0 +1,72 @@
+/* Private to ui.c. Rasterize trusted outlines, never parse a font at runtime. */
+/* Keep static analysis on our code, not the vendored rasterizer internals. */
+#ifndef __clang_analyzer__
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#include "../deps/stb/stb_truetype.h"
+#ifndef __clang_analyzer__
+#pragma GCC diagnostic pop
+#endif
+#include "icon_paths.h"
+
+typedef struct {
+  stbtt_vertex *path;
+  int count, points;
+  float cx, cy, extent;
+} Glyph;
+
+/* Logical size, optical center and longest dimension in font units. */
+#define GLYPH(name, size, x, y, span) { fa_##name, SDL_arraysize(fa_##name), size, x, y, span }
+static const Glyph glyphs[RF_ICON_COUNT] = {
+  [RF_ICON_ROBOT] = GLYPH(robot, 24, 320, 224, 640),
+  [RF_ICON_SUN] = GLYPH(sun, 24, 288, 192, 576),
+  [RF_ICON_MOON] = GLYPH(moon, 20, 222, 192, 512),
+  [RF_ICON_CLOSE] = GLYPH(close_mark, 16, 192, 192, 392),
+  [RF_ICON_NEXT] = GLYPH(chevron, 14, 192, 192, 456),
+  [RF_ICON_DISC] = GLYPH(circle, 36, 256, 192, 512),
+  [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
+  [RF_ICON_DOT] = GLYPH(circle, 12, 256, 192, 512),
+};
+#undef GLYPH
+
+int rf_icon_size(RFIcon icon) { return glyphs[icon].points; }
+
+static SDL_Texture *bake_icon(SDL_Renderer *renderer, const Glyph *g, int pixels)
+{
+  unsigned char *alpha = SDL_calloc((size_t)pixels, (size_t)pixels);
+  if (!alpha) return NULL;
+  stbtt__bitmap bitmap = { pixels, pixels, pixels, alpha };
+  float scale = pixels / g->extent;
+  stbtt_Rasterize(&bitmap, .2f, g->path, g->count, scale, scale,
+                  pixels*.5f - g->cx*scale, pixels*.5f + g->cy*scale, 0, 0, 1, NULL);
+  SDL_Surface *mask = SDL_CreateRGBSurface(0, pixels, pixels, 32,
+    0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
+  SDL_Texture *texture = NULL;
+  if (mask) {
+    for (int y = 0; y < pixels; ++y) {
+      Uint32 *row = (Uint32 *)((Uint8 *)mask->pixels + y * mask->pitch);
+      for (int x = 0; x < pixels; ++x) row[x] = ((Uint32)alpha[y*pixels + x] << 24) | 0xffffff;
+    }
+    texture = SDL_CreateTextureFromSurface(renderer, mask);
+    SDL_FreeSurface(mask);
+  }
+  SDL_free(alpha);
+  return texture;
+}
+
+void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink)
+{
+  const Glyph *g = &glyphs[icon];
+  int side = g->points;
+  if (!ui->icons[icon]) {
+    int pixels = (int)(side * SDL_min(ui->scale, 4.f) + .5f);
+    ui->icons[icon] = bake_icon(ui->renderer, g, pixels);
+    if (!ui->icons[icon]) return;
+  }
+  SDL_Rect dst = {x - side/2, y - side/2, side, side};
+  SDL_SetTextureColorMod(ui->icons[icon], ink.r, ink.g, ink.b);
+  SDL_RenderCopy(ui->renderer, ui->icons[icon], NULL, &dst);
+}

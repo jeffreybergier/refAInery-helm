@@ -36,7 +36,7 @@ static void room_view(App *app, int i, double zoom)
            state == RF_STATE_NORMAL ? RF_ROW_TITLE : RF_CARD_SMALL);
   rf_label(&app->ui,i ? "Sessions" : "Conversations",side ? 22 : 112,
            baseline+(side ? 25 : 2),104,1,RF_CAPTION);
-  if (!side) rf_label(&app->ui,"›",app->width-40,baseline-4,20,1,RF_NAV_TITLE);
+  if (!side) rf_icon(&app->ui,RF_ICON_NEXT,app->width-32,baseline+10,app->theme->brass);
 }
 
 static void home(App *app)
@@ -45,14 +45,6 @@ static void home(App *app)
   rf_label(&app->ui,"PLANT CONTROL",22,compact ? 6 : 18,160,1,RF_ACCENT);
   rf_label(&app->ui,"Foundry",21,compact ? 26 : 42,app->width-44,1,RF_LARGE_TITLE);
   for (int i=0;i<2;i++) room_view(app,i,0);
-  if (app->theme == &rf_after_hours) {
-    SDL_Rect first = card_box(app,0), last = card_box(app,1);
-    int start = first.y + first.h/2, span = last.y - first.y;
-    int lift = start + (int)(span*(.5+.5*sin(app->factory_phase/32.)));
-    rf_fill(app->renderer,(SDL_Rect){app->width-21,start,2,span},app->theme->edge);
-    rf_fill(app->renderer,(SDL_Rect){app->width-25,lift-8,10,16},app->theme->brass);
-    rf_fill(app->renderer,(SDL_Rect){app->width-23,lift-5,6,5},app->theme->soot);
-  }
 }
 
 /* The status dot is steady; only explicit interactions animate. */
@@ -308,8 +300,6 @@ static void draw_pane(App *app)
   }
   modal_controls(app, &pass);
   draw_feedback(app);
-  if (app->multi)
-    rf_fill(app->renderer, (SDL_Rect){ app->width - 1, 0, 1, app->height }, theme->edge);
 }
 
 #endif

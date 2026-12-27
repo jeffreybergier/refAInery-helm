@@ -49,9 +49,35 @@ int main(void)
   rf_ui_begin(&app->ui, app->renderer, app->theme, 1, 3);
   rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);
   CHECK(app->ui.misses == 1);
+  for (int i = 0; i < RF_ICON_COUNT; ++i) {
+    int pixels;
+    rf_icon(&app->ui, (RFIcon)i, 24, 24, app->theme->brass);
+    CHECK(!SDL_QueryTexture(app->ui.icons[i], NULL, NULL, &pixels, NULL));
+    CHECK(pixels == 2 * rf_icon_size((RFIcon)i));
+  }
+  /* The unread badge and its knockout need native 2x coverage, not a
+   * nearest-neighbour copy of a logical point circle. */
+  for (int i = RF_ICON_HALO; i <= RF_ICON_DOT; ++i) {
+    SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, 255);
+    SDL_RenderClear(app->renderer);
+    rf_icon(&app->ui, (RFIcon)i, 16, 16, (SDL_Color){255,255,255,255});
+    SDL_Color badge[64][64];
+    SDL_Rect bounds = {0,0,64,64};
+    CHECK(!SDL_RenderReadPixels(app->renderer,&bounds,SDL_PIXELFORMAT_RGBA32,badge,sizeof badge[0]));
+    int blended = 0, radius = rf_icon_size((RFIcon)i);
+    double area = 0;
+    for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+      int alpha = badge[y][x].r;
+      blended += alpha > 0 && alpha < 255;
+      area += alpha / 255.;
+    }
+    CHECK(blended >= 4 * radius);
+    CHECK(fabs(area - 3.14159265 * radius * radius) < 3);
+  }
   /* More 2x text than fits in the cache, with a small frame budget.
    * Clear each frame so omitted labels cannot survive from an earlier pass. */
   rf_ui_purge(&app->ui);
+  CHECK(!app->ui.icons[RF_ICON_ROBOT]);
   for (unsigned frame = 2; frame < 20; ++frame) {
     SDL_SetRenderDrawColor(app->renderer, 0, 0, 0, 255);
     SDL_RenderClear(app->renderer);
@@ -360,6 +386,12 @@ int main(void)
   CHECK(app->factory_moving);
   advance_effects(app, app->factory_start + 4600);
   CHECK(!app->factory_moving);
+  draw(app);
+  SDL_Rect scan = { 579, 220, 21, 1 };
+  SDL_Color pixels[21];
+  CHECK(!SDL_RenderReadPixels(app->renderer, &scan, SDL_PIXELFORMAT_RGBA32, pixels, sizeof pixels));
+  /* Neither the old lift rail nor an orphan divider belongs on solo home. */
+  CHECK(pixels[0].r == app->theme->soot.r && pixels[20].r == app->theme->soot.r);
   SDL_Rect mess = card_box(app, 0);
   mess.x += pane_x(app, HOME);
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
@@ -372,6 +404,10 @@ int main(void)
   advance_effects(app,app->enter_started+130);
   CHECK(pane_x(app, HOME) > 0 && pane_x(app, HOME) < 200);
   CHECK(pane_at(app,pane_x(app,LIST)+5) == app->pane);
+  draw(app);
+  scan.x = pane_x(app,LIST);
+  CHECK(!SDL_RenderReadPixels(app->renderer, &scan, SDL_PIXELFORMAT_RGBA32, pixels, sizeof pixels));
+  CHECK(pixels[0].r == app->theme->edge.r);
   advance_effects(app,app->enter_started+600);
   CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
   /* iPhone 5: visible rows plus overscan exceed the store page limit. */

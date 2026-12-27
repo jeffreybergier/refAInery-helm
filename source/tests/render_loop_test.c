@@ -83,6 +83,18 @@ static void check_routes(void)
 int main(void)
 {
   check_routes();
+  RFRoute rec_route;
+  CHECK(rf_route_parse("/rec/items/story",&rec_route) && rec_route.kind==LINK_ARTICLE);
+  RFMarkdown doc={0};
+  CHECK(rf_markdown(&doc,"## Hello\n日本 **bold** [link](https://example.org/)\n[unsafe](javascript:alert)\n> quote\n---\n```\nx*y*z\n```",280));
+  CHECK(doc.rows>=6 && doc.runs[0].style==RF_ROW_TITLE);
+  int links=0,strong=0;
+  for (int i=0;i<doc.count;++i) {
+    if (doc.runs[i].url) { CHECK(!strcmp(doc.runs[i].url,"https://example.org/")); ++links; }
+    if (doc.runs[i].style==RF_HEADLINE) ++strong;
+  }
+  CHECK(links==1 && strong==1);
+  rf_markdown_clear(&doc);
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
   App *app = calloc(1, sizeof *app);
   CHECK(app);

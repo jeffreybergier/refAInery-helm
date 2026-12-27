@@ -116,6 +116,12 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
 {
   if (!cap) return 0;
   out[cap - 1] = 0;
+  if (!strncmp(event,"rec:",4)) {
+    const char *hex="0123456789abcdef";
+    if (strlen(thread)!=64 || strspn(thread,hex)!=64 || strlen(event+4)!=64 || strspn(event+4,hex)!=64) return 0;
+    int n=snprintf(out,cap,"/api/rec/media?id=%s&asset=%s",thread,event+4);
+    return n>0 && (size_t)n<cap ? (size_t)n : 0;
+  }
   if (rf_pack_media_event_is(event))
     return rf_pack_media_path(out, cap, thread, event);
   return rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;

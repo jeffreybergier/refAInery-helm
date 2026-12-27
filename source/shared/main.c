@@ -61,6 +61,7 @@
 #endif
 #include "reader.h"
 #include "mail.h"
+#include "markdown.h"
 #define FADE_FRAMES 7
 #define POP_FRAMES 10
 #define SLIDE_FRAMES 10

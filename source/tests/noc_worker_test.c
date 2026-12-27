@@ -152,6 +152,11 @@ int main(int argc, char **argv)
                                1) == 0);
   assert(strlen(path) <= 39);
 
+  const char *article="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const char *image="rec:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  assert(rf_media_request_path(path,sizeof path,article,image,-1)>0);
+  assert(!strncmp(path,"/api/rec/media?id=",18) && strstr(path,"&asset=bbbb"));
+  assert(!rf_media_request_path(path,sizeof path,"bad",image,-1));
   /* LINE pack previews ride the same entry point under the "pack:" event
    * prefix: the path targets the pack-media route with room, pack and asset
    * all encoded, and the part index is irrelevant (never appended). */

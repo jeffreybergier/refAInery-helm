@@ -25,13 +25,6 @@ NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 .PHONY: all test analyze demo bench clean
 all: build/refainery-preview
 
-.PHONY: studies
-studies: build/studies
-	./build/studies --test
-
-build/studies: source/studies/main.c source/shared/rooms.h $(wildcard source/studies/*.h) | build
-	$(CC) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $< -o $@ $(SDL_LIBS) $(TEXT_LIBS) -lm
-
 build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
 
 source/deps/stb/stb_image.h source/deps/stb/stb_truetype.h:

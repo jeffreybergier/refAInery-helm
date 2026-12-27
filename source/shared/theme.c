@@ -46,7 +46,7 @@ enum { ROOM_W = 720, ROOM_H = 460 };
 typedef Uint32 Color;
 typedef struct { Color ink,accent,deck,wall,deep,metal,trim,glass,lamp; } Materials;
 static Materials p;
-static int style, base_y;
+static int cleanroom, base_y;
 static SDL_Renderer *brush;
 static Color mix(Color a, Color b, double t)
 {
@@ -55,7 +55,7 @@ static Color mix(Color a, Color b, double t)
     out |= (Color)(((a>>i)&255)*(1-t)+((b>>i)&255)*t+.5)<<i;
   return out;
 }
-static Sint16 sx(double x) { return (Sint16)(ROOM_W/2 + (style == 4 ? -2 : 2)*(x-96)); }
+static Sint16 sx(double x) { return (Sint16)(ROOM_W/2 + (cleanroom ? -2 : 2)*(x-96)); }
 static Sint16 sy(double y) { return (Sint16)(base_y + 242 + 2*y); }
 #define RGB_OF(k) (Uint8)((k)>>16), (Uint8)((k)>>8), (Uint8)(k)
 static void line(double x, double y, double u, double v, double w, Color k)
@@ -103,9 +103,9 @@ void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
   if (!f->surface || !f->brush || !f->texture) { rf_factory_clear(f); return; }
   if (f->theme != theme || f->phase != phase) {
     brush = f->brush;
-    style = theme == &rf_cleanroom ? 4 : 3;
-    pitch = style == 4 ? .08 : .17;
-    p = style == 4 ? (Materials){0x142a41,0x005fe1,0xe8f1fc,0xfaffff,0x466187,0x91b8ee,0x459aff,0xb7efff,0xffffff}
+    cleanroom = theme == &rf_cleanroom;
+    pitch = cleanroom ? .08 : .17;
+    p = cleanroom ? (Materials){0x142a41,0x005fe1,0xe8f1fc,0xfaffff,0x466187,0x91b8ee,0x459aff,0xb7efff,0xffffff}
                    : (Materials){0xfff6ea,0xffa378,0x635578,0x554469,0x22213d,0x5483a0,0xeb8067,0xffb576,0xffdb89};
     clock_s = phase / 24.;
     color(brush,theme->soot);

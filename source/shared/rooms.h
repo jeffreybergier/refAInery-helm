@@ -48,12 +48,12 @@ static void shell(int room) {
         int x = 12 + i * 50;
         box(x, 5, 18, 41, 2, 41, p.deep);
         box(x + 2, 7, 20, 37, 1, 37, p.glass);
-        if (style != 4) {
+        if (!cleanroom) {
             box(x + 19, 8, 20, 2, 1, 37, p.wall);
             box(x + 2, 8, 39, 37, 1, 2, p.wall);
         }
     }
-    if (style == 4) {
+    if (cleanroom) {
         for (int j = 0; j < 3; j++)
             box(14 + j * 85, 6, 64, 66, 5, 2, 0xffffff);
         box(0, 0, 69, 5, 100, 2, p.glass);
@@ -94,7 +94,7 @@ static void hall(void) {
     plant(234, 73);
 }
 static void floor_room(void) {
-    if (style == 4) {
+    if (cleanroom) {
         for (int i = 0; i < 3; i++) {
             int x = 22 + 84 * i;
             box(x, 14, 0, 56, 38, 55, p.wall);
@@ -139,30 +139,3 @@ static void floor_room(void) {
     line(d.x, d.y, d.x, d.y + 10, 5, p.deep);
     glow(d, 16);
 }
-#ifdef RF_DESIGN_STUDIES
-static void rec(void) {
-    for (int i = 0; i < 2; i++) {
-        int x = 20 + i * 36;
-        box(x, 14, 0, 30, 29, 56, i ? p.metal : p.trim);
-        box(x + 3, 43, 26, 24, 1, 24, p.deep);
-        box(x, 43, 20, 30, 10, 5, p.wall);
-        for (int j = 0; j < 4; j++)
-            box(x + 6 + j * 5, 44, 34 + 4 * sin(clock_s * 3 + j), 3, 1, 4, p.lamp);
-    }
-    box(161, 19, 0, 82, 32, 13, p.metal);
-    box(161, 16, 10, 82, 9, 22, p.metal);
-    for (int j = 0; j < 2; j++)
-        box(164 + j * 39, 26, 13, 36, 23, 5, p.trim);
-    plant(122, 16);
-    for (int i = 0; i < 4; i++)
-        box(107 + i % 2 * 75, 52 + i / 2 * 27, 0, 7, 7, 22, p.deep);
-    box(100, 46, 22, 96, 44, 8, p.trim);
-    box(105, 51, 30, 86, 34, 1, 0x257d70);
-    for (int i = 0; i < 7; i++) {
-        Point a = project(129 + i * 7, 62 + i % 3 * 7, 33);
-        dot(a.x, a.y, 2.7, i % 2 ? p.lamp : 0xfffaff);
-    }
-    rod(project(106, 82, 33), project(184, 78, 33), 1.7, 0xffd49c);
-    plant(234, 72);
-}
-#endif

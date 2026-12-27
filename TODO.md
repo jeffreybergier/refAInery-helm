@@ -2,13 +2,20 @@
 
 Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. Legacy NOC is the behavior reference, not a pixel template. Keep legacy routing until cutover acceptance. Use isolated fixtures for automated tests and mutations; no live sends. The user authorized a read-only Chromium walkthrough of deployed FLOOR. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
 
-## Acceptance checkpoint — 2026-12-26
+## Acceptance checkpoint — 2026-12-27
 
-The connected Chromium walkthrough is in progress at `/helm/`. The latest deployed WASM build is `54d90d9`. Automated checks, standalone queueing and successful builds do not establish connected acceptance on either target.
+The visual design and MESS filter decisions are settled. Checked items below identify their evidence: design approval, deployed read-only inspection, isolated tests or device interaction. A build or fixture pass is not connected device acceptance.
 
-1. **Next: finish the FLOOR list walkthrough.** Recheck Find, sorting and filters below, then compare conversations and Stats with legacy NOC. Use isolated NOC for live actions, authorization, targeting and recovery.
-2. Finish the MESS interactive checks below. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
-3. Complete the shared device, storage and recovery checks before cutover.
+1. **Next: finish the connected FLOOR walkthrough.** Recheck Find, sorting and filters, then compare conversations and Stats with legacy NOC. Use isolated NOC for mutations, targeting and recovery.
+2. Finish MESS media and recovery checks. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
+3. Complete shared device, storage and recovery checks before cutover.
+
+### Shared appearance and navigation
+
+- [x] Adopt Cleanroom and After Hours in the shared SDL client. The two themes were approved; Chromium verified theme persistence across reload. Both real rooms open from the animated factory. The iOS 6 VM received a standalone visual check of the initial redesign (`583ec13`, `98e2a41`).
+- [x] Verify desktop home → list → detail → home at 1180 logical pixels. Home starts centered, moves left to make room and recenters on close. Desktop uses ×; compact screens retain Back. Draw the separator on the incoming panel, never beside solo home.
+- [x] Remove the After Hours elevator and rail. Verify Font Awesome icons, compact actor rows and unread styling in both themes at 2× in Chromium. Host tests cover native-resolution dot and ring edges (`708435a`).
+- [ ] Recheck the final icons, toolbar spacing and transitions on small iOS screens and tablet widths.
 
 ## FLOOR — goals as conversations
 
@@ -48,6 +55,13 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 - [x] Load visible photos and stickers, preserve aspect ratios and captions, render inline custom emoji and support full-screen viewing with tap or Escape to dismiss. Show loading and failure states. Unsupported originals or those exceeding the 4 MiB decoded-RGBA limit without a suitable derivative show as unavailable.
 - [x] Preserve same-second insertion order and show in-flight sends before the HTTP response. Refresh the open picker after worker commits. Browsing a pack does not permanently retain its assets; explicit import promotes them.
 
+### Verified filters and explicit Read
+
+- [x] Replace the Matrix tab with **ALL | LINE | Messages**. Combine iMessage and SMS without merging conversations. Show service badges in ALL and remove redundant title suffixes, including `(iMessage)` on SMS. Chromium fixtures verified filter persistence, SMS history targeting and LINE send targeting (`71fb5c8`).
+- [x] Check deployed read-only metadata: 35 rooms at inspection, 4 LINE and 31 Messages (17 iMessage, 14 SMS). Classify SMS by bridge protocol, not title. Unclassified Matrix rooms remain in ALL.
+- [x] Separate scrolling and restoration from **Read**. Isolated Chromium verified no automatic acknowledgement, disabled Read after success, re-enabling on arrival in the open chat, and retry availability on failure. Synthetic Matrix tests checked public and private receipts plus the personal marker for the same event (`3f259ed`).
+- [ ] Verify marker propagation between two isolated clients and repeat on iOS. Actual LINE/iMessage receipt forwarding is unverified; do not test by acknowledging real conversations.
+
 ### Interactive results — standalone previews (local queue only)
 
 - [x] Firefox and iOS 6 VM: native multiline editing, independent draft persistence, scrolling, fading indicators and reading-position restoration. Queue English, multiline Japanese and emoji messages, including rapid sends and sending from older history.
@@ -65,8 +79,8 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 ### Remaining interactive checks
 
-- [ ] Confirm Quote → original → both replies → Back restores the parent position. Compare recovered oversized bodies, quoted roots, thread replies and mixed-script wrapping on both targets.
-- [ ] Check successful photo viewing and dismissal, service filters, unread markers, pack emoji inside mixed text and reconciliation when history echoes the artwork.
+- [ ] Compare oversized bodies, quoted roots, thread replies and mixed-script wrapping on both targets.
+- [ ] Manually check photo viewing and dismissal, pack emoji inside mixed text and reconciliation when history echoes the artwork.
 - [ ] Verify imported packs offline after a cold start and after media clear on each platform. Repeat connected artwork and recovery tests on iOS.
 - [ ] Exercise media and scrolling under memory pressure on iOS 6 and iOS 15. Verify oversized-photo derivatives.
 
@@ -92,6 +106,15 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 - [ ] Kill and restart both clients during dispatch. Repeat reconnect tests on iOS and exercise FLOOR recovery on both targets. Check server effect counts separately from UI status.
 
 ## Automated verification
+
+### December 27 regression pass
+
+- [x] Isolated Chromium: verify the combined Messages filter, LINE target persistence, manual Read and photo expansion/dismissal. Check newest/oldest navigation, reload, arrivals at the bottom and while scrolled back, and Quote → both replies → Back (MESS 030–035, 038 and smoke tests). A failing parent-position check exposed a jump after returning from replies. Restore the measured row and inset instead of assuming uniform heights; host and Chromium regressions passed after the fix.
+- [x] Isolated Chromium FLOOR 001–007: scope, sort, Unread, Find, draft restoration, submission, narrow transcript layout, tier/order, statistics and targeted reply. These do not replace the connected walkthrough or real IME checks.
+- [x] Retire the standalone design studies and old FLOOR disclosure rows. Keep children in the Agents picker; release request snapshots after projection. Host tests and analysis passed, including participant switching. Session-model address and undefined-behavior sanitizer checks passed. Home and chat fixture snapshots matched the pre-cleanup images byte for byte.
+- [x] Host NOC fixture, browser and iOS builds, WASM analysis, umbrella suites (355 FLOOR, 151 NOC, 50 MESS, one integration test) and StrictDoc validation passed.
+
+### Earlier evidence
 
 - [x] Native Find (`54d90d9`): host tests and analysis, WASM build and analysis, iOS preview build, 151 NOC tests, six harness/sample/smoke checks and 15 isolated Chromium scenarios passed (FLOOR 001–007; MESS 001–008). Includes synthetic IME, selection replacement and Ctrl+Enter not submitting a goal from Find. No interactive iOS result for these fixes yet.
 - [x] Earlier FLOOR redesign: `make -j4 test analyze`, WASM and iOS preview builds, six harness/sample/smoke checks and 10 Chromium scenarios passed (FLOOR 001–007; MESS 001, 002 and 017). The iOS artifact is `build/ios-preview/RefAIneryPreview.ipa`; device interaction remains separate.

@@ -67,13 +67,17 @@ int main(void)
   assert(model.units[0].managed && model.units[0].unread);
   assert(model.units[0].has_session && model.units[0].has_request);
 
-  RFUnitChild children[8];
-  size_t n = 0;
-  assert(rf_session_children_at(&model, 0, 0, children, 8, &n) == SQLITE_OK);
-  assert(n == 2 && !strcmp(children[0].key, "k2") && !strcmp(children[1].key, "k3"));
-  assert(rf_session_children_at(&model, 0, 1, children, 1, &n) == SQLITE_OK);
-  assert(n == 1 && !strcmp(children[0].key, "k3"));
-  assert(rf_session_children_at(&model, 5, 0, children, 8, &n) == SQLITE_RANGE);
+  /* The Agents picker reads contiguous children, never extra inbox rows. */
+  assert(model.children_count == 2);
+  assert(model.children[0].unit == 0 && model.children[1].unit == 0);
+  assert(!strcmp(model.children[0].key, "k2") && !strcmp(model.children[1].key, "k3"));
+  assert(!strcmp(model.children[1].title, sessions[2].title));
+  /* The caller may release both input arrays immediately after building. */
+  char first = sessions[2].title[0];
+  sessions[2].title[0] = requests[0].goal[0] = '\0';
+  assert(model.children[1].title[0] == first && !strcmp(model.units[0].title, "Rebuild the kiln"));
+  sessions[2].title[0] = first;
+  requests[0].goal[0] = 'R';
 
   RFSession reversed[] = { sessions[2], sessions[0] };
   reversed[1].unread = 0;
@@ -81,10 +85,8 @@ int main(void)
   assert(rf_session_build(reversed, 2, NULL, 0, &q, &model) == SQLITE_OK);
   assert(model.count == 1 && model.children_count == 1);
   q.unread = 0;
-  q.expanded = "request-a";
   assert(rf_session_build(reversed, 2, NULL, 0, &q, &model) == SQLITE_OK);
-  assert(model.count == 3 && model.units[1].disclosure && !strcmp(model.units[2].session_key, "k3"));
-  q.expanded = NULL;
+  assert(model.count == 1 && model.children_count == 1 && !strcmp(model.children[0].key, "k3"));
   /* Scope pi drops managed units and shows the ad-hoc session. */
   q.scope = RF_SCOPE_PI;
   assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);

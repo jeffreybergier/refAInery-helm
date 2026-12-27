@@ -20,8 +20,8 @@ static void load_agents(App *app)
   }
   if (rc==SQLITE_OK) rc = rf_session_build(members,count,request,has_request,&q,&p->smodel);
   free(members);
-  if (rc!=SQLITE_OK) { free(request); return; }
-  p->smodel.owned_requests = request;
+  free(request);
+  if (rc!=SQLITE_OK) return;
   for (size_t i=0;i<p->smodel.count;++i) {
     const RFUnit *root = &p->smodel.units[i];
     if (!root->has_session || strcmp(root->key,p->group)) continue;

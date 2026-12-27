@@ -1443,7 +1443,6 @@ static void sessions_rebuild(App *app)
 {
   Pane *p = app->pane;
   p->q.search = p->search;
-  p->q.expanded = NULL; /* Agent navigation lives inside the conversation. */
   int rc = rf_session_refresh(&app->store, &p->q, &p->smodel);
   p->count = rc == SQLITE_OK ? (long)p->smodel.count : 0;
   p->notice = rc == SQLITE_OK ? NULL : "Could not load sessions";

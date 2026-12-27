@@ -410,6 +410,74 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
   return 0;
 }
 
+/* @relation(RF-SW-HELM-006, scope=line, role=Implementation) */
+static const char *mail_sender(const cJSON *message)
+{
+  const cJSON *from = get(message, "from");
+  if (cJSON_IsArray(from)) from = cJSON_GetArrayItem(from, 0);
+  return cJSON_IsString(from) ? from->valuestring : str_or(from, "email");
+}
+
+/* Only the current page is staged. Never reconcile these rows as rooms. */
+int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
+{
+  char account[3*RF_ID_SIZE], folder[3*RF_ID_SIZE], key[3*RF_ID_SIZE];
+  if (!encode(account,sizeof account,q->account) || !encode(folder,sizeof folder,q->folder) ||
+      !encode(key,sizeof key,q->key)) return 0;
+  const char *field;
+  char *path;
+  switch (q->kind) {
+    case MAIL_ACCOUNTS:
+      field = "accounts"; path = sqlite3_mprintf("/api/mess/mail/accounts"); break;
+    case MAIL_FOLDERS:
+      field = "mailboxes"; path = sqlite3_mprintf("/api/mess/mail/mailboxes?account=%s",account); break;
+    case MAIL_LIST:
+      field = "messages";
+      path = sqlite3_mprintf("/api/mess/mail/list?account=%s&mailbox=%s%s%s",account,folder,*key ? "&page=" : "",key); break;
+    case MAIL_READ:
+      field = NULL;
+      path = sqlite3_mprintf("/api/mess/mail/read?account=%s&mailbox=%s&id=%s",account,folder,key); break;
+    default: return 0;
+  }
+  cJSON *doc = path ? json_get(noc,path) : NULL;
+  sqlite3_free(path);
+  const cJSON *rows = field ? get(doc,field) : NULL;
+  if (!(field ? cJSON_IsArray(rows) : cJSON_IsString(get(doc,"text"))) ||
+      number(doc,"errorCount") || cJSON_GetArraySize(rows) > 4096 ||
+      rf_store_begin(db) != SQLITE_OK) { cJSON_Delete(doc); return 0; }
+  sqlite3_stmt *s = NULL;
+  int ok = sql(db,"CREATE TABLE IF NOT EXISTS helm_mail_page(id TEXT,title TEXT,subtitle TEXT);DELETE FROM helm_mail_page") &&
+    sqlite3_prepare_v2(db->db,"INSERT INTO helm_mail_page VALUES(?,?,?)",-1,&s,NULL) == SQLITE_OK;
+  const cJSON *row;
+  cJSON_ArrayForEach(row,rows) {
+    const char *id = str(row,q->kind == MAIL_ACCOUNTS ? "name" : "id");
+    const char *title = str_or(row,q->kind == MAIL_LIST ? "subject" : "name");
+    char subtitle[RF_TITLE_SIZE];
+    if (q->kind == MAIL_LIST)
+      sqlite3_snprintf(sizeof subtitle,subtitle,"%s%.10s  %!.120s",cJSON_IsTrue(get(row,"seen")) ? "" : "Unread  ",str_or(row,"date"),mail_sender(row));
+    else utf8_copy(subtitle,sizeof subtitle,q->kind == MAIL_ACCOUNTS ? "Mailboxes" : str_or(row,"role"));
+    if (!ok || !id || !*id || strlen(id) >= RF_ID_SIZE) { ok = 0; break; }
+    ok = sqlite3_bind_text(s,1,id,-1,SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(s,2,*title ? title : "(No subject)",-1,SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(s,3,subtitle,-1,SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_step(s) == SQLITE_DONE && sqlite3_reset(s) == SQLITE_OK;
+  }
+  const char *next = str_or(doc,"nextPage");
+  if (ok && !field) {
+    char *text = sqlite3_mprintf("%s\n%s\n%s\n\n%s%s",str_or(doc,"subject"),mail_sender(doc),str_or(doc,"date"),
+      cJSON_IsTrue(get(doc,"htmlOnly")) ? "HTML only — open in NOC Mail" : str_or(doc,"text"),
+      cJSON_IsTrue(get(doc,"truncated")) ? "\n[Continues in NOC Mail]" : "");
+    ok = text && sqlite3_bind_text(s,2,text,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+    sqlite3_free(text);
+  } else if (ok && q->kind == MAIL_LIST && *next) {
+    sqlite3_clear_bindings(s);
+    ok = strlen(next) < RF_ID_SIZE && sqlite3_bind_text(s,1,next,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+  }
+  sqlite3_finalize(s);
+  cJSON_Delete(doc);
+  return finish(db,ok);
+}
+
 int rf_noc_mess(const RFNoc *noc, RFStore *db)
 {
   RoomSet rooms = {0};

@@ -119,6 +119,8 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, '1');
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'MESS', 'SDL did not open MESS');
   await pw('press', tab, 'Enter');
+  await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Chats', 'SDL did not open Chats');
+  await pw('press', tab, 'Enter');
   await waitFor(() => seen.history.includes(room), 'opening the SDL row did not request matching MESS history');
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'Fixture MESS', 'SDL did not open the real row');
   await waitFor(() => seen.media.some(([id, event, part]) => id === room && event === '$welcome' && part == null),
@@ -164,6 +166,8 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, '1');
   await waitFor(() => titleIs('MESS'), 'cached list unavailable');
   await pw('press', tab, 'Enter');
+  await waitFor(() => titleIs('Chats'), 'cached Chats unavailable');
+  await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture MESS'), 'cached thread unavailable');
   cachedOnly = false;
   await pw('press', tab, 'Tab');
@@ -178,7 +182,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     await pw('click', tab, '--selector', 'canvas');
   } else {
     await pw('press', tab, 'Escape');
-    await waitFor(() => titleIs('MESS'), 'SDL did not return to conversations');
+    await waitFor(() => titleIs('Chats'), 'SDL did not return to conversations');
+    await pw('press', tab, 'Escape');
+    await waitFor(() => titleIs('MESS'), 'SDL did not return to MESS');
     await pw('press', tab, 'Escape');
   }
   await waitFor(() => titleIs('refAInery / Foundry'), 'SDL did not return home');

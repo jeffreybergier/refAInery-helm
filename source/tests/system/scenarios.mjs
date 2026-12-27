@@ -210,9 +210,9 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
 
 // @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_start, role=Test)
 mess(30,'Persist LINE filter without retargeting sends',['RF-SYS-059','RF-SW-HELM-015'],async ({driver:d,fixture:f})=>{
-  await d.click('MESS'); await d.label(room); await d.click('LINE');
+  await d.click('MESS'); await d.click('Chats'); await d.label(room); await d.click('LINE');
   const filtered=s=>has(s,line) && !has(s,room) && !has(s,'Archive');
-  await d.wait(filtered,'only LINE'); await d.reload(); await d.click('MESS'); await d.wait(filtered,'restored LINE');
+  await d.wait(filtered,'only LINE'); await d.reload(); await d.click('MESS'); await d.click('Chats'); await d.wait(filtered,'restored LINE');
   await d.click(line); await d.label('Write a message'); await submit(d,'Filtered'); await settled(d,'Filtered');
   assert.equal(oneEffect(f.events,'Filtered').room,f.lineRoom);
 });

@@ -34,7 +34,7 @@ static void room_view(App *app, int i, double zoom)
   int baseline = side ? y-20 : box.y+box.h-32;
   rf_label(&app->ui,i ? "FLOOR" : "MESS",22,baseline,86,1,
            state == RF_STATE_NORMAL ? RF_ROW_TITLE : RF_CARD_SMALL);
-  rf_label(&app->ui,i ? "Sessions" : "Conversations",side ? 22 : 112,
+  rf_label(&app->ui,i ? "Sessions" : "Chats & Mail",side ? 22 : 112,
            baseline+(side ? 25 : 2),104,1,RF_CAPTION);
   if (!side) rf_icon(&app->ui,RF_ICON_NEXT,app->width-32,baseline+10,app->theme->brass);
 }
@@ -81,7 +81,13 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
     int left = app->multi ? 20 : 88;
-    rf_label(&app->ui,module_name(v->module),left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
+    const char *heading = v->screen == LIST && v->module == RF_MESS ?
+      workspace_title(app->panes[LIST].workspace) : module_name(v->module);
+    if (v->screen == LIST && v->module == RF_MESS) {
+      if (app->panes[LIST].workspace == MAIL_LIST) heading = app->mail.folder_name;
+      if (app->panes[LIST].workspace == MAIL_FOLDERS) heading = app->mail.query.account;
+    }
+    rf_label(&app->ui,heading,left+dx,22,app->width-left-(app->multi?104:58),1,RF_NAV_TITLE);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
@@ -198,6 +204,8 @@ static void draw_pane(App *app)
                24, list_top(app) + 24, app->width - 48, 1, RF_NOTE_MUTED);
   }
 #endif
+  if (app->pane->workspace >= MAIL_ACCOUNTS && app->networked)
+    status = app->mail.loading ? "Loading mail…" : "Mail · read only · refresh to update";
   if (tools_visible(app) && !app->pane->notice && !app->pane->writing && !strncmp(status,"NOC  /",6)) {
     const char *tiers[] = {"", "Goal & reports", "Conversation", "Activity", "Thinking"};
     if (app->pane->tier >= 1 && app->pane->tier <= 4) {

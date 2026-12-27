@@ -2,6 +2,8 @@
 #define RF_NOC_SYNC_H
 #include "noc_transport.h"
 #include "store.h"
+#include "mail.h"
+int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 #include "statistics.h"
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
 

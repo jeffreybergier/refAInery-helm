@@ -34,6 +34,17 @@ export async function services({floor, sms} = {}) {
     const hub = {...base,
       async callModule(role, method, input) {
         if (role !== 'mess') throw new Error('Unexpected module');
+        if (method === 'mess.mail') {
+          const {action, input:q} = input;
+          record({kind:method, action});
+          if (action === 'accounts') return {result:{accounts:[{name:'Test & Mail'},{name:'Offline'}]}};
+          if (q.account !== 'Test & Mail') return {status:503};
+          if (action === 'mailboxes') return {result:{mailboxes:[{name:'Inbox',id:'in+box'}]}};
+          if (q.mailbox !== 'in+box') return {status:400};
+          if (action === 'list') return {result:{messages:[{id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}]}],nextPage:q.page ? null : '2='}};
+          if (action === 'read' && q.id === 'a/b') return {result:{id:q.id,text:'Hello mail'}};
+          return {status:400};
+        }
         if (method === 'mess.read') {
           record({...input, kind:method});
           return input.id === lineRoom && input.event === '$helm-svc' ? {result:{...input}} : {status:503};

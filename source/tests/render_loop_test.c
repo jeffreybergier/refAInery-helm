@@ -400,6 +400,9 @@ int main(void)
   /* Neither the old lift rail nor an orphan divider belongs on solo home. */
   CHECK(pixels[0].r == app->theme->soot.r && pixels[20].r == app->theme->soot.r);
   SDL_Rect mess = card_box(app, 0);
+  /* A previous Mail request abandoned via the wide Home pane must not
+   * disable a new workspace menu when its result arrives late. */
+  app->mail.loading = 1;
   mess.x += pane_x(app, HOME);
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
@@ -417,6 +420,16 @@ int main(void)
   CHECK(pixels[0].r == app->theme->edge.r);
   advance_effects(app,app->enter_started+600);
   CHECK(pane_x(app, HOME) == 0 && pane_x(app, LIST) == 400);
+  CHECK(app->pane->count == 2);
+  activate_control(app, ELEM_ROWS + 1);
+  CHECK(app->leaf == LIST && app->pane->count == 1);
+  activate_control(app, ELEM_BACK);
+  CHECK(app->leaf == LIST && app->pane->count == 2);
+  activate_control(app, ELEM_ROWS);
+  CHECK(app->pane->count > 2);
+  activate_control(app, ELEM_BACK);
+  CHECK(app->leaf == LIST && app->pane->count == 2);
+  activate_control(app, ELEM_ROWS);
   /* iPhone 5: visible rows plus overscan exceed the store page limit. */
   SDL_SetWindowSize(app->window, 640, 1136);
   layout(app, app->window);

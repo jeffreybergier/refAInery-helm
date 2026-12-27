@@ -7,11 +7,26 @@ test('a trusted canvas click changes the painted screen and a real frame is read
   await withBrowser(async ({driver}) => {
     await driver.wait(s => s.labels.some(l => l.text === 'PLANT CONTROL'), 'home');
     await driver.click('MESS');
-    const screen = await driver.wait(s => s.title === 'MESS' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');
+    await driver.click('Chats');
+    const screen = await driver.wait(s => s.title === 'Chats' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');
     assert.equal(screen.trusted, true);
     const {state,png} = await driver.capture();
-    assert.equal(state.title,'MESS');
+    assert.equal(state.title,'Chats');
     assert.ok(png.length > 1000);
+  });
+});
+
+test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async () => {
+  await withBrowser(async ({driver:d,fixture:f}) => {
+    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
+    await d.click('Close'); await d.click('Older messages'); await d.label('Older letter');
+    await d.click('< Back'); await d.label('Inbox'); await d.click('< Back');
+    await d.click('Offline'); await d.label(/^Mail unavailable/);
+    await d.click('< Back'); await d.label('Test & Mail'); await d.click('< Back');
+    await d.click('Chats'); await d.label('Fixture LINE');
+    assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail').map(e=>e.action),
+      ['accounts','mailboxes','list','read','list','mailboxes','accounts','mailboxes','accounts']);
   });
 });
 
@@ -46,6 +61,7 @@ test('only Read acknowledges the selected room, and failed receipts remain actio
 test('Messages combines SMS and iMessage, leaving unrelated Matrix rooms in ALL', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
     await d.click('MESS');
+    await d.click('Chats');
     const all = await d.label('SMS');
     assert.ok(all.labels.some(l => l.text === 'Sam'));
     assert.ok(!all.controls.some(c => ['Matrix','iMessage','SMS'].includes(c.text)));
@@ -55,6 +71,7 @@ test('Messages combines SMS and iMessage, leaving unrelated Matrix rooms in ALL'
     await d.wait(grouped, 'both Apple services only');
     await d.reload();
     await d.click('MESS');
+    await d.click('Chats');
     await d.wait(grouped, 'Messages restored');
     await d.click('Sam');
     await d.label('SMS history');
@@ -73,6 +90,7 @@ test('Cleanroom survives reload and both finishes open real lists', {timeout:300
     await d.reload();
     await d.wait(light, 'moon icon after reload');
     await d.click('MESS');
+    await d.click('Chats');
     const all = await d.label('Fixture LINE');
     const row = all.labels.find(l => l.text === 'Fixture LINE');
     assert.ok(all.labels.some(l => l.text === 'LINE' && l.y > row.y && l.y < row.y+40));
@@ -84,6 +102,7 @@ test('Cleanroom survives reload and both finishes open real lists', {timeout:300
     assert.equal(filtered.labels.filter(l => l.text === 'LINE').length,1,'only the filter remains');
     await d.click('Use After Hours');
     await d.wait(async () => await d.count([255,163,120],{...bar,y:76}) > 60, 'amber unread bar');
+    await d.click('< Back');
     await d.click('< Back');
     await d.click('FLOOR');
     await d.label('Fixture FLOOR');

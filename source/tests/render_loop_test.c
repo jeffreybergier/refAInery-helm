@@ -595,11 +595,24 @@ int main(void)
   copied=SDL_GetClipboardText();
   CHECK(copied && !strcmp(copied,"One🍵two🍵"));
   SDL_free(copied);
+  /* Native idle loops may sleep after this frame. A delayed tap must
+   * start the slide before the reader is painted, not on the next input. */
+  app->animate_feedback=1;
   pointer(app,0,pad_x,pad_y,1); pointer(app,2,pad_x,pad_y,1);
   CHECK(!app->pane->reader.text);
-  document_tick(app,SDL_GetTicks()+500);
-  CHECK(app->pane->reader.text);
-  reader_close(&app->pane->reader);
+  app->pane->tap.when=SDL_GetTicks()-DOCUMENT_DOUBLE_MS-1;
+  CHECK(advance(app,0)==1 && app->pane->reader.text);
+  RFPresentation *slide=&app->pane->presentation;
+  CHECK(slide->kind==PRESENT_TEXT && slide->moving && slide->offset==app->height);
+  advance_effects(app,slide->start+PRESENT_MS);
+  CHECK(!slide->moving && !slide->offset);
+  CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame));
+  int done_x=frame.x+frame.w/2,done_y=frame.y+frame.h/2;
+  route_pointer(app,0,done_x,done_y,1); route_pointer(app,2,done_x,done_y,1);
+  CHECK(slide->moving && slide->dismiss==ELEM_CLOSE_TEXT);
+  advance_effects(app,slide->start+PRESENT_MS);
+  CHECK(!app->pane->reader.text && !slide->kind && !slide->moving);
+  app->animate_feedback=0;
   /* A poll can land between the first post-Done click and the end of
    * the double-tap window. Only the unchanged message may still open. */
   for (int changed=0;changed<2;changed++) {

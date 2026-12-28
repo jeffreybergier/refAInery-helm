@@ -3179,6 +3179,9 @@ static void advance_effects(App *app, Uint32 now)
       app->dirty=1;
     }
     app->pane=pane;
+    /* A delayed tap can open the reader. Start its transition in this
+     * frame, before native idle waits for another input event. */
+    if (i>=LIST) document_tick(app,now);
     tick_presentation(app,&pane->presentation,pane_layer(pane),now);
   }
   app->pane=&app->panes[app->leaf];
@@ -3348,7 +3351,6 @@ static int advance(App *app, int snapshot_chat)
   for (int i = LIST; i <= (int)app->leaf; ++i) {
     app->pane = &app->panes[i];
     Pane *pane = app->pane;
-    document_tick(app,now);
     double dt = pane->lv.fling ? (now - pane->tick_last) / 1000.0 : 0;
     pane->tick_last = now;
     if (dt > 0.033) dt = 0.033;

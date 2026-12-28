@@ -21,7 +21,9 @@
   "substr(CASE WHEN e.from_me THEN 'You: ' ELSE '' END || e.body,1,120) END " \
   "FROM entries e LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread AND m.id=e.id " \
   "WHERE e.module=threads.module AND e.thread=threads.id ORDER BY e.time DESC,e.id DESC LIMIT 1" \
-  "),'') FROM threads WHERE module=?1"
+  "),''),coalesce((SELECT max(o.state) FROM outbox o WHERE o.module=threads.module " \
+  "AND o.thread=threads.id AND o.state<>3 AND o.created>=strftime('%s','now')-86400),3) " \
+  "FROM threads WHERE module=?1"
 #define ENTRY_COLUMNS \
   "SELECT e.time,e.id,e.author,e.body,m.edited,m.redacted,m.thread_root,"
 #define ENTRY_COLUMNS2 \
@@ -1208,6 +1210,7 @@ int rf_store_draft_clear(RFStore *store, RFModule module, const char *thread)
 static int thread_preview(sqlite3_stmt *stmt, RFThread *row)
 {
   row->unread = sqlite3_column_int(stmt, 5);
+  row->outbox = (RFSendState)sqlite3_column_int(stmt, 7);
   int rc = copy_column(stmt, 6, row->preview, sizeof row->preview);
   if (rc == SQLITE_OK) {
     for (char *s = row->preview; *s; ++s) if (*s == '\n' || *s == '\r') *s = ' ';

@@ -9,9 +9,11 @@ typedef struct {
   char id[65],title[RF_TITLE_SIZE],sub[RF_TITLE_SIZE];
   RFRecRole role;
   int unread,divider;
+  int64_t stamp;
 } RFRecRow;
 typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
+  RFRecRow *menu;
   RFMarkdown document;
   unsigned revision;
   int valid,first,n,automatic,seen,pending,loaded;
@@ -62,11 +64,17 @@ static int rec_position(RFStore *db,const char *scope,const char *id)
   int pos=sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : 0;
   sqlite3_finalize(s); return pos;
 }
-static void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
+/* Adjacent pages overlap. Seek inclusively from the known first (or last,
+ * in reverse) row in rec_order. Only a disjoint jump needs OFFSET. */
+typedef struct { int direction; int64_t stamp; char id[65]; } RFRecSeek;
+static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int first,RFRecSeek seek)
 {
   char sql[2048];
   if (*scope) sqlite3_snprintf(sizeof sql,sql,
-    "SELECT id,title,publisher,NOT seen,stamp,summary FROM rec_visible WHERE %s ORDER BY stamp DESC,id LIMIT ?2 OFFSET ?3",rec_filter(scope));
+    "SELECT id,title,publisher,NOT seen,stamp,summary FROM rec_visible WHERE %s %s ORDER BY %s LIMIT ?2 OFFSET ?3",
+    rec_filter(scope),seek.direction>0 ? "AND stamp<=?4 AND (stamp<?4 OR id>=?5)" :
+    seek.direction<0 ? "AND stamp>=?4 AND (stamp>?4 OR id<=?5)" : "",
+    seek.direction<0 ? "stamp,id DESC" : "stamp DESC,id");
   else sqlite3_snprintf(sizeof sql,sql,
     "WITH RECURSIVE folders AS (SELECT DISTINCT id,title,parent FROM rec_folders WHERE stage=0),"
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "
@@ -80,18 +88,24 @@ static void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
     /* Compute the first feed before LIMIT/OFFSET, not from a previous cached row. */
     "SELECT *,role=4 AND lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id)<>4 "
     "FROM menu ORDER BY role,title COLLATE NOCASE,id LIMIT ?2 OFFSET ?3");
-  v->first=first; v->n=0;
+  int n=0,rc=SQLITE_DONE;
   sqlite3_stmt *s=rec_query(db,sql,scope);
-  if (!s) return;
-  sqlite3_bind_int(s,2,RF_PAGE_MAX); sqlite3_bind_int(s,3,first);
-  while (v->n<RF_PAGE_MAX && sqlite3_step(s)==SQLITE_ROW) {
-    RFRecRow *r=&v->rows[v->n++];
+  if (!s) return -1;
+  sqlite3_bind_int(s,2,limit); sqlite3_bind_int(s,3,seek.direction ? 0 : first);
+  if (seek.direction) {
+    sqlite3_bind_int64(s,4,seek.stamp);
+    sqlite3_bind_text(s,5,seek.id,-1,SQLITE_STATIC);
+  }
+  while (n<limit && (rc=sqlite3_step(s))==SQLITE_ROW) {
+    RFRecRow *r=&rows[seek.direction<0 ? limit-1-n : n];
+    ++n;
     sqlite3_snprintf(sizeof r->id,r->id,"%s",rec_column(s,0));
     sqlite3_snprintf(sizeof r->title,r->title,"%!.128s",rec_column(s,1));
     r->unread=sqlite3_column_int(s,3);
     if (*scope) {
       char age[32]="";
-      fmt_age(age,sizeof age,sqlite3_column_int64(s,4)/1000);
+      r->stamp=sqlite3_column_int64(s,4);
+      fmt_age(age,sizeof age,r->stamp/1000);
       sqlite3_snprintf(sizeof r->sub,r->sub,"%!.32s · %s  %!.80s",rec_column(s,2),age,rec_column(s,5));
     } else {
       r->role=(RFRecRole)sqlite3_column_int(s,2);
@@ -100,6 +114,14 @@ static void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
     }
   }
   sqlite3_finalize(s);
+  if (seek.direction<0 && n!=limit) return -1;
+  return rc==SQLITE_DONE || n==limit ? n : -1;
+}
+static inline void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
+{
+  v->first=first;
+  v->n=rec_fetch(db,v->rows,RF_PAGE_MAX,scope,first,(RFRecSeek){0});
+  if (v->n<0) v->n=0;
 }
 #endif
 #endif

@@ -441,7 +441,10 @@ static int work(void *opaque)
         w->sync.rec_absent=absent;
         changed|=record_poll(&w->sync.rec,absent ? RF_CONNECTING : result<0 ? RF_STALE : rec_more ? RF_CONNECTING : RF_CURRENT);
       }
-      if (result>0) ++w->sync.rec_revision;
+      /* Body hydration changes readers but never the subscription totals
+       * or article ordering. Catalog pages may include visible deltas. */
+      if (rec_catalog && result>0) ++w->sync.rec_revision;
+      if (!rec_catalog && result>0) ++w->sync.rec_body_revision;
       SDL_UnlockMutex(w->lock);
       if (changed || result>0) wake_ui(w);
     }

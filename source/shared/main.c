@@ -122,6 +122,7 @@ typedef struct {
   RFListView lv;
   long count;
   int win_first, win_n;
+  unsigned generation;
   size_t pending_n;
   RFThread win_threads[WIN_ROWS];
   RFEntry win_entries[WIN_ROWS];
@@ -207,6 +208,8 @@ typedef struct {
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
+  struct RFListLoader *loader;
+  unsigned next_generation;
   unsigned noc_revision;
   struct {
     int (*read)(char *,int);
@@ -886,6 +889,8 @@ static long reading_position(App *app, const char *id)
 static void chat_measure(App *app, int area);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
+typedef struct RFListLoader RFListLoader;
+#include "list_prefetch.h"
 #endif
 
 /* Preparation runs after input and physics, never during a draw. */
@@ -900,6 +905,9 @@ static void prepare_window(App *app)
   int chat = source.kind == RF_ROWS_ENTRIES && (app->pane->module == RF_MESS || app->pane->session_detail);
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
+#ifdef RF_NOC_CLIENT
+  if (source.kind==RF_ROWS_THREADS && app->pane->module==RF_MESS && prefetch_page(app,span,0)) return;
+#endif
   if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
   if (span.first >= span.end || (rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) {
@@ -913,7 +921,7 @@ static void prepare_window(App *app)
   if (over > WIN_OVER) over = WIN_OVER;
   long want = span.first > (size_t)over ? (long)span.first - over : 0;
   int need = visible_rows + 2 * over;
-  if (need > WIN_ROWS) need = WIN_ROWS;
+  if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
   size_t got = 0;
 #ifdef RF_BENCHMARK
   Uint64 began = SDL_GetPerformanceCounter();
@@ -1536,6 +1544,9 @@ static void refresh_list(App *app)
   }
   app->pane->win_first = -1;
   app->pane->win_n = 0;
+#ifdef RF_NOC_CLIENT
+  app->pane->generation=++app->next_generation;
+#endif
   app->dirty = 1;
 }
 
@@ -1847,6 +1858,7 @@ static int go(App *app, int next)
     chat_clear(app->pane);
     mail_cleanup(&app->pane->mail);
     rf_markdown_clear(&app->pane->rec.document);
+    free(app->pane->rec.menu);
     free(app->pane->mail.rows);
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
@@ -2691,6 +2703,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   if (app->text_pane && (event->type == SDL_TEXTINPUT || event->type == SDL_TEXTEDITING ||
       (event->type == SDL_KEYDOWN && event->key.keysym.sym != SDLK_ESCAPE)))
     app->pane = app->text_pane;
+#ifdef RF_NOC_CLIENT
+  if (app->loader && event->type==app->loader->wake) { app->dirty=1; return 1; }
+#endif
   switch (event->type) {
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
@@ -2930,19 +2945,44 @@ static int animating(const App *app)
   return 0;
 }
 
+#ifdef RF_SYSTEM_TEST
+/* Installed only on the UI connection. Do not collect SQL or bound values. */
+static unsigned ui_sql, prepared_sql;
+static double frame_started;
+static int count_statement(unsigned kind,void *ctx,void *statement,void *text)
+{
+  (void)kind; (void)ctx; (void)statement; (void)text;
+  ++ui_sql;
+  return 0;
+}
+#endif
+
 /* Returns -1 on close, 0 if clean/hidden, or 1 if the caller should render. */
 static int advance(App *app, int snapshot_chat)
 {
+#ifdef RF_SYSTEM_TEST
+  frame_started=emscripten_get_now();
+  ui_sql=0;
+#endif
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
-  if (app->networked) {
+  /* Keep the published revision pending through pointer release, momentum
+   * and the indicator fade (including wheel bursts). The final fade tick
+   * must also process deferred updates before the native loop sleeps. */
+  int scrolling=0;
+  for (int i=LIST;i<=app->leaf;i++) {
+    const Pane *p=&app->panes[i];
+    if (p->screen==LIST && (p->down || p->lv.fling || p->lv.bar)) scrolling=1;
+  }
+  if (app->networked && !scrolling) {
     RFSyncStatus old=app->sync;
     app->sync=rf_noc_status(app->noc);
     if (app->leaf>=LIST && app->panes[LIST].module==RF_REC) {
-      if (old.rec_revision!=app->sync.rec_revision) app->dirty=1;
+      if (old.rec_revision!=app->sync.rec_revision ||
+          (app->pane->workspace==REC_READER && old.rec_body_revision!=app->sync.rec_body_revision)) app->dirty=1;
       if (old.rec.state!=app->sync.rec.state || old.rec_absent!=app->sync.rec_absent ||
           old.failed!=app->sync.failed || old.unknown!=app->sync.unknown || old.queued!=app->sync.queued)
         rec_invalidate(app);
@@ -3010,9 +3050,9 @@ static int advance(App *app, int snapshot_chat)
     picker_fetch(app,assets ? "pack-assets" : "packs",picker->thread,assets ? picker->picker_pack : NULL);
     app->dirty=1;
   }
-  if (app->networked) mail_updates(app);
+  if (app->networked && !scrolling) mail_updates(app);
   unsigned revision = rf_noc_worker_revision(app->noc);
-  if (revision != app->noc_revision) {
+  if (!scrolling && revision != app->noc_revision) {
     app->noc_revision = revision;
     app->dirty = 1;
     for (int i=LIST; i<=app->leaf; ++i) {
@@ -3042,7 +3082,15 @@ static int advance(App *app, int snapshot_chat)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     if (rf_list_physics(&pane->lv, &model, list_height(app), dt)) app->dirty = 1;
-    if (rf_list_bar_tick(&pane->lv, pane->down || pane->lv.fling, now)) app->dirty = 1;
+    if (rf_list_bar_tick(&pane->lv, pane->down || pane->lv.fling, now)) {
+      app->dirty = 1;
+#ifdef RF_NOC_CLIENT
+      if (!pane->lv.bar && scrolling && app->loader) {
+        SDL_Event wake={.type=app->loader->wake};
+        SDL_PushEvent(&wake);
+      }
+#endif
+    }
   }
   if (app->dirty && !app->background) {
     /* Reading anchors preserve scroll position only. Receipts require Read. */
@@ -3069,6 +3117,9 @@ static void benchmark_step(App *app, Uint32 now)
 {
   RFBench *b = &app->bench;
   if (app->networked || b->step >= RF_BENCH_STEPS || !SDL_TICKS_PASSED(now, b->due)) return;
+  /* Home animates for 4.5 seconds, not a fixed number of presents. Start
+   * the idle probe only after that intentional animation has finished. */
+  if (!b->step && app->factory_moving) { b->due=now+16; return; }
   unsigned step = b->step++;
   b->due = now + 16;
   Uint64 input_at = SDL_GetPerformanceCounter();
@@ -3108,6 +3159,9 @@ static void benchmark_step(App *app, Uint32 now)
 /* Draw once. Snapshots read the backbuffer before SDL presents it. */
 static int render_frame(App *app, const char *snapshot)
 {
+#ifdef RF_SYSTEM_TEST
+  prepared_sql=ui_sql;
+#endif
   draw(app);
   if (snapshot && !app->dirty && !animating(app))
     return save_frame(app, snapshot) < 0 ? -1 : 1;
@@ -3116,6 +3170,7 @@ static int render_frame(App *app, const char *snapshot)
 #endif
   SDL_RenderPresent(app->renderer);
 #ifdef RF_SYSTEM_TEST
+  rf_observe_metrics(prepared_sql,ui_sql-prepared_sql,app->ui.misses,emscripten_get_now()-frame_started);
   rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving ||
                      app->panes[LIST].presentation.moving || app->pane->presentation.moving);
 #endif
@@ -3514,11 +3569,15 @@ start_session: ;
   int open_rc = rf_store_open(&app->store, path);
   boot("boot: store-open-rc=%d\n", open_rc);
   if (open_rc != SQLITE_OK) goto cleanup;
+#ifdef RF_SYSTEM_TEST
+  sqlite3_trace_v2(app->store.db,SQLITE_TRACE_STMT,count_statement,NULL);
+#endif
   rf_store_trace = NULL;
   boot("boot: store-open-ok\n");
 #ifdef RF_NOC_CLIENT
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
+    app->loader=loader_open(path);
     app->writable = rf_noc_worker_writable(app->noc);
     if (!rf_noc_worker_start(app->noc)) app->pane->notice = "NOC worker unavailable";
     boot("boot: worker-started\n");
@@ -3649,6 +3708,7 @@ cleanup:
      * store goes away. */
     draft_flush(app);
 #ifdef RF_NOC_CLIENT
+    loader_close(app->loader);
     rf_noc_worker_close(app->noc);
 #endif
     rf_store_close(&app->store);
@@ -3657,6 +3717,7 @@ cleanup:
     for (int i=LIST;i<=READER_DEPTH;++i) {
       reader_close(&app->panes[i].reader);
       rf_markdown_clear(&app->panes[i].rec.document);
+      free(app->panes[i].rec.menu);
       mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].mail.rows);
     }

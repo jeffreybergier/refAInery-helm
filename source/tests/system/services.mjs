@@ -12,7 +12,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
+export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -61,6 +61,9 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown,
           }
           if (q.mailbox !== 'in+box') return {status:400};
           if (action==='move' || action==='flag') return {result:{status:'queued'}};
+          if (action==='list' && scrollRows) return {result:{messages:Array.from({length:scrollRows},(_,i)=>({
+            id:`mail${i}`, subject:`Letter ${i}`, from:[{email:`sender${i}@example.org`}],seen:i%2===0,date:'2026-12-27'
+          })),nextPage:null}};
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',date:'2026-12-27',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
@@ -103,6 +106,8 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown,
         }
         if (method === 'mess.conversations') {
           const conversations = response.result.conversations;
+          for (let i=0;i<scrollRows;i++) conversations.push({id:`!scroll${i}:fixture.test`,title:`Room ${i}`,
+            provider:'matrix',account:'fixture',service:'line',timestamp:5000-i,sendText:false});
           conversations.find(r => r.id === room).timestamp = echo ? 901 : 900;
           if (sms) conversations.push({id:'!sms:fixture.test',title:'Sam (iMessage)',service:'sms',
             provider:'matrix',account:'fixture',timestamp:800,sendText:false});
@@ -126,6 +131,9 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown,
           const row = response.result.rows[0].session;
           row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', runId:'run-sdl', agentId:'agent-001'};
           row.unread = true;
+          for (let i=0;i<scrollRows;i++) response.result.rows.push({revision:'1',session:{...row,
+            key:(1000+i).toString(16).padStart(64,'0'),title:`Session ${i}`,modified:10000-i,
+            managed:{...row.managed,requestId:`request-${i}`,runId:`run-${i}`}}});
           if (fixture.state.queuedLink) {
             response.result.requests=[{id:'request-sdl',title:'Queued fixture',status:'queued',rootAgent:'root'}];
             response.result.rows=[];

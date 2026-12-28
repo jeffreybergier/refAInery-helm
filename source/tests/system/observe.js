@@ -27,6 +27,9 @@ Module.probe = (() => {
     text(text, x, y, w, h, size, pixels) {
       state.labels.push({screen:pane.screen, text, x:x+pane.x, y, w, h, size, pixels});
     },
+    metrics(prepare,draw,misses,work) {
+      state.metrics = {prepare,draw,misses,work,time:performance.now()};
+    },
     present(moving) {
       // WebGL's back buffer is not preserved after the current animation frame.
       if (copy.width !== canvas.width) copy.width = canvas.width;

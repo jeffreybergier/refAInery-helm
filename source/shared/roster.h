@@ -62,16 +62,10 @@ static void conversation_cell(App *app, SDL_Rect box, const RFThread *item, cons
     .detail_tone=CELL_SIGNAL, .unread=item->unread,
     .subtitle=*item->preview ? item->preview : "No cached messages",
     .selected=child && !strcmp(child->thread,item->id)};
-  /* One bounded committed-state lookup per visible MESS row; accepted sends never mark. */
-  if (app->networked && list->module==RF_MESS) {
-    int urgent=0;
-    RFSendState mark=RF_QUEUED;
-    if (rf_store_thread_send_state(&app->store,list->module,item->id,(int64_t)time(NULL)-86400,
-                                   &urgent,&mark)==SQLITE_OK && urgent) {
-      snprintf(text,sizeof text,"OUTBOX · %s",outbox_label(mark));
-      cell.subtitle=text;
-      if (mark==RF_FAILED) cell.subtitle_tone=CELL_ALERT;
-    }
+  if (app->networked && list->module==RF_MESS && item->outbox!=RF_ACCEPTED) {
+    snprintf(text,sizeof text,"OUTBOX · %s",outbox_label(item->outbox));
+    cell.subtitle=text;
+    if (item->outbox==RF_FAILED) cell.subtitle_tone=CELL_ALERT;
   }
   rf_cell_draw(&app->ui,box,cell,state);
 }

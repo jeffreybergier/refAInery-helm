@@ -67,7 +67,7 @@ static void rec_prepare(App *app)
   Pane *p=app->pane;
   RFRecView *v=&p->rec;
   int reader=p->workspace==REC_READER;
-  unsigned revision=app->sync.rec_revision;
+  unsigned revision=app->sync.rec_revision+(reader ? app->sync.rec_body_revision : 0);
   if (!v->valid || (!p->down && (v->revision!=revision || (reader && v->loaded && v->document.width!=app->width)))) {
     v->valid=1; v->revision=revision;
     if (reader) rec_reader(app,p);
@@ -81,8 +81,16 @@ static void rec_prepare(App *app)
       v->pending=rec_scalar(&app->store,"SELECT EXISTS(SELECT 1 FROM rec_pending)","");
       p->count=rec_count(&app->store,p->thread);
       v->n=0;
+      p->generation=++app->next_generation;
       v->status[0]=0;
       if (p->workspace==REC_SOURCES) {
+        /* Materialize the menu once per revision, never per scroll page. */
+        RFRecRow *menu=calloc((size_t)p->count,sizeof *menu);
+        int n=menu ? rec_fetch(&app->store,menu,(int)p->count,"",0,(RFRecSeek){0}) : -1;
+        free(v->menu);
+        v->menu=menu;
+        if (n>=0) p->count=n;
+        else { p->count=0; p->notice="Could not load subscriptions"; }
         sqlite3_stmt *s=rec_query(&app->store,"SELECT status FROM rec_state WHERE stage=0","");
         const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
         if (!strcmp(status,"invalid")) strcpy(v->status,"Invalid OPML · Last good subscriptions retained");
@@ -99,8 +107,16 @@ static void rec_prepare(App *app)
     const RFMarkdown *d=&v->document;
     for (int i=rf_md_first(d,(int)visible.first-10);i<d->count && d->runs[i].row<(int)visible.end-4;i++)
       if (d->runs[i].image) (void)rec_picture(app,p,d->runs[i].url,1);
-  } else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n)
-    rec_window(&app->store,v,p->thread,visible.first>8 ? (int)visible.first-8 : 0);
+  } else if (p->workspace==REC_ITEMS && prefetch_page(app,visible,1)) return;
+  else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n) {
+    int first=visible.first>WIN_OVER ? (int)visible.first-WIN_OVER : 0;
+    if (p->workspace==REC_ITEMS) rec_window(&app->store,v,p->thread,first);
+    else if (v->menu && first<p->count) {
+      v->first=first;
+      v->n=SDL_min(WIN_ROWS,(int)p->count-first);
+      memcpy(v->rows,v->menu+first,v->n*sizeof *v->menu);
+    }
+  }
 }
 static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {

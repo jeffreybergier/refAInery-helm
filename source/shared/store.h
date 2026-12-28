@@ -32,6 +32,7 @@ typedef struct {
   char provider[RF_SMALL_SIZE];
   char kind[RF_SMALL_SIZE];
   int unread;
+  RFSendState outbox; /* RF_ACCEPTED means no recent outstanding send. */
 } RFThread;
 typedef struct {
   RFKey key;

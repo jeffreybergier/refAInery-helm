@@ -110,6 +110,8 @@ for (const retry of [false,true]) mess(retry?14:13,retry?'Retry checks the origi
     assert.equal(sends(f).length,1);
     assert.deepEqual(f.events.filter(e=>e.kind==='reject').map(e=>e.op),[op]);
     assert.ok(!f.events.some(e=>e.kind==='effect'));
+    await d.click('< Back');
+    await d.label('OUTBOX · FAILED');
   });
 for (const reconnect of [false,true]) mess(reconnect?16:15,reconnect?'Reconnect and drain the queue in order':'Queue while disconnected',delivery,
   async ({driver:d,fixture:f,capture})=>{

@@ -22,12 +22,17 @@ Use the sibling `refAInery-noc`, `refAInery-mess` and `refAInery-spec` checkouts
 node --test source/tests/system/{harness,floor-sample}.test.mjs
 podman compose run --rm wasm-preview system-test
 node --test source/tests/system/smoke.test.mjs
+node --test source/tests/system/scroll.test.mjs
 node source/tests/system/run.mjs --list
 node source/tests/system/run.mjs                      # all cases, sequential
 node source/tests/system/run.mjs HELM-MESS-017 HELM-FLOOR-004
 ```
 
 Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumented `build/wasm-system/` must **never** be staged in `build/noc-helm/`. The normal `wasm-preview` build has neither test hook. The test build uses a per-tab IndexedDB and Web Lock name to isolate reused loopback ports, without requesting persistent storage. It retains the NOC context, shared SQLite code, durability path and authorization checks. Closing the tab ends the session; Chromium may retain synthetic origin data. The fixture closes listeners and removes its temporary server directory. No shared preview, service restart, clipboard mutation, real provider, or agent execution is required.
+
+## Connected list performance
+
+For RF-SWT-HELM-011, the scroll suite drives 86 wheel pulses in each direction on connected fixture lists. It checks movement, rendered rows, scope changes and zero UI SQLite statements from input through presentation. The worker's reads are intentionally excluded. Work time includes SDL submission and label observation; intervals also include WebGL readback, browser scheduling and the test driver. Cache misses count text bakes, not GPU time. Report p95/p99 against the 60 Hz targets, not as a physical device prediction. The iOS benchmark in the README is a separate synthetic timeline and idle regression, not the connected list workload.
 
 ## Interactive FLOOR design review
 

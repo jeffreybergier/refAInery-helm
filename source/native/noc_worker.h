@@ -32,7 +32,7 @@ int rf_noc_link_result(RFNocWorker *worker);
 typedef struct { int state; int64_t success; } RFSyncRow;
 typedef struct {
   RFSyncRow floor, mess, mail, history, rec;
-  unsigned rec_revision;
+  unsigned rec_revision, rec_body_revision;
   int rec_absent;
   int selected, stopped, refreshing, backfilling, hydrating;
   int queued, unknown, failed, counts_missing;

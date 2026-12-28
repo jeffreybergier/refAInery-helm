@@ -30,7 +30,29 @@
     if (q.has('wheel')) {
       const point = {clientX:x, clientY:y, bubbles:true, cancelable:true};
       canvas.dispatchEvent(new MouseEvent('mousemove', point));
-      canvas.dispatchEvent(new WheelEvent('wheel', {...point, deltaY:Number(q.get('wheel'))}));
+      const wheel=()=>canvas.dispatchEvent(new WheelEvent('wheel', {...point, deltaY:Number(q.get('wheel'))}));
+      const frames=Math.min(240,Number(q.get('frames')));
+      if (!frames) wheel();
+      else {
+        const samples=[];
+        const target=document.getElementById('helm-frame');
+        delete aim.dataset.samples;
+        let last=0;
+        function tick() {
+          const s=JSON.parse(target.dataset.state);
+          const pane=s.panes.find(p=>p.screen===s.leaf);
+          if (last && s.frame!==last) samples.push({...s.metrics,pos:pane.pos,
+            rows:s.labels.filter(l=>l.screen===s.leaf && l.size===17 && l.y>pane.top).length});
+          last=s.frame;
+          if (samples.length>=frames || performance.now()-start>8000) {
+            aim.dataset.samples=JSON.stringify(samples);
+            return;
+          }
+          wheel(); requestAnimationFrame(tick);
+        }
+        const start=performance.now();
+        requestAnimationFrame(tick);
+      }
     }
     const field = document.activeElement;
     if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && q.has('ime')) {

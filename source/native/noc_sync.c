@@ -738,7 +738,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
 
 typedef struct {
   sqlite3_int64 row, now;
-  int refresh;
+  int refresh, more;
   char page[RF_CURSOR_SIZE], head[RF_ID_SIZE], newest[RF_ID_SIZE];
   const char *next;
 } HistoryJob;
@@ -1360,6 +1360,9 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
         "DELETE FROM thread_replies WHERE module=%d AND thread=%Q;"
         "DELETE FROM entry_meta WHERE module=%d AND thread=%Q;"
         "DELETE FROM noc_assets WHERE room=%Q",module,id,module,id,module,id,module,id,id));
+    /* next belongs to value; only signal a committed continuation, not
+     * the server cursor beyond an already cached watermark. */
+    if (ok && job) job->more = *job->next != 0;
     if (ok && next) memcpy(cursor, next, strlen(next) + 1);
     offset = older;
     cJSON_Delete(value);
@@ -1481,6 +1484,7 @@ int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange 
   if (!valid || !history(noc, db, module, id, &job, 1, 0, NULL)) (void)checkpoint(db, &job, 1);
   else {
     change->module = module;
+    change->more = job.more;
     snprintf(change->id, sizeof change->id, "%s", id);
   }
   return 1;

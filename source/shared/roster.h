@@ -37,6 +37,13 @@ static const Pane *cell_destination(const App *app, const Pane *parent)
   return app->multi && next<=app->leaf ? &app->panes[next] : NULL;
 }
 
+static const char *session_subtitle(const RFUnit *u)
+{
+  if (*u->preview) return u->preview;
+  if (u->has_entries) return "Transcript available";
+  return u->has_session ? "No messages yet" : "Waiting for a session";
+}
+
 static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
 {
   char age[32]="";
@@ -44,7 +51,7 @@ static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *ch
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
     .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .value=age,
-    .subtitle=*u->preview ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session",
+    .subtitle=session_subtitle(u),
     .detail=*u->status ? u->status : "Pi", .unread=u->unread,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,
     .selected=child && !strcmp(child->group,u->key)

@@ -502,6 +502,9 @@ static int work(void *opaque)
       if (activity_changed) wake_ui(w);
       if (relevant && (!strcmp(change.id,current) || (change.module == RF_FLOOR &&
           rf_noc_tier(&db,current) >= 3 && rf_group_contains(&db,current,change.id)))) publish_revision(w);
+      /* Skip only the idle delay. Recheck stop, foreground requests, poll
+       * deadlines and the durable fair queue before fetching another page. */
+      if (change.more) continue;
     }
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);

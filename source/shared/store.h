@@ -128,6 +128,7 @@ typedef struct {
   char j_received[RF_SMALL_SIZE];
   char d_first[RF_SMALL_SIZE];
   char d_last[RF_SMALL_SIZE];
+  int has_entries; /* Local projection, never written to session metadata. */
 } RFSession;
 /* Durable run request (NOC requests array). */
 typedef struct {

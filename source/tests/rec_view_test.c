@@ -64,6 +64,57 @@ static void check_collections(App *a)
   rf_ui_purge(&a->ui);
 }
 
+static void check_history_states(App *a)
+{
+  Pane *p=a->pane;
+  p->screen=DETAIL; p->module=RF_MESS;
+  a->sync.mess.state=RF_CURRENT;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Loading messages…"));
+  a->sync.history.state=RF_STALE;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Messages unavailable · retrying"));
+  p->count=1;
+  assert(!history_hint(a)); /* Keep the last committed window readable. */
+  p->count=0;
+  a->sync.history.state=RF_UNAUTHORIZED;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Access denied"));
+  a->sync.history.state=RF_CURRENT;
+  assert(history_hint(a) && !strcmp(history_hint(a),"No messages yet"));
+  p->module=RF_FLOOR;
+  a->sync.history.state=RF_OFFLINE;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Transcript unavailable · retrying"));
+  p->screen=LIST;
+  assert(!history_hint(a));
+  /* 640x1136 at 2x, excluding the 20-point status bar. */
+  a->width=320; a->height=548;
+  assert(hit(a,38,505)==ELEM_NEW_GOAL);
+  assert(hit(a,47,520)==ELEM_SCOPE);
+  p->screen=HOME; p->module=0;
+  a->sync=(RFSyncStatus){0};
+}
+
+static void check_floor_preview(App *a)
+{
+  RFSession s={.key="session",.title="Test"};
+  RFSessionQuery q={.scope=RF_SCOPE_ALL};
+  RFSessionModel model={0};
+  assert(!rf_store_begin(&a->store));
+  assert(!rf_store_session(&a->store,&s));
+  assert(!rf_store_entry(&a->store,RF_MESS,s.key,"same",1,"S","other room"));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),"No messages yet"));
+  assert(!rf_store_entry(&a->store,RF_FLOOR,s.key,"card",1,"Agent",""));
+  assert(!sqlite3_exec(a->store.db,"INSERT INTO documents VALUES"
+    "(2,'session','card','',0,'rf-md-1','desc:1',1,'',7,'**Doc**','[]','','')",NULL,NULL,NULL));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),"Transcript available"));
+  strcpy(s.answer,"Plain preview");
+  assert(!rf_store_session(&a->store,&s));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),s.answer));
+  rf_session_clear(&model);
+  assert(!rf_store_rollback(&a->store));
+}
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
 {
@@ -74,6 +125,9 @@ int main(void)
   a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
   a->theme=&rf_after_hours; layout(a,a->window);
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  check_floor_preview(a);
+  check_history_states(a);
+  layout(a,a->window);
   assert(sqlite3_exec(a->store.db,"INSERT INTO rec_sources VALUES(0,'" SRC "','News',1,0,100);"
     "INSERT INTO rec_items VALUES(0,'" ITEM "','" SRC "',100,'Story','Author','','','full','ref',0);"
     "INSERT INTO rec_bodies VALUES('ref','# Hello',7);INSERT INTO rec_state VALUES(0,'configured',NULL)",NULL,NULL,NULL)==SQLITE_OK);

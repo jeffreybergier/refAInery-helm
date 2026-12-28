@@ -93,10 +93,17 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       char expected[100] = "/api/mess/history?id=deep&format=doc-v1";
       if (long_page > 1) snprintf(expected, sizeof expected, "/api/mess/history?id=deep&format=doc-v1&from=%d", long_page);
       assert(!strcmp(path, expected));
-      snprintf(response, sizeof response,
-        "{\"messages\":[{\"id\":\"$%d\",\"sender\":\"s\",\"text\":\"page\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"47d86dc89b69f54e5c6c63bd05af2c485035d6c9352e02ec8cc7ad89571e680a\",\"bytes\":4,\"offset\":0,\"nextOffset\":null,\"markdown\":\"page\",\"assets\":[]}}],\"next\":\"%d\"}",
-        long_page, long_page + 1);
-      json = long_page == 13 ? "{\"messages\":[],\"next\":null}" : response;
+      int first=(long_page-1)*30;
+      int end=first+30<4096 ? first+30 : 4096;
+      int used=snprintf(response,sizeof response,"{\"messages\":[");
+      for (int i=first;i<end;++i) {
+        used+=snprintf(response+used,sizeof response-used,
+          "%s{\"id\":\"$%d\",\"sender\":\"s\",\"text\":\"page\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"47d86dc89b69f54e5c6c63bd05af2c485035d6c9352e02ec8cc7ad89571e680a\",\"bytes\":4,\"offset\":0,\"nextOffset\":null,\"markdown\":\"page\",\"assets\":[]}}",i==first ? "" : ",",i);
+        assert((size_t)used<sizeof response);
+      }
+      if (end<4096) snprintf(response+used,sizeof response-used,"],\"next\":\"%d\"}",long_page+1);
+      else strcpy(response+used,"],\"next\":null}");
+      json=response;
       ++long_page;
     } else if (!strcmp(path, "/api/mess/history?id=room&format=doc-v1"))
       json = changed ? "{\"messages\":[{\"id\":\"$new\",\"sender\":\"S\",\"text\":\"new\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"c47b345a5e3a17520c7462c813aaf69ec81a079739731ea42cb5bc929d35bd2e\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"new\",\"assets\":[]}},{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"6a1575b525c6606a02c201a6d4cb643160618990799a158de125135080289268\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"one\",\"assets\":[]}}],\"next\":\"not-needed\"}" :
@@ -356,7 +363,7 @@ int main(void)
   assert(change.module == RF_FLOOR && !strcmp(change.id, KEY));
   assert(count("SELECT count(*) FROM requests") == 1);
   assert(count("SELECT length(markdown) FROM documents WHERE module=2 AND slot=0") == 4000);
-  assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0]);
+  assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0] && !change.more);
   assert(!rf_noc_backfill(&noc, &db, 102, &change) && calls == 3);
   assert(count("SELECT count(*) FROM entries") == 2);
   fail = 0;
@@ -367,6 +374,7 @@ int main(void)
   assert(sqlite3_total_changes(db.db) == writes);
   changed = 1;
   assert(rf_noc_mess(&noc, &db) && rf_noc_backfill(&noc, &db, 202, &change));
+  assert(!change.more); /* The saved head wins over the peer’s next cursor. */
   assert(count("SELECT count(*) FROM entries WHERE module=1") == 3);
   int prior_calls = calls;
   char lines[14][128];
@@ -405,15 +413,17 @@ int main(void)
   assert(rf_noc_outbox_init(&db) && !rf_noc_backfill(&noc, &db, 205, &change));
   long_page = 1;
   assert(rf_noc_mess(&noc, &db));
-  for (int i = 1; i <= 13; ++i) {
+  for (int i = 1; i <= 137; ++i) {
     assert(rf_noc_backfill(&noc, &db, 206, &change) && long_page == i + 1);
-    if (i == 8) {
+    assert(change.more==(i<137) && !strcmp(change.id,"deep"));
+    if (i == 68) {
       rf_store_close(&db);
       assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
     }
   }
   assert(!rf_noc_backfill(&noc, &db, 207, &change));
-  assert(count("SELECT count(*) FROM entries WHERE thread='deep'") == 12);
+  assert(count("SELECT count(*) FROM entries WHERE thread='deep'") == 4096);
+  assert(count("SELECT count(*) FROM documents WHERE module=1 AND owner='deep' AND slot=-1 AND state=1")==4096);
   rf_store_close(&db); unlink(file);
   puts("backfill-test ok");
 }

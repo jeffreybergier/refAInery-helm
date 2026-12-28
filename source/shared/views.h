@@ -133,6 +133,23 @@ static View live_view(App *app)
   return v;
 }
 
+#ifdef RF_NOC_CLIENT
+static const char *history_hint(const App *app)
+{
+  const Pane *p=app->pane;
+  if (p->screen!=DETAIL || p->request_only || p->view_root[0] || p->count || p->pending_n) return NULL;
+  int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
+  int history=app->sync.history.state;
+  int chat=p->module==RF_MESS;
+  if (app->sync.stopped) return "Sync stopped";
+  if (history==RF_UNAUTHORIZED || health==RF_UNAUTHORIZED) return "Access denied";
+  if (history<0 || (history==RF_CONNECTING && health<0))
+    return chat ? "Messages unavailable · retrying" : "Transcript unavailable · retrying";
+  if (history==RF_CONNECTING) return chat ? "Loading messages…" : "Loading transcript…";
+  return chat ? "No messages yet" : "Empty transcript";
+}
+#endif
+
 static void draw_pane(App *app)
 {
 #ifdef RF_SYSTEM_TEST
@@ -181,10 +198,8 @@ static void draw_pane(App *app)
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
-    if (p->screen==DETAIL && !p->request_only && !p->view_root[0] && !p->count && !p->pending_n &&
-        health>0 && app->sync.history.state>0)
-      rf_label(&app->ui,p->module==RF_MESS ? "No messages yet" : "Empty transcript",
-               24,detail_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+    const char *history=history_hint(app);
+    if (history) rf_label(&app->ui,history,24,detail_top(app)+24,app->width-48,2,RF_NOTE_MUTED);
     if (p->screen==LIST && p->workspace==CHAT_LIST && !p->count && health>0)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
                24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);

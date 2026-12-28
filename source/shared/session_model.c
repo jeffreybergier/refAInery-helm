@@ -54,6 +54,7 @@ static int lower_contains(const char *hay, const char *needle)
 
 static void update_preview(RFUnit *u, const RFSession *s)
 {
+  u->has_entries |= s->has_entries;
   const char *text = s->answer[0] ? s->answer : s->prompt;
   if (*text && (!u->preview[0] || s->modified > u->updated)) {
     snprintf(u->preview, sizeof u->preview, "%s", text);

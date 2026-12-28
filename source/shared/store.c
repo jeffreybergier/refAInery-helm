@@ -509,7 +509,8 @@ int rf_store_session_drop(RFStore *store, const char *key)
 
 #define SESSION_COLUMNS "SELECT key,title,modified,unread,cwd,goal,prompt,answer,"
 #define SESSION_COLUMNS2 "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
-#define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent FROM sessions"
+#define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent," \
+  "EXISTS(SELECT 1 FROM entries WHERE module=2 AND thread=sessions.key) FROM sessions"
 
 static int read_session(sqlite3_stmt *stmt, RFSession *row)
 {
@@ -536,6 +537,7 @@ static int read_session(sqlite3_stmt *stmt, RFSession *row)
   if (rc == SQLITE_OK) rc = copy_column(stmt, 20, row->d_first, sizeof row->d_first);
   if (rc == SQLITE_OK) rc = copy_column(stmt, 21, row->d_last, sizeof row->d_last);
   if (rc == SQLITE_OK) rc = copy_column(stmt, 22, row->m_parent, sizeof row->m_parent);
+  if (rc == SQLITE_OK) row->has_entries = sqlite3_column_int(stmt, 23);
   return rc;
 }
 

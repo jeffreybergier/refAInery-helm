@@ -24,6 +24,7 @@ typedef struct {
   int managed;
   int unread;
   int has_session;
+  int has_entries;
   int has_request;
   int64_t created_ms; /* Goal receipt or first Pi activity; zero if unknown. */
   int64_t updated;

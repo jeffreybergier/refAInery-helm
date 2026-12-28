@@ -124,6 +124,21 @@ int main(void)
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);
   a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
   a->theme=&rf_after_hours; layout(a,a->window);
+  /* First registered event is SDL_USEREVENT. A connected list-loader
+   * redraw must not swallow a targeted native keyboard layout event. */
+  RFListLoader loader={.wake=SDL_USEREVENT};
+  a->loader=&loader;
+  a->keyboard_fraction=0.25;
+  SDL_Event wake={.type=SDL_USEREVENT};
+  input(a,a->window,&wake);
+  assert(a->height==600);
+  wake.user.data1=a;
+  input(a,a->window,&wake);
+  assert(a->height==450);
+  a->keyboard_fraction=0;
+  input(a,a->window,&wake);
+  assert(a->height==600);
+  a->loader=NULL;
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
   check_floor_preview(a);
   check_history_states(a);

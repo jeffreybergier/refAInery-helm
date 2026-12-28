@@ -242,7 +242,9 @@ typedef struct {
   Pane *pane, *mail_pending;
   int leaf;
   Pane *captured, *hovered, *text_pane, *resume_editor;
-  int viewport_w, viewport_h, width, height, multi, offset;
+  /* Finger coordinates and native editors use the full drawable. Pane
+   * drawing and hit tests use the content origin below viewport_top. */
+  int viewport_w, viewport_h, viewport_top, width, height, multi, offset;
   /* Fractions of full viewport height, independent of Retina backing scale. */
   double keyboard_fraction, editor_fraction;
   int mouse_x, mouse_y, down_x, down_offset, gesture;
@@ -680,7 +682,7 @@ static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
   if (p->goal_open || !has_composer(p) || !p->writing) return 0;
-  if (app->editor_fraction > 0 && app->height < app->viewport_h) {
+  if (app->editor_fraction > 0 && app->height < app->viewport_h - app->viewport_top) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
     return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - caption_height(app) - toolbar_height(app) - 48));
   }
@@ -1472,9 +1474,9 @@ static void draw(App *app)
   (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
   (void)SDL_RenderClear(app->renderer);
   if (app->multi) {
-    SDL_Rect surface = { 0, 0, app->viewport_w, app->height };
+    SDL_Rect surface = { 0, app->viewport_top, app->viewport_w, app->height };
     for (int i = HOME; i <= (int)app->leaf; ++i) {
-      SDL_Rect bounds = { pane_x(app, i), 0, app->width, app->height };
+      SDL_Rect bounds = { pane_x(app, i), app->viewport_top, app->width, app->height };
       if (bounds.x >= app->viewport_w || bounds.x + bounds.w <= 0) continue;
       app->pane = &app->panes[i];
       (void)SDL_RenderSetViewport(app->renderer, &bounds);
@@ -2724,25 +2726,27 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   app->pane = &app->panes[app->leaf];
 }
 
-static void layout(App *app, SDL_Window *window)
+static void layout_surface(App *app, int w, int h, int top)
 {
-  int w = 0, h = 0;
-  SDL_GetWindowSize(window, &w, &h);
-#ifdef __IPHONEOS__
-  rf_ios_view_points(window, &w, &h);
-#endif
-  if (w <= 0 || h <= 0) return;
+  if (w <= 0 || h <= top) return;
   /* Scale down only when the window is smaller than the basic controls. */
   int shorter = w < h ? w : h;
   double scale = shorter < 320 ? 320.0 / shorter : 1.0;
   int width = (int)(w * scale + 0.5), full = (int)(h * scale + 0.5);
-  int height = full - (int)(full * app->keyboard_fraction + 0.5);
+  top = (int)(top * scale + 0.5);
+  int height = full - top - (int)(full * app->keyboard_fraction + 0.5);
   int multi = w >= 2 * MIN_PANE;
   /* A temporary window size during suspension can leave SDL inset even
    * when the final layout is unchanged. Refit the whole drawable first. */
   (void)SDL_RenderSetViewport(app->renderer, NULL);
   (void)SDL_RenderSetLogicalSize(app->renderer, width, full);
-  if (width == app->viewport_w && full == app->viewport_h && height == app->height && multi == app->multi) return;
+  if (top) {
+    SDL_Rect content = {0, top, width, full - top};
+    (void)SDL_RenderSetViewport(app->renderer, &content);
+  }
+  if (width == app->viewport_w && full == app->viewport_h && top == app->viewport_top &&
+      height == app->height && multi == app->multi) return;
+  app->viewport_top = top;
   cancel_pointer(app);
   clear_hover(app);
   int old_height = app->height;
@@ -2785,6 +2789,16 @@ static void layout(App *app, SDL_Window *window)
   app->dirty = 1;
 }
 
+static void layout(App *app, SDL_Window *window)
+{
+  int w = 0, h = 0, top = 0;
+  SDL_GetWindowSize(window, &w, &h);
+#ifdef __IPHONEOS__
+  top = rf_ios_view_points(window, &w, &h);
+#endif
+  layout_surface(app, w, h, top);
+}
+
 static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
   if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
@@ -2821,6 +2835,12 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   if (app->text_pane && (event->type == SDL_TEXTINPUT || event->type == SDL_TEXTEDITING ||
       (event->type == SDL_KEYDOWN && event->key.keysym.sym != SDLK_ESCAPE)))
     app->pane = app->text_pane;
+  /* The first registered loader wake can also be SDL_USEREVENT. Only
+   * the editor addresses its relayout request to this application. */
+  if (event->type==SDL_USEREVENT && event->user.data1==app) {
+    layout(app,window);
+    return 1;
+  }
 #ifdef RF_NOC_CLIENT
   if (app->loader && event->type==app->loader->wake) { app->dirty=1; return 1; }
 #endif
@@ -2828,11 +2848,6 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
     case SDL_APP_LOWMEMORY: release_textures(app); break;
-#ifdef __IPHONEOS__
-    case SDL_USEREVENT:
-      if (event->user.data1 == app) layout(app, window);
-      break;
-#endif
     case SDL_APP_WILLENTERBACKGROUND:
       app->background = 1;
       draft_flush(app);
@@ -2868,14 +2883,15 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
         route_pointer(app, 0, (int)(event->tfinger.x * app->viewport_w),
-                      (int)(event->tfinger.y * app->viewport_h), 0);
+                      (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
       }
       break;
     case SDL_FINGERMOTION:
     case SDL_FINGERUP:
       if (app->finger_active && event->tfinger.fingerId == app->finger) {
         route_pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
-                      (int)(event->tfinger.x * app->viewport_w), (int)(event->tfinger.y * app->viewport_h), 0);
+                      (int)(event->tfinger.x * app->viewport_w),
+                      (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
         if (event->type == SDL_FINGERUP) app->finger_active = 0;
       }
       break;
@@ -3768,6 +3784,7 @@ start_session: ;
 #ifdef __IPHONEOS__
       if (editor_visible(app)) {
         SDL_Rect box = editor_frame(app);
+        box.y += app->viewport_top;
         if (!rf_ios_editor_show(window, app, box, app->viewport_w, app->viewport_h,
                                 app->theme->ink, editor_value(app->text_pane), app->text_pane->search_on)) {
           stop_text(app);

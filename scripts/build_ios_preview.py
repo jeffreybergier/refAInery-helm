@@ -97,6 +97,15 @@ def prepare_sdl():
            '    UIWindow *uiwindow = ((SDL_WindowData *) window->driverdata)->uiwindow;\n\n    if (fullscreen)',
            '    if (fullscreen)')
     change(source, 'src/video/uikit/SDL_uikitviewcontroller.m', '        BOOL rotate = NO;\n', '')
+    # Back the entire screen on legacy UIKit. HELM reserves the actual bar
+    # overlap inside that drawable instead of presenting a smaller GL layer.
+    change(source, 'src/video/uikit/SDL_uikitviewcontroller.m',
+           '@synthesize window;', '''@synthesize window;
+
+- (BOOL)wantsFullScreenLayout
+{
+    return ![self respondsToSelector:@selector(topLayoutGuide)];
+}''')
     # Keep a driver-specific render error instead of the generic one so
     # renderer failures stay diagnosable from the app's boot log.
     change(source, 'src/render/SDL_render.c',

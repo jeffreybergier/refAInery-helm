@@ -1111,6 +1111,45 @@ int main(void)
   CHECK(app->leaf==LIST && app->pane->module==RF_FLOOR);
   app->networked = app->writable = 1;
   app->pane->q = (RFSessionQuery){0};
+  /* Retina: the drawable spans the screen, the content starts below the
+   * status bar. The same touch must reach the same row with a keyboard. */
+  SDL_SetWindowSize(app->window,320,568);
+  layout_surface(app,320,568,20);
+  SDL_Rect content;
+  SDL_RenderGetViewport(app->renderer,&content);
+  CHECK(content.y==20 && content.h==548 && app->height==548);
+  SDL_Event finger={.type=SDL_FINGERDOWN};
+  finger.tfinger.x=77.f/640;
+  finger.tfinger.y=1050.f/1136;
+  input(app,app->window,&finger);
+  CHECK(app->pane->y_down==505 && app->pane->pressed==ELEM_NEW_GOAL);
+  finger.type=SDL_FINGERUP;
+  finger.tfinger.y=1090.f/1136;
+  input(app,app->window,&finger);
+  CHECK(!app->pane->goal_open);
+  finger.type=SDL_FINGERDOWN;
+  input(app,app->window,&finger);
+  CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_SCOPE);
+  finger.type=SDL_FINGERUP;
+  finger.tfinger.y=1050.f/1136;
+  input(app,app->window,&finger);
+  CHECK(!app->pane->list_menu);
+  app->keyboard_fraction=216.0/568;
+  layout_surface(app,320,568,20);
+  CHECK(app->height==332);
+  finger.type=SDL_FINGERDOWN;
+  finger.tfinger.y=440.f/1136;
+  input(app,app->window,&finger);
+  CHECK(app->pane->y_down==200);
+  finger.type=SDL_FINGERMOTION;
+  finger.tfinger.y=400.f/1136;
+  input(app,app->window,&finger);
+  CHECK(app->pane->y_last==180);
+  finger.type=SDL_FINGERUP;
+  input(app,app->window,&finger);
+  app->keyboard_fraction=0;
+  SDL_SetWindowSize(app->window,390,740);
+  layout(app,app->window);
   RFRequest job = { .status = "running" };
   for (int i = 0; i < 70; ++i) {
     snprintf(job.id, sizeof job.id, "request-%03d", i);

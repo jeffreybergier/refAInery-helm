@@ -134,6 +134,57 @@ static cJSON *json_get(const RFNoc *noc, const char *path)
   return json_poll(noc, path, NULL);
 }
 
+/* Only roots are eligible. The agents array also describes worker-only roles. */
+int rf_noc_roots(const RFNoc *noc, RFStore *db)
+{
+  cJSON *doc=json_get(noc,"/api/roots"), *item, *agent;
+  if (!doc) return 0;
+  const cJSON *ids=get(doc,"roots"), *agents=get(doc,"agents");
+  const char *def=str(doc,"defaultRoot");
+  int n=cJSON_GetArraySize(ids), found=0;
+  if (!cJSON_IsArray(ids) || n>RF_ROOT_LIMIT || rf_store_begin(db)!=SQLITE_OK) {
+    cJSON_Delete(doc); return 0;
+  }
+  sqlite3_stmt *q=NULL;
+  int ok=sql(db,"DELETE FROM noc_roots") && sqlite3_prepare_v2(db->db,
+    "INSERT INTO noc_roots(id,name,preferred) VALUES(?1,?2,?3)",-1,&q,NULL)==SQLITE_OK;
+  cJSON_ArrayForEach(item,ids) {
+    const char *id=cJSON_GetStringValue(item), *name=NULL;
+    if (!ok || !id || !*id || strlen(id)>128) { ok=0; break; }
+    cJSON_ArrayForEach(agent,agents) {
+      if (!strcmp(id,str_or(agent,"id"))) { name=str(agent,"name"); break; }
+    }
+    int preferred=def && !strcmp(def,id);
+    found+=preferred;
+    ok=sqlite3_reset(q)==SQLITE_OK && sqlite3_bind_text(q,1,id,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_bind_text(q,2,name && *name ? name : id,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_bind_int(q,3,preferred)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+  }
+  sqlite3_finalize(q); cJSON_Delete(doc);
+  if (ok && (!n || found) && rf_store_commit(db)==SQLITE_OK) return 1;
+  (void)rf_store_rollback(db); return 0;
+}
+
+int rf_store_roots(RFStore *db, RFRoots *roots)
+{
+  sqlite3_stmt *q=NULL;
+  if (sqlite3_prepare_v2(db->db,"SELECT id,name,preferred FROM noc_roots ORDER BY rowid",-1,&q,NULL)!=SQLITE_OK) return 0;
+  RFRoots next={0};
+  int rc, selected=-1;
+  while ((rc=sqlite3_step(q))==SQLITE_ROW && next.count<RF_ROOT_LIMIT) {
+    int i=next.count++;
+    utf8_copy(next.ids[i],sizeof next.ids[i],(const char *)sqlite3_column_text(q,0));
+    utf8_copy(next.names[i],sizeof next.names[i],(const char *)sqlite3_column_text(q,1));
+    if (sqlite3_column_int(q,2)) next.selected=i;
+    if (roots->count && !strcmp(roots->ids[roots->selected],next.ids[i])) selected=i;
+  }
+  sqlite3_finalize(q);
+  if (rc!=SQLITE_DONE) return 0;
+  if (selected>=0) next.selected=selected;
+  *roots=next;
+  return 1;
+}
+
 static void fill_session(RFSession *s, const cJSON *session)
 {
   memset(s, 0, sizeof *s);

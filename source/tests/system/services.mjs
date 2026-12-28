@@ -126,7 +126,7 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
         if (floor && method.startsWith('floor.')) return floor(method,input);
         const response = await base.call(method,input);
         if (method === 'floor.submit' && response.result?.requestId)
-          record({kind:method, goal:input.goal, operationId:input.operationId});
+          record({kind:method, goal:input.goal, root:input.root, operationId:input.operationId});
         if (method === 'floor.sessionSnapshot') {
           const row = response.result.rows[0].session;
           row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', runId:'run-sdl', agentId:'agent-001'};

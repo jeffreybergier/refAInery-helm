@@ -45,6 +45,7 @@ int rf_noc_outbox_init(RFStore *db)
   int ok = rf_assets_init(db) && rf_rec_init(db) && sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
+    "CREATE TABLE IF NOT EXISTS noc_roots(id TEXT PRIMARY KEY,name TEXT NOT NULL,preferred INTEGER NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
     "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
@@ -129,7 +130,7 @@ static int rec_overlay(RFStore *db,const RFSend *send)
 }
 
 static int queue(RFStore *db, RFModule module, const char *thread, const char *text,
-                 const char *kind, const char *path, const char *artwork, const char *draft)
+                 const char *kind, const char *path, const char *artwork, const char *draft, const char *root)
 {
   if (!text) text = "";
   int rich = artwork && *artwork;
@@ -174,6 +175,21 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
     sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(t);
   sqlite3_finalize(q);
+  if (ok && root) {
+    /* Freeze the chosen root with the draft, not at first network delivery. */
+    cJSON *goal=cJSON_CreateObject();
+    char *wire=goal && cJSON_AddStringToObject(goal,"operationId",send.operation) &&
+      cJSON_AddStringToObject(goal,"goal",text) && cJSON_AddStringToObject(goal,"root",root)
+      ? cJSON_PrintUnformatted(goal) : NULL;
+    q=NULL;
+    ok=wire && sqlite3_prepare_v2(db->db,"UPDATE noc_intents SET payload=?1 WHERE operation=?2 "
+      "AND EXISTS(SELECT 1 FROM noc_roots WHERE id=?3)",-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_bind_text(q,1,wire,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_bind_text(q,2,send.operation,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_bind_text(q,3,root,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_step(q)==SQLITE_DONE && sqlite3_changes(db->db)==1;
+    sqlite3_finalize(q); cJSON_free(wire); cJSON_Delete(goal);
+  }
   if (ok && module==RF_REC) ok=rec_overlay(db,&send);
   if (ok && kind) {
     q = NULL;
@@ -210,20 +226,25 @@ int rf_rec_queue(RFStore *db,const char *id,int read,const char *scope_cursor)
   /* rec_overlay compares the displayed scope revision inside queue's write
    * transaction. Never silently widen a tap to include a just-arrived row. */
   if (scope_cursor && (!read || strlen(scope_cursor)<38 || strlen(scope_cursor)>128)) return 0;
-  return queue(db,RF_REC,id,scope_cursor ? scope_cursor : read ? "1" : "0",NULL,NULL,NULL,NULL);
+  return queue(db,RF_REC,id,scope_cursor ? scope_cursor : read ? "1" : "0",NULL,NULL,NULL,NULL,NULL);
 }
 // @relation(RF-SW-REC-009, scope=range_end)
 
 int rf_noc_queue(RFStore *db, RFModule module, const char *thread, const char *text,
                  const char *artwork)
 {
-  return queue(db, module, thread, text, NULL, NULL, artwork, text);
+  return queue(db, module, thread, text, NULL, NULL, artwork, text, NULL);
 }
 
 int rf_noc_queue_draft(RFStore *db, RFModule module, const char *thread,
                        const char *text, const char *artwork, const char *draft)
 {
-  return queue(db, module, thread, text, NULL, NULL, artwork, draft);
+  return queue(db, module, thread, text, NULL, NULL, artwork, draft, NULL);
+}
+
+int rf_noc_queue_goal(RFStore *db, const char *text, const char *root)
+{
+  return root && *root && queue(db,RF_FLOOR,"",text,NULL,NULL,NULL,text,root);
 }
 
 int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *session,
@@ -234,7 +255,7 @@ int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *sess
   char path[RF_ID_SIZE + 64];
   if (action == RF_NOC_PROMPT) {
     snprintf(path, sizeof path, "/api/pi-sessions/%s/prompt", session);
-    return queue(db, RF_FLOOR, session, text, "prompt", path, NULL, text);
+    return queue(db, RF_FLOOR, session, text, "prompt", path, NULL, text, NULL);
   }
   if (action != RF_NOC_STEER || !request || strncmp(request, "request-", 8) ||
       !request[8] || strlen(request) >= RF_OPERATION_SIZE ||
@@ -242,7 +263,7 @@ int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *sess
       !agent || strncmp(agent, "agent-", 6) || strlen(agent) < 9 || strlen(agent) > 12 ||
       agent[6 + strspn(agent + 6, "0123456789")]) return 0;
   snprintf(path, sizeof path, "/api/requests/%s/agents/%s/steer", request, agent);
-  return queue(db, RF_FLOOR, session, text, "steer", path, NULL, text);
+  return queue(db, RF_FLOOR, session, text, "steer", path, NULL, text, NULL);
 }
 
 static char *payload(sqlite3_stmt *q, RFModule module, int prompt)

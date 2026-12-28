@@ -8,6 +8,11 @@
 #define RF_ID_SIZE 1025
 #define RF_SMALL_SIZE 65
 #define RF_TITLE_SIZE 513
+#define RF_ROOT_LIMIT 32
+typedef struct {
+  int count, selected;
+  char ids[RF_ROOT_LIMIT][129], names[RF_ROOT_LIMIT][RF_TITLE_SIZE];
+} RFRoots;
 #define RF_TEXT_SIZE 3073
 /* Largest flat-encoded compose artwork selection (see parts.h): 16 entries of
  * pack(<=70) + asset(<=128) + offset, plus the NUL. */

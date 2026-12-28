@@ -323,9 +323,13 @@ int main(void)
   app->networked = app->writable = 1;
   CHECK(list_top(app) == 44 && header_icon(app,0).y == 0);
   int pane_width = app->width;
+  app->pane->roots=(RFRoots){.count=2,.ids={"gufo","astra"},.names={"GUFO","Astra"}};
   for (int width = 320; width <= 430; ++width) {
     app->width = width;
     SDL_Rect field = composer_box(app), button = queue_box(app);
+    SDL_Rect root=root_box(app);
+    CHECK(field.x+field.w<=root.x && root.x+root.w<=button.x);
+    CHECK(hit(app,root.x+3,root.y+3)==ELEM_ROOT);
     CHECK(chip_box(app, 0).x == field.x);
     int right = field.x - 4;
     for (int i = 0; i < 4; ++i) {
@@ -340,6 +344,10 @@ int main(void)
   CHECK(hit(app, goal_field.x, goal_field.y) == ELEM_COMPOSER);
   CHECK(!compose_ready(app));
   strcpy(app->pane->draft, "one\ntwo");
+  activate_control(app,ELEM_ROOT);
+  CHECK(app->pane->list_menu==ELEM_ROOT && menu_count(app->pane)==2);
+  activate_control(app,ELEM_ROOT_OPTION+1);
+  CHECK(app->pane->roots.selected==1 && !strcmp(app->pane->draft,"one\ntwo"));
   CHECK(hit(app, goal.x, goal.y) == ELEM_QUEUE);
   CHECK(list_top(app) + list_height(app) <= goal_field.y);
   CHECK(goal.y + goal.h <= chip_box(app, 0).y);

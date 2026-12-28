@@ -15,6 +15,11 @@ static RFStore db;
 
 int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
 {
+  if (!strcmp(path,"/api/roots")) {
+    assert(!body && sqlite3_get_autocommit(db.db));
+    r->data=strdup("{\"defaultRoot\":\"local\",\"roots\":[\"paid\",\"local\"],\"agents\":[{\"id\":\"worker\"},{\"id\":\"paid\",\"name\":\"Paid\"},{\"id\":\"local\",\"name\":\"Local\"}]}");
+    r->length=strlen(r->data); r->status=200; return 1;
+  }
   if (noc->origin && !strncmp(noc->origin, "mail", 4)) {
     assert(!body && sqlite3_get_autocommit(db.db));
     const char *reply = !strcmp(noc->origin,"mail-empty") ? "{\"revision\":\"" KEY "\",\"accounts\":[]}" :
@@ -28,6 +33,8 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   if (noc->origin && !strcmp(noc->origin, "expired")) { r->status = 401; return 1; }
   if (noc->origin && !strcmp(noc->origin, "crash")) {
     assert(body && sqlite3_get_autocommit(db.db));
+    if (!strcmp(path,"/api/requests")) assert(strstr(body,"\"root\":\"paid\""));
+    else assert(!strstr(body,"\"root\":"));
     _exit(73); /* server received POST, client dies before recording ACK */
   }
   if (noc->origin && !strcmp(noc->origin, "recover")) {
@@ -235,7 +242,14 @@ int main(void)
   assert(sqlite3_exec(db.db,"DELETE FROM outbox; DELETE FROM noc_intents",NULL,NULL,NULL) == SQLITE_OK);
   for (int i = 0; i < 5; ++i) {
     if (i == 0) assert(rf_noc_queue(&db, RF_MESS, "room", "chat", NULL));
-    if (i == 1) assert(rf_noc_queue(&db, RF_FLOOR, "", "goal", NULL));
+    if (i == 1) {
+      RFRoots roots={0};
+      assert(rf_noc_roots(&noc,&db) && rf_store_roots(&db,&roots));
+      assert(roots.count==2 && roots.selected==1 && !strcmp(roots.names[0],"Paid"));
+      assert(!rf_noc_queue_goal(&db,"goal","worker"));
+      assert(rf_noc_queue_goal(&db,"goal",roots.ids[0]));
+      assert(sqlite3_exec(db.db,"DELETE FROM noc_roots",NULL,NULL,NULL)==SQLITE_OK);
+    }
     if (i >= 2) assert(rf_noc_queue_floor_action(&db, i == 2 ? RF_NOC_REPLY : i == 3 ? RF_NOC_STEER : RF_NOC_PROMPT,
                                                   KEY, "request-test", "agent-123", "message"));
     rf_store_close(&db);

@@ -226,7 +226,7 @@ static int work(void *opaque)
   char previous[RF_ID_SIZE] = "";
   int backlog = 0, assets = 0;
   unsigned turns = 0;
-  Uint32 mail_poll=SDL_GetTicks()-60000u;
+  Uint32 mail_poll=SDL_GetTicks()-60000u, roots_poll=SDL_GetTicks()-60000u;
   int mail_work=0, mail_phase=0, rec_more=0, rec_bodies=0;
   while (!SDL_AtomicGet(&w->stop)) {
     /* Artwork and page continuations must not each trigger a full list poll. */
@@ -237,6 +237,10 @@ static int work(void *opaque)
       if (!manual && w->profile.writable) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
       count_outbox(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
+      if (w->profile.writable && (manual || SDL_GetTicks()-roots_poll>=60000u)) {
+        if (rf_noc_roots(&noc,&db)) roots_poll=SDL_GetTicks();
+        else roots_poll=SDL_GetTicks()-50000u; /* Retry after ten seconds. */
+      }
       int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
       if (SDL_AtomicGet(&w->stop)) break;
       int mess = rf_noc_poll(&noc, &db, RF_MESS, "");

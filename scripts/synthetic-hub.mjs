@@ -165,6 +165,8 @@ const hub = {
   onMessChange: () => () => {},
   status: async () => ({ available: true, fixture: true }),
   call: async (method, input) => {
+    if (method === 'floor.roots') return { result: { defaultRoot:'root', roots:['other','root'],
+      agents:[{id:'root',name:'Local'},{id:'other',name:'Planner'},{id:'worker',name:'Worker only'}] } };
     if (method === 'floor.sessionSnapshot') return { result: { requests: [], rows: [
       { session: { key: session, title: revision === 1 ? 'Fixture FLOOR' : 'Fixture FLOOR updated',
         modified: 500 + revision }, revision: String(revision) },

@@ -423,10 +423,16 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
   await d.click('Close');
   await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.edit();
   await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
+  await d.click('Local');
+  const menu=await d.wait(s=>has(s,'Planner'),'eligible agents');
+  assert.ok(!has(menu,'Worker only'));
+  await capture('root-menu');
+  await d.click('Planner');
+  await d.wait(s=>!has(s,'Local') && has(s,'Planner'),'selected goal agent');
   await d.click('Goal');
   await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'Describe a new goal…') &&
     f.events.some(e=>e.kind==='floor.submit'),'submitted without leaving list');
-  assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>e.goal),[draft]);
+  assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>[e.goal,e.root]),[[draft,'other']]);
 });
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);

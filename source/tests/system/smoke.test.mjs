@@ -3,6 +3,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser.mjs';
 
+test('HELM home highlights AI in both themes', {timeout:30000}, async () => {
+  await withBrowser(async ({driver:d}) => {
+    for (const [width,accent] of [[320,[255,163,120]], [1100,[0,95,225]]]) {
+      await d.resize(width);
+      if (width===1100) await d.click('Use Cleanroom');
+      const s = await d.label('nery');
+      assert.equal(s.title,'refAInery');
+      const [ref,ai,nery] = ['ref','AI','nery'].map(text=>s.labels.find(l=>l.text===text));
+      assert.ok(ref.x<ai.x && ai.x<nery.x && ref.y===ai.y && ai.y===nery.y);
+      // Wait for the theme transition veil to clear before checking color.
+      await d.wait(async () => (await d.count(accent,{x:ai.x,y:ai.y,w:nery.x-ai.x,h:ai.h}))>25,
+                   'accent-colored AI');
+    }
+  });
+});
+
 // @relation(RF-SWT-HELM-008, scope=line, role=Test)
 test('one global sync header reports partial failure, offline and recovery', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
@@ -36,7 +52,7 @@ test('one global sync header reports partial failure, offline and recovery', {ti
 
 test('a trusted canvas click changes the painted screen and a real frame is readable', {timeout:30000}, async () => {
   await withBrowser(async ({driver}) => {
-    await driver.wait(s => s.labels.some(l => l.text === 'PLANT CONTROL'), 'home');
+    await driver.wait(s => s.labels.some(l => l.text === 'HELM'), 'home');
     await driver.click('MESS');
     await driver.click('Chats');
     const screen = await driver.wait(s => s.title === 'Chats' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');
@@ -53,7 +69,7 @@ test('wide Chats preserves Home and MESS, then opens the room to the right', {ti
     await d.click('MESS'); await d.click('Chats');
     const list=await d.label('Fixture LINE');
     assert.deepEqual(list.panes.map(p=>p.screen),[0,1,2]);
-    assert.ok(list.labels.some(l=>l.screen===0 && l.text==='PLANT CONTROL'));
+    assert.ok(list.labels.some(l=>l.screen===0 && l.text==='HELM'));
     const mail=list.labels.find(l=>l.screen===1 && l.text==='Mail');
     assert.ok(mail && mail.x<list.panes[2].x);
     await d.click('Fixture LINE');
@@ -69,7 +85,7 @@ test('wide Chats preserves Home and MESS, then opens the room to the right', {ti
 test('Mail hydrates while Home is open and reads locally after reload without MESS', {timeout:45000}, async()=>{
   const mailSync={enabled:true};
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.label('PLANT CONTROL');
+    await d.label('HELM');
     await d.wait(()=>f.events.some(e=>e.batch),'background body batch');
     await d.click('Sync Status');
     await d.label('Up to date');

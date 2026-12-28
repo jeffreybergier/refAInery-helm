@@ -41,14 +41,15 @@ emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werro
   source/shared/session_model.c source/shared/text_canvas.c \
   source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \
   source/native/noc_media.c \
-  "$src/SDL2_gfxPrimitives.o" "$src/SDL2_rotozoom.o" "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/foundry.js"
+  "$src/SDL2_gfxPrimitives.o" "$src/SDL2_rotozoom.o" "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/helm.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers
 # so the full host Clang can analyze the WASM translation units separately.
 sysroot="$(em-config CACHE)/sysroot"
 mkdir -p "$src/analyzer-sysroot"
 cp -R "$sysroot/include" "$src/analyzer-sysroot/"
+rm -f "$out/foundry.js" "$out/foundry.css" "$out/foundry.wasm"
 rm -f "$out"/*workspace*.mjs "$out"/workspace.html "$out"/workspace.css "$out"/noc-actions.mjs
-cp source/web/index.html source/web/foundry.css source/web/boot.js \
+cp source/web/index.html source/web/helm.css source/web/boot.js \
   source/web/noc-protocol.mjs source/web/noc-worker.mjs source/web/noc-storage.mjs "$out/"
 if [ -n "$flags" ]; then
   # The observer and input adapter must never be served by ordinary HELM.

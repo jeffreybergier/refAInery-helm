@@ -108,6 +108,7 @@ static UIImage *room(SDL_Renderer *renderer, const RFTheme *theme)
   UIView *panel_;
   UITextField *server_, *token_;
   UILabel *title_, *message_;
+  UIView *wordmark_;
   UIButton *connect_, *back_, *forget_;
   CGFloat keyboard_;
   BOOL saved_, retry_, confirm_, busy_;
@@ -182,8 +183,25 @@ static UIImage *room(SDL_Renderer *renderer, const RFTheme *theme)
   [self addSubview:room_];
   panel_ = [[[UIView alloc] initWithFrame:CGRectMake(0,0,280,424)] autorelease];
   [self addSubview:panel_];
-  [[self label:@"PLANT CONTROL" y:4 size:13] setTextColor:ink(theme_->brass)];
-  title_ = [self label:nil y:32 size:29];
+  [[self label:@"HELM" y:4 size:13] setTextColor:ink(theme_->brass)];
+  // Separate runs also work on iOS 5, before UILabel supported attributed text.
+  wordmark_ = [[[UIView alloc] initWithFrame:CGRectMake(20,30,240,36)] autorelease];
+  [wordmark_ setIsAccessibilityElement:YES];
+  [wordmark_ setAccessibilityLabel:@"refAInery"];
+  [panel_ addSubview:wordmark_];
+  CGFloat x = 0;
+  for (NSString *part in [NSArray arrayWithObjects:@"ref", @"AI", @"nery", nil]) {
+    UILabel *run = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
+    [run setBackgroundColor:[UIColor clearColor]];
+    [run setFont:[UIFont boldSystemFontOfSize:29]];
+    [run setTextColor:ink([part isEqualToString:@"AI"] ? theme_->brass : theme_->ink)];
+    [run setText:part];
+    [run sizeToFit];
+    [run setFrame:CGRectMake(x,0,[run frame].size.width,36)];
+    x = CGRectGetMaxX([run frame]);
+    [wordmark_ addSubview:run];
+  }
+  title_ = [self label:@"Account" y:32 size:29];
   [title_ setFrame:CGRectMake(20,30,240,36)];
   [self label:@"Server URL" y:82 size:14];
   server_ = [self field:@"https://noc.example.com" y:108 secure:NO];
@@ -279,7 +297,8 @@ static UIImage *room(SDL_Renderer *renderer, const RFTheme *theme)
   [server_ setEnabled:!saved_ && !retry_];
   [token_ setText:nil];
   [token_ setEnabled:!retry_];
-  [title_ setText:saved_ ? @"Account" : @"Foundry"];
+  [title_ setHidden:!saved_];
+  [wordmark_ setHidden:saved_];
   [back_ setHidden:!saved_];
   [forget_ setHidden:!saved_];
   [forget_ setTitle:@"Sign Out" forState:UIControlStateNormal];

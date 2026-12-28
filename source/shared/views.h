@@ -44,8 +44,8 @@ static void room_view(App *app, int i, double zoom)
 static void home(App *app)
 {
   int compact = app->height < 560;
-  rf_label(&app->ui,"PLANT CONTROL",22,compact ? 6 : 18,160,1,RF_ACCENT);
-  rf_label(&app->ui,"Foundry",21,compact ? 26 : 42,app->width-44,1,RF_LARGE_TITLE);
+  rf_label(&app->ui,"HELM",22,compact ? 6 : 18,160,1,RF_ACCENT);
+  rf_wordmark(&app->ui,21,compact ? 26 : 42);
   for (int i=0;i<(app->networked ? RF_ROOM_COUNT : 2);i++) room_view(app,i,0);
 }
 

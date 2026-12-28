@@ -52,7 +52,7 @@ export function sampleStats(s, sessions) {
     const assistantResponses = buckets.reduce((a,b)=>a+b.responses,0), toolCalls=buckets.reduce((a,b)=>a+b.toolCalls,0);
     const usage = sampleUsage(assistantResponses);
     return {firstActivity:iso(first),lastActivity:iso(last),spanMs,assistantResponses,toolCalls,usage,
-      activity:{widthMs,buckets,delegations},byModel:[{provider:'sample',model:'Foundry Mini',usage}],
+      activity:{widthMs,buckets,delegations},byModel:[{provider:'sample',model:'Sample Mini',usage}],
       byTool:[{name:'read',calls:toolCalls-24*n},{name:'edit',calls:16*n},{name:'bash',calls:8*n}]};
   }
   const data = summary(1);

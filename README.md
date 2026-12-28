@@ -1,6 +1,6 @@
-# refAInery Foundry
+# refAInery HELM
 
-Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client and the only [NOC browser UI](docs/browser.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room and uses Back. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+HELM is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client and the only [NOC browser UI](docs/browser.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room and uses Back. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
 Unread rows have a tinted background, accent stripe, dot and bold title in both lists. MESS has three filters: ALL (including unclassified Matrix rooms), LINE, and Messages (iMessage and SMS together). ALL distinguishes the services with badges. The filtered lists hide badges, and conversation titles omit redundant service suffixes. Opening, scrolling and restoring chats never send receipts. In writable MESS chats, **Read** beside PACKS sends both public and private Matrix receipts and advances the personal marker for the newest cached message. This is public. HELM disables Read after confirmation or a matching synced marker; a newer incoming message enables it again. Unconfirmed requests are never automatically retried. Without a provider flag, an outgoing last message is not presented as unread.
 
@@ -16,7 +16,7 @@ rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
 
 Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in `activate_control()` in `main.c`. The same declarations run for drawing, hit testing and feedback, so keep them side-effect free. Omit hidden controls; disabled controls paint but cannot activate. Modal declarations block underlying controls. Titles are borrowed only during the call. `views.h` composes the screens; `ui.h` and `ui.c` provide app-independent controls, semantic label styles and a bounded text cache shared across panes. Editing, IME and draft persistence remain application responsibilities.
 
-## Previews
+## Builds and standalone previews
 
 On a connected client, tap the header circle (current), static green arrows (connecting or syncing), triangle (degraded) or stop sign (sync unavailable) for **Sync Status**. Times show the last successful check during this run, not how old the newest message is. **Sync Now** checks the lists, selected history and mail catalog without submitting sends. Close or Escape returns to the same screen.
 
@@ -46,7 +46,7 @@ build/refainery-preview --preview-db build/local-fixture.sqlite
 
 Disconnected desktop and browser previews use an in-memory SQLite database by default; `--preview-db` makes an isolated desktop fixture persistent. iOS uses a database in the preview app’s own sandbox. The preview seeds 120 lists per module and over 12,000 timeline rows per module at startup. There is no pagination UI: row counts come from COUNT(*) immediately and the renderer refetches only a bounded window of visible cells (indexed OFFSET/LIMIT), UITableView-style. Visible-row drawing and the bounded texture cache do not grow with the database. The scroll physics, clipping and indicator live in a domain-free `listview` core driven by a small prepared-row interface (count, row height, row draw). The UI prepares its bounded SQLite window before drawing, and outgoing transitions retain their own visible row slice. `build/listview-test` and `build/screen-rows-test` exercise those two boundaries separately. Tests include a deep window query with no table scan or sort, cursor rollback, restart, and duplicate operations. `make test` also renders home and chat to BMP under `build/`.
 
-In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
+In narrow windows, HELM shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
 
 In **MESS → Mail**, opening a message does not mark it read. The pinned toolbar on writable pimdir mail offers **Delete** (confirm a move to Trash), **Archive**, **Reply**, **Forward**, and **Read / Unread**. Archive and Trash require unique, different destination mailboxes. The reader stays available offline; actions require NOC. Reply and Forward have separate local drafts. Switch between To, Subject and Body, then Review. Check the actual sender, recipients, subject, original quote and any forwarded attachments before choosing Queue. Edit invalidates the review. Queue acceptance is not delivery; if the outcome is uncertain, check the MESS outbox before doing anything else.
 
@@ -54,7 +54,7 @@ Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe 
 
 In a connected FLOOR transcript, use **Tier** (`T`, then `1`–`4`) for Goal & reports, Conversation, Activity or Thinking. Goal & reports applies to managed sessions. New transcripts start at Conversation; older cached tier-1 transcripts retain their tier until changed. A tier switch replaces that session’s cached view only after the new first page succeeds. **Oldest first / Newest first** (`O`) toggles local message order without changing the session-list sort. **Stats** (`S`) requests a fresh summary; use Prev/Next on shorter screens and Escape to close. These controls work in read-only mode.
 
-On iOS the preview uses Core Text and native UIKit editors. To check the status bar, switch between After Hours and Cleanroom, open and dismiss the keyboard, then background and reopen HELM. The header should stay below the bar and fill the width. On iOS 7 and later, expect light status text in After Hours and dark text in Cleanroom, including after restoring the saved theme. On iOS 6 the black system bar stays unchanged.
+On iOS HELM uses Core Text and native UIKit editors. To check the status bar, switch between After Hours and Cleanroom, open and dismiss the keyboard, then background and reopen HELM. The header should stay below the bar and fill the width. On iOS 7 and later, expect light status text in After Hours and dark text in Cleanroom, including after restoring the saved theme. On iOS 6 the black system bar stays unchanged.
 
 For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
@@ -64,7 +64,7 @@ podman compose --profile tools run --rm -e ALTIVEC_SDK_ARCHIVE_DIR=/root/.altive
 podman compose run --rm ios-preview
 ```
 
-The output is `build/ios-preview/RefAIneryPreview.ipa`: a fat ARMv7 (iOS 5.0) + ARM64 (iOS 7.0) binary built with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. The pinned SDL2 source gets narrow compatibility patches for the iOS build; joystick/accelerometer and Core Audio aren't built in this preview. This is not a reusable Altivec SDL2 package yet.
+The output is `build/ios-preview/refAInery.ipa`: a fat ARMv7 (iOS 5.0) + ARM64 (iOS 7.0) binary built with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. The pinned SDL2 source gets narrow compatibility patches for the iOS build; joystick/accelerometer and Core Audio aren't built in this preview. This is not a reusable Altivec SDL2 package yet.
 
 ```sh
 podman compose run --rm wasm-preview
@@ -80,11 +80,11 @@ node --test source/tests/noc_browser_test.mjs
 
 For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only.
 
-NOC loads `build/noc-helm/` at startup. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
+NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bundle together: the loader requires `helm.js`, `helm.wasm` and `helm.css`. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
 
 ## Frame pacing and diagnostics
 
-Foundry draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
+HELM draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
 
 For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-preview`. Compare the draw/present counters in `Documents/rf-boot.log` when entering idle and just before the next redraw. Normal builds omit the frame trace.
 

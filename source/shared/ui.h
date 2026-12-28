@@ -51,6 +51,7 @@ typedef enum {
   RF_CAPTION, RF_CAPTION_ALERT, RF_STATUS, RF_FOOTNOTE, RF_FOOTER,
   RF_ACCENT, RF_SIGNAL
 } RFTextStyle;
+void rf_wordmark(RFUIContext *ui, int x, int y);
 void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
               int lines, RFTextStyle style);
 

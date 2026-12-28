@@ -18,7 +18,7 @@ int rf_noc_origin_valid(const char *origin);
  * Invoke only from the transport worker. No redirects. */
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response);
-/* POST with an explicit X-Refainery-Request kind: read, reply, submit,
+/* POST with an explicit X-RefAInery-Request kind: read, reply, submit,
  * wrap-up, cancel, steer or mess-send. */
 int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
                         const char *json, RFResponse *response);

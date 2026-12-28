@@ -102,7 +102,7 @@ class Browser {
     await this.state();
     await pw('goto',this.tab,'about:blank');
     await pw('goto',this.tab,this.url);
-    await this.label('PLANT CONTROL');
+    await this.label('HELM');
   }
   async open(name) {
     await this.click('MESS');
@@ -159,7 +159,7 @@ export async function withBrowser(fn, options) {
   try {
     tab = String((await pw('open',fixture.url)).tabId);
     const driver = new Browser(tab,fixture.url);
-    await driver.label('PLANT CONTROL');
+    await driver.label('HELM');
     return await fn({driver,fixture});
   } finally {
     try { if (tab) await pw('close',tab); } finally { await fixture.close(); }

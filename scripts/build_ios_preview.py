@@ -18,7 +18,8 @@ OUT = ROOT / 'build/ios-preview'
 SDK = Path('/osxcross/modern/SDK/iPhoneOS8.4.sdk')
 TOOLS = Path('/osxcross/modern/bin')
 CORE = Path('/altivec/libs/core/build-phone')
-NAME = 'RefAIneryPreview'
+NAME = 'refAInery'
+# Keep the installed identity and Keychain group stable across upgrades.
 BUNDLE_ID = 'test.refainery.foundry'
 # arm64 first exists in iOS 7.0; the ARMv7 slice keeps the iOS 5.0 floor.
 TARGETS = (('armv7', 'armv7-apple-ios5.0'), ('arm64', 'arm64-apple-ios7.0'))
@@ -286,7 +287,7 @@ def build():
     run('ldid', f'-S{entitlements}', binary)
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': BUNDLE_ID,
-        'CFBundleDisplayName': 'refAInery Lab', 'CFBundleName': NAME,
+        'CFBundleDisplayName': NAME, 'CFBundleName': NAME,
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],

@@ -1,9 +1,10 @@
 # Working on refAInery-helm
 
-HELM is the permanent Foundry SDL2 client for iOS and the browser: the mobile-first shell over MESS and
-FLOOR with shared scroll and composer machinery. The in-app product name stays
-"Foundry" / "refAInery Lab"; this repository is the client module of the
-refAInery umbrella.
+HELM is the permanent SDL2 client for iOS and the browser over MESS, FLOOR and REC.
+Use refAInery as the product and iOS display name. Show HELM above the
+wordmark with AI in the theme accent. Module labels are uppercase. Reserve
+preview labels for synthetic builds. Preserve installed app, Keychain, URL
+scheme, cache and storage identities across branding changes.
 
 ## Platform parity
 

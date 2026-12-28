@@ -180,11 +180,12 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
-enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
-static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width,
+enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_RUN };
+/* Inline runs retain the normal baseline and return their ink advance. */
+static int draw_text(RFUIContext *ui, const char *text, int x, int y, int width,
                       int size, int lines, int bold, SDL_Color color, int alignment)
 {
-  if (!text[0] || width <= 0) return;
+  if (!text[0] || width <= 0) return 0;
   RFInk *hit = NULL;
   RFInk *old = NULL;
   size_t pinned = 0;
@@ -202,25 +203,25 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
   if (!hit) {
     if (!ui->bake_budget) {
       ui->next_frame = 1;
-      return;
+      return 0;
     }
     ++ui->misses;
     SDL_Rect bounds={0};
     SDL_Texture *texture = rf_text_bake(ui->renderer, text, size, width, lines, bold, color, ui->scale,
                                         alignment ? &bounds : NULL);
-    if (!texture) return;
-    SDL_Point anchor={bounds.x+(alignment==ALIGN_RIGHT ? bounds.w : bounds.w/2),bounds.y+bounds.h/2};
+    if (!texture) return 0;
+    SDL_Point anchor={bounds.x+(alignment==ALIGN_CENTER ? bounds.w/2 : bounds.w),bounds.y+bounds.h/2};
     int tw, th;
     if (SDL_QueryTexture(texture, NULL, NULL, &tw, &th) != 0 || tw <= 0 || th <= 0 ||
-        (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return; }
+        (size_t)tw > RF_TEXT_BYTES / 4 / (size_t)th) { destroy_texture(texture); return 0; }
     size_t bytes = (size_t)tw * th * 4;
     /* Never evict the prefix we just painted. If the working set exceeds
      * the cache, paint the excess once without charging the warm-up budget:
      * retrying those labels next frame would make no progress. */
     if (!old || bytes > RF_TEXT_BYTES - pinned || strlen(text) >= sizeof old->text) {
-      paint_text(ui,texture,x,y,text,size,alignment ? &anchor : NULL);
+      paint_text(ui,texture,x,y,text,size,alignment && alignment!=ALIGN_RUN ? &anchor : NULL);
       destroy_texture(texture);
-      return;
+      return (int)(anchor.x/ui->scale+0.5f);
     }
     --ui->bake_budget;
     ui->ink_bytes -= old->bytes;
@@ -254,7 +255,19 @@ static void draw_text(RFUIContext *ui, const char *text, int x, int y, int width
     hit = old;
   }
   hit->used = ui->frame;
-  paint_text(ui,hit->texture,x,y,text,size,alignment ? &hit->anchor : NULL);
+  paint_text(ui,hit->texture,x,y,text,size,alignment && alignment!=ALIGN_RUN ? &hit->anchor : NULL);
+  return (int)(hit->anchor.x/ui->scale+0.5f);
+}
+
+void rf_wordmark(RFUIContext *ui, int x, int y)
+{
+  static const char *const runs[] = { "ref", "AI", "nery" };
+  for (int i=0; i<3; ++i) {
+    int advance = draw_text(ui,runs[i],x,y,96,fonts[RF_LARGE_TITLE].size,1,1,
+                            i==1 ? ui->theme->brass : ui->theme->ink,ALIGN_RUN);
+    if (!advance) break;
+    x += advance + 1;
+  }
 }
 
 void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,

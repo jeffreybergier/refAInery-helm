@@ -193,7 +193,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     await waitFor(() => titleIs('MESS'), 'SDL did not return to MESS');
     await pw('press', tab, 'Escape');
   }
-  await waitFor(() => titleIs('refAInery / Foundry'), 'SDL did not return home');
+  await waitFor(() => titleIs('refAInery'), 'SDL did not return home');
   await pw('press', tab, '2');
   await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');
   await pw('press', tab, 'Enter');

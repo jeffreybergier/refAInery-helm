@@ -79,7 +79,7 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
     snprintf(origin, sizeof origin, "Origin: %s", noc->origin);
     char request_header[64];
     if (snprintf(request_header, sizeof request_header,
-                 "X-Refainery-Request: %s", kind) < 0 || strlen(kind) > 16 ||
+                 "X-RefAInery-Request: %s", kind) < 0 || strlen(kind) > 16 ||
         !header(&headers, origin) ||
         !header(&headers, "Content-Type: application/json") ||
         !header(&headers, request_header)) goto done;

@@ -23,7 +23,7 @@ static void sync_mark(App *app, int level, int x, int y)
 #ifdef RF_NOC_CLIENT
 static const char *sync_summary(const RFSyncStatus *s)
 {
-  if (s->stopped) return "Sync stopped · reopen Foundry";
+  if (s->stopped) return "Sync stopped · reopen refAInery";
   if (rf_sync_level(s)==RF_SYNC_STOP)
     return s->floor.state==RF_UNAUTHORIZED || s->mess.state==RF_UNAUTHORIZED ?
       "Access denied · check NOC credentials" : "Offline · showing cached data";

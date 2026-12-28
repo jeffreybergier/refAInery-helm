@@ -132,7 +132,7 @@ var Module = {
   onRuntimeInitialized() { document.getElementById('status').textContent = ''; },
   onAbort() {
     document.getElementById('status').textContent = crossOriginIsolated ?
-      'Could not start the Foundry preview.' :
+      'Could not start refAInery.' :
       'HELM needs the same-origin isolation headers from its host.';
   },
 };

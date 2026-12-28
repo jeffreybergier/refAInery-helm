@@ -73,7 +73,7 @@ static SDL_Rect picker_row_box(const App *app,int i)
   return (SDL_Rect){s.x+12+i%cols*w,s.y+66+i/cols*h,w-2,h-2};
 }
 
-/* Small corner cuts, matching the two Foundry palettes. */
+/* Small corner cuts, matching the two HELM palettes. */
 static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
 {
   rf_round_fill(app->renderer,b,app->theme->plate,radius,square_bottom);

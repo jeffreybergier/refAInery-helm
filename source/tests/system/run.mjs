@@ -30,7 +30,7 @@ for (const repo of ['helm','noc','mess','spec']) {
   const path = resolve(root,'../refAInery-'+repo);
   environment.repositories[repo] = {head:git(path,'rev-parse','HEAD'), dirty:!!git(path,'status','--porcelain')};
 }
-for (const file of ['foundry.js','foundry.wasm','boot.js','foundry.css','index.html','noc-worker.mjs','noc-storage.mjs','noc-protocol.mjs']) {
+for (const file of ['helm.js','helm.wasm','boot.js','helm.css','index.html','noc-worker.mjs','noc-storage.mjs','noc-protocol.mjs']) {
   const content = await readFile(join(build,file));
   if (file === 'boot.js') assert.ok(content.includes('helm-frame'), 'build the instrumented WASM target first');
   if (file === 'noc-storage.mjs') assert.ok(content.includes('helm-system-'), 'missing per-tab storage isolation');

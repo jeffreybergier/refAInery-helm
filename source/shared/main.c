@@ -1585,7 +1585,7 @@ static void select_screen(App *app)
     pane->workspace==REC_READER ? pane->thread : "");
 #endif
   SDL_SetWindowTitle(app->window, pane->screen == DETAIL ? pane->title :
-                     pane->screen == LIST ? (pane->module == RF_MESS ? workspace_title(pane->workspace) : module_name(pane->module)) : "refAInery / Foundry");
+                     pane->screen == LIST ? (pane->module == RF_MESS ? workspace_title(pane->workspace) : module_name(pane->module)) : "refAInery");
 }
 
 static void refresh_pending(App *app)
@@ -3368,7 +3368,7 @@ static int seed(RFStore *store)
         (void)snprintf(title, sizeof title, "%s", titles[i]);
       else
         (void)snprintf(title, sizeof title, "%s %03d",
-                       module == RF_MESS ? "Dispatch line" : "Foundry run", i + 1);
+                       module == RF_MESS ? "MESS chat" : "FLOOR session", i + 1);
       rc = rf_store_thread(store, (RFModule)module, thread, latest - i * 900, title);
       int total = i == 0 ? 12000 : 12;
       for (int j = 0; rc == SQLITE_OK && j < total; ++j) {
@@ -3485,7 +3485,7 @@ int main(int argc, char **argv)
   (void)SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
 #endif
   boot("boot: sdl-init-ok\n");
-  SDL_Window *window = SDL_CreateWindow("refAInery / Foundry", SDL_WINDOWPOS_CENTERED,
+  SDL_Window *window = SDL_CreateWindow("refAInery", SDL_WINDOWPOS_CENTERED,
     SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
   boot("boot: window=%p\n", (void *)window);
 #ifdef RF_IOS_ACCOUNT

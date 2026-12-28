@@ -38,6 +38,14 @@ typedef struct {
 typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
+typedef enum { RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING, RF_DOC_UNAVAILABLE,
+               RF_DOC_OVERSIZED, RF_DOC_ATTACHMENT_ONLY } RFDocState;
+/* Ordered presentation slots. Caller sqlite3_free's text; NULL denotes
+ * structured art, not a loadable URL. Zero return ends the sequence. */
+int rf_doc_piece(RFStore *, RFModule, const char *thread, const char *id,
+                 int index, RFDocState *, char **text);
+RFDocState rf_rec_doc_state(RFStore *,const char *id,const char *ref);
+int rf_rec_asset(RFStore *,const char *id,const char *ref,const char *asset);
 typedef struct { int64_t time; char id[RF_ID_SIZE]; } RFKey;
 typedef struct {
   RFKey key;
@@ -59,6 +67,8 @@ typedef struct {
   int failed;
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
+  RFDocState doc_state;
+  char preview[RF_TITLE_SIZE]; /* Literal, never the serialized reading body. */
   int edited;
   int redacted;
   char thread_root[RF_ID_SIZE];

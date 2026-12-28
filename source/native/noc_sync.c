@@ -118,15 +118,24 @@ static int health(long status)
   return status ? RF_STALE : RF_OFFLINE;
 }
 
-static cJSON *json_poll(const RFNoc *noc, const char *path, int *failure)
+static cJSON *json_status(const RFNoc *noc,const char *path,int *failure,long *status);
+#include "document_wire.h"
+
+static cJSON *json_status(const RFNoc *noc,const char *path,int *failure,long *status)
 {
   RFResponse r = {0};
   cJSON *value = NULL;
   if (rf_noc_request(noc, path, NULL, &r) && r.status == 200 && r.data &&
-      !memchr(r.data, 0, r.length)) value = cJSON_ParseWithOpts(r.data, NULL, 1);
+      !memchr(r.data, 0, r.length) && (!strstr(path,"format=doc-v1") || document_json(r.data,r.length))) value = cJSON_ParseWithOpts(r.data, NULL, 1);
+  if (status) *status=r.status;
   if (failure && !value) *failure = health(r.status);
   rf_noc_response_free(&r);
   return value;
+}
+
+static cJSON *json_poll(const RFNoc *noc,const char *path,int *failure)
+{
+  return json_status(noc,path,failure,NULL);
 }
 
 static cJSON *json_get(const RFNoc *noc, const char *path)
@@ -471,16 +480,6 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
 {
   if (q->kind==MAIL_LIST && q->key[0]=='@' && key_ok(q->key+1))
     return mail_fetch(db,noc,q->key+1,NULL,NULL)>0 ? 2 : 0;
-  if (q->kind==MAIL_READ && !q->link_read) {
-    char *query=sqlite3_mprintf("SELECT ref FROM mail_items JOIN mail_pages ON page=k WHERE a=%Q AND f=%Q AND id=%Q ORDER BY old LIMIT 1",q->account,q->folder,q->key);
-    char *ref=query ? mail_scalar(db,query) : NULL;
-    sqlite3_free(query);
-    if (ref) {
-      int ok=mail_fetch(db,noc,NULL,ref,NULL)>0;
-      sqlite3_free(ref);
-      if (ok) return 2;
-    }
-  }
   char account[3*RF_ID_SIZE], folder[3*RF_ID_SIZE], key[3*RF_ID_SIZE];
   if (!encode(account,sizeof account,q->account) || !encode(folder,sizeof folder,q->folder) ||
       !encode(key,sizeof key,q->key)) return 0;
@@ -496,14 +495,18 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
       path = sqlite3_mprintf("/api/mess/mail/list?account=%s&mailbox=%s%s%s",account,folder,*key ? "&page=" : "",key); break;
     case MAIL_READ:
       field = NULL;
-      path = sqlite3_mprintf("/api/mess/mail/read?account=%s&mailbox=%s&id=%s",account,folder,key); break;
+      path = sqlite3_mprintf("/api/mess/mail/read?account=%s&mailbox=%s&id=%s&format=doc-v1",account,folder,key); break;
     default: return 0;
   }
-  cJSON *doc = path ? json_get(noc,path) : NULL;
+  if (!field) {
+    int ok=mail_read(noc,db,path,q,q->account);
+    sqlite3_free(path);
+    return ok ? 2 : 0;
+  }
+  cJSON *doc=path ? json_get(noc,path) : NULL;
   sqlite3_free(path);
-  const cJSON *rows = field ? get(doc,field) : NULL;
-  if (!(field ? cJSON_IsArray(rows) : cJSON_IsString(get(doc,"text"))) ||
-      (!field && q->link_read && strcmp(str_or(doc,"id"),q->key)) ||
+  const cJSON *rows = get(doc,field);
+  if (!cJSON_IsArray(rows) ||
       number(doc,"errorCount") || cJSON_GetArraySize(rows) > 4096 ||
       rf_store_begin(db) != SQLITE_OK) { cJSON_Delete(doc); return 0; }
   sqlite3_stmt *s = NULL;
@@ -524,17 +527,7 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
       sqlite3_step(s) == SQLITE_DONE && sqlite3_reset(s) == SQLITE_OK;
   }
   const char *next = str_or(doc,"nextPage");
-  if (ok && !field) {
-    char *subtitle = sqlite3_mprintf("%s  %s",str_or(doc,"date"),mail_sender(doc));
-    char *text = sqlite3_mprintf("%s%s",
-      cJSON_IsTrue(get(doc,"htmlOnly")) ? "HTML only — open in NOC Mail" : str_or(doc,"text"),
-      cJSON_IsTrue(get(doc,"truncated")) ? "\n[Continues in NOC Mail]" : "");
-    ok = text && subtitle && sqlite3_bind_text(s,1,str_or(doc,"subject"),-1,SQLITE_TRANSIENT) == SQLITE_OK &&
-      sqlite3_bind_text(s,2,text,-1,SQLITE_TRANSIENT) == SQLITE_OK &&
-      sqlite3_bind_text(s,3,subtitle,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
-    sqlite3_free(subtitle);
-    sqlite3_free(text);
-  } else if (ok && q->kind == MAIL_LIST && *next) {
+  if (ok && q->kind == MAIL_LIST && *next) {
     sqlite3_clear_bindings(s);
     ok = strlen(next) < RF_ID_SIZE && sqlite3_bind_text(s,1,next,-1,SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
   }
@@ -629,7 +622,7 @@ static int fetch_message_reactions(const RFNoc *noc, const char *thread,
     char path[4096];
     if (!encode(encoded, sizeof encoded, cursor)) return fetched;
     int n = snprintf(path, sizeof path,
-                     "/api/mess/relations?id=%s&event=%s&kind=reactions",
+                     "/api/mess/relations?id=%s&event=%s&kind=reactions&format=doc-v1",
                      target, enc);
     if (n < 0 || (size_t)n >= sizeof path) return fetched;
     if (*cursor) {
@@ -674,18 +667,16 @@ static int fetch_message_reactions(const RFNoc *noc, const char *thread,
 #define THREAD_ITEM_CAP 16   /* replies kept per root */
 #define THREAD_PAGE_CAP 3    /* relation pages followed per root */
 
+#include "history_documents.h"
+
 typedef struct {
   char root[RF_ID_SIZE];
-  char id[RF_ID_SIZE];
-  char author[RF_TITLE_SIZE];
-  char *body;
-  int64_t time;
-  int from_me;
+  cJSON *item;
 } RFReplyPending;
 
 static void release_replies(RFReplyPending *rows, size_t n)
 {
-  for (size_t i = 0; i < n; ++i) free(rows[i].body);
+  for (size_t i = 0; i < n; ++i) cJSON_Delete(rows[i].item);
   free(rows);
 }
 
@@ -709,7 +700,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
     char path[4096];
     if (!encode(encoded, sizeof encoded, cursor)) return fetched;
     int n = snprintf(path, sizeof path,
-                     "/api/mess/relations?id=%s&event=%s&kind=thread",
+                     "/api/mess/relations?id=%s&event=%s&kind=thread&format=doc-v1",
                      target, enc);
     if (n < 0 || (size_t)n >= sizeof path) return fetched;
     if (*cursor) {
@@ -718,27 +709,17 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
     }
     cJSON *value = json_get(noc, path);
     const cJSON *items = get(value, "items");
-    if (!cJSON_IsArray(items)) { cJSON_Delete(value); break; }
+    if (!cJSON_IsArray(items) || cJSON_IsTrue(get(value,"stale"))) { cJSON_Delete(value); return 0; }
     fetched = 1;
     const cJSON *item;
     cJSON_ArrayForEach(item, items) {
       if (added >= THREAD_ITEM_CAP || *pending_n >= cap) break;
-      const char *rid = str(item, "id"), *sender = str(item, "sender");
-      const char *body = str(item, "text");
-      if (!rid || !*rid || !sender || !*sender || !body) continue;
-      RFReplyPending *slot = &pending[*pending_n];
-      if (!utf8_copy(slot->root, sizeof slot->root, root) ||
-          !utf8_copy(slot->id, sizeof slot->id, rid) ||
-          !utf8_copy(slot->author, sizeof slot->author, sender)) continue;
-      size_t bytes = strlen(body) + 1;
-      if (bytes > *remaining || !(slot->body = malloc(bytes))) {
+      RFReplyPending *slot=&pending[*pending_n];
+      if (!str(item,"sender") || !history_documents(noc,RF_MESS,thread,item,0,0,remaining,NULL) ||
+          !utf8_copy(slot->root,sizeof slot->root,root) || !(slot->item=cJSON_Duplicate(item,1))) {
         cJSON_Delete(value);
-        return 0; /* Don't clear older replies on a partial fetch. */
+        return 0;
       }
-      memcpy(slot->body, body, bytes);
-      *remaining -= bytes;
-      slot->from_me = cJSON_IsTrue(get(item, "fromMe"));
-      slot->time = epoch(number(item, "timestamp"));
       ++*pending_n; ++added;
     }
     const char *next = str(value, "next");
@@ -755,6 +736,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
 
 typedef struct {
   sqlite3_int64 row, now;
+  int refresh;
   char page[RF_CURSOR_SIZE], head[RF_ID_SIZE], newest[RF_ID_SIZE];
   const char *next;
 } HistoryJob;
@@ -781,10 +763,29 @@ static int checkpoint(RFStore *db, const HistoryJob *job, int failed)
 
 static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                         const char *thread, const cJSON *document,
-                        int replace, long long older, HistoryJob *job, int tier)
+                        int replace, long long older, HistoryJob *job, int tier,long *status)
 {
   const cJSON *rows = get(document, module == RF_FLOOR ? "entries" : "messages");
   if (!cJSON_IsArray(rows)) return 0;
+  if (module==RF_MESS) {
+    const cJSON *message;
+    cJSON_ArrayForEach(message,rows) {
+      const char *id=str_or(message,"id");
+      if (*id && strlen(id)<RF_ID_SIZE && cJSON_IsTrue(get(message,"redacted")) &&
+          !tombstone(db,thread,id) && (rf_store_begin(db)!=SQLITE_OK ||
+          !finish(db,forget_event(db,thread,id,1)))) return 0;
+    }
+  }
+  size_t remaining_bytes=32u*1024u*1024u;
+  int64_t prior=0;
+  unsigned card=0;
+  const cJSON *record;
+  cJSON_ArrayForEach(record,rows) {
+    int64_t line=number(record,"line");
+    card=line==prior ? card+1 : 0;
+    prior=line;
+    if (!history_documents(noc,module,thread,record,tier,card,&remaining_bytes,status)) return 0;
+  }
   /* Fetch MESS reactions on the worker before opening the staging
    * transaction, mirroring how parts and reply targets are prepared ahead of
    * the commit. A failed relations fetch leaves that message's committed
@@ -838,10 +839,12 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     size_t remaining = 8u * 1024u * 1024u;
     for (size_t i = 0; i < root_n; ++i) {
       if (replies_n >= THREAD_CAP) break;
+      size_t before=replies_n;
       if (fetch_thread_replies(noc, thread, roots[i], replies, &replies_n,
                                THREAD_CAP, &remaining) &&
           fetched_roots_n < THREAD_MSG_CAP)
         fetched_roots[fetched_roots_n++] = roots[i];
+      else while (replies_n>before) cJSON_Delete(replies[--replies_n].item);
     }
   }
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
@@ -853,7 +856,6 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   unsigned ordinal = 0;
   cJSON_ArrayForEach(item, rows) {
     char floor_id[32], author[RF_TITLE_SIZE];
-    char *joined = NULL;
     const char *id = str(item, "id"), *name = str(item, "sender");
     const char *body = str(item, "text");
     int64_t time = number(item, "timestamp");
@@ -864,32 +866,15 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       snprintf(floor_id, sizeof floor_id, "%lld:%06u", (long long)time, ordinal);
       id = time > 0 ? floor_id : NULL;
       name = str(item, "title");
-      const cJSON *piece;
-      /* The input document is bounded by the transport. Only the window
-       * preview, not the durable entry, has a compose-sized text limit. */
-      size_t bytes = 1;
-      cJSON_ArrayForEach(piece, get(item, "body")) {
-        const char *part = str(piece, "text");
-        if (part) bytes += strlen(part) + 1;
-      }
-      joined = malloc(bytes);
-      if (!joined) { ok = 0; break; }
-      size_t used = 0, blocks = 0;
-      cJSON_ArrayForEach(piece, get(item, "body")) {
-        const char *part = str(piece, "text");
-        if (!part) continue;
-        if (blocks++) joined[used++] = '\n';
-        size_t n = strlen(part);
-        memcpy(joined + used, part, n);
-        used += n;
-      }
-      joined[used] = 0;
-      body = joined;
-    }
+      /* Never flatten independent Markdown contexts into one parser input. */
+      body = str_or(item,"context");
+    } else if (cJSON_IsTrue(get(item,"redacted"))) body="";
+    else if (id && tombstone(db,thread,id)) continue;
     ok = ok && id && utf8_copy(author, sizeof author, name) &&
       rf_store_entry(db, module, thread, id, time, author,
                      body ? body : "[Non-text message]") == SQLITE_OK;
-    free(joined);
+    if (ok) ok=publish_history(db,module,thread,id,item,tier);
+    if (module==RF_MESS && cJSON_IsTrue(get(item,"redacted"))) continue;
     if (ok && module == RF_FLOOR) {
       char kind[24] = "", context[RF_TITLE_SIZE] = "";
       (void)utf8_copy(kind, sizeof kind, str(item, "kind"));
@@ -907,8 +892,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       int redacted = cJSON_IsTrue(get(item, "redacted"));
       const char *thread_root = str(item, "threadRoot");
       const char *reply_to = str(item, "replyTo");
-      int rich = edited || redacted || thread_root || media || parts || reply_to;
-      if (rich) {
+      /* Always overwrite obsolete parts and media, including plain edits. */
+      {
         char kind[RF_SMALL_SIZE] = "", name[RF_TITLE_SIZE] = "";
         (void)utf8_copy(kind, sizeof kind, media ? str(media, "kind") : NULL);
         (void)utf8_copy(name, sizeof name, media ? str(media, "name") : NULL);
@@ -919,7 +904,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
         if (cJSON_IsArray(parts)) {
           const cJSON *part;
           cJSON_ArrayForEach(part, parts) {
-            const char *ptext = str(part, "text");
+            const char *ptext = get(part,"document") ? str_or(get(part,"document"),"markdown") : NULL;
             const char *emoji = str(part, "emoji");
             int rc = ptext ? rf_parts_add_text(&parts_out, ptext) : emoji ?
               rf_parts_add_emoji(&parts_out, emoji, cJSON_IsTrue(get(part, "available"))) : 0;
@@ -966,16 +951,16 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     for (size_t i = 0; ok && i < fetched_roots_n; ++i)
       ok = rf_store_thread_replies_clear(db, RF_MESS, thread, fetched_roots[i]) == SQLITE_OK;
     for (size_t i = 0; ok && i < replies_n; ++i)
-      ok = rf_store_thread_reply(db, RF_MESS, thread, replies[i].root,
-                                 replies[i].id, replies[i].time,
-                                 replies[i].author, replies[i].body) == SQLITE_OK &&
-           rf_store_owner(db, thread, replies[i].root, replies[i].id, replies[i].from_me) == SQLITE_OK;
+      ok = save_reply(db,thread,replies[i].root,replies[i].item);
   }
   if (module == RF_FLOOR) {
     ok = ok && transcript_set(db, thread, str(document, "cursor"), older, tier);
     if (ok && replace && !job && older)
       ok = by_id(db, "UPDATE noc_history_jobs SET due=0,page='pending' WHERE module=2 AND id=?1", thread);
   }
+  if (job && ok && job->refresh)
+    ok=mail_sql(db,"DELETE FROM noc_doc_refresh WHERE module=%d AND id=%Q;"
+      "UPDATE noc_history_jobs SET head='' WHERE rowid=%lld",module,thread,(long long)job->row);
   if (job && ok) ok = checkpoint(db, job, 0);
   int result = finish(db, ok);
   free(pending);
@@ -1301,21 +1286,26 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     cursor[0] = 0;
     offset = 0;
   }
-  if (job && module == RF_MESS) memcpy(cursor, job->page, sizeof cursor);
+  int restart=1;
+  if (job && job->refresh) {
+    cursor[0]=job->page[0]=job->head[0]=job->newest[0]=0;
+    offset=0;
+  } else if (job && module == RF_MESS) memcpy(cursor, job->page, sizeof cursor);
   for (int page = 0; page < pages; ++page) {
     char path[4096], encoded[3 * RF_CURSOR_SIZE];
     if (!encode(encoded, sizeof encoded, cursor)) return 0;
     int delta = module == RF_FLOOR && *cursor && !offset;
     int n;
     if (module == RF_FLOOR && delta)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=%d&order=desc&after=%s", target, tier, encoded);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc&after=%s", target, tier, encoded);
     else if (module == RF_FLOOR)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=text&tier=%d&order=desc&offset=%lld", target, tier, offset);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc&offset=%lld", target, tier, offset);
     else
-      n = snprintf(path, sizeof path, "/api/mess/history?id=%s%s%s", target, *cursor ? "&from=" : "", encoded);
+      n = snprintf(path, sizeof path, "/api/mess/history?id=%s&format=doc-v1%s%s", target, *cursor ? "&from=" : "", encoded);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
-    cJSON *value = json_poll(noc, path, failure);
-    if (failure && cJSON_IsTrue(get(value, "stale"))) { cJSON_Delete(value); return 0; }
+    long status=0;
+    cJSON *value = json_status(noc,path,failure,&status);
+    if (cJSON_IsTrue(get(value, "stale"))) { cJSON_Delete(value); return 0; }
     const char *next = str(value, module == RF_FLOOR ? "cursor" : "next");
     long long older = number(value, "nextOffset");
     int more = 0, ok = 0;
@@ -1332,7 +1322,7 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
       more = older || more_delta;
       if (job) job->next = more ? "pending" : "";
       ok = (!older || older > offset) && (!more_delta || strcmp(next, cursor)) &&
-        save_history(db, noc, module, id, value, replace, older, job, tier);
+        save_history(db, noc, module, id, value, replace, older, job, tier,&status);
     } else if (module == RF_MESS) {
       if (job) {
         const cJSON *item;
@@ -1347,9 +1337,21 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
         }
       }
       ok = (!next || !*next || (strlen(next) < sizeof cursor && strcmp(next, cursor))) &&
-        save_history(db, noc, module, id, value, 0, 0, job, 0);
+        save_history(db, noc, module, id, value, 0, 0, job, 0,&status);
       more = next && *next;
     }
+    if (!ok && status==409 && restart) {
+      cJSON_Delete(value);
+      restart=0;
+      --page;
+      continue;
+    }
+    if (!ok && (status==401 || status==403) && rf_store_begin(db)==SQLITE_OK)
+      (void)finish(db,mail_sql(db,"DELETE FROM entries WHERE module=%d AND thread=%Q;"
+        "DELETE FROM documents WHERE module=%d AND owner=%Q;"
+        "DELETE FROM thread_replies WHERE module=%d AND thread=%Q;"
+        "DELETE FROM entry_meta WHERE module=%d AND thread=%Q;"
+        "DELETE FROM noc_assets WHERE room=%Q",module,id,module,id,module,id,module,id,id));
     if (ok && next) memcpy(cursor, next, strlen(next) + 1);
     offset = older;
     cJSON_Delete(value);
@@ -1389,14 +1391,18 @@ int rf_noc_poll(const RFNoc *noc, RFStore *db, RFModule module, const char *deta
 // @relation(RF-SW-HELM-018, scope=range_start, role=Implementation)
 /* An explicit link is not proof of access. Revalidate the source index and
  * fetch the exact event, even when an old copy remains in the local store. */
-static cJSON *linked_event(const RFNoc *noc,const char *room,const char *event)
+static cJSON *linked_event(const RFNoc *noc,RFStore *db,const char *room,const char *event)
 {
   char a[3*RF_ID_SIZE], b[3*RF_ID_SIZE];
   if (!encode(a,sizeof a,room) || !encode(b,sizeof b,event)) return NULL;
-  char *path=sqlite3_mprintf("/api/mess/event?id=%s&event=%s",a,b);
-  cJSON *row=path ? json_get(noc,path) : NULL;
+  char *path=sqlite3_mprintf("/api/mess/event?id=%s&event=%s&format=doc-v1",a,b);
+  long status=0;
+  cJSON *row=path ? json_status(noc,path,NULL,&status) : NULL;
   sqlite3_free(path);
-  if (strcmp(str_or(row,"id"),event) || cJSON_IsTrue(get(row,"redacted")) || cJSON_IsTrue(get(row,"stale"))) {
+  int removed=!strcmp(str_or(row,"id"),event) && cJSON_IsTrue(get(row,"redacted"));
+  if ((removed || status==401 || status==403 || status==404) && rf_store_begin(db)==SQLITE_OK)
+    (void)finish(db,forget_event(db,room,event,removed));
+  if (strcmp(str_or(row,"id"),event) || removed || tombstone(db,room,event) || cJSON_IsTrue(get(row,"stale"))) {
     cJSON_Delete(row);
     return NULL;
   }
@@ -1422,18 +1428,19 @@ int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continua
   RFThread room={0};
   if (!rf_store_room(db,key,&room)) return 0;
   if (r->kind==LINK_ROOM) return 1;
-  cJSON *event=linked_event(noc,key,r->id[1]);
+  cJSON *event=linked_event(noc,db,key,r->id[1]);
   if (!event) return 0;
   cJSON *doc=cJSON_CreateObject(), *messages=doc ? cJSON_AddArrayToObject(doc,"messages") : NULL;
   int ok=messages && cJSON_AddItemToArray(messages,event);
   if (!ok) cJSON_Delete(event);
-  else ok=save_history(db,noc,RF_MESS,key,doc,0,0,NULL,0);
+  else ok=save_history(db,noc,RF_MESS,key,doc,0,0,NULL,0,NULL);
   cJSON_Delete(doc);
   if (ok && r->kind==LINK_REPLY) {
-    cJSON *reply=linked_event(noc,key,r->id[2]);
+    cJSON *reply=linked_event(noc,db,key,r->id[2]);
+    size_t left=8u*1024u*1024u;
     ok=reply && !strcmp(str_or(reply,"threadRoot"),r->id[1]) &&
-      rf_store_thread_reply(db,RF_MESS,key,r->id[1],r->id[2],number(reply,"timestamp"),
-                            str_or(reply,"sender"),str_or(reply,"text"))==SQLITE_OK;
+      history_documents(noc,RF_MESS,key,reply,0,0,&left,NULL) && rf_store_begin(db)==SQLITE_OK &&
+      finish(db,save_reply(db,key,r->id[1],reply));
     cJSON_Delete(reply);
   }
   return ok;
@@ -1448,13 +1455,15 @@ int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange 
   sqlite3_stmt *q = NULL;
   char id[RF_ID_SIZE];
   if (sqlite3_prepare_v2(db->db,
-      "SELECT rowid,module,id,page,head,newest FROM noc_history_jobs "
+      "SELECT rowid,module,id,page,head,newest,EXISTS(SELECT 1 FROM noc_doc_refresh r "
+      "WHERE r.module=j.module AND r.id=j.id) FROM noc_history_jobs j "
       "WHERE due>=0 AND due<=?1 ORDER BY due,rowid LIMIT 1", -1, &q, NULL) != SQLITE_OK ||
       sqlite3_bind_int64(q, 1, now) != SQLITE_OK || sqlite3_step(q) != SQLITE_ROW) {
     sqlite3_finalize(q);
     return 0;
   }
   job.row = sqlite3_column_int64(q, 0);
+  job.refresh=sqlite3_column_int(q,6);
   RFModule module = (RFModule)sqlite3_column_int(q, 1);
   int valid = utf8_copy(id, sizeof id, (const char *)sqlite3_column_text(q, 2)) &&
     utf8_copy(job.page, sizeof job.page, (const char *)sqlite3_column_text(q, 3)) &&

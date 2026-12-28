@@ -118,6 +118,8 @@ static int migrate(RFStore *store);
 
 void (*rf_store_trace)(const char *stage) = NULL;
 
+#include "document_store.h"
+
 int rf_store_open(RFStore *store, const char *path)
 {
   store->db = NULL;
@@ -132,6 +134,7 @@ int rf_store_open(RFStore *store, const char *path)
   if (rc == SQLITE_OK) rc = exec(store, schema);
   if (rf_store_trace) rf_store_trace("schema");
   if (rc == SQLITE_OK) rc = migrate(store);
+  if (rc == SQLITE_OK) rc = exec(store, document_schema);
   if (rf_store_trace) rf_store_trace("migrated");
   if (rc != SQLITE_OK) rf_store_close(store);
   return rc;
@@ -361,8 +364,10 @@ char *rf_store_body(RFStore *store, RFModule module, const char *thread,
 {
   sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 0);
   if (!q) return NULL;
-  const unsigned char *body = sqlite3_column_text(q, 0);
+  sqlite3_stmt *doc=doc_lookup(store,module,thread,id,module==RF_FLOOR ? 0 : -1,0);
+  const unsigned char *body = doc ? sqlite3_column_text(doc,1) : sqlite3_column_text(q,0);
   char *copy = body ? sqlite3_mprintf("%s", body) : NULL;
+  sqlite3_finalize(doc);
   sqlite3_finalize(q);
   return copy;
 }
@@ -377,7 +382,7 @@ long rf_store_position(RFStore *store, RFModule module, const char *thread,
   return index;
 }
 
-static int preview(sqlite3_stmt *stmt, RFEntry *row)
+static int entry_preview(sqlite3_stmt *stmt, RFEntry *row)
 {
   const unsigned char *src = sqlite3_column_text(stmt, 3);
   if (!src) return SQLITE_CORRUPT;
@@ -388,6 +393,8 @@ static int preview(sqlite3_stmt *stmt, RFEntry *row)
   }
   memcpy(row->text, src, n);
   row->text[n] = 0;
+  row->doc_state=RF_DOC_STALE;
+  doc_copy(row->preview,sizeof row->preview,row->text);
   return SQLITE_OK;
 }
 
@@ -983,7 +990,8 @@ int rf_store_thread_replies_at(RFStore *store, RFModule module,
     memset(row, 0, sizeof *row);
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = preview(stmt, row);
+    if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
+    if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->from_me = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) ++*count;
   }
@@ -1275,6 +1283,17 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
   return finish(stmt, rc);
 }
 
+/* Group windows use a synthetic session/card uid and carry the real
+ * session in column 8. Never resolve a child in its parent's scope. */
+static int preview(sqlite3_stmt *stmt,RFEntry *row)
+{
+  int rc=entry_preview(stmt,row);
+  if (rc!=SQLITE_OK) return rc;
+  RFStore store={sqlite3_db_handle(stmt)};
+  const char *id=strchr(row->id,'/');
+  doc_preview(&store,RF_FLOOR,(const char *)sqlite3_column_text(stmt,8),id?id+1:row->id,row);
+  return SQLITE_OK;
+}
 #include "group_history.h"
 
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
@@ -1310,7 +1329,8 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     RFEntry *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = preview(stmt, row);
+    if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
+    if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
@@ -1521,7 +1541,8 @@ int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
     RFEntry *row = out;
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
-    if (rc == SQLITE_OK) rc = preview(stmt, row);
+    if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
+    if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);

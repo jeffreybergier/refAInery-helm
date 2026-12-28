@@ -118,8 +118,9 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
   out[cap - 1] = 0;
   if (!strncmp(event,"rec:",4)) {
     const char *hex="0123456789abcdef";
-    if (strlen(thread)!=64 || strspn(thread,hex)!=64 || strlen(event+4)!=64 || strspn(event+4,hex)!=64) return 0;
-    int n=snprintf(out,cap,"/api/rec/media?id=%s&asset=%s",thread,event+4);
+    if (strlen(thread)!=64 || strspn(thread,hex)!=64 || part!=-1 || strlen(event+4)!=129 ||
+        strspn(event+4,hex)!=64 || event[68]!=':' || strspn(event+69,hex)!=64) return 0;
+    int n=snprintf(out,cap,"/api/rec/media?id=%s&ref=%.64s&asset=%s&format=doc-v1",thread,event+4,event+69);
     return n>0 && (size_t)n<cap ? (size_t)n : 0;
   }
   if (rf_pack_media_event_is(event))
@@ -388,6 +389,12 @@ static int work(void *opaque)
       char path[4096];
       if (rf_media_request_path(path, sizeof path, req_thread, req_event,
                                 req_part)) {
+        if (!strncmp(req_event,"rec:",4)) {
+          char ref[65];
+          memcpy(ref,req_event+4,64);
+          ref[64]=0;
+          if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) continue;
+        }
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);
         memcpy(key.event, req_event, sizeof key.event);

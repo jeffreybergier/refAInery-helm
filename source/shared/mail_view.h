@@ -20,7 +20,7 @@ static void mailbox_draw(App *app, const RFMailView *m, int row, int x, int y, i
   const RFTheme *t=app->theme;
   RFIcon icon=mailbox_roles[item->folder_rank].icon;
   int special=icon!=RF_ICON_FOLDER;
-  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x+14,y,width-28,60},t->plate);
+  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x,y,width,60},t->plate);
   if (!special && row && m->rows[row-1].folder_rank!=item->folder_rank)
     rf_fill(app->renderer,(SDL_Rect){x+18,y,width-36,2},t->edge);
   rf_icon(&app->ui,icon,x+34,y+30,special ? t->brass : t->dim);
@@ -64,7 +64,7 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
     if (p->workspace == MAIL_LIST) {
       const char *sender = strstr(sub,"  ");
       sender = sender && sender[2] ? sender+2 : title;
-      identity(app,(SDL_Rect){14+x,y,width-28,60},state,sender,0,item->unread);
+      identity(app,(SDL_Rect){x,y,width,60},14,state,sender,0,item->unread);
       rf_label(&app->ui,title,66+x,y+7,width-82,1,item->unread ? RF_ROW_TITLE : RF_BODY);
       rf_label(&app->ui,sub,66+x,y+31,width-82,1,item->unread ? RF_NOTE : RF_NOTE_MUTED);
       return;
@@ -72,6 +72,7 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
   }
   else title = m->next[0] && row == m->count ? "Older messages" : "Refresh";
   if (!title) return;
+  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x,y,width,60},app->theme->plate);
   rf_label(&app->ui,title,x+20,y+7,width-56,1,RF_ROW_TITLE);
   rf_label(&app->ui,sub,x+20,y+31,width-44,1,RF_BODY_MUTED);
   if (!m->loading || p->workspace == MESS_MENU)

@@ -32,18 +32,19 @@ static const char *conversation_name(const RFThread *row, char *out)
 
 /* List, search results and participant picker share a leading identity,
  * two text baselines and a separate unread marker. */
-static void identity(App *app, SDL_Rect rect, RFState state, const char *name,
+static void identity(App *app, SDL_Rect bounds, int inset, RFState state, const char *name,
                      int agent, int unread)
 {
   SDL_Renderer *r = app->renderer;
   const RFTheme *t = app->theme;
+  SDL_Rect rect = {bounds.x + inset, bounds.y, bounds.w - 2*inset, bounds.h};
   int x = rect.x + 22, y = rect.y + rect.h / 2;
   SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
   if (unread) {
     bg = t == &rf_cleanroom ? (SDL_Color){224,239,255,255} : (SDL_Color){64,45,57,255};
     if (state != RF_STATE_NORMAL) bg = t->edge;
   }
-  rf_fill(r, rect, bg);
+  rf_fill(r, state == RF_STATE_NORMAL ? rect : bounds, bg);
   if (t == &rf_cleanroom)
     rf_fill(r, (SDL_Rect){rect.x+52,rect.y+rect.h-1,rect.w-52,1}, t->edge);
   if (unread || state == RF_STATE_PRESSED)

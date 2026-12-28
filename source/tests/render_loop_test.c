@@ -674,6 +674,18 @@ int main(void)
   CHECK(hit(app,app->width-30,30) != ELEM_FINISH);
   app->pane=&app->panes[LIST];
   CHECK(app->pane->count == 2);
+  /* Hover covers both gutters without painting over the pane divider. */
+  int row_y = list_top(app) + 15;
+  app->pane->hover = ELEM_ROWS;
+  draw(app);
+  SDL_Color strip[400];
+  SDL_Rect line_scan = {pane_x(app,LIST), row_y, 400, 1};
+  CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
+  CHECK(strip[0].r == app->theme->edge.r);
+  CHECK(strip[1].r == app->theme->plate.r && strip[399].r == app->theme->plate.r);
+  CHECK(hit(app,0,row_y) == ELEM_ROWS && hit(app,399,row_y) == ELEM_ROWS);
+  CHECK(hit(app,-1,row_y) == ELEM_NONE && hit(app,400,row_y) == ELEM_NONE);
+  app->pane->hover = ELEM_NONE;
   activate_control(app, ELEM_ROWS + 1);
   CHECK(app->leaf == WORKSPACE_DEPTH && app->pane->count == 1 && !app->mail_pending);
   CHECK(app->panes[LIST].workspace == MESS_MENU && app->panes[LIST].count == 2);
@@ -690,6 +702,18 @@ int main(void)
     strcpy(m->rows[1].title,"Read letter");
     advance_effects(app,app->enter_started+600);
     CHECK(pane_at(app,420)==parent);
+    if (parent->workspace == MAIL_LIST) {
+      for (int row = 0; row < 2; ++row) {
+        parent->hover = ELEM_ROWS + row;
+        draw(app);
+        line_scan.x = pane_x(app,i);
+        line_scan.y = row_y + row * row_height(app);
+        CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
+        SDL_Color bg = row ? app->theme->plate : app->theme->edge;
+        CHECK(!memcmp(&strip[1],&bg,sizeof bg) && !memcmp(&strip[399],&bg,sizeof bg));
+      }
+      parent->hover = ELEM_NONE;
+    }
     route_pointer(app,0,488,list_top(app)+15,1);
     route_pointer(app,2,488,list_top(app)+15,1);
     CHECK(app->leaf==i+1 && app->pane==parent+1 && parent->count==2);

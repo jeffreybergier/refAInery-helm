@@ -166,7 +166,7 @@ static void session_menu(App *app, RFControls *pass)
       SDL_Rect box = {s.x+16+indent,s.y+68+i*58,s.w-32-indent,52};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
-      identity(app,box,state,"",1,0);
+      identity(app,box,0,state,"",1,0);
       const char *name = child ? child->participant : root->participant;
       char label[196];
       snprintf(label,sizeof label,"%s  ·  %s%s",*name ? name : "Agent",child ? child->agent : "Lead",selected ? "  ·  Viewing" : "");

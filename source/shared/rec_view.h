@@ -110,7 +110,7 @@ static void rec_source_draw(App *a,const RFRecRow *r,int x,int y,int width,RFSta
   };
   const RFTheme *t=a->theme;
   int special=r->role!=REC_FEED;
-  if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x+14,y,width-28,60},t->plate);
+  if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x,y,width,60},t->plate);
   if (r->divider) rf_fill(a->renderer,(SDL_Rect){x+18,y,width-36,2},t->edge);
   if (special) rf_icon(&a->ui,icons[r->role],x+34,y+30,t->brass);
 
@@ -132,7 +132,7 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     if (slot<0 || slot>=v->n) return;
     const RFRecRow *r=&v->rows[slot];
     if (p->workspace==REC_SOURCES) { rec_source_draw(a,r,x,y,width,state); return; }
-    if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x+10,y,width-20,58},a->theme->dark);
+    if (state!=RF_STATE_NORMAL) rf_fill(a->renderer,(SDL_Rect){x,y,width,58},a->theme->dark);
     if (r->unread) rf_icon(&a->ui,RF_ICON_DOT,x+17,y+19,a->theme->brass);
     rf_label(&a->ui,r->title,x+31,y+6,width-58,1,r->unread ? RF_ROW_TITLE : RF_BODY);
     rf_label(&a->ui,r->sub,x+31,y+31,width-58,1,RF_NOTE_MUTED);

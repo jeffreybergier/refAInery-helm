@@ -1041,7 +1041,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     int idx = rf_rows_slot(rows, row);
     if (idx < 0) return;
     const RFUnit *u = &rows.units[idx];
-    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), u->title, 1, u->unread);
+    identity(app, (SDL_Rect){dx,y,width,height}, 14, row_state(ctx,row), u->title, 1, u->unread);
     char age[32] = "";
     if (u->updated) fmt_age(age, sizeof age, u->updated);
     int right = width - 95 + dx;
@@ -1062,7 +1062,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     char name[RF_TITLE_SIZE];
     const char *title = conversation_name(item,name);
     const char *badge = service_badge(item,app->panes[rc->view->depth].service);
-    identity(app, (SDL_Rect){14+dx,y,width-28,height}, row_state(ctx,row), title, agent, item->unread);
+    identity(app, (SDL_Rect){dx,y,width,height}, 14, row_state(ctx,row), title, agent, item->unread);
     char age[32] = "";
     if (item->key.time) fmt_age(age,sizeof age,item->key.time);
     rf_label(&app->ui,title,66+dx,y+7,width-157,1,item->unread ? RF_ROW_TITLE : RF_BODY);
@@ -1424,7 +1424,7 @@ static int hit(App *app, int x, int y)
     return pass.result;
   if (p->workspace==MAIL_READ) return ELEM_NONE;
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
-      (p->screen == DETAIL || (x >= 16 && x < app->width - 16))) {
+      (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,

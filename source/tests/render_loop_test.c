@@ -321,6 +321,7 @@ int main(void)
   app->pane->screen = LIST;
   app->pane->module = RF_FLOOR;
   app->networked = app->writable = 1;
+  CHECK(list_top(app) == 44 && header_icon(app,0).y == 0);
   int pane_width = app->width;
   for (int width = 320; width <= 430; ++width) {
     app->width = width;
@@ -654,7 +655,7 @@ int main(void)
   route_pointer(app, 0, mess.x + 4, mess.y + 4, 1);
   route_pointer(app, 2, mess.x + 4, mess.y + 4, 1);
   CHECK(app->leaf == LIST && app->offset == 0);
-  CHECK(list_top(app) == 66);
+  CHECK(list_top(app) == 44);
   CHECK(hit(app,app->width-30,30) == ELEM_BACK);
   /* The incoming pane's header is still outside the viewport. */
   CHECK(hit(app,app->width-76,30) != ELEM_FINISH);
@@ -793,7 +794,7 @@ int main(void)
   prepare_rows(app);
   save_anchor(app->pane, reopened);
   CHECK(!strcmp(successor, reopened));
-  int list_y = 66 + 15;
+  int list_y = list_top(app) + 15;
   RFListView *list = &app->panes[WORKSPACE_DEPTH].lv, *history = &app->panes[CHAT_DEPTH].lv;
   CHECK(!list->bar && !history->bar);
   wheel_at(app, 40, 0, -2);
@@ -875,6 +876,8 @@ int main(void)
   SDL_SetWindowSize(app->window, 719, 740);
   layout(app, app->window);
   CHECK(!app->multi && app->width == 719 && app->leaf == CHAT_DEPTH);
+  CHECK(hit(app, 1, 1) == ELEM_BACK && hit(app, 43, 43) == ELEM_BACK);
+  CHECK(hit(app, 22, 44) != ELEM_BACK);
   CHECK(app->text_pane == app->pane && !strcmp(app->pane->draft, "keep this on resize"));
   SDL_SetWindowSize(app->window, 390, 740);
   layout(app, app->window);

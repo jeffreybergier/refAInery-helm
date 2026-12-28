@@ -4,10 +4,9 @@
 #include <math.h>
 #include <string.h>
 
-#define FRICTION 2.6
-#define SPRING_K 170.0
-#define SPRING_C 22.0
-#define BOUNCE_REST 0.32
+#define FRICTION 2.002 /* -1000 * log(0.998): normal coast per millisecond */
+#define SPRING_RATE 16.0
+#define MAX_IMPACT_SPEED 3200.0
 #define FLING_MIN 60.0
 #define BAR_W 3
 #define BAR_MIN 28
@@ -142,33 +141,38 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
   double max = list_max(view, model, area);
   double pos = view->pos;
   double v = view->velocity;
-  if (pos < 0.0 || pos > max) {
-    double target = pos < 0.0 ? 0.0 : max;
-    double a = -SPRING_K * (pos - target) - SPRING_C * v;
-    v += a * dt;
-    pos += v * dt;
-    if (fabs(pos - target) < 0.5 && fabs(v) < 8.0) {
-      pos = target;
-      v = 0;
-      view->fling = 0;
-    }
-  } else {
-    v -= v * FRICTION * dt;
-    double next = pos + v * dt;
-    if ((v > 0 && next > max) || (v < 0 && next < 0)) {
-      pos = v > 0 ? max : 0;
-      v = -v * BOUNCE_REST;
-      if (fabs(v) < 40) {
-        v = 0;
+  double target = pos < 0 ? 0 : max;
+  if (pos >= 0 && pos <= max) {
+    /* Integrate exponential drag exactly, splitting the frame at impact. */
+    double decay = exp(-FRICTION * dt);
+    double next = pos + v * (1 - decay) / FRICTION;
+    if (next >= 0 && next <= max) {
+      view->pos = next;
+      view->velocity = v * decay;
+      if (fabs(view->velocity) < 6.0) {
+        view->velocity = 0;
         view->fling = 0;
       }
-    } else {
-      pos = next;
+      return 1;
     }
-    if (fabs(v) < 6.0 && pos >= 0 && pos <= max) {
-      v = 0;
-      view->fling = 0;
-    }
+    target = next < 0 ? 0 : max;
+    double impact = v - FRICTION * (target - pos);
+    dt += log(impact / v) / FRICTION;
+    pos = target;
+    v = impact;
+  }
+  /* Critically damped return. Never turn a crossing into a new coast. */
+  double offset = pos - target;
+  v = fmax(-MAX_IMPACT_SPEED, fmin(MAX_IMPACT_SPEED, v));
+  double step = (v + SPRING_RATE * offset) * dt;
+  double decay = exp(-SPRING_RATE * dt);
+  pos = target + (offset + step) * decay;
+  v = (v - SPRING_RATE * step) * decay;
+  if ((pos - target) * offset < 0 || pos == target ||
+      (fabs(pos - target) < 0.5 && fabs(v) < 8.0)) {
+    pos = target;
+    v = 0;
+    view->fling = 0;
   }
   view->velocity = v;
   view->pos = pos;

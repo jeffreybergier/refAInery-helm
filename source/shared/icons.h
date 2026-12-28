@@ -31,6 +31,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_MOON] = GLYPH(moon, 20, 222, 192, 512),
   [RF_ICON_CLOSE] = GLYPH(close_mark, 16, 192, 192, 392),
   [RF_ICON_NEXT] = GLYPH(chevron, 14, 192, 192, 456),
+  [RF_ICON_BACK] = GLYPH(chevron, 22, 192, 192, 456),
   [RF_ICON_DISC] = GLYPH(circle, 36, 256, 192, 512),
   [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
   [RF_ICON_SYNC] = GLYPH(arrows_rotate, 20, 256, 192, 512),
@@ -89,5 +90,7 @@ void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink)
   }
   SDL_Rect dst = {x - side/2, y - side/2, side, side};
   SDL_SetTextureColorMod(ui->icons[icon], ink.r, ink.g, ink.b);
-  SDL_RenderCopy(ui->renderer, ui->icons[icon], NULL, &dst);
+  if (icon == RF_ICON_BACK)
+    SDL_RenderCopyEx(ui->renderer, ui->icons[icon], NULL, &dst, 0, NULL, SDL_FLIP_HORIZONTAL);
+  else SDL_RenderCopy(ui->renderer, ui->icons[icon], NULL, &dst);
 }

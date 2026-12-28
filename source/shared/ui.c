@@ -76,7 +76,6 @@ typedef struct { int left, top, right, size, bold; } Metrics;
 static const Metrics metrics[] = {
   [RF_BUTTON]     = { 12, 8, 9, 13, 1 },
   [RF_COMPACT]    = { 10, 9, 8, 12, 1 },
-  [RF_NAVIGATION] = { 15, 16, 1, 13, 1 },
   [RF_TOOL]       = { 4, 2, 4, 11, 1 },
   [RF_FIELD]      = { 12, 8, 15, 14, 0 },
   [RF_SEARCH]     = { 12, 8, 16, 13, 0 },
@@ -109,18 +108,22 @@ RFState rf_control(RFControls *pass, RFControl c)
   box.x += pass->dx;
   if (c.style == RF_NAVIGATION) {
     if (state != RF_STATE_NORMAL) {
-      SDL_Color tint = state == RF_STATE_PRESSED ? t->dark : t->brass;
-      tint.a = state == RF_STATE_PRESSED ? 150 : 46;
+      SDL_Color tint = t->brass;
+      tint.a = state == RF_STATE_PRESSED ? 92 : 46;
       SDL_BlendMode previous = SDL_BLENDMODE_NONE;
       SDL_GetRenderDrawBlendMode(ui->renderer, &previous);
       SDL_SetRenderDrawBlendMode(ui->renderer, SDL_BLENDMODE_BLEND);
       rf_fill(ui->renderer, (SDL_Rect){ box.x+2, box.y+2, box.w-4, box.h-4 }, tint);
       SDL_SetRenderDrawBlendMode(ui->renderer, previous);
     }
-  } else rf_plate(ui->renderer, box, t, state);
+    rf_icon(ui, RF_ICON_BACK, box.x + box.w/2, box.y + box.h/2,
+            state == RF_STATE_NORMAL ? t->brass : t->ink);
+    return state;
+  }
+  rf_plate(ui->renderer, box, t, state);
   Metrics m = metrics[c.style];
   SDL_Color color = c.disabled || c.placeholder ? t->dim :
-    c.style == RF_NAVIGATION || !m.bold ? t->ink : t->brass;
+    !m.bold ? t->ink : t->brass;
   if (c.style == RF_SELECTOR || c.style == RF_CHECKBOX) {
     int cy = box.y + box.h / 2;
     if (box.w < 78) m.size = 11;

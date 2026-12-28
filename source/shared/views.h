@@ -79,7 +79,8 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
 {
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
-    int left = app->multi ? 20 : 88;
+    rf_fill(app->renderer, (SDL_Rect){dx, NAV_BAR_H-1, app->width, 1}, theme->edge);
+    int left = app->multi ? 20 : back_box().w + 4;
     const Pane *column=&app->panes[v->depth];
     const char *heading = module_name(v->module);
     if (v->module==RF_REC && column->workspace!=REC_SOURCES)
@@ -93,7 +94,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     }
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
     if (global_header(app)) right+=app->networked ? 92 : 46;
-    rf_label(&app->ui,heading,left+dx,22,app->width-left-right,1,RF_NAV_TITLE);
+    rf_label(&app->ui,heading,left+dx,9,app->width-left-right,1,RF_NAV_TITLE);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
@@ -102,7 +103,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     home(app);
     return;
   }
-  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, 77, app->width - 32, 1, RF_DETAIL_TITLE);
+  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
   {
     RowCtx rc = { app, v, !live };
     RFListModel model = make_model(&rc);

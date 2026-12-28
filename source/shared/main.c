@@ -36,7 +36,7 @@
 
 #define WIDTH 360
 #define HEIGHT 640
-#define HEAD 110
+#define NAV_BAR_H 44
 #define FOOT 48
 #ifndef RF_TEXTURE_BYTES
 #define RF_TEXTURE_BYTES (8u * 1024 * 1024)
@@ -642,7 +642,7 @@ static int tools_visible(const App *app)
 static int detail_top(const App *app)
 {
   (void)app;
-  return HEAD;
+  return NAV_BAR_H + 44;
 }
 
 static int packs_toolbar(const App *app)
@@ -722,7 +722,7 @@ static int service_filter_on(const App *app)
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  return 66;
+  return NAV_BAR_H;
 }
 static int list_height(const App *app)
 {
@@ -755,9 +755,9 @@ static size_t total_rows(const App *app)
 /* Gentle smoothstep for the slide. */
 static double ease(double p) { return p * p * (3.0 - 2.0 * p); }
 
-static SDL_Rect back_box(void) { return (SDL_Rect){ 12, 10, 72, 50 }; }
+static SDL_Rect back_box(void) { return (SDL_Rect){ 0, 0, NAV_BAR_H, NAV_BAR_H }; }
 static SDL_Rect header_icon(const App *app, int slot)
-{ return (SDL_Rect){ app->width - 54 - slot*46, 11, 44, 44 }; }
+{ return (SDL_Rect){ app->width - 54 - slot*46, 0, 44, NAV_BAR_H }; }
 static SDL_Rect card_box(const App *app, int i)
 {
   int top = app->height < 560 ? 65 : 100;

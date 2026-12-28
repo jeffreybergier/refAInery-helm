@@ -70,14 +70,39 @@ int main(void)
   CHECK(rf_list_row_at(&view, &model, 100, 500, area) == 10);
   CHECK(rf_list_row_at(&view, &model, 100, 100 + max + area, area) == -1);
 
-  /* A fling that overshoots an end bounces and settles inside the range. */
+  /* Coast for half a second at different frame rates. */
+  for (int frames = 15; frames <= 60; frames *= 2) {
+    rf_list_scroll_to(&view, &model, area, 1000);
+    view.velocity = 1000;
+    rf_list_release(&view, &model, area);
+    for (i = 0; i < frames; ++i) rf_list_physics(&view, &model, area, 0.5 / frames);
+    CHECK(view.pos > 1315 && view.pos < 1317);
+    CHECK(view.velocity > 366 && view.velocity < 369);
+  }
+
+  /* Impact from inside the list must not start another fling inward. */
+  for (int dir = -1; dir <= 1; dir += 2) {
+    double edge = dir < 0 ? 0 : max;
+    rf_list_scroll_to(&view, &model, area, edge - dir * 10);
+    view.velocity = dir * 3000;
+    rf_list_release(&view, &model, area);
+    rf_list_physics(&view, &model, area, 0.016);
+    CHECK(dir * (view.pos - edge) > 0);
+    for (i = 0; i < 60 && view.fling; ++i) {
+      rf_list_physics(&view, &model, area, 0.016);
+      CHECK(dir * (view.pos - edge) >= 0);
+    }
+    CHECK(!view.fling && view.pos == edge && view.velocity == 0);
+  }
+
+  /* Release while already stretched. */
   rf_list_reset(&view);
   rf_list_press(&view, max, 0);
   rf_list_move(&view, -4000, &model, area, 200); /* flick past the top */
   rf_list_release(&view, &model, area);
   CHECK(view.fling && view.pos < 0);
   for (i = 0; i < 2000 && view.fling; ++i) rf_list_physics(&view, &model, area, 0.016);
-  CHECK(!view.fling && view.pos >= 0 && view.pos <= max);
+  CHECK(!view.fling && view.pos == 0);
 
   printf("listview: rubber-band, spring settle, bar fade and row mapping "
          "passed\n");

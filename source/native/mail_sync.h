@@ -344,7 +344,7 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
     "AND id=%Q AND slot=-1 AND profile='rf-md-1' AND (ref=(SELECT ref FROM current) OR (ref='' AND NOT EXISTS(SELECT 1 FROM current))) "
     "UNION ALL SELECT i.title,coalesce(b.body,''),i.subtitle,CASE WHEN b.body IS NULL OR (b.body='' AND b.html!='') "
     "THEN %d ELSE 0 END FROM current i JOIN mail_bodies b USING(ref) LIMIT 1",
-    q->account,q->folder,q->key,q->account,q->folder,q->key,RF_DOC_UNAVAILABLE);
+    q->account,q->folder,q->key,q->account,q->folder,q->key,RF_DOC_RECONNECT);
   if (q->kind==MAIL_LIST && (!*q->key || (q->key[0]=='@' && key_ok(q->key+1)))) {
     query=sqlite3_mprintf("WITH cur AS (SELECT * FROM mail_pages WHERE a=%Q AND f=%Q AND ready=1 AND "
       "((%Q='' AND pos=0) OR k=substr(%Q,2)) ORDER BY old LIMIT 1) "

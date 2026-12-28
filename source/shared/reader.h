@@ -15,6 +15,7 @@ typedef struct {
 static const char *document_state(RFDocState state)
 {
   switch (state) {
+    case RF_DOC_RECONNECT: return "Reconnect to download this message";
     case RF_DOC_READY: return "";
     case RF_DOC_STALE: return "Offline copy · Not refreshed";
     case RF_DOC_PENDING: return "Body pending";

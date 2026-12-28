@@ -38,7 +38,8 @@ typedef struct {
 typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
-typedef enum { RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING, RF_DOC_UNAVAILABLE,
+/* RECONNECT is a local mail projection, never a persisted wire state. */
+typedef enum { RF_DOC_RECONNECT=-1, RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING, RF_DOC_UNAVAILABLE,
                RF_DOC_OVERSIZED, RF_DOC_ATTACHMENT_ONLY } RFDocState;
 /* Ordered presentation slots. Caller sqlite3_free's text; NULL denotes
  * structured art, not a loadable URL. Zero return ends the sequence. */

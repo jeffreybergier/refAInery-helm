@@ -192,7 +192,7 @@ int main(void)
     "INSERT INTO mail_bodies VALUES('other','','<p>unsafe</p>',13)",NULL,NULL,NULL));
   RFMailQuery old={.kind=MAIL_READ,.account="a",.folder="f",.key="2"};
   sqlite3_stmt *s=rf_mail_cached(&db,&old);
-  assert(s && sqlite3_step(s)==SQLITE_ROW && !sqlite3_column_bytes(s,1) && sqlite3_column_int(s,3)==RF_DOC_UNAVAILABLE);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && !sqlite3_column_bytes(s,1) && sqlite3_column_int(s,3)==RF_DOC_RECONNECT);
   sqlite3_finalize(s);
   assert(rf_mail_step(&mail,&db,0)>0);
   old.key[0]='1';

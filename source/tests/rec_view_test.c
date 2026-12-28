@@ -262,6 +262,21 @@ int main(void)
   a->panes[READER_DEPTH-1].mail.revision=2;
   mail_updates(a);
   assert(!p->mail.document.doc && p->mail.status);
+  /* Offline upgrade, then the metadata/body gap: HTML is never a fallback. */
+  assert(!sqlite3_exec(a->store.db,
+    "INSERT INTO mail_pages VALUES('page','a','f',0);"
+    "INSERT INTO mail_items VALUES('page','id','Title','','old');"
+    "INSERT INTO mail_bodies VALUES('old','','<p>unsafe</p>')",NULL,NULL,NULL));
+  for (int gap=0;gap<2;++gap) {
+    if (gap) assert(!sqlite3_exec(a->store.db,
+      "UPDATE mail_bodies SET body=NULL,html=''",NULL,NULL,NULL));
+    assert(mail_project(a,p,0));
+    RFMarkdown *doc=p->mail.document.doc;
+    assert(doc && !strcmp(doc->text,"Reconnect to download this message"));
+    assert(!rf_md_copy(doc,0));
+  }
+  mail_document_open(p,a->width,"Title","","",RF_DOC_UNAVAILABLE);
+  assert(!strcmp(p->mail.document.doc->text,"Body unavailable"));
   mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a); SDL_Quit();

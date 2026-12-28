@@ -571,6 +571,25 @@ int main(void)
   activate_control(app,ELEM_ROWS);
   CHECK(!strcmp(rf_md_copy(&app->pane->reader.doc,0),"One🍵two🍵"));
   reader_close(&app->pane->reader);
+  /* A poll can land between the first post-Done click and the end of
+   * the double-tap window. Only the unchanged message may still open. */
+  for (int changed=0;changed<2;changed++) {
+    draw(app);
+    int x=inline_doc->box.x+4,y=inline_doc->box.y+8;
+    CHECK(document_at(app,x,y)==inline_doc);
+    pointer(app,0,x,y,1); pointer(app,2,x,y,1);
+    CHECK(app->pane->tap.serial && !app->pane->reader.text);
+    if (changed) CHECK(!sqlite3_exec(app->store.db,
+      "UPDATE documents SET markdown='**New**' WHERE owner='fixture' AND slot=0",NULL,NULL,NULL));
+    refresh_visible_detail(app);
+    prepare_rows(app);
+    draw(app);
+    document_tick(app,SDL_GetTicks()+500);
+    if (!changed) {
+      CHECK(app->pane->reader.text && !strcmp(app->pane->reader.selection,"long"));
+      reader_close(&app->pane->reader);
+    } else CHECK(!app->pane->reader.text);
+  }
   char literal[1600]="**raw** ";
   for (int i=0;i<500;i++) strcat(literal,"茶");
   CHECK(strlen(literal)>512);

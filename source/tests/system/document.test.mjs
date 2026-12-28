@@ -12,6 +12,24 @@ const {markdown,copy} = JSON.parse(await readFile(fixtureFile('common'),'utf8'))
 const done = s => Boolean(match(s,'Done','controls'));
 const more = /Read more/;
 
+test('first click after Done opens the selected chat message without a second tap', {timeout:60000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.open('Fixture MESS');
+    await d.label('Refused attachment');
+    await d.wheel(-4000);
+    await d.wait(s=>s.panes.at(-1)?.pos===0,'conversation at top');
+    await d.click('The quoted root message');
+    await d.label('Done');
+    assert.ok((await d.fragment()).endsWith('/~JGhlbG0tcm9vdA'));
+    await d.click('Done');
+    await d.wait(s=>!done(s) && s.panes.at(-1)?.pos===0,'dismissed at top');
+    await d.click('MESS message');
+    await d.label('Done');
+    assert.ok((await d.fragment()).endsWith('/~JGhlbG0tdGVzdA'));
+    noMutation(f);
+  },{documentProbe:true});
+});
+
 // A sheet is painted over its timeline; ignore the covered timeline's labels
 // even when their coordinates would otherwise qualify as visible.
 function body(s) {

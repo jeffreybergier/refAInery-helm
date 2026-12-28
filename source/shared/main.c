@@ -128,6 +128,8 @@ typedef struct {
   RFEntry win_entries[WIN_ROWS];
   RFMarkdown documents[WIN_ROWS];
   RFDocTap tap,press;
+  char tap_room[RF_ID_SIZE],tap_root[RF_ID_SIZE],tap_event[RF_ID_SIZE];
+  SDL_Rect tap_box;
   const char *copy_result;
   Uint32 copy_until;
   unsigned copy_token;

@@ -75,9 +75,23 @@ static int document_release(App *app,int x,int y,int id)
   if (!p->press.serial) return 0;
   if (p->press.serial!=tap.serial || p->press.block!=tap.block || p->press.id!=id) return 1;
   if (prev.serial==tap.serial && prev.block==tap.block &&
+      (!*p->tap_event || SDL_RectEquals(&p->tap_box,&document_at(app,x,y)->box)) &&
       tap.when-prev.when<=DOCUMENT_DOUBLE_MS && abs(tap.x-prev.x)<=24 && abs(tap.y-prev.y)<=24) {
     document_copy(app,document_at(app,x,y),tap.block);
-  } else p->tap=tap;
+  } else {
+    p->tap=tap;
+    p->tap_event[0]=0;
+    if (p->module==RF_MESS && p->screen==DETAIL && id>=ELEM_ROWS && !pane_layer(p)) {
+      long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
+      if (slot>=0 && slot<p->win_n && p->documents[slot].serial==tap.serial &&
+          p->win_entries[slot].doc_state==RF_DOC_READY) {
+        strcpy(p->tap_room,p->thread);
+        strcpy(p->tap_root,p->view_root);
+        strcpy(p->tap_event,p->win_entries[slot].id);
+        p->tap_box=p->documents[slot].box;
+      }
+    }
+  }
   return 1;
 }
 
@@ -110,6 +124,7 @@ static void document_tick(App *app,Uint32 now)
   p->tap=(RFDocTap){0};
   RFMarkdown *d=document_at(app,tap.x,tap.y);
   if (!d || d->serial!=tap.serial || app_layer(app) || app->background ||
+      (*p->tap_event && !SDL_RectEquals(&p->tap_box,&d->box)) ||
       tap.id!=hit(app,tap.x,tap.y)) return;
   if (tap.run>=0 && d->runs[tap.run].url) {
     open_document_url(app,d->runs[tap.run].url);

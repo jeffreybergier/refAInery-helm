@@ -29,6 +29,7 @@ typedef struct RFMarkdown {
 
 typedef int (*RFDeclared)(void *owner,const char *id);
 void rf_markdown_clear(RFMarkdown *d);
+int rf_md_same_preview(const RFMarkdown *a,const RFMarkdown *b);
 int rf_markdown(RFMarkdown *d,const char *body,int width);
 int rf_md_article(RFMarkdown *d,const char *body,int width,RFDeclared allowed,void *owner);
 int rf_md_literal(RFMarkdown *d,const char *body,int width);

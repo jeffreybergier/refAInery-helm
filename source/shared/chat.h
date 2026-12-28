@@ -194,6 +194,17 @@ static void chat_measure(App *app, int area)
   long anchor = rf_list_index(v, (int)v->pos, 86);
   int old_y = rf_list_y(v, anchor, 86);
   int pinned = !p->down && !p->reader.text && v->pos >= old_max - 2;
+  /* A background poll can rebuild the entire window during the double-tap
+   * interval. Hold at most the tapped preview until its replacement is known. */
+  RFMarkdown tapped={0};
+  if (p->tap.serial && *p->tap_event && p->module==RF_MESS &&
+      !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root)) {
+    for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==p->tap.serial) {
+      tapped=p->documents[i];
+      p->documents[i]=(RFMarkdown){0};
+      break;
+    }
+  }
   chat_clear(p);
   v->first = p->count - p->win_first - p->win_n;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
@@ -223,6 +234,13 @@ static void chat_measure(App *app, int area)
         p->notice="Document unavailable";
       if (!full && strlen(text)>=RF_TEXT_SIZE-4) doc->incomplete=1;
       sqlite3_free(full);
+      if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id) &&
+          rf_md_same_preview(&tapped,doc)) {
+        rf_markdown_clear(doc);
+        *doc=tapped;
+        doc->frame=0;
+        tapped=(RFMarkdown){0};
+      }
     } else chat_flow(&f, e, send, text);
     int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
     if (doc && doc->rows==1 && doc->count && !doc->blocks[0].overflow &&
@@ -249,6 +267,7 @@ static void chat_measure(App *app, int area)
     if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
     v->offset[i+1] = v->offset[i] + h;
   }
+  rf_markdown_clear(&tapped);
   double prior = v->pos;
   if (pinned) v->pos = fmax(0, rf_list_y(v, total, 86) - area);
   else v->pos += rf_list_y(v, anchor, 86) - old_y;

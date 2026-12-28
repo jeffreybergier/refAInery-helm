@@ -24,6 +24,20 @@ typedef struct {
   RFDocSpan style,stack[64];
 } Parser;
 
+/* Reuse only a complete, link-free chat layout with identical parsed
+ * content. Spans and blocks contain offsets, never borrowed pointers. */
+int rf_md_same_preview(const RFMarkdown *a,const RFMarkdown *b)
+{
+  return a->serial && b->serial && a->compact && b->compact &&
+    !a->incomplete && !b->incomplete && !a->targets && !b->targets &&
+    a->width==b->width && a->rows==b->rows && a->count==b->count &&
+    a->has_pieces==b->has_pieces && a->used && a->used==b->used &&
+    a->nblocks && a->nblocks==b->nblocks && a->nspans && a->nspans==b->nspans &&
+    !memcmp(a->text,b->text,(size_t)a->used) &&
+    !memcmp(a->blocks,b->blocks,(size_t)a->nblocks*sizeof *a->blocks) &&
+    !memcmp(a->spans,b->spans,(size_t)a->nspans*sizeof *a->spans);
+}
+
 void rf_markdown_clear(RFMarkdown *d)
 {
   free(d->text); free(d->urls); free(d->blocks); free(d->spans); free(d->runs);

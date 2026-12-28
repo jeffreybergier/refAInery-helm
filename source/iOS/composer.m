@@ -2,6 +2,16 @@
 #include "composer.h"
 #include "window.h"
 
+int rf_ios_copy(const char *text)
+{
+  NSString *value = [NSString stringWithUTF8String:text];
+  UIPasteboard *board = [UIPasteboard generalPasteboard];
+  if (!value || !board) return 0;
+  NSInteger before = [board changeCount];
+  [board setString:value];
+  return [board changeCount] != before;
+}
+
 int rf_ios_open_external(const char *url)
 {
   NSURL *target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];

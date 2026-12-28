@@ -20,6 +20,12 @@ static void rec_mark(App *app,Pane *p,int seen,int bulk)
   p->rec.pending=1;
   rec_invalidate(app);
 }
+static int rec_declared(void *owner,const char *asset)
+{
+  App *a=owner;
+  return rf_rec_asset(&a->store,a->pane->thread,a->pane->rec.ref,asset);
+}
+
 static void rec_reader(App *app,Pane *p)
 {
   RFRecView *v=&p->rec;
@@ -34,18 +40,28 @@ static void rec_reader(App *app,Pane *p)
     sqlite3_snprintf(sizeof v->url,v->url,"%s",rec_column(s,4));
     v->seen=sqlite3_column_int(s,7); v->pending=sqlite3_column_int(s,9);
     const char *kind=rec_column(s,5), *ref=rec_column(s,6);
-    if (sqlite3_column_type(s,8)!=SQLITE_NULL) {
-      if (!v->loaded || strcmp(ref,v->ref) || v->document.width!=app->width) {
-        int old=v->document.rows;
-        loaded=rf_markdown(&v->document,rec_column(s,8),app->width);
-        if (loaded && old>0) p->lv.pos*=((double)v->document.rows/old);
+    RFDocState state=rf_rec_doc_state(&app->store,p->thread,ref);
+    if (state!=RF_DOC_STALE && state!=RF_DOC_READY) {
+      sqlite3_snprintf(sizeof v->status,v->status,"%s",document_state(state));
+    } else if (sqlite3_column_type(s,8)!=SQLITE_NULL) {
+      int anchor=(int)p->lv.pos/RF_MD_LINE-4,old=anchor;
+      if (!v->loaded || strcmp(ref,v->ref) || v->doc_state!=state) {
         sqlite3_snprintf(sizeof v->ref,v->ref,"%s",ref);
+        v->doc_state=state;
+        loaded=state==RF_DOC_READY ?
+          rf_md_article(&v->document,rec_column(s,8),app->width,rec_declared,app) :
+          rf_md_literal(&v->document,rec_column(s,8),app->width);
+      } else if (v->document.width!=app->width) {
+        loaded=rf_md_reflow(&v->document,app->width,&anchor);
+        if (loaded) p->lv.pos+=(anchor-old)*RF_MD_LINE;
       } else loaded=1;
-      sqlite3_snprintf(sizeof v->status,v->status,"%s",!loaded ? "Article too complex" : !strcmp(kind,"link") ?
+      sqlite3_snprintf(sizeof v->status,v->status,"%s",!loaded ? "Article too complex" :
+        state==RF_DOC_STALE ? document_state(state) : !strcmp(kind,"link") ?
         "Link only · Open original" : !strcmp(kind,"summary") ? "Feed summary" : "");
     } else strcpy(v->status,app->sync.rec.state<0 ? "Not cached · Offline" : "Loading article…");
   } else { v->automatic=0; v->url[0]=0; strcpy(v->status,"Article unavailable"); }
   sqlite3_finalize(s);
+  if (!loaded) rf_markdown_clear(&v->document);
   v->loaded=loaded;
   p->count=4+(loaded ? v->document.rows : 0);
   if (loaded && v->automatic) {
@@ -54,13 +70,20 @@ static void rec_reader(App *app,Pane *p)
     if (!v->seen && app->writable) rec_mark(app,p,1,0);
   }
 }
+static int rec_cached_picture(App *app,const Pane *p,const char *url,int request)
+{
+  char key[MEDIA_KEY_SIZE],event[136];
+  snprintf(event,sizeof event,"rec:%s:%s",p->rec.ref,url+4);
+  if (rf_media_key_of(key,sizeof key,p->thread,event,-1)) return -1;
+  int slot=media_cache_find(app,key);
+  if (slot<0 && request && !media_failed(app,key)) rf_noc_worker_media_request(app->noc,p->thread,event,-1);
+  return slot;
+}
 static int rec_picture(App *app,const Pane *p,const char *url,int request)
 {
-  char key[MEDIA_KEY_SIZE];
-  if (rf_media_key_of(key,sizeof key,p->thread,url,-1)) return -1;
-  int slot=media_cache_find(app,key);
-  if (slot<0 && request && !media_failed(app,key)) rf_noc_worker_media_request(app->noc,p->thread,url,-1);
-  return slot;
+  if (!url || strncmp(url,"rec:",4) || !rf_rec_asset(&app->store,p->thread,p->rec.ref,url+4))
+    return -1;
+  return rec_cached_picture(app,p,url,request);
 }
 static void rec_prepare(App *app)
 {
@@ -104,9 +127,10 @@ static void rec_prepare(App *app)
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
   if (reader) {
     if (!v->loaded) return;
-    const RFMarkdown *d=&v->document;
+    RFMarkdown *d=&v->document;
     for (int i=rf_md_first(d,(int)visible.first-10);i<d->count && d->runs[i].row<(int)visible.end-4;i++)
-      if (d->runs[i].image) (void)rec_picture(app,p,d->runs[i].url,1);
+      if (d->runs[i].image)
+        d->runs[i].texture=1+rec_picture(app,p,d->runs[i].url,1);
   } else if (p->workspace==REC_ITEMS && prefetch_page(app,visible,1)) return;
   else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n) {
     int first=visible.first>WIN_OVER ? (int)visible.first-WIN_OVER : 0;
@@ -158,11 +182,13 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
   }
   const RFMarkdown *d=&v->document;
   row-=4;
+  document_row(a,&v->document,row,x+20,y,width-40,NULL,NULL);
   for (int i=rf_md_first(d,row-5);i<d->count && d->runs[i].row<=row;i++) {
     const RFMarkdownRun *r=&d->runs[i];
     if (r->image) {
-      int slot=rec_picture(a,p,r->url,0);
-      if (slot>=0) {
+      int slot=r->texture-1;
+      /* A slot can be recycled between preparation and an outgoing frame. */
+      if (slot>=0 && rec_cached_picture(a,p,r->url,0)==slot) {
         double scale=fmin((width-40.0)/a->media_w[slot],136.0/a->media_h[slot]);
         int w=(int)(a->media_w[slot]*scale),h=(int)(a->media_h[slot]*scale);
         SDL_Rect dest={x+(width-w)/2,y-(row-r->row)*24,w,h};
@@ -174,12 +200,6 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
           SDL_RenderCopy(a->renderer,a->media_tex[slot],NULL,&dest);
           SDL_RenderSetClipRect(a->renderer,clipped ? &old : NULL);
         }
-      }
-    } else if (r->row==row) {
-      if (r->rule) rf_fill(a->renderer,(SDL_Rect){x+18,y+11,width-36,1},a->theme->edge);
-      else if (r->n>0 && r->n<TEXT_RUN_BYTES) {
-        char line[TEXT_RUN_BYTES]; memcpy(line,r->text,(size_t)r->n); line[r->n]=0;
-        rf_label(&a->ui,line,x+20+r->x,y+1,width-36-r->x,1,r->style);
       }
     }
   }
@@ -225,16 +245,7 @@ static void rec_activate(App *a,int id)
     if (i>=0 && i<v->n) (void)rec_open(a,v->rows[i].id,v->rows[i].title,p->workspace==REC_ITEMS,1);
     return;
   }
-  if (row>=4 && v->loaded) {
-    int i=rf_md_first(&v->document,row-4);
-    if (i<v->document.count && v->document.runs[i].row==row-4) url=v->document.runs[i].url;
-  }
-  if (!rf_external_link(url)) return;
-#ifdef __IPHONEOS__
-  if (!rf_ios_open_external(url)) p->notice="Could not open link";
-#else
-  if (SDL_OpenURL(url)<0) p->notice="Could not open link";
-#endif
+  open_document_url(a,url);
 }
 // @relation(RF-SW-REC-011, scope=range_end)
 #endif

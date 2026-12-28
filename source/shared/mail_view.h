@@ -100,10 +100,11 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     m->query.link_read=app->navigation.pending;
-    if (!m->query.link_read && mail_project(app,p,0)) { app->dirty=1; return; }
+    int cached=!m->query.link_read && mail_project(app,p,0);
+    if (cached && kind!=MAIL_READ) { app->dirty=1; return; }
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
     if (m->loading) app->mail_pending=p;
-    m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
+    if (!cached) m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
   }
 #endif
   app->dirty = 1;
@@ -138,7 +139,8 @@ static int mail_project(App *app,Pane *p,int legacy)
   if (m->query.kind == MAIL_READ) {
     if (rc==SQLITE_ROW)
       mail_document_open(p,app->width,(const char *)sqlite3_column_text(s,0),
-        (const char *)sqlite3_column_text(s,2),(const char *)sqlite3_column_text(s,1));
+        (const char *)sqlite3_column_text(s,2),(const char *)sqlite3_column_text(s,1),
+        legacy ? RF_DOC_STALE : (RFDocState)sqlite3_column_int(s,3));
     else m->status="Message unavailable";
   } else {
     m->count=0;
@@ -202,7 +204,8 @@ static void mail_complete(App *app,int legacy)
   if (m->query.link_read) {
     /* A denied or missing target must not fall back to a stale body. */
     m->query.link_read=0;
-    if (legacy && mail_project(app,p,1)) return;
+    if (!strcmp(app->outcome_buf,"MAIL CACHED") && mail_project(app,p,0)) return;
+    if (legacy && m->query.kind!=MAIL_READ && mail_project(app,p,1)) return;
   } else if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
   m->status=m->query.kind==MAIL_READ ? "Message unavailable" : "Mail unavailable — retry";
   app->dirty=1;

@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { listenForWebListeners } from '../../../../refAInery-noc/source/web.js';
 import { createPatStore } from '../../../../refAInery-noc/source/pats.js';
-import { syntheticHub, room, lineRoom, session } from '../../../scripts/synthetic-hub.mjs';
+import { syntheticHub, reading, messageDocument, room, lineRoom, session } from '../../../scripts/synthetic-hub.mjs';
 
 export const root = resolve(import.meta.dirname, '../../..');
 export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
+export async function services({floor, markdown, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -67,10 +67,10 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',date:'2026-12-27',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
-          if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',text:'Not the requested object'}};
+          if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',document:reading('Not the requested object')}};
           if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,
             subject:q.id==='seen' ? 'Read letter' : 'Test letter',from:[{email:'test@example.org'}],date:'2026-12-27',
-            text:q.id==='seen' ? 'Second body' : 'Hello mail\r\n'+'日本語 and English\n'.repeat(36)+'End of letter'}};
+            document:reading(q.id==='seen' ? 'Second body' : 'Hello mail  \n'+'日本語 and English  \n'.repeat(36)+'End of letter')}};
           return {status:400};
         }
         if (method === 'mess.read') {
@@ -91,17 +91,22 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
           return preview;
         }
         if (sms && method === 'mess.history' && input.id === '!sms:fixture.test')
-          return {result:{messages:[event(1,'SMS history')],next:null}};
+          return {result:{messages:[messageDocument(event(1,'SMS history'))],next:null}};
         if (method === 'mess.history' && [archive,photos].includes(input.id)) {
           const messages = input.id === archive ? history : extra;
           record({kind:'history', count:messages.length});
-          return {result:{messages:[...messages].reverse(), next:null}};
+          const start=Number(input.from || 0);
+          const page=[...messages].reverse().slice(start,start+30).map(messageDocument);
+          if (input.id===photos && markdown && !start)
+            page[0]={...page[0],text:'Heading one',document:reading(markdown)};
+          return {result:{messages:page,
+            next:start+30<messages.length ? String(start+30) : null}};
         }
         const response = await base.callModule(role, method, input);
         if (method === 'mess.history' && input.id === lineRoom && incoming)
-          response.result.messages.unshift(incoming);
+          response.result.messages.unshift(messageDocument(incoming));
         if (method === 'mess.history' && input.id === room && echo) {
-          response.result.messages.unshift(echo);
+          response.result.messages.unshift(messageDocument(echo));
           record({kind:'echo', id:echo.id});
         }
         if (method === 'mess.conversations') {

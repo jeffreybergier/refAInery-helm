@@ -1,4 +1,5 @@
 #include "text.h"
+#include <math.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -8,8 +9,10 @@ static CTTypesetterRef typesetter(const char *text, int size, int bold)
 {
   CFStringRef string = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
   if (!string) return NULL;
-  CTFontRef font = CTFontCreateWithName(bold ? CFSTR("HelveticaNeue-Bold") :
-    CFSTR("HelveticaNeue"), (CGFloat)size, NULL);
+  CFStringRef name = bold & 4 ? (bold & 1 ? CFSTR("Courier-Bold") : CFSTR("Courier")) :
+    bold & 2 ? (bold & 1 ? CFSTR("HelveticaNeue-BoldItalic") : CFSTR("HelveticaNeue-Italic")) :
+    bold & 1 ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue");
+  CTFontRef font = CTFontCreateWithName(name, (CGFloat)size, NULL);
   CTTypesetterRef result = NULL;
   if (font) {
     const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
@@ -28,6 +31,17 @@ static CTTypesetterRef typesetter(const char *text, int size, int bold)
   }
   CFRelease(string);
   return result;
+}
+
+int rf_text_measure(const char *text, int size, int face)
+{
+  CTTypesetterRef type = typesetter(text, size, face);
+  if (!type) return -1;
+  CTLineRef line = CTTypesetterCreateLine(type, CFRangeMake(0, 0));
+  int width = line ? (int)ceil(CTLineGetTypographicBounds(line, NULL, NULL, NULL)) : -1;
+  if (line) CFRelease(line);
+  CFRelease(type);
+  return width;
 }
 
 static void paint(CGContextRef context, CTTypesetterRef type, int size,

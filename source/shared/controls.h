@@ -218,7 +218,7 @@ static int modal_controls(App *app, RFControls *pass)
     if (pass->paint) {
       const char *title=!review ? "Message" : p->mail.draft->forward ? "Review forward" : "Review reply";
       rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
-      reader_draw(&p->reader,w,h,&app->ui);
+      reader_draw(app,&p->reader,w,h);
       rf_fill(app->renderer,(SDL_Rect){0,0,w,56},app->theme->plate);
       rf_center_label(&app->ui,(SDL_Rect){80,0,w-160,56},title,18,app->theme->ink);
       if (review) {

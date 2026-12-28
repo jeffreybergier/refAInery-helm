@@ -1,12 +1,14 @@
 // Fictional FLOOR data, using the same typed cards and statistics shape as the client API.
+import { reading } from '../../../scripts/synthetic-hub.mjs';
 const iso = ms => new Date(ms).toISOString();
 export function sampleCards(s, query) {
   const tier = Number(query.get('tier') || 2), first = Date.parse(s.digest.firstActivity);
-  const cards = [];
+  const cards = [], rich = query.get('format')==='doc-v1';
   function add(level, fraction, kind, title, text, context, failed=false) {
     if (level > tier) return;
+    const markdown = ['call','result'].includes(kind) ? '\x60\x60\x60\n'+text+'\n\x60\x60\x60' : text;
     cards.push({kind,title,context,failed,line:Math.round(fraction*100)+1,
-      timestamp:iso(first + (s.modified-first)*fraction),body:[{format:'plain',text}]});
+      timestamp:iso(first + (s.modified-first)*fraction),body:[rich ? {format:'document',document:reading(markdown)} : {format:'plain',text}]});
   }
   add(1,0,s.managed ? 'goal':'prompt',s.managed ? 'Submitted goal':'User prompt',s.promptPreview);
   if (s.managed?.requestId === 'request-demo-0' && s.managed.isRoot) {
@@ -24,7 +26,7 @@ export function sampleCards(s, query) {
   const finished = s.job && s.job.status !== 'running';
   add(finished ? 1 : 2,1,finished ? 'report':'answer',finished ? 'Goal report':'Agent reply',s.answerPreview,
     finished ? s.job.status : undefined,['blocked','failed','interrupted'].includes(s.job?.status));
-  const cursor = `${cards.length}.101.${s.key}.${String(tier).padStart(64,'0')}`;
+  const cursor = `${cards.length}.101.${s.key.slice(-43)}.${String(tier).padStart(43,'0')}`;
   const after = query.get('after');
   return {entries:after===cursor ? [] : cards.reverse(),cursor,nextOffset:null,canReply:s.job?.status==='running' && s.managed.isRoot,
     ...(after && {reset:after!==cursor,deltaMore:false})};

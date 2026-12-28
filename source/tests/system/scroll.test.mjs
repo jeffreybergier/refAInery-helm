@@ -9,7 +9,7 @@ function library() {
   const rows=Array.from({length:140},(_,i)=>({type:'source',id:id(i+1),title:`Feed ${String(i).padStart(3,'0')}`,
     active:true,failed:false,success:1,folders:[]}));
   for (let i=0;i<360;i++) rows.push({type:'item',id:id(i+1000),source:id(1+i%140),ref:id(800+i),read:i%2===0,
-    title:`Article ${i}`,summary:`Summary ${i}`,author:'Author',url:'',kind:'link',published:0,received:9000-Math.floor(i/3)});
+    document:{profile:'rf-md-1',state:'unavailable'},title:`Article ${i}`,summary:`Summary ${i}`,author:'Author',url:'',kind:'link',published:0,received:9000-Math.floor(i/3)});
   return {callModule(role,method,q) {
     if (method!=='rec.sync') return {status:503};
     const first=q.cursor===epoch ? rows.length : Number(q.cursor?.split(':')[2]??0);

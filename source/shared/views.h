@@ -226,6 +226,11 @@ static void draw_pane(App *app)
     modal_controls(app,&pass);
     SDL_RenderSetViewport(app->renderer,&previous);
   } else draw_feedback(app);
+  if (p->copy_result) {
+    SDL_Rect box={app->width/2-82,app->height-95,164,35};
+    rf_plate(app->renderer,box,theme,RF_STATE_NORMAL);
+    rf_center_label(&app->ui,box,p->copy_result,15,theme->ink);
+  }
 }
 
 #endif

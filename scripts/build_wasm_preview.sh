@@ -32,10 +32,11 @@ for unit in SDL2_gfxPrimitives SDL2_rotozoom; do
   emcc -O2 -pthread -sUSE_SDL=2 -c "$gfx/$unit.c" -o "$src/$unit.o"
 done
 emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
-  -sPTHREAD_POOL_SIZE=2 -sINITIAL_MEMORY=67108864 \
+  -sPTHREAD_POOL_SIZE=2 -sINITIAL_MEMORY=67108864 -sABORTING_MALLOC=0 \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   $flags -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
+  source/shared/markdown.c source/deps/md4c/md4c.c source/deps/md4c/entity.c \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \

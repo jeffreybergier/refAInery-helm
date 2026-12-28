@@ -2,6 +2,30 @@
 
 #include <pango/pangocairo.h>
 
+static void set_face(PangoLayout *layout,int size,int face)
+{
+  PangoFontDescription *font=pango_font_description_new();
+  pango_font_description_set_family(font,face&4 ? "Monospace" : "Sans");
+  pango_font_description_set_weight(font,face&1 ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+  pango_font_description_set_style(font,face&2 ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
+  pango_font_description_set_absolute_size(font,(double)size*PANGO_SCALE);
+  pango_layout_set_font_description(layout,font);
+  pango_font_description_free(font);
+}
+
+int rf_text_measure(const char *text,int size,int face)
+{
+  PangoContext *ctx=pango_font_map_create_context(pango_cairo_font_map_get_default());
+  PangoLayout *layout=pango_layout_new(ctx);
+  set_face(layout,size,face);
+  pango_layout_set_text(layout,text,-1);
+  int width;
+  pango_layout_get_pixel_size(layout,&width,NULL);
+  g_object_unref(layout);
+  g_object_unref(ctx);
+  return width;
+}
+
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
                           int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Rect *bounds)
 {
@@ -11,12 +35,7 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   PangoFontMap *map = pango_cairo_font_map_get_default();
   PangoContext *context = pango_font_map_create_context(map);
   PangoLayout *layout = pango_layout_new(context);
-  PangoFontDescription *font = pango_font_description_new();
-  pango_font_description_set_family(font, "Sans");
-  pango_font_description_set_weight(font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
-  pango_font_description_set_absolute_size(font, (double)size * PANGO_SCALE);
-  pango_layout_set_font_description(layout, font);
-  pango_font_description_free(font);
+  set_face(layout,size,bold);
   pango_layout_set_width(layout, width * PANGO_SCALE);
   pango_layout_set_height(layout, -lines);
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);

@@ -11,10 +11,12 @@ WARNINGS = -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isource/shared
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
-GUI = source/shared/main.c source/shared/ui.c source/shared/theme.c source/shared/text_pango.c \
+MD4C = source/deps/md4c/md4c.c source/deps/md4c/entity.c
+DOCUMENT = source/shared/markdown.c $(MD4C)
+GUI = $(DOCUMENT) source/shared/main.c source/shared/ui.c source/shared/theme.c source/shared/text_pango.c \
   source/shared/viewport.c source/shared/store.c source/shared/listview.c \
   source/shared/session_model.c
-HEADERS = $(wildcard source/shared/*.h)
+HEADERS = $(wildcard source/shared/*.h source/deps/md4c/*.h) source/shared/grapheme_data.inc
 GFX = build/SDL2_gfxPrimitives.o build/SDL2_rotozoom.o
 CPPFLAGS += -isystem source/deps/SDL2_gfx
 NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c
@@ -89,8 +91,16 @@ build/rec-test: source/tests/rec_test.c source/native/noc_sync.c source/native/n
 build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c source/native/noc_media.c $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DRF_NOC_CLIENT $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
 
-test: all build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text_pango.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(NOC_LIBS) -o $@
+
+build/document-store-test: source/tests/test_document_store.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
+
+test: all build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs
+	build/document-test
+	build/document-store-test
 	build/noc-probe
 	build/store-test
 	build/session-model-test
@@ -119,7 +129,7 @@ bench: build/helm-benchmark
 	python3 scripts/summarize_benchmark.py build/bench.log
 
 analyze: | build
-	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c); do \
+	@set -e; for source in $(filter-out $(MD4C),$(GUI)) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
 

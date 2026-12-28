@@ -194,7 +194,7 @@ def build():
     frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
                   'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
-               for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model')]
+               for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model', 'markdown')]
     sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m'))
     sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
@@ -223,6 +223,8 @@ def build():
         for name in ('SDL2_gfxPrimitives.c', 'SDL2_rotozoom.c'):
             # Upstream 1.0.4 has unused temporary assignments; keep strict flags on HELM.
             vendor.append(compile_source(gfx / name, [*external, '-Wno-unused-but-set-variable']))
+        for name in ('md4c.c', 'entity.c'):
+            vendor.append(compile_source(ROOT / 'source/deps/md4c' / name, external))
         archive = OUT / f'libSDL2-{arch}.a'
         archive.unlink(missing_ok=True)
         run(TOOLS / 'ar', 'rcs', archive, *vendor)

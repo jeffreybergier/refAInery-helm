@@ -1,6 +1,6 @@
 # refAInery SDL client — first release
 
-The product is one mobile-first SDL2 client in portable C: home → module list → detail, with a plain-text composer. MESS always opens a workspace menu. Chats retains the ALL, LINE and Messages filters, sends plain text and renders rich message parts and artwork. Mail browses accounts → mailboxes → paged messages → plain-text reader via NOC. Back retraces that hierarchy to MESS, then Home. Mail does not use Matrix rooms, markers or send operations. Opening mail does not acknowledge it, and HTML-only or truncated content is identified rather than rendered as complete. The pinned message toolbar requires a writable profile and local pimdir account. Read/Unread changes only the selected placement; Archive and confirmed Delete use unique archive/trash roles. Accepted triage overlays only the affected page and message for up to three minutes while the catalog refreshes; it never rewrites immutable pages. Reply and Forward store separate device-local drafts keyed by account, mailbox, message and mode. The compact editor supports To, Subject and Body (3,000 editable UTF-8 bytes per field, subject and addresses subject to tighter service limits). Forward and long reply quotes are included separately within MESS’s 10,000-byte body limit. A review shows the canonical envelope, attachment list and body before Queue. No token persistence or automatic send retry. Queue acceptance is not delivery. Both clients use profile-local SQLite first. The worker checks the MESS catalog every minute, fills missing envelope pages and batches plain and inert HTML bodies even outside Mail. MESS sets rolling windows (default all mirrored metadata, 24 months of bodies). Historical pages beyond the metadata window load on request. Cache limits outside the windows are 500 extra pages and 256 MiB of body data by insertion order. Committed pages survive interrupted downloads; cold misses and remote-only accounts can still use explicit NOC reads. No attachment prefetch. Remaining RF-SW-HELM-006 functionality belongs in HELM. FLOOR opens sessions and transcripts, submits goals, and replies where the session allows it. iOS and WASM are equal production targets. HELM is the sole application UI at the NOC root. See `browser.md` for fragment links and verification work. Use one shared C UI, SQLite schema, synchronization engine and command path. No separate HTML workflows. Only transport, persistence, input, rendering backends and lifecycle may differ. Exercise both targets before declaring parity.
+The product is one mobile-first SDL2 client in portable C: home → module list → detail, with a plain-text composer. MESS always opens a workspace menu. Chats retains the ALL, LINE and Messages filters, sends plain text and renders rich message parts and artwork. Mail browses accounts → mailboxes → paged messages → shared document reader via NOC. Back retraces that hierarchy to MESS, then Home. Mail does not use Matrix rooms, markers or send operations. Opening mail does not acknowledge it, and HTML-only or truncated content is identified rather than rendered as complete. The pinned message toolbar requires a writable profile and local pimdir account. Read/Unread changes only the selected placement; Archive and confirmed Delete use unique archive/trash roles. Accepted triage overlays only the affected page and message for up to three minutes while the catalog refreshes; it never rewrites immutable pages. Reply and Forward store separate device-local drafts keyed by account, mailbox, message and mode. The compact editor supports To, Subject and Body (3,000 editable UTF-8 bytes per field, subject and addresses subject to tighter service limits). Forward and long reply quotes are included separately within MESS’s 10,000-byte body limit. A review shows the canonical envelope, attachment list and body before Queue. No token persistence or automatic send retry. Queue acceptance is not delivery. Both clients use profile-local SQLite first. The worker checks the MESS catalog every minute, fills missing envelope pages and batches doc-v1 body reads even outside Mail. MESS sets rolling windows (default all mirrored metadata, 24 months of bodies). Historical pages beyond the metadata window load on request. Cache limits outside the windows are 500 extra pages and 256 MiB of body data by insertion order. Committed pages survive interrupted downloads; cold misses and remote-only accounts can still use explicit NOC reads. No attachment prefetch. Remaining RF-SW-HELM-006 functionality belongs in HELM. FLOOR opens sessions and transcripts, submits goals, and replies where the session allows it. iOS and WASM are equal production targets. HELM is the sole application UI at the NOC root. See `browser.md` for fragment links and verification work. Use one shared C UI, SQLite schema, synchronization engine and command path. No separate HTML workflows. Only transport, persistence, input, rendering backends and lifecycle may differ. Exercise both targets before declaring parity.
 
 ## Capability map
 
@@ -23,6 +23,43 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 - MESS artwork and rich parts stay off the render loop: the sync worker downloads and decodes images (bounded byte and pixel caps) and hands RGBA buffers through a bounded ready ring; the render loop only reaps ready buffers into a bounded LRU texture cache and touches textures on the main thread. Message parts are serialized once at history-commit time into a flat, NUL-free, length-prefixed stream stored in SQLite, so views decode it linearly instead of parsing JSON. Opening a detail window prioritizes the visible window's artwork from disk or NOC; duplicate and overflowing requests are dropped rather than queued. The compose LINE pack picker previews pack-asset media through the same bounded worker pipeline (a "pack:"-prefixed media key builds the /api/mess/line-packs/media fetch), prefetching only the visible rows and reaping decoded buffers into a separate bounded LRU texture cache, so picker browsing never evicts conversation artwork.
 - The default art direction is oxidized brass, old enamel, and soot, with readable text, conventional controls and minimal motion in dense screens. Theme tokens and ornamental rendering are separate from app state. Keep all workflows usable independently of color.
 - Use Altivec conventions, warning-as-error Clang builds and zero Clang Static Analyzer findings. Both target builds and the packaged SDL code must meet the agreed warning policy. The iOS 6 VM proves runtime behavior, not iOS 5 compatibility or real-device performance.
+
+## Shared document reader (RF-SW-HELM-DOC-001 through 013)
+
+MESS, FLOOR, Mail and REC use the same portable C reader. The worker owns
+doc-v1 validation and publication. Use only complete, ready rf-md-1 slots
+for Markdown. Keep structured parts in order and look up grouped FLOOR
+cards by their originating session and tier. Legacy text is literal, not
+an invitation to interpret markup. Editors, pending sends, quotes and
+list previews remain plain text. Opening a document does not mark it read.
+
+- **001–004:** Pinned MD4C callbacks populate owned blocks, styled spans
+  and plain copy text. See `source/deps/md4c/README.md` for provenance
+  and local changes. Measure with the target backend and wrap at grapheme
+  boundaries. Preserve list markers and quote depth in narrow columns.
+- **005–007:** Code preserves whitespace. Each wide code block and table
+  has its own horizontal offset. The surrounding pane scrolls vertically.
+  Show up to eight document rows in Chats and four in FLOOR. Read more
+  opens the full selection without replacing the underlying timeline.
+  Mail and REC use the document layout directly in their readers.
+- **008–011:** Delay single activation to distinguish double-tap copy of
+  the complete logical block from opening a link or expanding a card.
+  Drags cancel activation. Display clipboard success or failure. Only
+  validated external HTTP(S) links may be handed off. Never fetch a
+  prose image URL. REC additionally requires a declared asset for the
+  current item and reference. Keep alternative text when art is missing.
+- **012–013:** Anchor reflow to content, rebuild hit geometry and reserve
+  bounded artwork slots. Paint visible rows, not a document-sized texture.
+  For a 2 MiB input ceiling allow at most 32,768 blocks and 131,072 each
+  of spans and runs (compact: 256 and 1,024 respectively). Expose a
+  fallback on failure; do not copy a truncated preview as a full block.
+
+Run `make test analyze` with the sibling spec fixtures available. See
+`source/tests/document_test.c`, `render_loop_test.c`, `rec_view_test.c`
+and `system/document.test.mjs` for RF-SW-TEST-HELM-DOC coverage. Before
+release, record target time and memory budgets, exercise repeated opens
+and reflows over long histories on iOS 6 and Chromium, and verify actual
+clipboard permissions, external handoff and media revocation on device.
 
 ## List cells (RF-SW-HELM-019)
 

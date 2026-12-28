@@ -1,0 +1,202 @@
+#ifndef RF_DOCUMENT_VIEW_H
+#define RF_DOCUMENT_VIEW_H
+
+/* Render and hit-test the very same clipped logical rows in every surface.
+ * No rasters or navigation callbacks are kept by the document. */
+static int document_block(const RFMarkdown *d,int row)
+{
+  int lo=0,hi=d->nblocks;
+  while (lo<hi) {
+    int m=(lo+hi)/2;
+    if (d->blocks[m].bottom<=row) lo=m+1;
+    else hi=m;
+  }
+  return lo<d->nblocks && row>=d->blocks[lo].row ? lo : -1;
+}
+
+static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
+                         const char *room,const char *event)
+{
+  int index=document_block(d,row);
+  if (index<0) return;
+  d->frame=a->frame;
+  d->box=(SDL_Rect){x,y-row*RF_MD_LINE,width,d->rows*RF_MD_LINE};
+  SDL_Rect old,clip,band={x,y-2,width,RF_MD_LINE+4};
+  SDL_RenderGetClipRect(a->renderer,&old);
+  int clipped=old.w>0 && old.h>0;
+  if (clipped && !SDL_IntersectRect(&band,&old,&clip)) return;
+  SDL_RenderSetClipRect(a->renderer,clipped ? &clip : &band);
+  const RFBlock *b=d->blocks+index;
+  const RFTheme *t=a->theme;
+  int left=x-b->pan;
+  if (b->rule) rf_fill(a->renderer,(SDL_Rect){x,y+11,width,1},t->edge);
+  if (b->code) rf_fill(a->renderer,(SDL_Rect){x,y,width,RF_MD_LINE},t->dark);
+  if (b->cols) {
+    int start=left+SDL_min(width/3,b->quote*9+b->level*24);
+    for (int j=0;j<=b->cols;j++)
+      rf_fill(a->renderer,(SDL_Rect){start+j*b->cell,y,1,RF_MD_LINE},t->edge);
+    if (row==b->row) rf_fill(a->renderer,(SDL_Rect){x,y,width,1},t->edge);
+  }
+  for (int j=0;j<SDL_min(5,b->quote);j++)
+    rf_fill(a->renderer,(SDL_Rect){x+6*j,y,2,RF_MD_LINE},t->signal);
+  int first=rf_md_first(d,row);
+  if (row==b->row && *b->marker && first<d->count) {
+    int space=d->runs[first].x-3;
+    rf_right_label(&a->ui,(SDL_Rect){x,y,space,RF_MD_LINE},b->marker,14,t->brass);
+  }
+  for (int i=first;i<d->count && d->runs[i].row==row;i++) {
+    RFMarkdownRun *r=d->runs+i;
+    if (r->grid) {
+      rf_fill(a->renderer,(SDL_Rect){x,y+RF_MD_LINE-1,width,1},t->edge);
+      continue;
+    }
+    int at=left+r->x;
+    if (at>=x+width || at+r->w<=x) continue;
+    if (r->art && room && event) {
+      SDL_Rect box={at,y,21,21};
+      if (chat_image(a,room,event,r->art-1,box)<=0 && r->n>0 && r->n<RF_MD_RUN) {
+        char alt[RF_MD_RUN];
+        memcpy(alt,r->text,(size_t)r->n); alt[r->n]=0;
+        rf_label(&a->ui,alt,at,y,21,1,RF_ACCENT);
+      }
+      continue;
+    }
+    if (!r->n) continue;
+    char line[RF_MD_RUN];
+    memcpy(line,r->text,(size_t)r->n); line[r->n]=0;
+    SDL_Color ink=r->url ? t->signal : r->header ? t->brass : t->ink;
+    if ((r->face&4) && !b->code)
+      rf_fill(a->renderer,(SDL_Rect){at,y+1,r->w,21},t->dark);
+    rf_text_draw(&a->ui,line,at,y+17-r->size,r->w+6,r->size,1,r->face,ink);
+    if (r->strike) rf_fill(a->renderer,(SDL_Rect){at,y+11,r->w,1},ink);
+    if (r->url) rf_fill(a->renderer,(SDL_Rect){at,y+20,r->w,1},ink);
+  }
+  if (b->overflow && row==b->bottom-1) {
+    int thumb=width*width/(width+b->overflow);
+    int offset=(int)((double)b->pan*(width-thumb)/b->overflow);
+    rf_fill(a->renderer,(SDL_Rect){x+offset,y+22,thumb,2},t->signal);
+  }
+  SDL_RenderSetClipRect(a->renderer,clipped ? &old : NULL);
+}
+
+static void reader_draw(App *a,RFReader *r,int width,int height)
+{
+  reader_scroll(r,width,height,0);
+  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial ? "Empty body" : "Document unavailable",
+                              20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+  int y=READER_TOP-r->scroll%RF_MD_LINE;
+  for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<height;i++,y+=RF_MD_LINE)
+    document_row(a,&r->doc,i,20,y,width-40,r->source,r->selection);
+}
+
+// @relation(RF-SW-HELM-DOC-007, RF-SW-HELM-DOC-011, scope=range_start, role=Implementation)
+typedef struct { int index; RFPart slots[64]; } ArtSlots;
+static int artwork_slot(const RFPart *part,void *context)
+{
+  ArtSlots *slots=context;
+  if (slots->index>=64) return 1;
+  slots->slots[slots->index++]=*part;
+  return 0;
+}
+/* Use only the authorized piece sequence, or the total body if there are
+ * no pieces. Never concatenate Markdown across independent parser contexts. */
+static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                           int width,int compact)
+{
+  Pane *p=a->pane;
+  int floor=p->module==RF_FLOOR;
+  const char *slash=floor && *e->origin ? strchr(e->id,'/') : NULL;
+  const char *thread=slash ? e->origin : p->thread,*id=slash ? slash+1 : e->id;
+  int limit=compact ? 8192 : RF_MD_BYTES;
+  d->compact=compact;
+  int pieces=0,ok=1;
+  ArtSlots art={0};
+  if (!floor && *e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
+  if (e->doc_state!=RF_DOC_STALE) {
+    for (;pieces<1024;pieces++) {
+      char *value=NULL;
+      RFDocState state;
+      if (!rf_doc_piece(&a->store,p->module,thread,id,pieces,&state,&value)) break;
+      char alt[RF_MD_RUN]="[Image]";
+      int slot=0;
+      int emoji=pieces<art.index && art.slots[pieces].kind=='e';
+      if (emoji) {
+        RFPart part=art.slots[pieces];
+        if (part.len && part.len<sizeof alt) {
+          memcpy(alt,part.data,part.len); alt[part.len]=0;
+        }
+        if (!value && state==RF_DOC_READY && part.avail) slot=pieces+1;
+      }
+      const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
+      size_t len=strlen(text);
+      int authored=!emoji && value && state==RF_DOC_READY;
+      ok=len<=(size_t)limit && (floor ? rf_md_piece(d,text,authored,0) :
+                                      rf_md_chat_piece(d,text,authored,slot));
+      sqlite3_free(value);
+      if (!ok) break;
+      limit-=(int)len;
+    }
+  }
+  if (ok && !pieces) {
+    int stale=e->doc_state==RF_DOC_STALE;
+    const char *text=stale || e->doc_state==RF_DOC_READY ? body : document_state(e->doc_state);
+    if (!text || !*text) text="Empty body";
+    ok=(!floor || stale) && strlen(text)<=(size_t)limit &&
+       rf_md_piece(d,text,e->doc_state==RF_DOC_READY,0);
+  }
+  if (ok && pieces<1024 && rf_md_reflow(d,width,NULL)) return 1;
+  rf_markdown_clear(d);
+  const char *fallback=compact ? (*e->preview ? e->preview : "Open full document") : "Document unavailable";
+  if (!rf_md_literal(d,fallback,width)) return 0;
+  d->incomplete=1;
+  return 1;
+}
+/* The modal owns its layout but not its authority. An edit, redaction or
+ * tier change can invalidate it even when the row is no longer visible. */
+static void document_revalidate(App *a)
+{
+  Pane *p=a->pane;
+  RFReader *r=&p->reader;
+  if (!r->text || !*r->selection) return;
+  RFEntry item={0};
+  int found=0;
+  char *body=rf_store_body(&a->store,p->module,r->source,p->view_root,r->selection);
+  int valid=body!=NULL;
+  if (*p->view_root) {
+    /* Thread replies live outside the main entries table. */
+    valid=valid && !strcmp(body,r->text);
+  } else {
+    valid=rf_store_entry_get(&a->store,p->module,r->source,r->selection,&found,&item)==SQLITE_OK &&
+      found && !item.redacted && !(r->state!=RF_DOC_STALE && item.doc_state==RF_DOC_STALE);
+    /* A leading FLOOR image deliberately has no textual snapshot. */
+    if (valid && !body && p->module==RF_FLOOR && item.doc_state==RF_DOC_READY)
+      body=sqlite3_mprintf("%s","");
+    valid=valid && body!=NULL;
+    if (valid && p->module==RF_FLOOR) {
+#ifdef RF_NOC_CLIENT
+      if (a->networked && rf_noc_tier(&a->store,r->source)!=r->source_tier) valid=0;
+#endif
+      if (group_view(p)) {
+        char key[RF_ID_SIZE];
+        int n=snprintf(key,sizeof key,"%s/%s",r->source,r->selection);
+        if (n<0 || n>=(int)sizeof key || rf_group_position(&a->store,p->thread,p->tier,key,p->newest)<0)
+          valid=0;
+      }
+    }
+    if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] || p->module==RF_FLOOR)) {
+      r->state=item.doc_state;
+      rf_markdown_clear(&r->doc);
+      valid=entry_document(a,&r->doc,&item,body,a->width,0);
+      sqlite3_free(r->text);
+      r->text=body; body=NULL;
+      snprintf(r->quote,sizeof r->quote,"%s",item.reply_to);
+    }
+  }
+  sqlite3_free(body);
+  if (!valid) {
+    reader_close(r);
+    p->notice="Message no longer available";
+  }
+}
+// @relation(RF-SW-HELM-DOC-007, RF-SW-HELM-DOC-011, scope=range_end)
+#endif

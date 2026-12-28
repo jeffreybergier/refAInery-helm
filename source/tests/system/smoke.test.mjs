@@ -111,7 +111,9 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     assert.ok(message.labels.some(l=>l.text==='Cached subject'));
     assert.ok(message.labels.some(l=>l.text.includes('test@example.org')));
     assert.ok(message.controls.some(c=>c.text==='< Back'));
-    assert(!f.events.some(e=>e.kind==='mess.mail' && e.action!=='sync'));
+    await d.wait(()=>f.events.some(e=>e.kind==='mess.mail' && e.action==='read' &&
+      e.q.id==='1' && e.q.format==='doc-v1'),'cached message revalidated by exact ID');
+    assert(!f.events.some(e=>e.kind==='mess.mail' && !['sync','read'].includes(e.action)));
   },{mailSync});
 });
 

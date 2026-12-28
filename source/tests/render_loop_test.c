@@ -5,11 +5,26 @@
 
 static unsigned presents, draws_at_last_present;
 static void count_present(SDL_Renderer *renderer);
+static int opened,deny_copy;
+static int record_url(const char *url)
+{
+  if (strcmp(url,"https://example.invalid/guide")) abort();
+  ++opened;
+  return 0;
+}
+static int write_clipboard(const char *s)
+{
+  return deny_copy ? -1 : SDL_SetClipboardText(s);
+}
+#define SDL_OpenURL record_url
+#define SDL_SetClipboardText write_clipboard
 #define SDL_RenderPresent count_present
 #define main helm_main
 #include "../shared/main.c"
 #undef main
 #undef SDL_RenderPresent
+#undef SDL_OpenURL
+#undef SDL_SetClipboardText
 
 static App *active_app;
 static void count_present(SDL_Renderer *renderer)
@@ -498,11 +513,30 @@ int main(void)
   refresh_detail(app);
   prepare_rows(app);
   CHECK(app->pane->win_n == 1 && strlen(app->pane->win_entries[0].text) == 3071);
-  CHECK(app->pane->lv.measured == 2 && app->pane->lv.offset[1] > 2000);
+  // @relation(RF-SW-TEST-HELM-DOC-007, scope=line, role=Test)
+  CHECK(app->pane->lv.measured == 2 && app->pane->lv.offset[1] <= 300);
+  CHECK(app->pane->documents[0].rows>8 || app->pane->documents[0].incomplete);
   app->pane->writing=1;
   start_text(app,composer_box(app));
   activate_control(app, ELEM_ROWS);
   CHECK(app->pane->reader.text && !strcmp(app->pane->reader.text, answer));
+  // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-008, scope=range_start, role=Test)
+  draw(app);
+  for (int tap=0;tap<2;tap++) {
+    route_pointer(app,0,32,READER_TOP+10,tap);
+    route_pointer(app,2,32,READER_TOP+10,tap);
+  }
+  char *copied=SDL_GetClipboardText();
+  CHECK(copied && !strcmp(copied,answer));
+  SDL_free(copied);
+  CHECK(SDL_SetClipboardText("unchanged")==0);
+  route_pointer(app,0,32,READER_TOP+10,1);
+  route_pointer(app,1,65,READER_TOP+10,1);
+  route_pointer(app,2,65,READER_TOP+10,1);
+  copied=SDL_GetClipboardText();
+  CHECK(copied && !strcmp(copied,"unchanged"));
+  SDL_free(copied);
+  // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-008, scope=range_end)
   CHECK(dismiss_id(app->pane)==ELEM_CLOSE_TEXT);
   CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame) && frame.y<24 && frame.x>app->width/2);
   double behind=app->pane->lv.pos;
@@ -515,6 +549,35 @@ int main(void)
   advance_effects(app,SDL_GetTicks());
   CHECK(app->text_pane==app->pane && app->pane->writing);
   stop_text(app);
+  // @relation(RF-SW-TEST-HELM-DOC-007, RF-SW-TEST-HELM-DOC-011, scope=range_start, role=Test)
+  CHECK(sqlite3_exec(app->store.db,
+    "INSERT INTO documents VALUES"
+    "(1,'fixture','long','',-1,'rf-md-1','',1,'',0,'**One**◇two◇','[]','',''),"
+    "(1,'fixture','long','',0,'rf-md-1','',1,'',0,'**One**','[]','',''),"
+    "(1,'fixture','long','',1,'rf-md-1','',1,'',0,NULL,'[]','',''),"
+    "(1,'fixture','long','',2,'rf-md-1','',1,'',0,'two','[]','',''),"
+    "(1,'fixture','long','',3,'rf-md-1','',3,'',0,'','[]','','')",NULL,NULL,NULL)==SQLITE_OK);
+  char flat[128];
+  RFPartsOut out;
+  rf_parts_init(&out,flat,sizeof flat);
+  CHECK(!rf_parts_add_text(&out,"**One**") && !rf_parts_add_emoji(&out,"🍵",1) &&
+        !rf_parts_add_text(&out,"two") && !rf_parts_add_emoji(&out,"🍵",0));
+  CHECK(!rf_store_entry_meta(&app->store,RF_MESS,"fixture","long",1,0,"","","",0,flat,""));
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  RFMarkdown *inline_doc=&app->pane->documents[0];
+  CHECK(inline_doc->rows==1 && !strcmp(rf_md_copy(inline_doc,0),"One🍵two🍵"));
+  CHECK(inline_doc->runs[1].art==2 && !inline_doc->runs[3].art);
+  activate_control(app,ELEM_ROWS);
+  CHECK(!strcmp(rf_md_copy(&app->pane->reader.doc,0),"One🍵two🍵"));
+  CHECK(!rf_store_entry_meta(&app->store,RF_MESS,"fixture","long",1,1,"","","",0,"",""));
+  refresh_visible_detail(app);
+  CHECK(!app->pane->reader.text);
+  CHECK(!rf_store_entry_meta(&app->store,RF_MESS,"fixture","long",1,0,"","","",0,"",""));
+  CHECK(!sqlite3_exec(app->store.db,"DELETE FROM documents WHERE owner='fixture'",NULL,NULL,NULL));
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  // @relation(RF-SW-TEST-HELM-DOC-007, RF-SW-TEST-HELM-DOC-011, scope=range_end)
   SDL_Rect fit = chat_fit((SDL_Rect){0,0,240,240}, 800, 400);
   CHECK(fit.x == 0 && fit.y == 60 && fit.w == 240 && fit.h == 120);
   RFEntry *photo = &app->pane->win_entries[0];
@@ -753,8 +816,51 @@ int main(void)
   }
   advance_effects(app,app->enter_started+600);
   CHECK(app->pane->workspace==MAIL_READ && !app->pane->reader.text);
-  mail_document_open(app->pane,app->width,"A subject","2026-12-27  sender@example.org","Hello\r\n日本語");
+  mail_document_open(app->pane,app->width,"A subject","2026-12-27  sender@example.org","Hello  \n日本語",RF_DOC_READY);
   CHECK(app->pane->count==5 && !app->pane->mail.status);
+  // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-010, scope=range_start, role=Test)
+  mail_document_open(app->pane,app->width,"**Subject**","Sender",
+    "Before [linked text in the middle of a wrapped paragraph](https://example.invalid/guide) after",RF_DOC_READY);
+  draw(app);
+  RFMarkdown *letter=app->pane->mail.document.doc;
+  int linked=0;
+  for (int j=0;j<letter->count;j++) if (letter->runs[j].url) {
+    RFMarkdownRun run=letter->runs[j];
+    int x=letter->box.x+run.x+2,y=letter->box.y+run.row*RF_MD_LINE+6;
+    CHECK(document_at(app,x,y)==letter);
+    pointer(app,0,x,y,1); pointer(app,2,x,y,1);
+    CHECK(opened==linked);
+    document_tick(app,SDL_GetTicks()+500);
+    CHECK(opened==++linked);
+    deny_copy=1;
+    for (int k=0;k<2;k++) { pointer(app,0,x,y,1); pointer(app,2,x,y,1); }
+    document_tick(app,SDL_GetTicks()+500);
+    CHECK(opened==linked && app->pane->copy_result && !strcmp(app->pane->copy_result,"Copy failed"));
+    deny_copy=0;
+  }
+  CHECK(linked>=2);
+  // @relation(RF-SW-TEST-HELM-DOC-005, RF-SW-TEST-HELM-DOC-006, scope=range_start, role=Test)
+  mail_document_open(app->pane,app->width,"Title","From",
+    "```\nABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\n```\n\n"
+    "|One|Two|Three|Four|Five|\n|---|---|---|---|---|\n|1|2|3|4|5|",RF_DOC_READY);
+  draw(app);
+  letter=app->pane->mail.document.doc;
+  CHECK(letter->nblocks==2 && letter->blocks[0].overflow>0 && letter->blocks[1].overflow>0);
+  int origin=pane_x(app,app->leaf), strip_before=app->offset;
+  for (int i=0;i<2;i++) {
+    int y=letter->box.y+letter->blocks[i].row*RF_MD_LINE+8;
+    route_pointer(app,0,origin+200,y,1);
+    route_pointer(app,1,origin+120,y,1);
+    route_pointer(app,2,origin+120,y,1);
+    CHECK(letter->blocks[i].pan==80 && !app->pane->tap.serial && app->offset==strip_before);
+    CHECK(letter->blocks[1-i].pan==(i ? 80 : 0));
+  }
+  // @relation(RF-SW-TEST-HELM-DOC-005, RF-SW-TEST-HELM-DOC-006, scope=range_end)
+  mail_document_open(app->pane,app->width,"Title","From",answer,RF_DOC_READY);
+  app->pane->lv.pos=400;
+  mail_document_open(app->pane,app->width,"Title","From",answer,RF_DOC_READY);
+  CHECK(app->pane->lv.pos==400);
+  // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-010, scope=range_end)
   CHECK(hit(app,app->width-30,30)==ELEM_BACK && hit(app,100,100)==ELEM_NONE);
   CHECK(pane_at(app,25)==&app->panes[READER_DEPTH-1]);
   draw(app);
@@ -801,10 +907,18 @@ int main(void)
   prepare_rows(app);
   double anchored = app->pane->lv.pos;
   CHECK(anchored > before_prepend);
+  // @relation(RF-SW-TEST-HELM-DOC-007, scope=range_start, role=Test)
+  char selected[RF_ID_SIZE];
+  save_anchor(app->pane,selected);
+  activate_control(app,ELEM_ROWS+(int)reading_position(app,selected));
+  CHECK(app->pane->reader.text && !strcmp(app->pane->reader.selection,selected));
   CHECK(rf_store_entry(&app->store, RF_MESS, app->pane->thread, "latest", INT64_MAX, "A", "new") == SQLITE_OK);
   refresh_visible_detail(app);
   prepare_rows(app);
   CHECK(app->pane->lv.pos == anchored);
+  CHECK(app->pane->reader.text && !strcmp(app->pane->reader.selection,selected));
+  activate_control(app,ELEM_CLOSE_TEXT);
+  // @relation(RF-SW-TEST-HELM-DOC-007, scope=range_end)
   char reading[RF_ID_SIZE], reopened[RF_ID_SIZE];
   save_anchor(app->pane, reading);
   CHECK(*reading);
@@ -904,8 +1018,12 @@ int main(void)
   CHECK(input(app, app->window, &key) && !strcmp(app->pane->draft, draft));
   RFReader reader = {.text = "か\u3099👩‍💻A"};
   reader_scroll(&reader,64,110,0);
-  CHECK(reader.lines==2 && reader.starts[1]==strlen("か\u3099👩‍💻"));
-  free(reader.starts);
+  CHECK(reader.doc.rows>=2);
+  for (int i=0;i<reader.doc.count;i++) {
+    ptrdiff_t off=reader.doc.runs[i].text-reader.doc.text;
+    CHECK(!off || off==6 || off==17);
+  }
+  rf_markdown_clear(&reader.doc);
   RFSend outgoing = {.art_n = 1, .art = {{.sticker = 1}}};
   CHECK(chat_art_height(NULL, &outgoing) == 132);
   outgoing.art[0].sticker = 0;
@@ -1054,6 +1172,25 @@ int main(void)
   activate_control(app, ELEM_ROWS);
   CHECK(app->pane->reader.text && !strcmp(app->pane->reader.text, "first"));
   activate_control(app, ELEM_CLOSE_TEXT);
+  // @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-007, scope=range_start, role=Test)
+  CHECK(!sqlite3_exec(app->store.db,
+    "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,tier INTEGER);"
+    "INSERT INTO noc_transcripts(id,tier) VALUES('root',2);"
+    "INSERT INTO documents VALUES"
+    "(2,'root','a','',0,'rf-md-1','desc:2',1,'',0,NULL,'[]','',''),"
+    "(2,'root','a','',1,'rf-md-1','desc:2',1,'',0,'**Answer**','[]','',''),"
+    "(2,'root','a','',2,'rf-md-1','desc:2',1,'',0,'```\n**literal**\n```','[]','','')",
+    NULL,NULL,NULL));
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS);
+  RFMarkdown *card=&app->pane->reader.doc;
+  CHECK(card->nblocks==3 && !strcmp(rf_md_copy(card,1),"Answer"));
+  CHECK(card->blocks[2].code && !strcmp(rf_md_copy(card,2),"**literal**"));
+  refresh_visible_detail(app);
+  CHECK(app->pane->reader.text && card->nblocks==3);
+  activate_control(app,ELEM_CLOSE_TEXT);
+  // @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-007, scope=range_end)
   job.cancel = 1;
   CHECK(rf_store_request(&app->store, &job) == SQLITE_OK);
   refresh_visible_detail(app);

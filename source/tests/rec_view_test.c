@@ -89,6 +89,17 @@ int main(void)
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_NONE);
   activate_control(a,ELEM_ROWS); prepare_rows(a);
   assert(a->pane->workspace==REC_READER && a->pane->rec.document.count);
+  // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_start, role=Test)
+  RFMarkdown *article=&a->pane->rec.document;
+  assert(!article->blocks[0].heading && !strcmp(rf_md_copy(article,0),"# Hello"));
+  assert(sqlite3_exec(a->store.db,"UPDATE rec_bodies SET body='# Hello\n\n![Tea](rec:" SRC ")';"
+    "INSERT INTO documents VALUES(3,'" ITEM "','ref','',-1,'rf-md-1','ref',1,'',0,'','[\"" SRC "\"]','','')",
+    NULL,NULL,NULL)==SQLITE_OK);
+  rec_reader(a,a->pane);
+  assert(article->blocks[0].heading==1 && article->runs[1].image);
+  assert(sqlite3_exec(a->store.db,"UPDATE documents SET assets='[]'",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rec_picture(a,a->pane,"rec:" SRC,0)<0);
+  // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_end)
   char url[RF_URL_SIZE]; assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/items/" ITEM));
   int queued,unknown,failed;
   assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==1);

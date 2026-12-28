@@ -18,7 +18,9 @@ typedef struct {
   char *text;
   unsigned *lines;
   size_t capacity, meta, body;
-  int width;
+  int width,header_rows;
+  RFDocState state;
+  struct RFMarkdown *doc;
 } RFMailDocument;
 typedef enum { MAIL_IDLE, MAIL_SEEN, MAIL_TRASH, MAIL_ARCHIVE, MAIL_DRAFT, MAIL_REVIEW, MAIL_QUEUE } RFMailOp;
 enum { MAIL_TO, MAIL_SUBJECT, MAIL_BODY, MAIL_FIELDS };

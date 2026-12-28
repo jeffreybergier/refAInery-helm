@@ -169,7 +169,7 @@ mess(21,'Retina density and full-color face pixels',text,async ({driver:d})=>{
   assert.ok(ink.yellow>100*s.ratio*s.ratio && ink.dark>5 && ink.top>0 && ink.bottom<ink.height-1,JSON.stringify(ink));
 });
 mess(22,'Received sticker occupies an aspect-fit image region',text,async ({driver:d})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
+  await d.open('Photos'); await d.label(/Read more/); await d.wheel(-4000); await d.label('A photo');
   // The photo is taller than half the compact pane. Bring the sticker
   // below it into view before applying the unchanged pixel threshold.
   await d.wheel(360); await painted(d,red,12000);
@@ -347,15 +347,16 @@ mess(36,'Aggregate reactions beside their message',['RF-SYS-062','RF-SW-HELM-012
   assert.ok(tag.y>labels(s,'MESS message')[0].y && tag.y<labels(s,'Refused attachment')[0].y);
 });
 mess(37,'Scroll through an oversized Unicode body',reading,async ({driver:d,capture})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.at(110,300);
+  await d.open('Photos'); await d.click(/Read more/);
   const first=await d.label('Done'); assert.ok(!control(first,'Next')); await capture('first-page');
   await d.wheel(40000);
-  await d.wait(s=>labels(s,/END$/).length>=2 && pane(s).pos===pane(first).pos,'end of reader without scrolling chat');
+  await d.wait(s=>labels(s,/END$/).length===1 && pane(s).pos===pane(first).pos,'end of reader without scrolling chat');
   await capture('last-page'); await d.click('Done'); await d.wait(s=>!control(s,'Done'),'reader dismissed');
 });
 mess(38,'Expand an image and dismiss it',text,async ({driver:d,capture})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
-  await painted(d,gold,12000); await d.click('A photo'); await d.wait(s=>s.photo,'expanded');
+  await d.open('Photos'); await d.label(/Read more/); await d.wheel(-4000);
+  const photo=labels(await d.label('A photo'),'A photo')[0];
+  await painted(d,gold,12000); await d.at(photo.x+15,photo.y-75); await d.wait(s=>s.photo,'expanded');
   await painted(d,gold,60000); await capture('fullscreen'); await d.at(185,285); await d.wait(s=>!s.photo && has(s,'A photo'),'dismissed');
 });
 mess(39,'Refused media retains message text',text,async ({driver:d,fixture:f})=>{

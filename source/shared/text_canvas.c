@@ -3,13 +3,21 @@
 #include <emscripten.h>
 #include <stdlib.h>
 
+EM_JS(int, rf_text_measure, (const char *text, int size, int face), {
+  const ctx = Module.rfMeasure || (Module.rfMeasure = document.createElement("canvas").getContext("2d"));
+  ctx.font = (face & 2 ? "italic " : "") + (face & 1 ? "700 " : "400 ") + size +
+             (face & 4 ? "px monospace" : "px system-ui, sans-serif");
+  return Math.ceil(ctx.measureText(UTF8ToString(text)).width);
+});
+
 EM_JS(int, bake_rgba, (const char *text, int size, int w, int h, int lines,
                        int step, int pad, float scale, int bold, int r, int g, int b, unsigned int *pixels), {
   const canvas = Module.rfTextCanvas || (Module.rfTextCanvas = document.createElement("canvas"));
   canvas.width = w;
   canvas.height = h;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.font = (bold ? "700 " : "400 ") + size + "px system-ui, sans-serif";
+  context.font = (bold & 2 ? "italic " : "") + (bold & 1 ? "700 " : "400 ") + size +
+                 (bold & 4 ? "px monospace" : "px system-ui, sans-serif");
   context.textBaseline = "alphabetic";
   context.fillStyle = "rgb(" + r + "," + g + "," + b + ")";
   const value = UTF8ToString(text);

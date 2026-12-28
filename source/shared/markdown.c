@@ -1,0 +1,662 @@
+#include "markdown.h"
+#include "text.h"
+#include "text_cluster.h"
+#include "parts.h"
+#include "../deps/md4c/md4c.h"
+#include "../deps/md4c/entity.h"
+#include <stdlib.h>
+#include <ctype.h>
+#include <string.h>
+
+// @relation(RF-SW-HELM-DOC-001, RF-SW-REC-010, scope=range_start, role=Implementation)
+/* The plain arena contains one terminated string per copy boundary. All
+ * offsets survive arena growth. Only laid-out runs borrow pointers. */
+enum { BOLD=1, ITALIC=2, MONO=4, STRIKE=8, HEADER=16, CELL=32, IMAGE=64 };
+struct RFDocSpan { int start,end,flags,url,art; };
+typedef struct {
+  RFMarkdown *d;
+  RFDeclared allowed;
+  void *owner;
+  int quote,level,depth,active,cell,images,image_start;
+  unsigned ordinal[65];
+  int ordered[65],task;
+  char marker[16];
+  RFDocSpan style,stack[64];
+} Parser;
+
+void rf_markdown_clear(RFMarkdown *d)
+{
+  free(d->text); free(d->urls); free(d->blocks); free(d->spans); free(d->runs);
+  *d=(RFMarkdown){0};
+}
+
+// @relation(RF-SW-HELM-DOC-013, scope=range_start, role=Implementation)
+static void *reserve(void *data,int *capacity,int need,int max,size_t size)
+{
+  if (need>max) return NULL;
+  if (need<=*capacity) return data;
+  int cap=*capacity ? *capacity : 8;
+  while (cap<need) cap*=2;
+  void *p=realloc(data,(size_t)cap*size);
+  if (p) *capacity=cap;
+  return p;
+}
+
+static int valid(const char *body)
+{
+  if (!body || strnlen(body,RF_MD_BYTES+1)>RF_MD_BYTES) return 0;
+  const unsigned char *p=(const unsigned char *)body;
+  while (*p) {
+    unsigned c=*p++;
+    if (c<128) continue;
+    if (c<194 || c>244 || (c==224 && *p<160) || (c==237 && *p>=160) ||
+        (c==240 && *p<144) || (c==244 && *p>=144)) return 0;
+    for (int n=1+(c>=224)+(c>=240);n;n--) if ((*p++&192)!=128) return 0;
+  }
+  return 1;
+}
+// @relation(RF-SW-HELM-DOC-013, scope=range_end)
+
+// @relation(RF-SW-HELM-DOC-010, scope=range_start, role=Implementation)
+int rf_external_link(const char *s)
+{
+  if (!s || strlen(s)>2048 || strpbrk(s," \\\"<>")) return 0;
+  const char *host=!SDL_strncasecmp(s,"https://",8) ? s+8 :
+                   !SDL_strncasecmp(s,"http://",7) ? s+7 : NULL;
+  if (!host) return 0;
+  const char *end=host+strcspn(host,"/?#");
+  const char *p=host;
+  int numeric=1,octets=0,ipv4=1;
+  while (p<end && *p!=':') {
+    size_t n=0;
+    while (p+n<end && strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-",p[n])) n++;
+    if (!n || n>63 || p[0]=='-' || p[n-1]=='-') return 0;
+    numeric&=strspn(p,"0123456789")==n;
+    if (numeric) {
+      ++octets;
+      if (n>3 || (n>1 && *p=='0') || strtoul(p,NULL,10)>255) ipv4=0;
+    }
+    p+=n;
+    if (p<end && *p!=':' && *p++!='.') return 0;
+  }
+  if (p==host || p-host>253 || (numeric && (!ipv4 || octets!=4))) return 0;
+  if (p<end) {
+    unsigned port=0;
+    if (++p==end) return 0;
+    for (;p<end;p++) {
+      if (*p<'0' || *p>'9') return 0;
+      port=port*10+(*p-'0');
+      if (port>65535) return 0;
+    }
+    if (!port) return 0;
+  }
+  for (const unsigned char *q=(const unsigned char *)s;*q;q++) {
+    if (*q<32 || *q==127 || (*q==194 && q[1]<160)) return 0;
+    if (*q=='%' && (!isxdigit(q[1]) || !isxdigit(q[2]))) return 0;
+  }
+  return 1;
+}
+
+static int entity(const char *s,int n,char out[9])
+{
+  unsigned cp[2]={0};
+  if (n>=4 && s[1]=='#') {
+    int hex=s[2]=='x' || s[2]=='X';
+    unsigned long value=strtoul(s+2+hex,NULL,hex ? 16 : 10);
+    cp[0]=!value || value>0x10ffff || (value>=0xd800 && value<=0xdfff) ? 0xfffd : (unsigned)value;
+  } else {
+    const ENTITY *e=entity_lookup(s,(size_t)n);
+    if (!e) return 0;
+    memcpy(cp,e->codepoints,sizeof cp);
+  }
+  int used=0;
+  for (int i=0;i<2 && cp[i];i++) {
+    unsigned c=cp[i];
+    int extra=(c>=128)+(c>=2048)+(c>=65536);
+    out[used++]=(char)((int[]){0,192,224,240}[extra]|(c>>(6*extra)));
+    while (extra) out[used++]=(char)(128|((c>>(6*--extra))&63));
+  }
+  return used;
+}
+
+static int target(Parser *p,MD_ATTRIBUTE a,int image)
+{
+  if (!a.size || a.size>2048) return 0;
+  char url[2049]={0};
+  int used=0;
+  for (int i=0;a.substr_offsets[i]<a.size;i++) {
+    const char *src=a.text+a.substr_offsets[i];
+    int len=(int)(a.substr_offsets[i+1]-a.substr_offsets[i]);
+    char decoded[9];
+    if (a.substr_types[i]==MD_TEXT_ENTITY) {
+      int n=entity(src,len,decoded);
+      if (n) { src=decoded; len=n; }
+    }
+    if (len>2048-used) return 0;
+    memcpy(url+used,src,(size_t)len);
+    used+=len;
+  }
+  url[used]=0;
+  if (image) {
+    // @relation(RF-SW-HELM-DOC-011, scope=range_start, role=Implementation)
+    if (!p->allowed || used!=68 || strncmp(url,"rec:",4) ||
+        strspn(url+4,"0123456789abcdef")!=64 || !p->allowed(p->owner,url+4)) return 0;
+    // @relation(RF-SW-HELM-DOC-011, scope=range_end)
+  } else if (!rf_external_link(url)) return 0;
+  RFMarkdown *d=p->d;
+  char *urls=reserve(d->urls,&d->url_cap,d->targets+used+1,RF_MD_BYTES,1);
+  if (!urls) return 1;
+  d->urls=urls;
+  memcpy(urls+d->targets,url,(size_t)used+1);
+  p->style.url=d->targets+1;
+  d->targets+=used+1;
+  return 0;
+}
+// @relation(RF-SW-HELM-DOC-010, scope=range_end)
+
+static int begin(Parser *p)
+{
+  RFMarkdown *d=p->d;
+  RFBlock *blocks=reserve(d->blocks,&d->block_cap,d->nblocks+1,d->compact ? 256 : 32768,sizeof *blocks);
+  if (!blocks) return 1;
+  d->blocks=blocks;
+  RFBlock *b=blocks+d->nblocks++;
+  *b=(RFBlock){.start=d->used,.first=d->nspans,.quote=p->quote,.level=p->level,.task=p->task};
+  strcpy(b->marker,p->marker);
+  p->marker[0]=0; p->task=0; p->active=1;
+  return 0;
+}
+
+static int append(Parser *p,const char *s,int n)
+{
+  RFMarkdown *d=p->d;
+  if (!p->active && begin(p)) return 1;
+  char *text=reserve(d->text,&d->text_cap,d->used+n+1,RF_MD_BYTES*2,1);
+  if (!text) return 1;
+  d->text=text;
+  memcpy(text+d->used,s,(size_t)n);
+  RFDocSpan *last=d->nspans ? d->spans+d->nspans-1 : NULL;
+  if (last && last->end==d->used && last->flags==p->style.flags &&
+      last->url==p->style.url && last->art==p->style.art && !(last->flags&(CELL|IMAGE))) {
+    last->end+=n;
+  } else {
+    RFDocSpan *spans=reserve(d->spans,&d->span_cap,d->nspans+1,d->compact ? 1024 : 131072,sizeof *spans);
+    if (!spans) return 1;
+    d->spans=spans;
+    RFDocSpan *span=spans+d->nspans++;
+    *span=p->style;
+    span->start=d->used; span->end=d->used+n;
+  }
+  d->used+=n;
+  text[d->used]=0;
+  return 0;
+}
+
+static int finish(Parser *p)
+{
+  if (!p->active) return 0;
+  RFMarkdown *d=p->d;
+  RFBlock *b=d->blocks+d->nblocks-1;
+  if (b->first==d->nspans && append(p,"",0)) return 1;
+  if (b->code && d->used>b->start && d->text[d->used-1]=='\n') {
+    d->text[--d->used]=0;
+    d->spans[d->nspans-1].end--;
+  }
+  b->end=d->used++; b->limit=d->nspans;
+  p->active=0;
+  return 0;
+}
+
+// @relation(RF-SW-HELM-DOC-004, scope=range_start, role=Implementation)
+static int enter_block(MD_BLOCKTYPE t,void *detail,void *data)
+{
+  Parser *p=data;
+  RFMarkdown *d=p->d;
+  if (t<=MD_BLOCK_TABLE && finish(p)) return 1;
+  if (t==MD_BLOCK_P && p->level && !p->marker[0] && d->nblocks) {
+    RFBlock *prior=d->blocks+d->nblocks-1;
+    if (prior->level==p->level && prior->quote==p->quote &&
+        !prior->code && !prior->heading && !prior->rule && !prior->cols) {
+      /* A loose list can have several paragraphs in one item. */
+      p->active=1;
+      d->used--;
+      return append(p,"\n\n",2);
+    }
+  }
+  switch (t) {
+    case MD_BLOCK_QUOTE: p->quote++; break;
+    case MD_BLOCK_OL: case MD_BLOCK_UL:
+      if (++p->level+p->quote>64) return 1;
+      p->ordered[p->level]=t==MD_BLOCK_OL;
+      p->ordinal[p->level]=t==MD_BLOCK_OL ? ((MD_BLOCK_OL_DETAIL *)detail)->start : 0;
+      break;
+    case MD_BLOCK_LI: {
+      MD_BLOCK_LI_DETAIL *li=detail;
+      if (li->is_task) {
+        p->task=li->task_mark==' ' ? 1 : 2;
+        strcpy(p->marker,p->task==1 ? "☐" : "☑");
+      } else if (p->ordered[p->level])
+        snprintf(p->marker,sizeof p->marker,"%u.",p->ordinal[p->level]);
+      else strcpy(p->marker,"•");
+      p->ordinal[p->level]++;
+      break;
+    }
+    case MD_BLOCK_TABLE: case MD_BLOCK_H: case MD_BLOCK_HR: case MD_BLOCK_CODE: case MD_BLOCK_P: {
+      if (begin(p)) return 1;
+      RFBlock *b=d->blocks+d->nblocks-1;
+      if (t==MD_BLOCK_H) b->heading=(int)((MD_BLOCK_H_DETAIL *)detail)->level;
+      if (t==MD_BLOCK_TABLE) {
+        b->cols=(int)((MD_BLOCK_TABLE_DETAIL *)detail)->col_count;
+        if (b->cols<1 || b->cols>256) return 1;
+        p->cell=0;
+      }
+      b->code=t==MD_BLOCK_CODE; b->rule=t==MD_BLOCK_HR;
+      break;
+    }
+    case MD_BLOCK_TH: case MD_BLOCK_TD:
+      if (p->cell) {
+        p->style.flags=CELL;
+        if (append(p,p->cell%d->blocks[d->nblocks-1].cols ? "\t" : "\n",1)) return 1;
+      }
+      p->style.flags=t==MD_BLOCK_TH ? HEADER|BOLD : 0;
+      p->cell++;
+      break;
+    default: break;
+  }
+  return 0;
+}
+
+static int leave_block(MD_BLOCKTYPE t,void *detail,void *data)
+{
+  (void)detail;
+  Parser *p=data;
+  if (t<=MD_BLOCK_TABLE && finish(p)) return 1;
+  if (t==MD_BLOCK_QUOTE) p->quote--;
+  if (t==MD_BLOCK_OL || t==MD_BLOCK_UL) p->level--;
+  if (t==MD_BLOCK_LI) { p->marker[0]=0; p->task=0; }
+  if (t==MD_BLOCK_TABLE) { p->style.flags=0; p->cell=0; }
+  return 0;
+}
+// @relation(RF-SW-HELM-DOC-004, scope=range_end)
+
+static int enter_span(MD_SPANTYPE t,void *detail,void *data)
+{
+  Parser *p=data;
+  if (p->depth+p->level+p->quote>=64) return 1;
+  p->stack[p->depth++]=p->style;
+  if (t==MD_SPAN_EM) p->style.flags|=ITALIC;
+  if (t==MD_SPAN_STRONG) p->style.flags|=BOLD;
+  if (t==MD_SPAN_CODE) p->style.flags|=MONO;
+  if (t==MD_SPAN_DEL) p->style.flags|=STRIKE;
+  if (t==MD_SPAN_A && !p->images) return target(p,((MD_SPAN_A_DETAIL *)detail)->href,0);
+  if (t==MD_SPAN_IMG && p->images++==0) {
+    p->style.url=0;
+    /* Illustrations reserve a full-width slot; keep the alt inline inside cells. */
+    if (!p->cell && target(p,((MD_SPAN_IMG_DETAIL *)detail)->src,1)) return 1;
+    if (p->style.url) {
+      p->style.flags|=IMAGE;
+      if (append(p,"",0)) return 1;
+      p->style.flags&=~IMAGE; p->style.url=0;
+    }
+    p->image_start=p->d->used;
+  }
+  return 0;
+}
+
+static int leave_span(MD_SPANTYPE t,void *detail,void *data)
+{
+  (void)detail;
+  Parser *p=data;
+  if (t==MD_SPAN_IMG && !--p->images && p->image_start==p->d->used &&
+      append(p,"[Image]",7)) return 1;
+  p->style=p->stack[--p->depth];
+  return 0;
+}
+
+static int characters(MD_TEXTTYPE t,const char *s,MD_SIZE n,void *data)
+{
+  Parser *p=data;
+  if (t==MD_TEXT_BR) return append(p,"\n",1);
+  if (t==MD_TEXT_SOFTBR) return append(p," ",1);
+  if (t==MD_TEXT_ENTITY) {
+    char decoded[9];
+    int len=entity(s,(int)n,decoded);
+    if (len) return append(p,decoded,len);
+  }
+  return append(p,s,(int)n);
+}
+
+static int parse(Parser *p,const char *s,size_t len)
+{
+  const MD_PARSER parser={.flags=MD_FLAG_NOHTML|MD_FLAG_TABLES|MD_FLAG_STRIKETHROUGH|
+      MD_FLAG_TASKLISTS|MD_FLAG_PERMISSIVEURLAUTOLINKS,
+    .enter_block=enter_block,.leave_block=leave_block,.enter_span=enter_span,
+    .leave_span=leave_span,.text=characters};
+  return md_parse(s,(MD_SIZE)len,&parser,p);
+}
+// @relation(RF-SW-HELM-DOC-001, RF-SW-REC-010, scope=range_end)
+
+// @relation(RF-SW-HELM-DOC-008, scope=range_start, role=Implementation)
+const char *rf_md_copy(const RFMarkdown *d,int block)
+{
+  return d->incomplete || block<0 || block>=d->nblocks || d->blocks[block].rule ?
+    NULL : d->text+d->blocks[block].start;
+}
+// @relation(RF-SW-HELM-DOC-008, scope=range_end)
+
+int rf_md_piece(RFMarkdown *d,const char *s,int authored,int art)
+{
+  if (!valid(s)) return 0;
+  Parser p={.d=d};
+  if (authored) return !parse(&p,s,strlen(s));
+  p.style.art=art;
+  return !append(&p,s,(int)strlen(s)) && !finish(&p);
+}
+
+static int inline_block(const RFBlock *b)
+{
+  return !(b->level || b->quote || b->heading || b->rule || b->code || b->cols);
+}
+
+/* Independently parse slots first. Adjacent paragraph edges belong to the
+ * same message line, including repeated and unavailable emoji. */
+int rf_md_chat_piece(RFMarkdown *d,const char *s,int authored,int art)
+{
+  int index=d->nblocks;
+  if (!rf_md_piece(d,s,authored,art)) return 0;
+  if (!index || index==d->nblocks) return 1;
+  RFBlock *b=d->blocks+index;
+  if (!inline_block(b-1) || !inline_block(b)) return 1;
+  memmove(d->text+b->start-1,d->text+b->start,(size_t)(d->used-b->start));
+  d->used--;
+  for (int i=b->first;i<d->nspans;i++) {
+    d->spans[i].start--; d->spans[i].end--;
+  }
+  for (int i=index;i<d->nblocks;i++) {
+    d->blocks[i].start--; d->blocks[i].end--;
+  }
+  b[-1].end=b->end;
+  b[-1].limit=b->limit;
+  d->nblocks--;
+  memmove(b,b+1,(size_t)(d->nblocks-index)*sizeof *b);
+  return 1;
+}
+
+int rf_md_article(RFMarkdown *d,const char *body,int width,RFDeclared allowed,void *owner)
+{
+  rf_markdown_clear(d);
+  Parser p={.d=d,.allowed=allowed,.owner=owner};
+  if (valid(body) && !parse(&p,body,strlen(body)) && rf_md_reflow(d,width,NULL)) return 1;
+  rf_markdown_clear(d);
+  return 0;
+}
+
+int rf_markdown(RFMarkdown *d,const char *body,int width)
+{
+  return rf_md_article(d,body,width,NULL,NULL);
+}
+
+int rf_md_literal(RFMarkdown *d,const char *body,int width)
+{
+  rf_markdown_clear(d);
+  if (rf_md_piece(d,body,0,0) && rf_md_reflow(d,width,NULL)) return 1;
+  rf_markdown_clear(d);
+  return 0;
+}
+
+// @relation(RF-SW-HELM-DOC-002, RF-SW-HELM-DOC-003, scope=range_start, role=Implementation)
+/* Measure exactly the font used for painting. Cache a small working set
+ * during a layout, not across font changes or user sessions. */
+typedef struct { int size,face,width,n; char text[RF_MD_RUN]; } Measure;
+typedef struct {
+  RFMarkdown *d;
+  Measure cache[32];
+  int block,row,x,left,right,high,col,cell_row;
+} Flow;
+
+static int measure(Flow *f,const char *s,int n,int size,int face)
+{
+  if (!n) return 0;
+  unsigned hash=(unsigned)n+size*5+face;
+  for (int i=0;i<n;i++) hash=hash*33+(unsigned char)s[i];
+  Measure *m=&f->cache[hash%32];
+  for (unsigned i=0;i<4;i++) {
+    Measure *slot=&f->cache[(hash+i)%32];
+    if (!slot->size) { m=slot; break; }
+    if (slot->size==size && slot->face==face && slot->n==n && !memcmp(slot->text,s,(size_t)n))
+      return slot->width;
+  }
+  memcpy(m->text,s,(size_t)n);
+  m->text[n]=0;
+  m->size=size; m->face=face; m->n=n;
+  m->width=rf_text_measure(m->text,size,face);
+  return m->width;
+}
+
+static int push(Flow *f,RFMarkdownRun r)
+{
+  RFMarkdown *d=f->d;
+  RFMarkdownRun *runs=reserve(d->runs,&d->capacity,d->count+1,d->compact ? 1024 : 131072,sizeof *runs);
+  if (!runs) return 0;
+  d->runs=runs;
+  r.row=f->row; r.x=f->x; r.block=f->block;
+  runs[d->count++]=r;
+  f->x+=r.w;
+  RFBlock *b=d->blocks+r.block;
+  if (b->code) b->overflow=SDL_max(b->overflow,f->x-f->right);
+  return 1;
+}
+
+static void newline(Flow *f)
+{
+  ++f->row;
+  f->x=f->left;
+}
+
+static int punctuation(const char *s,int n,const char *set)
+{
+  if (n!=3) return 0;
+  for (;*set;set+=3) if (!memcmp(set,s,3)) return 1;
+  return 0;
+}
+
+/* Find the largest fitting prefix, then prefer a word or Japanese
+ * punctuation boundary. A code line is tiled, never wrapped. */
+static int fragment(Flow *f,RFMarkdownRun r,int available,int code)
+{
+  const char *s=r.text;
+  int ends[RF_MD_RUN]={0},count=0,n=0;
+  int cap=code ? 64 : SDL_min(160,available/3+4);
+  while (n<r.n && s[n]!='\n' && s[n]!='\t' && count<cap) {
+    size_t bytes=text_cluster(s+n,(size_t)(r.n-n));
+    if (!bytes || bytes>=RF_MD_RUN) return -1;
+    /* Raster tiles are bounded even for a single very long code line. */
+    if (n+(int)bytes>=RF_MD_RUN) break;
+    n+=(int)bytes;
+    ends[++count]=n;
+  }
+  if (!count) return -1;
+  int lo=0,hi=count;
+  int limit=code ? 640 : available;
+  if (measure(f,s,n,r.size,r.face)<=limit) lo=count;
+  while (lo<hi) {
+    int m=(lo+hi+1)/2;
+    if (measure(f,s,ends[m],r.size,r.face)<=limit) lo=m;
+    else hi=m-1;
+  }
+  if (!lo && !code && f->x!=f->left) return 0;
+  if (!code && lo<count) {
+    for (int i=lo;i>0;i--) {
+      int a=ends[i-1],b=ends[i];
+      if (s[a]==' ' || ((unsigned char)s[a]>=128 &&
+          !punctuation(s+a,b-a,"「『（【［〈《〔") &&
+          !punctuation(s+b,ends[i+1]-b,"、。，．！？：；」』）】］〉》〕ーぁぃぅぇぉっゃゅょ"))) {
+        lo=i; break;
+      }
+    }
+  }
+  r.n=ends[lo ? lo : 1];
+  r.w=measure(f,s,r.n,r.size,r.face);
+  if (r.w<0 || r.w>2048 || !push(f,r)) return -1;
+  if (!code && lo<count) newline(f);
+  return r.n;
+}
+// @relation(RF-SW-HELM-DOC-002, RF-SW-HELM-DOC-003, scope=range_end)
+
+// @relation(RF-SW-HELM-DOC-005, RF-SW-HELM-DOC-006, scope=range_start, role=Implementation)
+static int compare_run(const void *a,const void *b)
+{
+  const RFMarkdownRun *x=a,*y=b;
+  return x->row!=y->row ? x->row-y->row : x->x-y->x;
+}
+
+static int layout_block(Flow *f,int index)
+{
+  RFMarkdown *d=f->d;
+  RFBlock *b=d->blocks+index;
+  f->block=index;
+  int first=d->count;
+  int width=SDL_max(40,d->width-40);
+  int indent=SDL_min(width/3,b->quote*9+b->level*24);
+  if (b->marker[0]) indent=SDL_max(indent,measure(f,b->marker,(int)strlen(b->marker),14,BOLD)+4);
+  b->row=f->row=f->high=f->cell_row=d->rows;
+  f->left=f->x=indent; f->right=width; f->col=0;
+  b->overflow=0;
+  if (b->cols) {
+    b->cell=SDL_max(112,(width-indent)/b->cols);
+    b->overflow=SDL_max(0,indent+b->cell*b->cols-width);
+    f->left=f->x=indent+5; f->right=indent+b->cell-5;
+  }
+  int carry=0;
+  for (int i=b->first;i<b->limit;i++) {
+    RFDocSpan *s=d->spans+i;
+    int flags=s->flags;
+    if (flags&CELL) {
+      f->high=SDL_max(f->high,f->row);
+      if (++f->col==b->cols) {
+        f->row=f->high;
+        if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
+        f->col=0; f->cell_row=f->high+1;
+      }
+      f->row=f->cell_row;
+      f->left=f->x=indent+5+f->col*b->cell; f->right=f->left+b->cell-10;
+      continue;
+    }
+    RFMarkdownRun r={.face=(flags&7)|(b->heading ? BOLD : 0)|(b->code ? MONO : 0),
+      .size=b->heading ? 22-b->heading : 15,.strike=!!(flags&STRIKE),.header=!!(flags&HEADER),
+      .url=s->url ? d->urls+s->url-1 : NULL,.cell=f->col,.rule=b->rule,.art=s->art};
+    r.style=b->heading ? RF_ROW_TITLE : flags&BOLD ? RF_HEADLINE : RF_BODY;
+    if (flags&IMAGE) {
+      if (f->x!=f->left) newline(f);
+      r.image=1;
+      if (!push(f,r)) return 0;
+      f->row+=6;
+      continue;
+    }
+    if (r.art) {
+      r.w=23; r.text=d->text+s->start; r.n=s->end-s->start;
+      if (f->x+23>f->right) newline(f);
+      if (!push(f,r)) return 0;
+      continue;
+    }
+    int at=SDL_max(carry,s->start),end=s->end;
+    /* An entity or formatting delimiter can fall inside a grapheme.
+     * Assign the whole cluster to its first style. */
+    if (end>at && end<b->end && (unsigned char)d->text[end]>=128) {
+      int pos=at;
+      while (pos<end) pos+=(int)text_cluster(d->text+pos,(size_t)(b->end-pos));
+      end=carry=pos;
+    }
+    while (at<end) {
+      r.text=d->text+at; r.n=end-at;
+      if (*r.text=='\n') { newline(f); ++at; continue; }
+      if (*r.text=='\t') {
+        int tab=4*SDL_max(1,measure(f," ",1,r.size,r.face));
+        int advance=tab-(f->x-f->left)%tab;
+        if (!b->code && f->x+advance>f->right) newline(f);
+        r.n=0; r.w=advance;
+        if (!push(f,r)) return 0;
+        ++at; continue;
+      }
+      int n=fragment(f,r,SDL_max(0,f->right-f->x),b->code);
+      if (n<0) return 0;
+      if (!n) newline(f);
+      at+=n;
+    }
+  }
+  if (first==d->count && !push(f,(RFMarkdownRun){.rule=b->rule})) return 0;
+  if (b->cols) {
+    f->row=SDL_max(f->high,f->row);
+    if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
+    qsort(d->runs+first,(size_t)(d->count-first),sizeof *d->runs,compare_run);
+  }
+  b->bottom=SDL_max(f->high,f->row)+1;
+  b->pan=SDL_min(b->pan,b->overflow);
+  d->rows=b->bottom;
+  if (!b->level && index+1<d->nblocks) d->rows++;
+  return 1;
+}
+
+int rf_md_pan(RFMarkdown *d,int block,int delta)
+{
+  if (block<0 || block>=d->nblocks || !d->blocks[block].overflow) return 0;
+  RFBlock *b=d->blocks+block;
+  b->pan=(int)SDL_max(0,SDL_min(b->overflow,(long long)b->pan+delta));
+  return 1;
+}
+// @relation(RF-SW-HELM-DOC-005, RF-SW-HELM-DOC-006, scope=range_end)
+
+int rf_md_first(const RFMarkdown *d,int row)
+{
+  int lo=0,hi=d->count;
+  while (lo<hi) {
+    int m=(lo+hi)/2;
+    if (d->runs[m].row<row) lo=m+1;
+    else hi=m;
+  }
+  return lo;
+}
+
+int rf_md_hit(const RFMarkdown *d,int row,int x)
+{
+  for (int i=rf_md_first(d,row);i<d->count && d->runs[i].row==row;i++) {
+    const RFMarkdownRun *r=d->runs+i;
+    int local=x+d->blocks[r->block].pan-r->x;
+    if (local>=0 && local<r->w) return i;
+  }
+  return -1;
+}
+
+// @relation(RF-SW-HELM-DOC-012, scope=range_start, role=Implementation)
+int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
+{
+  static unsigned serial;
+  int block=-1,offset=-1;
+  if (anchor && *anchor>=0 && d->count) {
+    int i=SDL_min(d->count-1,rf_md_first(d,*anchor));
+    block=d->runs[i].block;
+    if (d->runs[i].text) offset=(int)(d->runs[i].text-d->text);
+  }
+  d->rows=d->count=0;
+  d->width=width;
+  d->serial=++serial;
+  d->frame=0;
+  Flow *f=calloc(1,sizeof *f);
+  if (!f) return 0;
+  f->d=d;
+  int ok=1;
+  for (int i=0;i<d->nblocks;i++) if (!layout_block(f,i)) { ok=0; break; }
+  free(f);
+  if (!ok) { d->count=d->rows=0; return 0; }
+  if (block>=0) {
+    *anchor=d->blocks[block].row;
+    for (int i=rf_md_first(d,*anchor);i<d->count && d->runs[i].block==block;i++) {
+      RFMarkdownRun *r=d->runs+i;
+      if (r->text && r->text-d->text<=offset && offset<r->text-d->text+r->n) {
+        *anchor=r->row; break;
+      }
+    }
+  }
+  return 1;
+}
+// @relation(RF-SW-HELM-DOC-012, scope=range_end)

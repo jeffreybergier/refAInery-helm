@@ -126,7 +126,12 @@ typedef struct {
   size_t pending_n;
   RFThread win_threads[WIN_ROWS];
   RFEntry win_entries[WIN_ROWS];
-  char *full[WIN_ROWS];
+  RFMarkdown documents[WIN_ROWS];
+  RFDocTap tap,press;
+  const char *copy_result;
+  Uint32 copy_until;
+  unsigned copy_token;
+  int open_body;
   char reactions[WIN_ROWS][128];
   int chat_width;
   RFReading reading;
@@ -240,7 +245,7 @@ typedef struct {
   int viewport_w, viewport_h, width, height, multi, offset;
   /* Fractions of full viewport height, independent of Retina backing scale. */
   double keyboard_fraction, editor_fraction;
-  int mouse_x, down_x, down_offset, gesture;
+  int mouse_x, mouse_y, down_x, down_offset, gesture;
   SDL_FingerID finger;
   int finger_active;
   unsigned frame;
@@ -1031,6 +1036,22 @@ static const char *outbox_label(RFSendState status)
 #include "cell.h"
 #include "roster.h"
 #include "mail_view.h"
+#ifdef __EMSCRIPTEN__
+#include "../web/document_io.h"
+#endif
+static void open_document_url(App *app,const char *url)
+{
+  if (!rf_external_link(url)) return;
+#ifdef __EMSCRIPTEN__
+  int ok=document_external(url);
+#elif defined(__IPHONEOS__)
+  int ok=rf_ios_open_external(url);
+#else
+  int ok=SDL_OpenURL(url)==0;
+#endif
+  if (!ok) app->pane->notice="Could not open link";
+  app->dirty=1;
+}
 #include "rec_view.h"
 
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
@@ -1072,11 +1093,11 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, width - 34, height - 10 }, theme->plate);
     rf_fill(renderer, (SDL_Rect){ 17 + dx, y + 5, 2, height - 10 }, theme->edge);
     char body[RF_TEXT_SIZE];
-    const char *text = item->text;
+    const char *text = item->doc_state==RF_DOC_STALE ? item->text : item->preview;
     if (item->redacted) text = "[Message redacted]";
     else {
       size_t used;
-      if (item->parts[0]) {
+      if (item->doc_state==RF_DOC_STALE && item->parts[0]) {
         BodyOut out = { body, sizeof body, 0 };
         body[0] = 0;
         (void)rf_parts_walk(item->parts, body_part, &out);
@@ -1665,10 +1686,11 @@ static void refresh_visible_detail(App *app)
   Pane *p = app->pane;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
-  int pinned = !p->down && (p->newest ? p->lv.pos <= 2 :
+  int pinned = !p->down && !p->reader.text && (p->newest ? p->lv.pos <= 2 :
     p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
+  document_revalidate(app);
   long index = p->count - 1 - rf_list_index(&p->lv, (int)p->lv.pos, 86) - p->win_first;
   char neighbor[RF_ID_SIZE] = "";
   if (index >= 0 && index < p->win_n && p->win_n > 1)
@@ -1918,6 +1940,10 @@ static void reply_project(const RFEntry *item, char *out, size_t cap)
   char body[RF_TEXT_SIZE];
   if (item->redacted) {
     (void)snprintf(out, cap, "[Message redacted]");
+    return;
+  }
+  if (item->doc_state!=RF_DOC_STALE) {
+    snprintf(out,cap,"%s",item->preview);
     return;
   }
   if (item->parts[0]) {
@@ -2338,7 +2364,7 @@ static void activate_control(App *app, int id)
       if (item->redacted) return;
       /* An event reached through the room and the thread has one URL. */
       snprintf(p->selection_root,sizeof p->selection_root,"%s",*p->view_root ? p->view_root : item->thread_root);
-      if (p->module == RF_MESS && item->media_available && chat_art(item)) {
+      if (!p->open_body && p->module == RF_MESS && item->media_available && chat_art(item)) {
         suspend_editor(app);
         snprintf(p->photo,sizeof p->photo,"%s",item->id);
 #ifdef RF_NOC_CLIENT
@@ -2350,16 +2376,21 @@ static void activate_control(App *app, int id)
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
       reader->text = rf_store_body(&app->store,p->module,split ? item->origin : p->thread,
                                    p->view_root,split ? split+1 : item->id);
-      if (reader->text && !*reader->text && p->module == RF_FLOOR) {
+      if (!reader->text && item->doc_state!=RF_DOC_STALE && p->module==RF_FLOOR)
+        reader->text=sqlite3_mprintf("%s","");
+      if (reader->text && !*reader->text && p->module == RF_FLOOR && item->doc_state==RF_DOC_STALE) {
         sqlite3_free(reader->text);
         reader->text = sqlite3_mprintf("%s\n%s",item->author,item->context);
       }
+      if (reader->text && !entry_document(app,&reader->doc,item,reader->text,app->width,0))
+        reader_close(reader);
       if (!reader->text) p->notice = "Message unavailable";
       else {
         suspend_editor(app);
         snprintf(reader->selection,sizeof reader->selection,"%s",split ? split+1 : item->id);
         snprintf(reader->source,sizeof reader->source,"%s",split ? item->origin : p->thread);
         reader->source_tier=p->tier;
+        reader->state=item->doc_state;
 #ifdef RF_NOC_CLIENT
         if (split) reader->source_tier=rf_noc_tier(&app->store,item->origin);
 #endif
@@ -2432,6 +2463,7 @@ static void activate_control(App *app, int id)
 #ifdef RF_NOC_CLIENT
 #include "navigation.h"
 #endif
+#include "document_input.h"
 
 static void click(App *app, int x, int y)
 {
@@ -2448,6 +2480,8 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->pane->y_last = y;
     if (!pane_layer(app->pane)) rf_list_press(&app->pane->lv,app->pane->lv.pos,SDL_GetTicks());
     int id = hit(app, x, y);
+    app->pane->press=document_target(app,x,y,id);
+    if (!app->pane->press.serial) app->pane->tap.serial=0;
     app->pane->sheet_drag=id==ELEM_GRAB;
     if (id != app->pane->pressed) {
       app->pane->pressed = id;
@@ -2502,6 +2536,22 @@ static void pointer(App *app, int event, int x, int y, int mouse)
         return;
       }
 #endif
+      if (document_release(app,x,y,id)) return;
+      /* Captions and their Read more affordance open the document;
+       * an explicit tap in the media region still opens the photo. */
+      Pane *p=app->pane;
+      if (activate && p->screen==DETAIL && id>=ELEM_ROWS && !pane_layer(p)) {
+        long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
+        if (slot>=0 && slot<p->win_n) {
+          RFMarkdown *d=p->documents+slot;
+          if (d->serial && d->frame==app->frame && y>=d->box.y+d->box.h) {
+            p->open_body=1;
+            activate_control(app,id);
+            p->open_body=0;
+            return;
+          }
+        }
+      }
       if (activate && id==dismiss_id(app->pane)) dismiss_presentation(app,id,SDL_GetTicks());
       else if (activate) activate_control(app,id);
     } else if (pane_layer(app->pane)) {
@@ -2566,7 +2616,7 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     if (event!=1) app->dirty=1;
     return;
   }
-  if (mouse) app->mouse_x = x;
+  if (mouse) { app->mouse_x=x; app->mouse_y=y; }
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
     ? pane_at(app, x) : app->captured;
@@ -2598,9 +2648,11 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
       app->gesture = abs(dx) > abs(dy) ? 1 : -1;
+    if (app->gesture) target->tap.serial=0;
     if (app->gesture == 1) {
       target->pressed = ELEM_NONE;
-      if (app->multi && !pane_layer(target)) pan_to(app, app->down_offset - dx);
+      if (document_pan(app,target->press,app->down_x-x)) app->down_x=x;
+      else if (app->multi && !pane_layer(target)) pan_to(app, app->down_offset - dx);
       if (event == 2) cancel_pointer(app);
       app->dirty = 1;
     } else if (event == 2) {
@@ -2625,6 +2677,14 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
 {
   if (app_layer(app)) return;
   Pane *target=pane_at(app,x);
+  if (target) {
+    target->tap.serial=0;
+    app->pane=target;
+    int local=x-pane_x(app,depth_of(app,target));
+    if (horizontal && document_pan(app,document_target(app,local,app->mouse_y,0),-horizontal*48))
+      horizontal=0;
+    app->pane=&app->panes[app->leaf];
+  }
   if (target && pane_layer(target)) {
     app->pane=target;
     if (!target->presentation.moving && vertical) sheet_scroll(app,-vertical*44);
@@ -3122,6 +3182,7 @@ static int advance(App *app, int snapshot_chat)
   for (int i = LIST; i <= (int)app->leaf; ++i) {
     app->pane = &app->panes[i];
     Pane *pane = app->pane;
+    document_tick(app,now);
     double dt = pane->lv.fling ? (now - pane->tick_last) / 1000.0 : 0;
     pane->tick_last = now;
     if (dt > 0.033) dt = 0.033;
@@ -3718,6 +3779,7 @@ start_session: ;
       if (app->sync_open && (wait<0 || wait>1000)) wait=1000;
       for (int i=HOME;i<=app->leaf;++i) {
         Pane *p=&app->panes[i];
+        if ((p->tap.serial || p->copy_result || p->copy_token) && (wait<0 || wait>32)) wait=32;
         if (!p->toast[0] || !p->toast_until) continue;
         int until=SDL_TICKS_PASSED(now,p->toast_until) ? 0 : (int)(p->toast_until-now);
         if (wait<0 || until<wait) wait=until;

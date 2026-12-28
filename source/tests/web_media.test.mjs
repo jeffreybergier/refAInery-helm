@@ -127,3 +127,73 @@ export async function testPlayer(activate) {
   } finally { player.close(); host.remove(); }
 }
 // @relation(RF-SWT-MEDIA-HELM-014, RF-SWT-MEDIA-HELM-016, RF-SWT-MEDIA-HELM-018, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-027, scope=range_end)
+
+// The adapter test page supplies a real browser; this component subset also
+// runs in the host suite with a small platform boundary fake.
+if (typeof process !== 'undefined' && process.versions?.node) {
+  const {default: assert} = await import('node:assert/strict');
+  const {default: test} = await import('node:test');
+  function platform() {
+    const document = new EventTarget();
+    document.hidden = false;
+    let video;
+    document.createElement = () => {
+      video = Object.assign(new EventTarget(), {
+        style: {}, currentTime: 0, duration: 10, playbackRate: 1,
+        pause() {}, load() {}, remove() {}, removeAttribute() {},
+        async requestFullscreen() {
+          document.fullscreenElement = this;
+          document.dispatchEvent(new Event('fullscreenchange'));
+        },
+      });
+      return video;
+    };
+    document.exitFullscreen = async () => {
+      document.fullscreenElement = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+    const system = {setActionHandler() {}, setPositionState() {}};
+    for (const [name, value] of Object.entries({document, navigator: {mediaSession: system},
+      MediaMetadata: class { constructor(metadata) { Object.assign(this, metadata); } }})) {
+      Object.defineProperty(globalThis, name, {value, configurable: true});
+    }
+    const events = [];
+    const canvas = {width: 320, height: 480, after() {}};
+    const player = createMediaPlayer(canvas, 'profile', (...args) => events.push(args), async () => new Blob());
+    player.surface(0, 0, 320, 200, true);
+    player.load(1n, {}, 0n);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    return {player, system, events, document};
+  }
+
+  // @relation(RF-SWT-MEDIA-HELM-025, scope=range_start, role=Test)
+  test('system metadata updates on late cached artwork and removes it on eviction', () => {
+    const {player, system} = platform();
+    try {
+      const art = 'data:image/png;base64,AA==';
+      player.now({id: 1n, title: 'Fixture', artworkKey: 'rca_fixture'});
+      assert.equal(system.metadata.artwork.length, 0);
+      player.artwork(0, 'rca_other', art);
+      assert.equal(system.metadata.artwork.length, 0);
+      player.artwork(0, 'rca_fixture', art);
+      assert.equal(system.metadata.artwork[0].src, art);
+      player.artwork(0, null, null);
+      assert.equal(system.metadata.artwork.length, 0);
+    } finally { player.close(); }
+  });
+  // @relation(RF-SWT-MEDIA-HELM-025, scope=range_end)
+
+  // @relation(RF-SWT-MEDIA-HELM-016, scope=range_start, role=Test)
+  test('browser-initiated fullscreen dismissal notifies the same load', async () => {
+    const {player, events, document} = platform();
+    try {
+      player.now({id: 1n});
+      assert.equal(player.control(1n, 1n, 9, 0n, 0, true), 0);
+      await document.exitFullscreen();
+      const dismissals = events.filter(e => e[0] === 8 && e[7] === 9);
+      assert.equal(dismissals.length, 1);
+      assert.equal(dismissals[0][1], 1n);
+    } finally { player.close(); }
+  });
+  // @relation(RF-SWT-MEDIA-HELM-016, scope=range_end)
+}

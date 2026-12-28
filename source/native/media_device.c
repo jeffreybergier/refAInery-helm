@@ -21,6 +21,7 @@ int rf_media_device_active(const RFMediaRecord *r)
   return device(r) && (r->value.transfer==RF_MEDIA_JOB_QUEUED || r->value.transfer==RF_MEDIA_JOB_TRANSFERRING);
 }
 
+// @relation(RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_start, role=Implementation)
 static RFMediaResult project(RFMediaLane *lane,const RFMediaIntent *i)
 {
   RFMediaRow *row=calloc(1,sizeof *row);
@@ -36,12 +37,13 @@ static RFMediaResult project(RFMediaLane *lane,const RFMediaIntent *i)
   entry.copy=i->source;
   uint64_t accepted=strtoull(i->order,NULL,10);
   *row=(RFMediaRow){.entry=entry,.job=i->rec_job,.error=i->error,
-    .state=i->transfer,.done_bytes=i->offset,.total_bytes=i->source.bytes,
+    .state=i->transfer,.acquisition=i->acquisition,.done_bytes=i->offset,.total_bytes=i->source.bytes,
+    .eta_seconds=-1,.total_known=i->source.bytes!=0,
     .activity_ms=accepted<=INT64_MAX ? (int64_t)accepted : -1};
-  if (!i->source.bytes && i->transfer==RF_MEDIA_JOB_QUEUED) row->state=i->acquisition;
   const RFMediaJobState state=i->transfer;
   row->actions=state==RF_MEDIA_JOB_PAUSED ? BIT(DEVICE_RESUME)|BIT(DEVICE_CANCEL) :
-    state==RF_MEDIA_JOB_FAILED ? BIT(DEVICE_RETRY)|BIT(DEVICE_CANCEL) :
+    state==RF_MEDIA_JOB_FAILED ? BIT(DEVICE_CANCEL)|
+      ((!strcmp(i->receipt,"corrupt") || !strcmp(i->receipt,"denied")) ? 0 : BIT(DEVICE_RETRY)) :
     state==RF_MEDIA_JOB_QUEUED || state==RF_MEDIA_JOB_TRANSFERRING ? BIT(DEVICE_PAUSE)|BIT(DEVICE_CANCEL) : 0;
   strcpy(row->key.scope,"device"); strcpy(row->key.id,i->id);
   RFMediaChange change={.table=RF_MEDIA_DEVICE_JOBS,.key=row->key,.row=row};
@@ -54,6 +56,8 @@ static RFMediaResult project(RFMediaLane *lane,const RFMediaIntent *i)
   free(row);
   return r;
 }
+
+// @relation(RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
 static RFMediaResult remove_index(RFMediaLane *lane,const RFMediaCopy *copy)
 {
@@ -74,13 +78,23 @@ static RFMediaResult persist(RFMediaLane *lane,RFMediaRecord *r,const RFMediaInt
   return result==RF_MEDIA_OK ? project(lane,next) : result;
 }
 
-static RFMediaResult fail(RFMediaLane *lane,RFMediaRecord *rec,RFMediaResult reason)
+static RFMediaResult mark_failed(RFMediaLane *lane,RFMediaRecord *rec,RFMediaResult reason)
 {
   RFMediaIntent i=rec->value;
+  if (i.transfer==RF_MEDIA_JOB_COMPLETE && reason==RF_MEDIA_CORRUPT) {
+    /* Hide it from playback, but keep the exact descriptor for explicit removal. */
+    strcpy(i.receipt,"corrupt");
+    i.offset=0;
+  }
   i.error=reason;
   i.transfer=RF_MEDIA_JOB_FAILED;
   if (!i.source.bytes) i.acquisition=RF_MEDIA_JOB_FAILED;
-  RFMediaResult r=persist(lane,rec,&i);
+  return persist(lane,rec,&i);
+}
+
+static RFMediaResult fail(RFMediaLane *lane,RFMediaRecord *rec,RFMediaResult reason)
+{
+  RFMediaResult r=mark_failed(lane,rec,reason);
   return r==RF_MEDIA_OK ? reason : r;
 }
 
@@ -108,11 +122,13 @@ static RFMediaResult restore(RFMediaLane *lane,RFMediaRecord *rec)
   if (!rf_media_wire_copy(&i.source) || !same_key(&i.source.item,&i.request.key)) return RF_MEDIA_CORRUPT;
   RFMediaFileState state={0};
   RFMediaResult r=rf_media_disk_stat(lane->disk,&i.source,&state);
+  if (state.bytes>i.source.bytes || (state.complete && state.bytes!=i.source.bytes)) r=RF_MEDIA_CORRUPT;
   if (r!=RF_MEDIA_MISSING && r!=RF_MEDIA_OK) {
     RFMediaResult removed=remove_index(lane,&i.source);
-    return removed==RF_MEDIA_OK ? fail(lane,rec,r) : removed;
+    /* One invalid copy is resolved when it is visibly failed and unindexed.
+     * It does not make the remaining independently reverified copies unsafe. */
+    return removed==RF_MEDIA_OK ? mark_failed(lane,rec,r) : removed;
   }
-  if (state.bytes>i.source.bytes || (state.complete && state.bytes!=i.source.bytes)) return RF_MEDIA_CORRUPT;
   if (!state.complete && i.transfer==RF_MEDIA_JOB_COMPLETE) {
     r=remove_index(lane,&i.source);
     if (r!=RF_MEDIA_OK) return r;
@@ -121,7 +137,7 @@ static RFMediaResult restore(RFMediaLane *lane,RFMediaRecord *rec)
   }
   if (!state.complete && state.bytes==i.source.bytes && rf_media_device_active(rec)) {
     r=rf_media_disk_commit(lane->disk,&i.source);
-    if (r!=RF_MEDIA_OK) return fail(lane,rec,r);
+    if (r!=RF_MEDIA_OK) return mark_failed(lane,rec,r);
     state.complete=1;
   }
   if (state.complete) {
@@ -172,36 +188,15 @@ static RFMediaResult lookup(RFMediaLane *lane,RFMediaTable table,const RFMediaKe
   return r==RF_MEDIA_EMPTY ? RF_MEDIA_MISSING : r;
 }
 
-static RFMediaResult compatible_job(RFMediaLane *lane,RFMediaIntent *i)
+static RFMediaResult compatible_job(RFMediaLane *lane,RFMediaIntent *i,RFMediaRow *row)
 {
-  enum { CAP=4 };
-  RFMediaRow *rows=calloc(CAP,sizeof *rows);
-  if (!rows) return RF_MEDIA_NOMEM;
-  RFMediaQuery query={.table=RF_MEDIA_REC_JOBS};
-  RFMediaCursor cursor={0};
-  const RFMediaCursor *after=NULL;
-  RFMediaResult result;
-  do {
-    size_t n=0;
-    RFMediaCursor next={0};
-    result=rf_media_store_page(lane->store,&query,after,rows,CAP,&n,&next);
-    if (result!=RF_MEDIA_OK || !n) break;
-    for (size_t k=0;k<n;++k) {
-      const RFMediaRow *r=&rows[k];
-      if (!same_key(&r->entry.label.item,&i->request.key) || !rf_media_wire_key(&r->key,"rcj_")) continue;
-      if (r->state==RF_MEDIA_JOB_QUEUED || r->state==RF_MEDIA_JOB_ACQUIRING ||
-          r->state==RF_MEDIA_JOB_PROCESSING || r->state==RF_MEDIA_JOB_PAUSED) {
-        i->rec_job=r->key; i->acquisition=r->state;
-        strcpy(i->receipt,"ack");
-        goto done;
-      }
-    }
-    cursor=next;
-    after=&cursor;
-  } while (1);
-done:
-  free(rows);
-  return result==RF_MEDIA_EMPTY ? RF_MEDIA_OK : result;
+  RFMediaResult r=rf_media_store_item_job(lane->store,RF_MEDIA_REC_JOBS,&i->request.key,1,row);
+  if (r!=RF_MEDIA_OK) return r;
+  if (!rf_media_wire_key(&row->key,"rcj_")) return RF_MEDIA_CORRUPT;
+  i->rec_job=row->key;
+  i->acquisition=row->state;
+  strcpy(i->receipt,"ack");
+  return RF_MEDIA_OK;
 }
 
 // @relation(RF-SW-MEDIA-HELM-008, RF-SW-MEDIA-HELM-009, scope=range_start, role=Implementation)
@@ -229,10 +224,13 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
     intent->transfer=RF_MEDIA_JOB_QUEUED;
     if (rf_media_wire_copy(&row->rec_copy) && same_key(item,&row->rec_copy.item)) {
       intent->source=row->rec_copy; intent->acquisition=RF_MEDIA_JOB_COMPLETE;
-    } else if (!lane->can_write) r=RF_MEDIA_DENIED;
-    else {
-      intent->acquisition=RF_MEDIA_JOB_QUEUED;
-      r=compatible_job(lane,intent);
+    } else {
+      int available=row->source==RF_MEDIA_AVAILABLE;
+      r=compatible_job(lane,intent,row);
+      if (r==RF_MEDIA_MISSING) {
+        intent->acquisition=RF_MEDIA_JOB_QUEUED;
+        r=!lane->can_write ? RF_MEDIA_DENIED : !available ? RF_MEDIA_MISSING : RF_MEDIA_OK;
+      }
     }
     if (r==RF_MEDIA_OK) r=persist(lane,NULL,intent);
   }
@@ -265,10 +263,12 @@ RFMediaResult rf_media_device_control(RFMediaLane *lane,const RFMediaRequest *re
         break;
       case RF_MEDIA_DEVICE_CANCEL:
         if (i.transfer==RF_MEDIA_JOB_COMPLETE) return RF_MEDIA_STALE;
+        if (!strcmp(i.receipt,"corrupt")) strcpy(i.receipt,"remove");
         i.transfer=RF_MEDIA_JOB_CANCELLED;
         break;
       case RF_MEDIA_DEVICE_RETRY:
-        if (i.transfer!=RF_MEDIA_JOB_FAILED || !strcmp(i.receipt,"denied")) return RF_MEDIA_STALE;
+        if (i.transfer!=RF_MEDIA_JOB_FAILED || !strcmp(i.receipt,"denied") ||
+            !strcmp(i.receipt,"corrupt")) return RF_MEDIA_STALE;
         /* Retry an exact transfer or an already accepted acquisition, never grant a new one. */
         if (!i.source.bytes && strcmp(i.receipt,"ack")) return RF_MEDIA_STALE;
         i.transfer=RF_MEDIA_JOB_QUEUED;
@@ -343,18 +343,21 @@ RFMediaResult rf_media_device_step(RFMediaLane *lane,RFMediaRecord *rec,int *nee
   if (!strcmp(i.receipt,"ack")) {
     r=i.rec_job.id[0] ? lookup(lane,RF_MEDIA_REC_JOBS,&i.rec_job,row) : RF_MEDIA_MISSING;
     if (r!=RF_MEDIA_OK && r!=RF_MEDIA_MISSING) { free(row); return r; }
-    if (r==RF_MEDIA_MISSING && i.rec_job.id[0]) {
-      RFMediaKey old=i.rec_job;
-      r=compatible_job(lane,&i);
-      if (r!=RF_MEDIA_OK) { free(row); return r; }
+    if (r==RF_MEDIA_MISSING) {
+      r=compatible_job(lane,&i,row);
       free(row);
-      return same_key(&i.rec_job,&old) ? fail(lane,rec,RF_MEDIA_MISSING) : persist(lane,rec,&i);
+      if (r==RF_MEDIA_MISSING) return fail(lane,rec,r);
+      return r==RF_MEDIA_OK ? persist(lane,rec,&i) : r;
     }
     if (r==RF_MEDIA_OK && (row->state==RF_MEDIA_JOB_FAILED || row->state==RF_MEDIA_JOB_CANCELLED ||
         row->state==RF_MEDIA_JOB_COMPLETE)) {
       r=row->error<0 ? row->error : row->state==RF_MEDIA_JOB_COMPLETE ? RF_MEDIA_MISSING : RF_MEDIA_STALE;
+      i.acquisition=row->state==RF_MEDIA_JOB_COMPLETE ? RF_MEDIA_JOB_FAILED : row->state;
+      i.transfer=RF_MEDIA_JOB_FAILED;
+      i.error=r;
       free(row);
-      return fail(lane,rec,r);
+      /* A projected provider failure is not a NOC authorization failure. */
+      return persist(lane,rec,&i);
     }
     if (r==RF_MEDIA_OK && i.acquisition!=row->state) {
       i.acquisition=row->state;

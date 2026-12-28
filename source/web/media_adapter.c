@@ -15,6 +15,7 @@ _Static_assert(offsetof(RFMediaNow, label) == 8 && offsetof(RFMediaLabel, title)
                offsetof(RFMediaNow, duration_ms) == 6168 && offsetof(RFMediaNow, rate) == 6176 &&
                offsetof(RFMediaNow, playing) == 6184 && offsetof(RFMediaNow, can_next) == 6204,
                "media metadata layout");
+_Static_assert(offsetof(RFMediaLabel, artwork)==2050, "media artwork layout");
 
 static int valid_text(const char *text, size_t cap, int required)
 {
@@ -74,6 +75,16 @@ EM_JS(void, player_now, (RFMediaPlayer *p, const RFMediaNow *now), { Module.medi
 EM_JS(void, player_foreground, (RFMediaPlayer *p, int fg), { Module.media.foreground(p, fg); });
 EM_JS(void, player_unload, (RFMediaPlayer *p, uint64_t id),
       { Module.media.unload(p, BigInt.asUintN(64, id)); });
+EM_JS(void, update_artwork, (unsigned slot,const RFMediaKey *key,const unsigned char *rgba,int w,int h),
+      { Module.media?.artwork(slot,key,rgba,w,h); });
+
+void rf_media_platform_artwork(unsigned slot,const RFMediaKey *key,const unsigned char *rgba,int w,int h)
+{
+    if (slot >= RF_MEDIA_ARTWORK_SLOTS) return;
+    if (!key || !rgba || w<=0 || h<=0 || w>512 || h>512) update_artwork(slot,NULL,NULL,0,0);
+    else if (valid_key(key)) update_artwork(slot,key,rgba,w,h);
+}
+
 EM_JS(void, player_close, (RFMediaPlayer *p), { Module.media.close(p); });
 
 EMSCRIPTEN_KEEPALIVE

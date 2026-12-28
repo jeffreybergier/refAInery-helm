@@ -11,7 +11,6 @@
 #define MAIL_CAP 32u
 #define PLAY_CAP 64u
 #define AUTH_PREF "media-auth-v1"
-#define EPOCH_PREF "media-epoch-v1"
 #define LOCAL_ACTIONS (BIT(DEVICE_PAUSE)|BIT(DEVICE_RESUME)|BIT(DEVICE_CANCEL)|BIT(DEVICE_RETRY)|BIT(DEVICE_REMOVE))
 #define WRITE_ACTIONS (BIT(REFRESH)|BIT(ACQUIRE)|BIT(ACQUIRE_PLAYLIST)|BIT(REC_PAUSE)|BIT(REC_RESUME)|\
     BIT(REC_CANCEL)|BIT(REC_RETRY)|BIT(REC_REMOVE)|BIT(HISTORY_REMOVE)|BIT(HISTORY_CLEAR)|BIT(SEND_OBSERVATION))
@@ -51,8 +50,7 @@ typedef struct {
   RFMediaUsage usage;
   uint32_t catalog_at, work_at;
   char last_device[RF_MEDIA_ID_CAP];
-  uint64_t epoch;
-  int have_epoch, need_catalog;
+  int need_catalog, read_denied;
 } Engine;
 
 static int active(RFMediaWorker *w)
@@ -89,6 +87,7 @@ static void status(Engine *e,RFMediaResult error)
   SDL_LockMutex(w->mutex);
   w->status.connection=e->connection;
   w->status.actions=permissions(&e->lane);
+  w->status.read_denied=e->read_denied;
   w->status.usage=e->usage;
   w->status.error=error;
   ++w->status.revision;
@@ -328,10 +327,7 @@ static RFMediaResult authorize_row(Engine *e,RFMediaIntent *i)
     case RF_MEDIA_HISTORY_CLEAR: {
       uint64_t version;
       if (r->key.id[0] || r->key.scope[0]) return RF_MEDIA_INVALID;
-      if (r->basis[0]) return rf_media_wire_basis(r->basis,&version,&i->history_epoch) && !version ? RF_MEDIA_OK : RF_MEDIA_INVALID;
-      if (!e->have_epoch) return RF_MEDIA_MISSING;
-      i->history_epoch=e->epoch;
-      return RF_MEDIA_OK;
+      return rf_media_wire_basis(r->basis,&version,&i->history_epoch) && !version ? RF_MEDIA_OK : RF_MEDIA_INVALID;
     }
     case RF_MEDIA_ACQUIRE: table=RF_MEDIA_ITEMS; prefix="ytv_"; break;
     case RF_MEDIA_ACQUIRE_PLAYLIST: table=RF_MEDIA_PLAYLISTS; prefix="ytp_"; break;
@@ -356,7 +352,7 @@ static RFMediaResult authorize_row(Engine *e,RFMediaIntent *i)
         break;
       case RF_MEDIA_HISTORY_REMOVE: {
         uint64_t version;
-        if (rf_media_wire_basis(r->basis[0] ? r->basis : row->basis,&version,&i->history_epoch) && !version) allowed=BIT(HISTORY_REMOVE);
+        if (rf_media_wire_basis(r->basis,&version,&i->history_epoch) && !version) allowed=BIT(HISTORY_REMOVE);
         break;
       }
       default:
@@ -427,8 +423,9 @@ static void grant(Engine *e,int read,int write)
 {
   RFMediaLane *lane=&e->lane;
   unsigned effective=read && write && e->owner->profile.writable;
-  if (lane->can_read!=(unsigned)read || lane->can_write!=effective) {
+  if (lane->can_read!=(unsigned)read || lane->can_write!=effective || e->read_denied!=!read) {
     lane->can_read=(unsigned)read; lane->can_write=effective;
+    e->read_denied=!read;
     (void)rf_store_pref_set(&lane->db,AUTH_PREF,effective ? "write" : read ? "read" : "none");
     status(e,e->diagnostic);
   }
@@ -459,13 +456,13 @@ static RFMediaResult catalog(Engine *e,uint64_t generation)
     grant(e,1,cJSON_IsTrue(write));
     cJSON_Delete(root);
   } else if (ok && (response.status==401 || response.status==403)) grant(e,0,0);
-  else if (ok) grant(e,lane->can_read,0); /* no advertised grant */
+  else if (ok && lane->can_read) grant(e,1,0); /* no advertised write grant */
   long auth_status=response.status;
   rf_noc_response_free(&response);
   CatalogWalk walk={e->owner,generation};
   RFMediaResult r=ok && (auth_status==401 || auth_status==403) ? RF_MEDIA_DENIED :
     catalog_cancelled(&walk) ? RF_MEDIA_BUSY : rf_media_wire_catalog(&lane->noc,lane->store,
-      permissions(lane)|BIT(DEVICE_DOWNLOAD),catalog_cancelled,&walk,&e->epoch);
+      permissions(lane)|BIT(DEVICE_DOWNLOAD),catalog_cancelled,&walk,NULL);
   if (r==RF_MEDIA_BUSY && catalog_cancelled(&walk)) return r;
   if (r==RF_MEDIA_OK && !lane->can_read) grant(e,1,0);
   if (r==RF_MEDIA_DENIED) grant(e,0,0);
@@ -474,10 +471,6 @@ static RFMediaResult catalog(Engine *e,uint64_t generation)
   e->diagnostic=r;
   status(e,r);
   if (r==RF_MEDIA_OK) {
-    e->have_epoch=1;
-    char basis[32];
-    snprintf(basis,sizeof basis,"0:%" PRIu64,e->epoch);
-    (void)rf_store_pref_set(&lane->db,EPOCH_PREF,basis);
     RFMediaResult cleanup=compact(e,1);
     if (cleanup!=RF_MEDIA_OK) status(e,cleanup);
   }
@@ -503,7 +496,7 @@ static RFMediaResult resolve(Engine *e,const RFRoute *route,uint64_t generation)
   RFMediaResult r=e->lane.can_read ? rf_media_store_get(e->lane.store,table,&key,row) : RF_MEDIA_DENIED;
   if (table==RF_MEDIA_ITEMS && r!=RF_MEDIA_OK &&
       rf_media_store_get(e->lane.store,RF_MEDIA_DEVICE_COPIES,&key,row)==RF_MEDIA_OK) r=RF_MEDIA_OK;
-  if (r==RF_MEDIA_DENIED && e->diagnostic==RF_MEDIA_DENIED) { free(row); return r; }
+  if (r==RF_MEDIA_DENIED && e->read_denied) { free(row); return r; }
   if (r!=RF_MEDIA_OK && active(e->owner)) {
     r=catalog(e,generation);
     if (r==RF_MEDIA_OK) r=rf_media_store_get(e->lane.store,table,&key,row);
@@ -513,6 +506,7 @@ static RFMediaResult resolve(Engine *e,const RFRoute *route,uint64_t generation)
     r==RF_MEDIA_MISSING || r==RF_MEDIA_EMPTY ? RF_MEDIA_MISSING : RF_MEDIA_OFFLINE;
 }
 
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, scope=range_start, role=Implementation)
 static RFMediaResult artwork(Engine *e,const RFMediaKey *key,unsigned char **rgba,int *width,int *height)
 {
   if (!active(e->owner)) return RF_MEDIA_OFFLINE;
@@ -524,7 +518,8 @@ static RFMediaResult artwork(Engine *e,const RFMediaKey *key,unsigned char **rgb
   RFNocMediaResponse response={0};
   int ok=rf_noc_media_get(&e->lane.noc,path,NULL,NULL,bytes,RF_MEDIA_PAGE_BYTES,&response,cancelled,e->owner);
   RFMediaResult r=rf_media_wire_http(ok,response.status);
-  if (ok && response.status==200) {
+  if (r==RF_MEDIA_OK) r=RF_MEDIA_CORRUPT; /* success requires a bounded, decoded raster */
+  if (ok && response.status==200 && response.length<=RF_MEDIA_PAGE_BYTES) {
     char length[32]; snprintf(length,sizeof length,"%zu",response.length);
     int png=!strcmp(response.content_type,"image/png") && response.length>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8);
     int jpeg=!strcmp(response.content_type,"image/jpeg") && response.length>=2 && bytes[0]==0xff && bytes[1]==0xd8;
@@ -536,6 +531,8 @@ static RFMediaResult artwork(Engine *e,const RFMediaKey *key,unsigned char **rgb
   free(bytes);
   return r;
 }
+
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, scope=range_end)
 
 static RFMediaRecord *next_command(Engine *e)
 {
@@ -629,9 +626,7 @@ static int thread_main(void *context)
         (void)rf_store_pref_get(&lane->db,AUTH_PREF,grant_cache,sizeof grant_cache);
         lane->can_read=!strcmp(grant_cache,"read") || !strcmp(grant_cache,"write");
         lane->can_write=w->profile.writable && !strcmp(grant_cache,"write");
-        char basis[32]={0}; uint64_t version=0;
-        if (rf_store_pref_get(&lane->db,EPOCH_PREF,basis,sizeof basis)==SQLITE_OK)
-          e->have_epoch=rf_media_wire_basis(basis,&version,&e->epoch) && !version;
+        e->read_denied=!strcmp(grant_cache,"none");
       }
     }
   }
@@ -658,6 +653,9 @@ static int thread_main(void *context)
     SDL_UnlockMutex(w->mutex);
     if (init==RF_MEDIA_OK && reconcile) {
       RFMediaResult r=rf_media_device_reconcile(&e->lane);
+      SDL_LockMutex(w->mutex);
+      w->status.device_ready=!w->reconcile && r==RF_MEDIA_OK;
+      SDL_UnlockMutex(w->mutex);
       usage(e); status(e,r);
       e->need_catalog=1;
     }
@@ -774,6 +772,19 @@ RFMediaResult rf_media_worker_post(RFMediaWorker *w,const RFMediaRequest *r,uint
   return enqueue(w,r,ticket);
 }
 
+// @relation(RF-SW-MEDIA-HELM-027, RF-SW-MEDIA-HELM-029, scope=range_start, role=Implementation)
+void rf_media_worker_capture_view(RFMediaStore *store,RFMediaObservation *event)
+{
+  RFMediaRow row;
+  if (rf_media_store_get(store,RF_MEDIA_ITEMS,&event->item,&row)!=RF_MEDIA_OK) return;
+  uint64_t base, epoch, projected_base, projected_epoch;
+  if (!rf_media_wire_basis(row.entry.viewing_basis,&projected_base,&projected_epoch)) return;
+  if (event->kind==RF_MEDIA_OBS_PLAYED ||
+      (rf_media_wire_basis(event->basis,&base,&epoch) && projected_epoch>epoch))
+    strcpy(event->basis,row.entry.viewing_basis);
+}
+// @relation(RF-SW-MEDIA-HELM-027, RF-SW-MEDIA-HELM-029, scope=range_end)
+
 RFMediaResult rf_media_worker_observe(RFMediaWorker *w,const RFMediaObservation *o)
 {
   if (!w || !o || !key_terminated(&o->item) || !rf_media_wire_key(&o->item,"ytv_") ||
@@ -811,7 +822,10 @@ void rf_media_worker_foreground(RFMediaWorker *w,int foreground)
   if (!w) return;
   SDL_LockMutex(w->mutex);
   SDL_AtomicSet(&w->foreground,!!foreground);
-  if (foreground) w->reconcile=1;
+  if (foreground) {
+    w->reconcile=1;
+    w->status.device_ready=0;
+  }
   SDL_CondSignal(w->wake);
   SDL_UnlockMutex(w->mutex);
 }
@@ -844,7 +858,8 @@ RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
   if (!w || !key || !key_terminated(key) || !rf_media_wire_key(key,"rca_")) return RF_MEDIA_INVALID;
   SDL_LockMutex(w->mutex);
   RFMediaResult r=RF_MEDIA_PENDING;
-  if (SDL_AtomicGet(&w->stopping)) r=RF_MEDIA_BUSY;
+  if (!active(w)) r=RF_MEDIA_BUSY;
+  else if (!(w->status.actions&BIT(DEVICE_DOWNLOAD))) r=RF_MEDIA_DENIED;
   else if (w->art_state) r=same_key(&w->art,key) ? RF_MEDIA_PENDING : RF_MEDIA_BUSY;
   else { w->art=*key; w->art_state=1; SDL_CondSignal(w->wake); }
   SDL_UnlockMutex(w->mutex);

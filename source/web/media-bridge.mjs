@@ -11,6 +11,10 @@ export function installMedia(module, decode) {
     key: [0, 1025, 2050, 3075, 4100].map(offset => decode(p + offset)),
     mime: decode(p + 5125), total: view().getBigUint64(p + 5256, true),
   });
+  const artworkKey = p => {
+    const id = decode(p + 1025);
+    return id ? JSON.stringify([decode(p), id]) : null;
+  };
   const u64 = (p, value) => view().setBigUint64(p, value, true);
   const u32 = (p, value) => view().setUint32(p, value, true);
   const ops = ['open', 'close', 'stat', 'write', 'commit', 'discard', 'remove',
@@ -73,13 +77,28 @@ export function installMedia(module, decode) {
     load(handle, id, ptr, start) { players.get(handle).load(id, copy(ptr), start); },
     control(handle, ...args) { return players.get(handle).control(...args); },
     surface(handle, ...args) { players.get(handle).surface(...args); },
+    artwork(slot, key, rgba, width, height) {
+      let src = null;
+      if (rgba && key) {
+        try {
+          const raster = document.createElement('canvas');
+          raster.width = width;
+          raster.height = height;
+          const image = raster.getContext('2d').createImageData(width, height);
+          image.data.set(module.HEAPU8.subarray(rgba, rgba + width * height * 4));
+          raster.getContext('2d').putImageData(image, 0, 0);
+          src = raster.toDataURL('image/png');
+        } catch { /* No usable artwork; retain text metadata. */ }
+      }
+      for (const player of players.values()) player.artwork(slot, key ? artworkKey(key) : null, src);
+    },
     now(handle, ptr) {
       const player = players.get(handle);
       if (!ptr) { player.now(null); return; }
       const words = view();
       player.now({
         id: words.getBigUint64(ptr, true),
-        title: decode(ptr + 4108), channel: decode(ptr + 5133),
+        title: decode(ptr + 4108), channel: decode(ptr + 5133), artworkKey: artworkKey(ptr + 2058),
         position: words.getBigInt64(ptr + 6160, true), duration: words.getBigInt64(ptr + 6168, true),
         rate: words.getFloat64(ptr + 6176, true),
         ...Object.fromEntries(['playing', 'play', 'pause', 'seek', 'prev', 'next'].map(

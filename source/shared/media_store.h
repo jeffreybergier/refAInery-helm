@@ -7,7 +7,7 @@ typedef struct RFMediaStore RFMediaStore;
 typedef enum {
   RF_MEDIA_PLAYLISTS, RF_MEDIA_OCCURRENCES, RF_MEDIA_ITEMS,
   RF_MEDIA_REC_JOBS, RF_MEDIA_DEVICE_JOBS, RF_MEDIA_REC_COPIES,
-  RF_MEDIA_DEVICE_COPIES, RF_MEDIA_HISTORY
+  RF_MEDIA_DEVICE_COPIES, RF_MEDIA_HISTORY, RF_MEDIA_SYNC
 } RFMediaTable;
 typedef enum {
   RF_MEDIA_JOB_NONE, RF_MEDIA_JOB_QUEUED, RF_MEDIA_JOB_ACQUIRING,
@@ -16,8 +16,19 @@ typedef enum {
 } RFMediaJobState;
 typedef enum { RF_MEDIA_UNKNOWN, RF_MEDIA_AVAILABLE, RF_MEDIA_UNAVAILABLE } RFMediaAvailability;
 typedef enum { RF_MEDIA_REFRESH_UNKNOWN, RF_MEDIA_REFRESH_CURRENT,
-  RF_MEDIA_REFRESH_RUNNING, RF_MEDIA_REFRESH_INCOMPLETE, RF_MEDIA_REFRESH_FAILED
+  RF_MEDIA_REFRESH_RUNNING, RF_MEDIA_REFRESH_INCOMPLETE, RF_MEDIA_REFRESH_FAILED,
+  RF_MEDIA_REFRESH_BACKOFF, RF_MEDIA_REFRESH_BLOCKED
 } RFMediaRefresh;
+typedef enum { RF_MEDIA_PLAYLIST_UNKNOWN, RF_MEDIA_PLAYLIST_WATCH_LATER,
+  RF_MEDIA_PLAYLIST_LIKED, RF_MEDIA_PLAYLIST_ORDINARY } RFMediaPlaylistKind;
+typedef enum { RF_MEDIA_SYNC_NO_FAILURE, RF_MEDIA_SYNC_MISSING_CREDENTIALS,
+  RF_MEDIA_SYNC_INVALID_CREDENTIALS, RF_MEDIA_SYNC_EXPIRED_CREDENTIALS, RF_MEDIA_SYNC_REJECTED_CREDENTIALS,
+  RF_MEDIA_SYNC_EXTRACTOR_MISSING, RF_MEDIA_SYNC_EXTRACTION_FAILED, RF_MEDIA_SYNC_THROTTLED,
+  RF_MEDIA_SYNC_NETWORK, RF_MEDIA_SYNC_PAGINATION } RFMediaSyncFailure;
+typedef enum { RF_MEDIA_JOB_NO_FAILURE, RF_MEDIA_JOB_UNAVAILABLE, RF_MEDIA_JOB_BLOCKED,
+  RF_MEDIA_JOB_PROVIDER_FAILED, RF_MEDIA_JOB_INVALID_MEDIA, RF_MEDIA_JOB_NO_SPACE,
+  RF_MEDIA_JOB_INTERRUPTED } RFMediaJobFailure;
+#define RF_MEDIA_SYNC_KEY ((RFMediaKey){"rec","sync"})
 typedef struct {
   RFMediaKey key, playlist, occurrence, job;
   char basis[RF_MEDIA_ID_CAP]; /* history mutation context where applicable */
@@ -31,6 +42,12 @@ typedef struct {
   int64_t activity_ms, published_ms, refreshed_ms;
   int viewed, completed, device_playable;
   unsigned actions; /* worker-normalized action mask, see below */
+  RFMediaPlaylistKind playlist_kind;
+  RFMediaSyncFailure sync_failure;
+  RFMediaJobFailure job_failure;
+  RFMediaJobState acquisition; /* device jobs: state is the independent transfer stage */
+  int64_t next_eligible_ms, eta_seconds; /* -1 means unknown */
+  int total_known;
 } RFMediaRow;
 typedef struct { RFMediaTable table; RFMediaKey parent; } RFMediaQuery;
 typedef struct { uint64_t ordinal; int64_t time_ms; RFMediaKey key; } RFMediaCursor;
@@ -74,6 +91,9 @@ void rf_media_store_close(RFMediaStore *);
 RFMediaResult rf_media_store_get(RFMediaStore *, RFMediaTable, const RFMediaKey *, RFMediaRow *);
 RFMediaResult rf_media_store_page(RFMediaStore *, const RFMediaQuery *,
     const RFMediaCursor *after, RFMediaRow *, size_t cap, size_t *count, RFMediaCursor *next);
+/* Recent work for a canonical item, independent of playlist membership.
+ * active_only selects compatible REC work (including paused acquisition). */
+RFMediaResult rf_media_store_item_job(RFMediaStore *,RFMediaTable,const RFMediaKey *,int active_only,RFMediaRow *);
 /* Copy-out of the current playable index; no disk access or playback. */
 RFMediaResult rf_media_store_queue(RFMediaStore *, const RFMediaKey *playlist,
     RFMediaEntry **, size_t *count);

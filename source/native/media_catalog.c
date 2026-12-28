@@ -20,9 +20,8 @@ typedef struct {
   Identity *ids;
   size_t count, cap;
   uint64_t epoch, ordinal;
-  char playlist[129];
+  char playlist[129], previous_id[129];
   unsigned rank;
-  RFMediaRefresh refresh;
   int64_t refreshed;
 } Walk;
 
@@ -175,21 +174,26 @@ static int references(Walk *w)
   return 1;
 }
 
-static int sync(const cJSON *j,Walk *w)
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-030, scope=line, role=Implementation)
+static int sync(const cJSON *j,Walk *w,RFMediaRow *row)
 {
   int state=OPTION(FIELD("state"),"never","refreshing","current","backoff","failed","blocked");
-  int64_t unused;
   uint64_t bytes;
   const cJSON *failure=FIELD("failure");
-  if (state<0 || !timestamp(FIELD("lastAttemptAt"),&unused,1,0) ||
-      !timestamp(FIELD("lastSuccessAt"),&w->refreshed,1,0) || !timestamp(FIELD("nextEligibleAt"),&unused,1,0) ||
-      (!cJSON_IsNull(failure) && OPTION(failure,"missing_credentials","invalid_credentials","expired_credentials",
-        "rejected_credentials","extractor_missing","extraction_failed","throttled","network","pagination")<0) ||
+  int reason=cJSON_IsNull(failure) ? 0 : 1+OPTION(failure,"missing_credentials","invalid_credentials","expired_credentials",
+    "rejected_credentials","extractor_missing","extraction_failed","throttled","network","pagination");
+  if (state<0 || (!reason && !cJSON_IsNull(failure)) || !timestamp(FIELD("lastAttemptAt"),&row->activity_ms,1,0) ||
+      !timestamp(FIELD("lastSuccessAt"),&w->refreshed,1,0) ||
+      !timestamp(FIELD("nextEligibleAt"),&row->next_eligible_ms,1,0) ||
       !rf_media_wire_uint(FIELD("historyEpoch"),&w->epoch) || !rf_media_wire_uint(FIELD("completeBytes"),&bytes) ||
       !rf_media_wire_uint(FIELD("incompleteBytes"),&bytes)) return 0;
   const RFMediaRefresh states[]={RF_MEDIA_REFRESH_UNKNOWN,RF_MEDIA_REFRESH_RUNNING,RF_MEDIA_REFRESH_CURRENT,
-      RF_MEDIA_REFRESH_FAILED,RF_MEDIA_REFRESH_FAILED,RF_MEDIA_REFRESH_FAILED};
-  w->refresh=states[state];
+      RF_MEDIA_REFRESH_BACKOFF,RF_MEDIA_REFRESH_FAILED,RF_MEDIA_REFRESH_BLOCKED};
+  row->key=RF_MEDIA_SYNC_KEY;
+  row->refresh=states[state];
+  row->sync_failure=(RFMediaSyncFailure)reason;
+  row->refreshed_ms=w->refreshed;
+  snprintf(row->basis,sizeof row->basis,"0:%" PRIu64,w->epoch);
   return 1;
 }
 
@@ -232,12 +236,16 @@ static int job(const cJSON *j,RFMediaRow *row,unsigned actions)
   int n=OPTION(FIELD("state"),"queued","downloading","processing","paused","completed","failed","cancelled");
   int64_t total, eta;
   const cJSON *failure=FIELD("failure");
-  if (n<0 || (!cJSON_IsNull(failure) && OPTION(failure,"unavailable","blocked","provider_failed","invalid_media","no_space","interrupted")<0) ||
+  int reason=cJSON_IsNull(failure) ? 0 : 1+OPTION(failure,"unavailable","blocked","provider_failed","invalid_media","no_space","interrupted");
+  if (n<0 || (!reason && !cJSON_IsNull(failure)) ||
       !timestamp(FIELD("updatedAt"),&row->activity_ms,0,0) || !rf_media_wire_uint(FIELD("bytes"),&row->done_bytes) ||
       !number(FIELD("total"),&total) || !number(FIELD("etaSeconds"),&eta)) return 0;
   static const RFMediaJobState states[]={RF_MEDIA_JOB_QUEUED,RF_MEDIA_JOB_ACQUIRING,RF_MEDIA_JOB_PROCESSING,
       RF_MEDIA_JOB_PAUSED,RF_MEDIA_JOB_COMPLETE,RF_MEDIA_JOB_FAILED,RF_MEDIA_JOB_CANCELLED};
   row->state=states[n]; row->total_bytes=total<0 ? 0 : (uint64_t)total;
+  row->total_known=total>=0;
+  row->eta_seconds=eta;
+  row->job_failure=(RFMediaJobFailure)reason;
   row->job=row->key;
   row->error=is(failure,"no_space") ? RF_MEDIA_SPACE : is(failure,"unavailable") ? RF_MEDIA_MISSING :
     is(failure,"blocked") ? RF_MEDIA_DENIED : !cJSON_IsNull(failure) ? RF_MEDIA_IO : RF_MEDIA_OK;
@@ -261,14 +269,20 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
 {
   unsigned rank=kind(j);
   if (!rank || rank<w->rank || (!w->rank && rank!=1) || (w->rank && rank==1)) return 0;
+  if (rank!=w->rank) w->previous_id[0]=0;
   w->rank=rank;
-  if (rank==1) return sync(j,w);
+  row->eta_seconds=row->next_eligible_ms=-1;
+  if (rank==1) { *table=RF_MEDIA_SYNC; return sync(j,w,row); }
   static const char *const prefixes[]={"rcj_","rch_","ytp_","ytv_","yte_"};
   const RFMediaTable tables[]={RF_MEDIA_REC_JOBS,RF_MEDIA_HISTORY,RF_MEDIA_PLAYLISTS,RF_MEDIA_ITEMS,RF_MEDIA_OCCURRENCES};
   *table=tables[rank-2];
   row->activity_ms=row->published_ms=row->refreshed_ms=-1;
   row->entry.duration_ms=row->entry.bookmark_ms=-1;
   if (!key(FIELD("id"),prefixes[rank-2],&row->key,0)) return 0;
+  if (rank!=6) {
+    if (strcmp(w->previous_id,row->key.id)>=0) return 0;
+    strcpy(w->previous_id,row->key.id);
+  }
   Identity *identity=remember(w,row->key.id);
   if (!identity) return 0;
   if (rank==2 || rank==3 || rank==6) {
@@ -284,13 +298,15 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
       return cJSON_IsBool(FIELD("completed")) && timestamp(FIELD("playedAt"),&row->activity_ms,0,0);
     case 4: {
       int refresh=OPTION(FIELD("syncState"),"current","stale","unconfirmed");
-      if (refresh<0 || OPTION(FIELD("kind"),"watch-later","liked","playlist")<0 ||
+      int playlist_kind=OPTION(FIELD("kind"),"watch-later","liked","playlist");
+      if (refresh<0 || playlist_kind<0 ||
           !label(FIELD("title"),row->entry.label.title) || !key(FIELD("artworkId"),"rca_",&row->entry.label.artwork,1) ||
           !rf_media_wire_uint(FIELD("entryCount"),&row->entry_count) || !rf_media_wire_uint(FIELD("downloadedCount"),&row->rec_count) ||
           row->rec_count>row->entry_count) return 0;
       identity->entries=row->entry_count; identity->downloaded=row->rec_count;
-      row->refresh=refresh==0 ? RF_MEDIA_REFRESH_CURRENT : w->refresh==RF_MEDIA_REFRESH_FAILED || w->refresh==RF_MEDIA_REFRESH_RUNNING ?
-        w->refresh : RF_MEDIA_REFRESH_INCOMPLETE;
+      row->playlist_kind=(RFMediaPlaylistKind)(playlist_kind+1);
+      row->refresh=refresh==0 ? RF_MEDIA_REFRESH_CURRENT :
+        refresh==1 ? RF_MEDIA_REFRESH_INCOMPLETE : RF_MEDIA_REFRESH_UNKNOWN;
       row->refreshed_ms=w->refreshed;
       if (refresh!=2) {
         row->source=RF_MEDIA_AVAILABLE; /* confirmed membership, even if stale */
@@ -309,7 +325,7 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
       identity->ordinal=row->ordinal;
       row->occurrence=row->entry.occurrence=row->key;
       if (strcmp(w->playlist,row->playlist.id)) {
-        if (row->ordinal) return 0;
+        if (row->ordinal || strcmp(w->playlist,row->playlist.id)>0) return 0;
         strcpy(w->playlist,row->playlist.id);
       } else if (row->ordinal!=w->ordinal+1) return 0;
       w->ordinal=row->ordinal;
@@ -325,7 +341,6 @@ static RFMediaResult stage(RFMediaStore *store,const cJSON *rows,Walk *w,unsigne
     *row=(RFMediaRow){0};
     RFMediaTable table=RF_MEDIA_ITEMS;
     if (!normalize(j,w,row,&table,actions)) return RF_MEDIA_CORRUPT;
-    if (w->rank==1) continue;
     RFMediaChange change={.table=table,.key=row->key,.row=row};
     RFMediaResult r=rf_media_store_snapshot_stage(store,&change,1);
     if (r!=RF_MEDIA_OK) return r;

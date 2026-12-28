@@ -14,6 +14,10 @@ static NSString *mountedProfile;
 static RFIOSMediaFiles mountedFiles;
 static NSOperationQueue *leaseQueue;
 static RFMediaPlayer *activePlayer;
+static struct {
+  RFMediaKey key;
+  MPMediaItemArtwork *image;
+} artworkSlots[RF_MEDIA_ARTWORK_SLOTS];
 
 static BOOL valid_text(const char *text, size_t cap, BOOL required)
 {
@@ -467,23 +471,63 @@ void rf_media_player_now(RFMediaPlayer *player, const RFMediaNow *now)
     [info setObject:@(now->position_ms / 1000.0) forKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
   [info setObject:@(now->playing && isfinite(now->rate) ? now->rate : 0.0)
            forKey:MPNowPlayingInfoPropertyPlaybackRate];
-  const RFMediaKey *artwork = &now->label.artwork;
-  if (bridge->files.artwork && valid_text(artwork->scope, sizeof(artwork->scope), YES) &&
-      valid_text(artwork->id, sizeof(artwork->id), YES)) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    /* iOS 5 has only the original initializer; the SDK is 8.4. */
-    UIImage *image = bridge->files.artwork([bridge->profile UTF8String], artwork);
-    MPMediaItemArtwork *art = image ? [[MPMediaItemArtwork alloc] initWithImage:image] : nil;
-#pragma clang diagnostic pop
-    if (art) [info setObject:art forKey:MPMediaItemPropertyArtwork];
-    [art release];
+  const RFMediaKey *key = &now->label.artwork;
+  if (key->id[0]) for (unsigned i=0;i<RF_MEDIA_ARTWORK_SLOTS;++i) {
+    if (artworkSlots[i].image && !strcmp(artworkSlots[i].key.scope,key->scope) &&
+        !strcmp(artworkSlots[i].key.id,key->id)) {
+      [info setObject:artworkSlots[i].image forKey:MPMediaItemPropertyArtwork];
+      break;
+    }
   }
   [[MPNowPlayingInfoCenter defaultCenter] setNowPlayingInfo:info];
   [info release];
   if (!bridge->remote) bridge->remote = [[RFMediaRemoteTarget alloc]
     initWithBridge:bridge loadID:now->load_id host:bridge->host];
   [bridge->remote update:now];
+}
+
+static MPMediaItemArtwork *newArtwork(const unsigned char *rgba,int w,int h)
+{
+  CFDataRef data=CFDataCreate(NULL,rgba,(CFIndex)w*h*4);
+  if (!data) return nil;
+  CGDataProviderRef provider=CGDataProviderCreateWithCFData(data);
+  CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+  CGImageRef raster=provider && color ? CGImageCreate(w,h,8,32,(size_t)w*4,color,
+    kCGBitmapByteOrder32Big | kCGImageAlphaLast,provider,NULL,false,kCGRenderingIntentDefault) : NULL;
+  MPMediaItemArtwork *art=nil;
+  if (raster) {
+    UIImage *image=[[UIImage alloc] initWithCGImage:raster];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    /* The legacy runtime predates initWithBoundsSize:requestHandler:. */
+    if (image) art=[[MPMediaItemArtwork alloc] initWithImage:image];
+#pragma clang diagnostic pop
+    [image release];
+    CGImageRelease(raster);
+  }
+  if (color) CGColorSpaceRelease(color);
+  if (provider) CGDataProviderRelease(provider);
+  CFRelease(data);
+  return art;
+}
+
+void rf_media_platform_artwork(unsigned slot,const RFMediaKey *key,const unsigned char *rgba,int w,int h)
+{
+  if (!activePlayer || slot>=RF_MEDIA_ARTWORK_SLOTS) return;
+  RFIOSMediaBridge *bridge=activePlayer->bridge;
+  RFMediaKey previous=artworkSlots[slot].key;
+  [artworkSlots[slot].image release];
+  artworkSlots[slot].key=(RFMediaKey){0};
+  artworkSlots[slot].image=nil;
+  if (key && rgba && w>0 && h>0 && w<=512 && h<=512) {
+    artworkSlots[slot].key=*key;
+    artworkSlots[slot].image=newArtwork(rgba,w,h);
+  }
+  const RFMediaKey *current=&bridge->now.label.artwork;
+  if (bridge->now.load_id && current->id[0] &&
+      ((!strcmp(previous.scope,current->scope) && !strcmp(previous.id,current->id)) ||
+       (key && !strcmp(key->scope,current->scope) && !strcmp(key->id,current->id))))
+    rf_media_player_now(activePlayer,&bridge->now);
 }
 // @relation(RF-SW-MEDIA-HELM-025, scope=range_end)
 
@@ -504,6 +548,7 @@ void rf_media_player_close(RFMediaPlayer *player)
   bridge->event = NULL;
   bridge->context = NULL;
   [bridge unload];
+  for (unsigned i=0;i<RF_MEDIA_ARTWORK_SLOTS;++i) rf_media_platform_artwork(i,NULL,NULL,0,0);
   [bridge release];
   activePlayer = NULL;
   free(player);

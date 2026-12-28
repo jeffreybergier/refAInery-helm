@@ -72,6 +72,10 @@ RFMediaResult rf_media_player_control(RFMediaPlayer *, uint64_t load_id,
     uint64_t serial, const RFMediaCommand *);
 void rf_media_player_surface(RFMediaPlayer *, const RFMediaSurface *);
 void rf_media_player_now(RFMediaPlayer *, const RFMediaNow *); /* NULL clears */
+/* Main-thread platform metadata cache. Pixels are a borrowed, decoded
+ * credential-scoped RGBA raster (max 512x512). NULL clears the given slot. */
+enum { RF_MEDIA_ARTWORK_SLOTS=16 };
+void rf_media_platform_artwork(unsigned slot,const RFMediaKey *,const unsigned char *rgba,int width,int height);
 void rf_media_player_foreground(RFMediaPlayer *, int foreground);
 void rf_media_player_unload(RFMediaPlayer *, uint64_t load_id);
 void rf_media_player_close(RFMediaPlayer *);

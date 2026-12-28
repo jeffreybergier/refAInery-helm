@@ -3,9 +3,6 @@
 
 #ifdef __OBJC__
 #import <UIKit/UIKit.h>
-typedef UIImage RFIOSMediaImage;
-#else
-typedef struct UIImage RFIOSMediaImage;
 #endif
 #include "media_adapter.h"
 
@@ -27,9 +24,6 @@ typedef struct {
   /* Any thread, nonblocking (defer filesystem cleanup if needed). Must not
    * need the app/worker to remain alive after session shutdown. */
   void (*release)(RFIOSMediaLease *);
-  /* Optional main-thread lookup of already cached, authorized artwork only.
-   * Borrowed result; nil for a cache miss. Never do disk or network I/O here. */
-  RFIOSMediaImage *(*artwork)(const char *, const RFMediaKey *);
 } RFIOSMediaFiles;
 
 /* Main thread, before session_open. Uses the SDL content view after the

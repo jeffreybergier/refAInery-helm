@@ -139,7 +139,7 @@ test-media: $(MEDIA_BINS)
 	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test
 
 test: all test-media build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
-	node --test source/tests/branding.test.mjs
+	node --test source/tests/branding.test.mjs source/tests/web_media.test.mjs
 	build/noc-probe
 	build/store-test
 	build/session-model-test

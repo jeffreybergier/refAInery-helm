@@ -1,5 +1,6 @@
 /* Standalone main-run-loop test; link media_adapter + its production fork. */
 #import <UIKit/UIKit.h>
+#import <MediaPlayer/MediaPlayer.h>
 #include <assert.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -53,7 +54,7 @@ int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
   UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
-  RFIOSMediaFiles files = { acquire, release_lease, NULL };
+  RFIOSMediaFiles files = { acquire, release_lease };
   struct Events events = {0};
   RFMediaPlayer *player = NULL;
   RFMediaCopy copy = { .item = {"rec", "video"}, .representation = {"rec", "file"},
@@ -65,6 +66,18 @@ int main(int argc, const char *argv[])
   assert(rf_media_player_open(&player, event, &events) == RF_MEDIA_OK);
   assert(rf_media_player_load(player, 1, &copy, 0) == RF_MEDIA_OK);
   assert(events.count == 0);
+
+  // @relation(RF-SWT-MEDIA-HELM-025, scope=range_start, role=Test)
+  RFMediaNow now = {.load_id=1,.label={.artwork={"rec","rca_fixture"},.title="Fixture"},.rate=1};
+  rf_media_player_now(player,&now);
+  MPNowPlayingInfoCenter *center=[MPNowPlayingInfoCenter defaultCenter];
+  assert(![[center nowPlayingInfo] objectForKey:MPMediaItemPropertyArtwork]);
+  const unsigned char pixel[]={30,60,90,255};
+  rf_media_platform_artwork(0,&now.label.artwork,pixel,1,1);
+  assert([[center nowPlayingInfo] objectForKey:MPMediaItemPropertyArtwork]);
+  rf_media_platform_artwork(0,NULL,NULL,0,0);
+  assert(![[center nowPlayingInfo] objectForKey:MPMediaItemPropertyArtwork]);
+  // @relation(RF-SWT-MEDIA-HELM-025, scope=range_end)
   // @relation(RF-SWT-MEDIA-HELM-014, scope=range_end)
 
   // @relation(RF-SWT-MEDIA-HELM-023, scope=range_start, role=Test)

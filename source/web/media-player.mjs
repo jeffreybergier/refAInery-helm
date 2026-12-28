@@ -14,7 +14,8 @@ const seconds = ms => Number(ms / 1000n) + Number(ms % 1000n) / 1000;
 export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
   let active, closed = false, foreground = !document.hidden;
   let surface = [0, 0, 0, 0, false];
-  let now;
+  let now, publishedArtwork;
+  const artwork = new Map();
   const system = navigator.mediaSession;
 
   function report(load, kind, serial = 0n, error = 0, command = 0, target = 0n) {
@@ -50,15 +51,23 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     ['previoustrack', PREV, 'prev'], ['nexttrack', NEXT, 'next'],
   ];
 
+  function publishMetadata(force) {
+    if (!system || !globalThis.MediaMetadata) return;
+    const src = now?.artworkKey && [...artwork.values()].find(a => a.key === now.artworkKey)?.src;
+    if (!force && src === publishedArtwork) return;
+    publishedArtwork = src;
+    try {
+      system.metadata = now ? new MediaMetadata({title: now.title, artist: now.channel,
+        artwork: src ? [{src, type: 'image/png'}] : []}) : null;
+    } catch { /* Platform has no usable metadata surface. */ }
+  }
+
   function metadata(value) {
     const previous = now;
     now = value;
     if (!system) return;
-    if (value?.id !== previous?.id || value?.title !== previous?.title ||
-        value?.channel !== previous?.channel) {
-      if (globalThis.MediaMetadata) system.metadata = value
-        ? new MediaMetadata({title: value.title, artist: value.channel}) : null;
-    }
+    publishMetadata(value?.id !== previous?.id || value?.title !== previous?.title ||
+      value?.channel !== previous?.channel);
     for (const [action, command, capability] of handlers) {
       if (previous?.id === value?.id && previous?.[capability] === value?.[capability]) continue;
       try {
@@ -106,6 +115,11 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     video.className = 'helm-media-surface';
     const state = active = {id, video, listeners: new AbortController()};
     const listen = (name, fn) => video.addEventListener(name, fn, {signal: state.listeners.signal});
+    document.addEventListener('fullscreenchange', () => {
+      const entered = document.fullscreenElement === video;
+      if (state.fullscreen && !entered) report(state, REMOTE, 0n, 0, FULLSCREEN);
+      state.fullscreen = entered;
+    }, {signal: state.listeners.signal});
     const fail = (error, serial = 0n) => {
       if (state.failed) return;
       state.failed = true;
@@ -225,6 +239,11 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     load, control, unload,
     surface(...rect) { surface = rect; if (active) presentation(active); },
     now: metadata,
+    artwork(slot, key, src) {
+      if (src && key) artwork.set(slot, {key, src});
+      else artwork.delete(slot);
+      publishMetadata(false);
+    },
     foreground(value) {
       if (value && !foreground && active?.interrupted) {
         active.interrupted = false;
@@ -237,6 +256,7 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
       closed = true;
       if (active) unload(active.id);
       if (now) metadata(null);
+      artwork.clear();
     },
   };
 }

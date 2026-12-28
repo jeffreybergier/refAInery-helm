@@ -83,6 +83,18 @@ int main(void)
     RFMediaCopy copy = {{"rec", "absent"}, {"rec", "repr"}, "rev", "audio/wav", 1};
     assert(rf_media_player_open(&player, event, &closed) == RF_MEDIA_OK);
     assert(rf_media_player_load(player, load_id, &copy, 0) == RF_MEDIA_OK);
+    // @relation(RF-SWT-MEDIA-HELM-025, scope=range_start, role=Test)
+    RFMediaNow now={.load_id=load_id,.rate=1,.label={.title="Fixture",.artwork={"rec","rca_fixture"}}};
+    rf_media_player_now(player,&now);
+    const unsigned char pixel[]={30,60,90,255};
+    rf_media_platform_artwork(0,&now.label.artwork,pixel,1,1);
+    assert(EM_ASM_INT({
+      return !navigator.mediaSession ||
+        navigator.mediaSession.metadata?.artwork[0]?.src.startsWith('data:image/png;base64,');
+    }));
+    rf_media_platform_artwork(0,NULL,NULL,0,0);
+    assert(EM_ASM_INT({return !navigator.mediaSession || !navigator.mediaSession.metadata?.artwork.length;}));
+    // @relation(RF-SWT-MEDIA-HELM-025, scope=range_end)
     assert(!closed);
     return 0;
 }

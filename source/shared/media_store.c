@@ -162,7 +162,7 @@ static void row_fields(Codec *c, RFMediaRow *r)
   entry_fields(c, &r->entry);
   COPY(r->rec_copy);
   ENUM(r->source, RF_MEDIA_UNKNOWN, RF_MEDIA_UNAVAILABLE);
-  ENUM(r->refresh, RF_MEDIA_REFRESH_UNKNOWN, RF_MEDIA_REFRESH_FAILED);
+  ENUM(r->refresh, RF_MEDIA_REFRESH_UNKNOWN, RF_MEDIA_REFRESH_BLOCKED);
   ENUM(r->state, RF_MEDIA_JOB_NONE, RF_MEDIA_JOB_CANCELLED);
   ENUM(r->error, RF_MEDIA_CORRUPT, RF_MEDIA_PENDING);
   U64(r->ordinal);
@@ -180,6 +180,20 @@ static void row_fields(Codec *c, RFMediaRow *r)
   uint64_t actions = number(c, 8, r->actions);
   if (actions > UINT_MAX) c->bad = 1;
   r->actions = (unsigned)actions;
+  /* Older credential-scoped projections remain usable offline. Journals
+   * have their own codec and are not affected by this optional suffix. */
+  if (c->in && c->used == c->cap) {
+    r->eta_seconds = r->next_eligible_ms = -1;
+    r->total_known = r->total_bytes != 0;
+    return;
+  }
+  ENUM(r->playlist_kind, RF_MEDIA_PLAYLIST_UNKNOWN, RF_MEDIA_PLAYLIST_ORDINARY);
+  ENUM(r->sync_failure, RF_MEDIA_SYNC_NO_FAILURE, RF_MEDIA_SYNC_PAGINATION);
+  ENUM(r->job_failure, RF_MEDIA_JOB_NO_FAILURE, RF_MEDIA_JOB_INTERRUPTED);
+  ENUM(r->acquisition, RF_MEDIA_JOB_NONE, RF_MEDIA_JOB_CANCELLED);
+  I64(r->next_eligible_ms);
+  I64(r->eta_seconds);
+  ENUM(r->total_known, 0, 1);
 }
 
 // @relation(RF-SW-MEDIA-HELM-007, RF-SW-MEDIA-HELM-008, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-010, RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-029, scope=range_start, role=Implementation)
@@ -338,7 +352,7 @@ RFMediaResult rf_media_store_intents(RFMediaStore *s, RFMediaIntentFn fn, void *
 /* Table enum numbers below are also on-disk discriminators. */
 _Static_assert(RF_MEDIA_PLAYLISTS == 0 && RF_MEDIA_OCCURRENCES == 1 && RF_MEDIA_ITEMS == 2 &&
     RF_MEDIA_REC_JOBS == 3 && RF_MEDIA_DEVICE_JOBS == 4 && RF_MEDIA_REC_COPIES == 5 &&
-    RF_MEDIA_DEVICE_COPIES == 6 && RF_MEDIA_HISTORY == 7, "media table discriminators changed");
+    RF_MEDIA_DEVICE_COPIES == 6 && RF_MEDIA_HISTORY == 7 && RF_MEDIA_SYNC == 8, "media table discriminators changed");
 
 static RFMediaResult db_result(int rc)
 {
@@ -369,6 +383,7 @@ RFMediaResult rf_media_store_open(RFMediaStore **out, RFStore *db, RFMediaDisk *
   s->disk = disk;
   int rc = sql(s, "CREATE TABLE IF NOT EXISTS " ROWS COLUMNS ";"
                   "CREATE INDEX IF NOT EXISTS media_seek_v1 ON " ROWS "(kind,parent_scope,parent_id,seek);"
+                  "CREATE INDEX IF NOT EXISTS media_job_item_v1 ON " ROWS "(kind,item_scope,item_id,seek);"
                   "CREATE TABLE IF NOT EXISTS " CHECKPOINT "(slot INTEGER PRIMARY KEY,token TEXT NOT NULL);");
   if (rc == SQLITE_OK) *out = s;
   else free(s);
@@ -383,7 +398,7 @@ void rf_media_store_close(RFMediaStore *s)
 
 static int valid_table(RFMediaTable table)
 {
-  return table >= RF_MEDIA_PLAYLISTS && table <= RF_MEDIA_HISTORY;
+  return table >= RF_MEDIA_PLAYLISTS && table <= RF_MEDIA_SYNC;
 }
 
 static int local_table(RFMediaTable table)
@@ -591,15 +606,19 @@ static RFMediaResult read_row(sqlite3_stmt *st, int col, RFMediaRow *r)
 // @relation(RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
 #define LOCAL_JOIN " JOIN " ROWS " d ON d.kind=6 AND d.playable=1 AND "
 #define LOCAL_BY_ITEM "d.scope=r.item_scope AND d.id=r.item_id"
-#define PROJECTION "SELECT r.payload,d.payload FROM " ROWS " r LEFT" LOCAL_JOIN \
+// @relation(RF-SW-MEDIA-HELM-021, scope=line, role=Implementation)
+#define PROJECTION "SELECT r.payload,d.payload,CASE WHEN r.kind=0 THEN (SELECT COUNT(*) FROM " ROWS " o" \
+  " JOIN " ROWS " c ON c.kind=6 AND c.playable=1 AND c.scope=o.item_scope AND c.id=o.item_id" \
+  " WHERE o.kind=1 AND o.parent_scope=r.scope AND o.parent_id=r.id) END FROM " ROWS " r LEFT" LOCAL_JOIN \
   "d.scope=CASE WHEN r.kind=2 THEN r.scope WHEN r.kind IN (1,7) THEN r.item_scope END AND " \
   "d.id=CASE WHEN r.kind=2 THEN r.id WHEN r.kind IN (1,7) THEN r.item_id END"
 
 static RFMediaResult read_projection(sqlite3_stmt *st, RFMediaTable table, RFMediaRow *out)
 {
   RFMediaResult rc = read_row(st, 0, out);
-  if (rc != RF_MEDIA_OK || (table != RF_MEDIA_ITEMS && table != RF_MEDIA_OCCURRENCES && table != RF_MEDIA_HISTORY))
-    return rc;
+  if (rc != RF_MEDIA_OK) return rc;
+  if (table == RF_MEDIA_PLAYLISTS) out->device_count = (uint64_t)sqlite3_column_int64(st, 2);
+  if (table != RF_MEDIA_ITEMS && table != RF_MEDIA_OCCURRENCES && table != RF_MEDIA_HISTORY) return rc;
   out->device_playable = 0;
   out->entry.copy = (RFMediaCopy){0};
   if (sqlite3_column_type(st, 1) != SQLITE_NULL) {
@@ -662,6 +681,30 @@ RFMediaResult rf_media_store_page(RFMediaStore *s, const RFMediaQuery *q, const 
   return result;
 }
 // @relation(RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-030, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_start, role=Implementation)
+RFMediaResult rf_media_store_item_job(RFMediaStore *s,RFMediaTable table,const RFMediaKey *item,int active_only,RFMediaRow *out)
+{
+  if (!s || !out || !valid_key(item,1) ||
+      (table!=RF_MEDIA_REC_JOBS && (table!=RF_MEDIA_DEVICE_JOBS || active_only))) return RF_MEDIA_INVALID;
+  sqlite3_stmt *st=NULL;
+  int rc=sqlite3_prepare_v2(s->db,"SELECT payload FROM " ROWS
+    " WHERE kind=? AND item_scope=? AND item_id=? ORDER BY seek",-1,&st,NULL);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(st,1,table);
+  if (rc==SQLITE_OK) rc=bind_key(st,2,item);
+  RFMediaResult result=db_result(rc);
+  if (rc==SQLITE_OK) {
+    do {
+      rc=sqlite3_step(st);
+      if (rc!=SQLITE_ROW) { result=rc==SQLITE_DONE ? RF_MEDIA_MISSING : db_result(rc); break; }
+      result=read_row(st,0,out);
+    } while (result==RF_MEDIA_OK && active_only && out->state!=RF_MEDIA_JOB_QUEUED &&
+      out->state!=RF_MEDIA_JOB_ACQUIRING && out->state!=RF_MEDIA_JOB_PROCESSING && out->state!=RF_MEDIA_JOB_PAUSED);
+  }
+  sqlite3_finalize(st);
+  return result;
+}
+// @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-028, scope=range_start, role=Implementation)
 RFMediaResult rf_media_store_queue(RFMediaStore *s, const RFMediaKey *playlist, RFMediaEntry **out, size_t *count)

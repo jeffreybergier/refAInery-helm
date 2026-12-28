@@ -10,6 +10,8 @@ typedef struct {
   uint64_t revision;
   RFMediaConnection connection;
   unsigned actions;
+  int read_denied; /* explicit revocation, not a transport outage */
+  int device_ready; /* worker has revalidated the local index this foreground */
   RFMediaUsage usage;
   RFMediaResult error;
 } RFMediaWorkerStatus;
@@ -17,6 +19,9 @@ typedef struct { uint64_t ticket; RFMediaResult result; char intent[RF_MEDIA_ID_
 RFMediaResult rf_media_worker_open(RFMediaWorker **, const RFNocProfile *,
     const char *profile_namespace);
 RFMediaResult rf_media_worker_post(RFMediaWorker *, const RFMediaRequest *, uint64_t *ticket);
+/* On the originating thread and before enqueueing; never use for a replay
+ * of an already queued event. The worker still validates the play chain. */
+void rf_media_worker_capture_view(RFMediaStore *, RFMediaObservation *);
 RFMediaResult rf_media_worker_observe(RFMediaWorker *, const RFMediaObservation *);
 void rf_media_worker_link(RFMediaWorker *, uint64_t generation, const RFRoute *);
 RFMediaResult rf_media_worker_link_result(RFMediaWorker *, uint64_t generation);

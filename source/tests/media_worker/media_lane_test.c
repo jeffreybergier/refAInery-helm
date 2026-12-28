@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <unistd.h>
 
 static SDL_atomic_t online, pulls, writes, starts, progress, clears, revoked, acquiring;
 static SDL_atomic_t resume_fixture, first_slice, bad_etag, tail_slices;
@@ -24,7 +25,7 @@ static const char pending_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
   "\"nextEligibleAt\":null,\"failure\":null,\"historyEpoch\":7,\"completeBytes\":0,\"incompleteBytes\":0},"
   "{\"type\":\"status\",\"kind\":\"job\",\"id\":\"rcj_fixture\",\"videoId\":\"ytv_fixture\",\"state\":\"processing\","
-  "\"bytes\":3,\"total\":3,\"etaSeconds\":null,\"failure\":null,\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},"
+  "\"bytes\":3,\"total\":3,\"etaSeconds\":0,\"failure\":null,\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},"
   "{\"type\":\"video\",\"id\":\"ytv_fixture\",\"title\":null,\"channel\":null,\"durationMs\":null,"
   "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"available\",\"file\":null,"
   "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
@@ -82,6 +83,7 @@ int rf_noc_request_kind(const RFNoc *n,const char *p,const char *k,const char *j
     assert(!strcmp(event,"start") && !strcmp(op,play) && base==0);
     if (!SDL_AtomicGet(&starts)) {
       strcpy(original_start,j);
+      SDL_AtomicSet(&online,0); /* hold reconnect until the new worker; don't race the poll timer */
       SDL_AtomicAdd(&starts,1);
       cJSON_Delete(root);
       return 0; /* REC may have accepted; no response reached HELM. */
@@ -102,6 +104,17 @@ int rf_noc_media_get(const RFNoc *n,const char *path,const char *range,const cha
     size_t cap,RFNocMediaResponse *out,RFNocMediaCancelled cancel,void *context)
 {
   (void)n;
+  if (!strncmp(path,"/api/rec/artwork?",17)) {
+    static const unsigned char png[]={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,144,179,137,250,15,0,2,228,1,180,30,120,21,150,0,0,0,0,73,69,78,68,174,66,96,130};
+    assert(!range && !tag && cap>=sizeof png);
+    assert(strcmp(path,"/api/rec/artwork?id=rca_fixture")==0 || strcmp(path,"/api/rec/artwork?id=rca_malformed")==0);
+    if (SDL_AtomicGet(&revoked)) { out->status=403; return 1; }
+    *out=(RFNocMediaResponse){.status=200,.length=sizeof png,.content_type="image/png"};
+    snprintf(out->content_length,sizeof out->content_length,"%zu",sizeof png);
+    memcpy(body,png,sizeof png);
+    if (!strcmp(path,"/api/rec/artwork?id=rca_malformed")) body[0]=0;
+    return 1;
+  }
   assert(!strcmp(path,"/api/rec/file?id=rcf_fixture&revision=rv_fixture"));
   assert(!strcmp(tag,"\"rv_fixture\"") && cap>=3);
   if (cancel(context) || !SDL_AtomicGet(&online)) return 0;
@@ -131,6 +144,27 @@ int rf_noc_media_get(const RFNoc *n,const char *path,const char *range,const cha
       .content_type="video/mp4",.content_length="3"};
   return 1;
 }
+
+// @relation(RF-SWT-MEDIA-HELM-003, scope=range_start, role=Test)
+static void fetch_artwork(RFMediaWorker *w,const char *id,RFMediaResult expected)
+{
+  RFMediaKey key={.scope="rec"}, returned={0};
+  strcpy(key.id,id);
+  assert(rf_media_worker_artwork(w,&key)==RF_MEDIA_PENDING);
+  unsigned char *pixels=NULL;
+  int width=0,height=0;
+  RFMediaResult result=RF_MEDIA_EMPTY;
+  for (int i=0;i<500;++i) {
+    if (rf_media_worker_artwork_take(w,&returned,&pixels,&width,&height,&result)==RF_MEDIA_OK) break;
+    SDL_Delay(10);
+  }
+  assert(!strcmp(returned.id,id) && result==expected);
+  if (result==RF_MEDIA_OK) {
+    assert(width==1 && height==1 && pixels && !memcmp(pixels,(unsigned char[]){30,60,90,255},4));
+  } else assert(!pixels && !width && !height);
+  free(pixels);
+}
+// @relation(RF-SWT-MEDIA-HELM-003, scope=range_end)
 
 static void close_worker(RFMediaWorker *w)
 {
@@ -214,11 +248,12 @@ static void offline_replay(RFNocProfile *p)
   for (int n=0;n<500 && !SDL_AtomicGet(&starts);++n) SDL_Delay(10);
   assert(SDL_AtomicGet(&starts)==1);
   close_worker(w);
+  SDL_AtomicSet(&online,1);
   assert(rf_media_worker_open(&w,p,"view-fixture")==RF_MEDIA_OK);
   wait_current(w);
   for (int n=0;n<500 && !SDL_AtomicGet(&progress);++n) SDL_Delay(10);
   assert(SDL_AtomicGet(&starts)==2 && SDL_AtomicGet(&progress)==1);
-  post(w,(RFMediaRequest){.action=RF_MEDIA_HISTORY_CLEAR});
+  post(w,(RFMediaRequest){.action=RF_MEDIA_HISTORY_CLEAR,.basis="0:7"});
   for (int n=0;n<500 && !SDL_AtomicGet(&clears);++n) SDL_Delay(10);
   assert(SDL_AtomicGet(&clears)==1);
   close_worker(w);
@@ -228,7 +263,8 @@ static void offline_replay(RFNocProfile *p)
 // @relation(RF-SWT-MEDIA-HELM-009, scope=range_start, role=Test)
 static void reuse_processing_acquisition(RFNocProfile *p)
 {
-  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&acquiring,1);
+  /* Joining already authorized work is local intent, not a REC write. */
+  SDL_AtomicSet(&writes,0); SDL_AtomicSet(&online,1); SDL_AtomicSet(&acquiring,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"processing-fixture")==RF_MEDIA_OK);
   wait_current(w);
@@ -239,7 +275,11 @@ static void reuse_processing_acquisition(RFNocProfile *p)
   RFMediaQuery query={.table=RF_MEDIA_DEVICE_JOBS};
   RFMediaRow row={0}; RFMediaCursor next={0}; size_t count=0;
   assert(rf_media_store_page(store,&query,NULL,&row,1,&count,&next)==RF_MEDIA_OK);
-  assert(count==1 && row.state==RF_MEDIA_JOB_PROCESSING && !strcmp(row.job.id,"rcj_fixture"));
+  assert(count==1 && row.state==RF_MEDIA_JOB_QUEUED &&
+    row.acquisition==RF_MEDIA_JOB_PROCESSING && !strcmp(row.job.id,"rcj_fixture"));
+  RFMediaRow rec={0};
+  assert(rf_media_store_get(store,RF_MEDIA_REC_JOBS,&row.job,&rec)==RF_MEDIA_OK);
+  assert(rec.eta_seconds==0 && rec.total_known && rec.state==RF_MEDIA_JOB_PROCESSING);
   assert(SDL_AtomicGet(&pulls)==1);
   SDL_AtomicSet(&acquiring,0);
   rf_media_worker_foreground(w,1);
@@ -320,6 +360,39 @@ static void cancelled_range(RFNocProfile *p)
 }
 // @relation(RF-SWT-MEDIA-HELM-010, scope=range_end)
 
+// @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, scope=range_start, role=Test)
+static void corrupt_copy_reconciliation(RFNocProfile *p)
+{
+  SDL_AtomicSet(&resume_fixture,0);
+  SDL_AtomicSet(&online,1);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,"corrupt-fixture")==RF_MEDIA_OK);
+  wait_current(w);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
+  copy_state(w,3);
+  RFMediaLease lease={0};
+  assert(rf_media_lease_acquire("corrupt-fixture",&copy,&lease)==RF_MEDIA_OK);
+  assert(truncate(lease.path,1)==0);
+  rf_media_lease_release(&lease);
+  rf_media_worker_foreground(w,1);
+  for (int i=0;i<500 && !rf_media_worker_status(w).device_ready;++i) SDL_Delay(10);
+  assert(rf_media_worker_status(w).device_ready); /* one bad file must not gate the whole index */
+  RFStore db={0};
+  RFMediaStore *store=NULL;
+  RFMediaRow row;
+  assert(rf_store_open(&db,p->db)==SQLITE_OK);
+  assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
+  assert(rf_media_store_get(store,RF_MEDIA_DEVICE_COPIES,&video,&row)==RF_MEDIA_MISSING);
+  assert(rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row)==RF_MEDIA_OK);
+  assert(row.state==RF_MEDIA_JOB_FAILED && row.error==RF_MEDIA_CORRUPT);
+  assert(!(row.actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_RETRY)));
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_CANCEL,.key=row.key});
+  rf_media_store_close(store); rf_store_close(&db);
+  close_worker(w);
+  assert(rf_media_lease_acquire("corrupt-fixture",&copy,&lease)==RF_MEDIA_MISSING);
+}
+// @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, scope=range_end)
+
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-008, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-013, scope=range_start, role=Test)
 int main(int argc,char **argv)
 {
@@ -332,6 +405,16 @@ int main(int argc,char **argv)
   assert(rf_media_worker_open(&w,&p,"fixture")==RF_MEDIA_OK);
   wait_current(w);
   link_resolution(w);
+  fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
+  fetch_artwork(w,"rca_malformed",RF_MEDIA_CORRUPT);
+  SDL_AtomicSet(&revoked,1);
+  fetch_artwork(w,"rca_fixture",RF_MEDIA_DENIED);
+  assert(rf_media_worker_status(w).read_denied);
+  assert(rf_media_worker_artwork(w,&(RFMediaKey){"rec","rca_fixture"})==RF_MEDIA_DENIED);
+  SDL_AtomicSet(&revoked,0);
+  rf_media_worker_foreground(w,1);
+  wait_current(w);
+  assert(!rf_media_worker_status(w).read_denied);
   assert(!SDL_AtomicGet(&pulls));
   RFMediaObservation obs={.kind=RF_MEDIA_OBS_PLAYED,.item=video,.play_id=1,.sequence=1,.basis="0:7",
       .position_ms=0,.duration_ms=600000};
@@ -360,5 +443,6 @@ int main(int argc,char **argv)
   reuse_processing_acquisition(&p);
   resumed_range(&p);
   cancelled_range(&p);
+  corrupt_copy_reconciliation(&p);
 }
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-008, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-013, scope=range_end)

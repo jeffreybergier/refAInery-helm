@@ -1,12 +1,13 @@
 #ifndef RF_MEDIA_VIEW_H
 #define RF_MEDIA_VIEW_H
-#include <inttypes.h>
+#include "media_labels.h"
 
 /* Private shared SDL presentation. The only worker writes are explicit
  * controls and session observations; preparing rows is a committed read. */
-enum { MEDIA_PAGE=12, MEDIA_LINES=32 };
+enum { MEDIA_PAGE=12, MEDIA_LINES=36, MEDIA_SYNC_ROW=MEDIA_PAGE+1,
+  MEDIA_REC_JOB_ROW, MEDIA_DEVICE_JOB_ROW };
 typedef enum { MV_INFO, MV_ROUTE, MV_TABLE, MV_ROW, MV_FIRST, MV_MORE, MV_ACTION,
-  MV_PLAY, MV_RESUME, MV_QUEUE, MV_TRANSPORT, MV_SEEK } RFMediaLineKind;
+  MV_PLAY, MV_RESUME, MV_QUEUE, MV_TRANSPORT, MV_SEEK, MV_JOB } RFMediaLineKind;
 typedef struct {
   RFMediaLineKind kind;
   int value, source;
@@ -16,7 +17,7 @@ typedef struct RFMediaPane {
   RFMediaTable table;
   RFMediaKey key, playlist, occurrence;
   RFMediaCursor after, next;
-  RFMediaRow rows[MEDIA_PAGE+1];
+  RFMediaRow rows[MEDIA_DEVICE_JOB_ROW+1];
   RFMediaLine lines[MEDIA_LINES];
   size_t count;
   int n, valid, object, armed, scrub;
@@ -30,77 +31,16 @@ typedef struct RFMediaPane {
 static int go(App *,int);
 static void select_screen(App *);
 
-static const char *media_error(RFMediaResult result)
-{
-  switch (result) {
-    case RF_MEDIA_EMPTY: return "Nothing available";
-    case RF_MEDIA_PENDING: return "Waiting for acceptance…";
-    case RF_MEDIA_DENIED: return "Not authorized";
-    case RF_MEDIA_MISSING: return "No longer available";
-    case RF_MEDIA_OFFLINE: return "Offline";
-    case RF_MEDIA_BUSY: return "Busy · Try again";
-    case RF_MEDIA_STALE: return "Selection changed · Check and retry";
-    case RF_MEDIA_SPACE: return "Not enough device storage";
-    case RF_MEDIA_UNSUPPORTED: return "Not supported";
-    case RF_MEDIA_CORRUPT: return "Invalid media or response · Check status before retrying";
-    default: return "Media operation failed · Check status before retrying";
-  }
-}
-
-static const char *media_playback(RFMediaPlayback state)
-{
-  switch (state) {
-    case RF_MEDIA_LOADING: return "Preparing";
-    case RF_MEDIA_PLAYING: return "Playing";
-    case RF_MEDIA_SESSION_PAUSED: return "Paused";
-    case RF_MEDIA_SESSION_INTERRUPTED: return "Interrupted";
-    case RF_MEDIA_SESSION_COMPLETE: return "Completed";
-    case RF_MEDIA_SESSION_FAILED: return "Playback failed";
-    default: return "Not playing";
-  }
-}
-
 static const char *media_connection(const App *app)
 {
   if (!app->media_worker) return "Media service unavailable";
+  if (app->media_status.read_denied) return "REC access denied · Local files only";
   switch (app->media_status.connection) {
     case RF_MEDIA_CURRENT: return "REC projection current";
     case RF_MEDIA_STALE_REMOTE: return "Offline or sync failed · Cached REC catalog";
     case RF_MEDIA_REC_UNAVAILABLE: return "REC unavailable · Cached catalog";
     default: return "Checking REC and device downloads…";
   }
-}
-
-static const char *media_refresh(RFMediaRefresh state)
-{
-  switch (state) {
-    case RF_MEDIA_REFRESH_CURRENT: return "Confirmed";
-    case RF_MEDIA_REFRESH_RUNNING: return "Refreshing";
-    case RF_MEDIA_REFRESH_INCOMPLETE: return "Incomplete or stale";
-    case RF_MEDIA_REFRESH_FAILED: return "Refresh failed";
-    default: return "Not yet confirmed";
-  }
-}
-
-static const char *media_job(RFMediaJobState state)
-{
-  switch (state) {
-    case RF_MEDIA_JOB_QUEUED: return "Queued";
-    case RF_MEDIA_JOB_ACQUIRING: return "Acquiring";
-    case RF_MEDIA_JOB_PROCESSING: return "Processing";
-    case RF_MEDIA_JOB_TRANSFERRING: return "Transferring";
-    case RF_MEDIA_JOB_PAUSED: return "Paused";
-    case RF_MEDIA_JOB_FAILED: return "Failed";
-    case RF_MEDIA_JOB_COMPLETE: return "Completed";
-    case RF_MEDIA_JOB_CANCELLED: return "Cancelled";
-    default: return "Waiting";
-  }
-}
-
-static const char *media_title(const RFMediaRow *row)
-{
-  return row->entry.label.title[0] ? row->entry.label.title : row->entry.label.item.id[0] ?
-    "Untitled media" : "Unavailable or untitled";
 }
 
 static const struct { RFDestination route; const char *title; } media_menu[]={
@@ -139,28 +79,17 @@ static void media_line(RFMediaPane *v,RFMediaLineKind kind,int value,int source,
 static void media_info(RFMediaPane *v,const char *title,const char *sub)
 { media_line(v,MV_INFO,0,-1,title,sub); }
 
-static void media_time(char *out,size_t cap,int64_t ms)
-{
-  if (ms<0) { snprintf(out,cap,"—"); return; }
-  int64_t sec=ms/1000;
-  if (sec>=3600) snprintf(out,cap,"%" PRId64 ":%02" PRId64 ":%02" PRId64,sec/3600,sec/60%60,sec%60);
-  else snprintf(out,cap,"%" PRId64 ":%02" PRId64,sec/60,sec%60);
-}
-
-static void media_date(char *out,size_t cap,int64_t ms,int include_time)
-{
-  if (ms<0) return;
-  int64_t seconds=ms/1000;
-  time_t stamp=(time_t)seconds;
-  struct tm utc;
-  if ((int64_t)stamp!=seconds || !gmtime_r(&stamp,&utc)) return;
-  (void)strftime(out,cap,include_time ? "%Y-%m-%d %H:%M UTC" : "%Y-%m-%d",&utc);
-}
-
 /* A read-only profile can issue device-only operations when the worker grants
  * them. Never substitute app->writable for that operation-specific mask. */
 static unsigned media_grants(App *app)
 { return app->media_worker && !app->media_closing ? rf_media_worker_status(app->media_worker).actions : 0; }
+
+static int media_reclaims_unusable(const RFMediaRow *row,RFMediaAction action)
+{
+  return action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
+    row->error==RF_MEDIA_CORRUPT && row->entry.copy.bytes &&
+    !(row->actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_RETRY));
+}
 
 static void media_action(App *app,RFMediaPane *v,RFMediaTable table,int index,RFMediaAction action)
 {
@@ -171,10 +100,12 @@ static void media_action(App *app,RFMediaPane *v,RFMediaTable table,int index,RF
       v->armed==(int)action+1 ? "Tap again to confirm" :
       app->media_status.connection==RF_MEDIA_STALE_REMOTE &&
       !(action>=RF_MEDIA_DEVICE_PAUSE && action<=RF_MEDIA_DEVICE_REMOVE) ? "Requires REC connectivity to settle" : NULL;
-    media_line(v,MV_ACTION,action,index,media_actions[action],hint);
+    media_line(v,MV_ACTION,action,index,media_reclaims_unusable(row,action) ?
+      "Remove unusable file from This Device" : media_actions[action],hint);
   }
 }
 
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
 static void media_art_request(App *app,const RFMediaKey *key)
 {
   if (!app->media_worker || !key->id[0] || app->background || app->media_status.connection!=RF_MEDIA_CURRENT) return;
@@ -190,6 +121,9 @@ static void media_art_request(App *app,const RFMediaKey *key)
   if (slot==SDL_arraysize(app->media_art)) return;
   if (rf_media_worker_artwork(app->media_worker,key)!=RF_MEDIA_PENDING) return;
   if (app->media_art[slot].texture) SDL_DestroyTexture(app->media_art[slot].texture);
+#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
+  rf_media_platform_artwork((unsigned)slot,NULL,NULL,0,0);
+#endif
   app->media_art[slot].texture=NULL;
   app->media_art[slot].pending=1;
   app->media_art[slot].stamp=++app->media_art_clock;
@@ -209,7 +143,11 @@ static void media_art_take(App *app)
       if (!rf_media_ui_key_equal(&app->media_art[slot].key,&key)) continue;
       app->media_art[slot].pending=0;
       app->dirty=1; /* An admission slot just opened for other visible rows. */
-      if (result==RF_MEDIA_OK && pixels && w>0 && w<=512 && h>0 && h<=512) {
+      if (result==RF_MEDIA_OK && (app->media_status.actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD)) &&
+          pixels && w>0 && w<=512 && h>0 && h<=512) {
+#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
+        rf_media_platform_artwork((unsigned)slot,&key,pixels,w,h);
+#endif
         SDL_Texture *texture=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,w,h);
         if (texture && SDL_UpdateTexture(texture,NULL,pixels,w*4)!=0) {
           SDL_DestroyTexture(texture);
@@ -228,9 +166,13 @@ static void media_forget_art(App *app)
 {
   for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
     if (app->media_art[i].texture) SDL_DestroyTexture(app->media_art[i].texture);
+#if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
+    rf_media_platform_artwork((unsigned)i,NULL,NULL,0,0);
+#endif
     memset(&app->media_art[i],0,sizeof app->media_art[i]);
   }
 }
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-025, scope=range_end)
 
 static void media_notice(App *app,const char *notice)
 {
@@ -338,11 +280,15 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
     return;
   }
   if (!app->media_store) { media_info(v,"Media catalog unavailable",media_connection(app)); return; }
+  int denied=app->media_status.read_denied;
+  if (denied && v->table!=RF_MEDIA_DEVICE_COPIES && v->table!=RF_MEDIA_DEVICE_JOBS && v->table!=RF_MEDIA_ITEMS)
+    return;
   RFMediaResult result=RF_MEDIA_OK;
   RFMediaQuery q={.table=v->table};
   int playlist=p->media_route==LINK_REC_PLAYLIST;
   if (v->key.id[0]) {
-    result=rf_media_store_get(app->media_store,v->table,&v->key,&v->rows[0]);
+    result=denied && v->table==RF_MEDIA_ITEMS ? RF_MEDIA_MISSING :
+      rf_media_store_get(app->media_store,v->table,&v->key,&v->rows[0]);
     if (v->table==RF_MEDIA_ITEMS) {
       /* Local copy rows outlive catalog rows. Exact-copy actions may be
        * advertised on the copy rows, not the remote item projection. */
@@ -381,51 +327,122 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
   }
 }
 
-static void media_show_record(RFMediaPane *v,RFMediaTable table,int i,int selectable)
+static int media_local_ready(const App *app)
+{
+  return !app->media_worker || app->media_status.device_ready;
+}
+
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
+static int media_sync_read(App *app,RFMediaPane *v)
+{
+  memset(&v->rows[MEDIA_SYNC_ROW],0,sizeof v->rows[MEDIA_SYNC_ROW]);
+  return app->media_store && !app->media_status.read_denied && rf_media_store_get(app->media_store,RF_MEDIA_SYNC,&RF_MEDIA_SYNC_KEY,
+    &v->rows[MEDIA_SYNC_ROW])==RF_MEDIA_OK;
+}
+
+static void media_show_sync(RFMediaPane *v)
+{
+  const RFMediaRow *s=&v->rows[MEDIA_SYNC_ROW];
+  static const char *const reasons[]={
+    NULL,"Missing credentials","Invalid credentials","Expired credentials","Rejected credentials",
+    "Extractor missing","Extraction failed","Provider throttled","Network failure","Incomplete provider pagination"
+  };
+  media_info(v,s->refresh==RF_MEDIA_REFRESH_UNKNOWN ? "Never synchronized" : media_refresh(s->refresh),
+    reasons[s->sync_failure]);
+  char stamp[64]="";
+  media_date(stamp,sizeof stamp,s->refreshed_ms,1);
+  if (*stamp) media_info(v,"Last successful sync",stamp);
+  stamp[0]=0;
+  media_date(stamp,sizeof stamp,s->next_eligible_ms,1);
+  if (*stamp) media_info(v,"Next sync eligible",stamp);
+}
+// @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-030, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-021, scope=range_start, role=Implementation)
+static void media_show_record(App *app,RFMediaPane *v,RFMediaTable table,int i,int selectable)
 {
   const RFMediaRow *r=&v->rows[i];
   char detail[256]="",stamp[64]="",duration[32];
   media_time(duration,sizeof duration,r->entry.duration_ms>0 ? r->entry.duration_ms : -1);
   switch (table) {
     case RF_MEDIA_PLAYLISTS:
-      snprintf(detail,sizeof detail,"%" PRIu64 " entries · %" PRIu64 " on REC · %s",
-        r->entry_count,r->rec_count,media_refresh(r->refresh));
+      if (media_local_ready(app)) snprintf(detail,sizeof detail,"%" PRIu64 " entries · %" PRIu64 " on REC · %" PRIu64 " playable",
+        r->entry_count,r->rec_count,r->device_count);
+      else snprintf(detail,sizeof detail,"%" PRIu64 " entries · %" PRIu64 " on REC · Checking device",
+        r->entry_count,r->rec_count);
       break;
-    case RF_MEDIA_REC_JOBS: case RF_MEDIA_DEVICE_JOBS:
-      if (r->total_bytes) snprintf(detail,sizeof detail,"%s · %" PRIu64 "/%" PRIu64 " B",
-        media_job(r->state),r->done_bytes,r->total_bytes);
-      else snprintf(detail,sizeof detail,"%s · %" PRIu64 " B · Total unknown",media_job(r->state),r->done_bytes);
+    case RF_MEDIA_REC_JOBS: {
+      char progress[128];
+      media_job_progress(progress,sizeof progress,r);
+      snprintf(detail,sizeof detail,"%s · %s",media_job(r->state),progress);
+      break;
+    }
+    case RF_MEDIA_DEVICE_JOBS:
+      snprintf(detail,sizeof detail,"REC: %s · Device: %s",media_job(r->acquisition),media_device_stage(r));
       break;
     case RF_MEDIA_REC_COPIES: case RF_MEDIA_DEVICE_COPIES:
       snprintf(detail,sizeof detail,"%s · %" PRIu64 " B",table==RF_MEDIA_REC_COPIES ? "On REC" :
+        !media_local_ready(app) ? "Checking device" :
         r->device_playable ? "On This Device" : "Not playable on This Device",
         table==RF_MEDIA_REC_COPIES ? r->rec_copy.bytes : r->entry.copy.bytes);
       break;
     case RF_MEDIA_HISTORY:
       media_date(stamp,sizeof stamp,r->activity_ms,1);
       snprintf(detail,sizeof detail,"%s%s%s · %s",stamp,*stamp ? " · " : "",r->completed ? "Completed" : "Viewed",
-        !rf_media_ui_playable(r) ? "No device copy" : r->entry.bookmark_ms>0 ? "Resumable" : "On This Device");
+        !media_local_ready(app) ? "Checking device" : !rf_media_ui_playable(r) ? "No device copy" : r->entry.bookmark_ms>0 ? "Resumable" : "On This Device");
       break;
     default:
       sqlite3_snprintf(sizeof detail,detail,"%!.32s%s%s · %s",r->entry.label.channel,
-        *r->entry.label.channel ? " · " : "",duration,r->device_playable ? "On This Device" :
+        *r->entry.label.channel ? " · " : "",duration,!media_local_ready(app) ? "Checking device" : r->device_playable ? "On This Device" :
         r->rec_copy.revision[0] ? "On REC" : r->source==RF_MEDIA_UNAVAILABLE ? "Source unavailable" : "Not downloaded");
       break;
   }
   media_line(v,selectable ? MV_ROW : MV_INFO,i,i,media_title(r),detail);
+  if (table==RF_MEDIA_PLAYLISTS)
+    media_info(v,media_playlist_kind(r->playlist_kind),media_refresh(r->refresh));
+}
+// @relation(RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-021, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_start, role=Implementation)
+static void media_job_link(RFMediaPane *v,RFMediaTable table,int index)
+{
+  const RFMediaRow *job=&v->rows[index];
+  char title[96],progress[128]="";
+  int rec=table==RF_MEDIA_REC_JOBS;
+  snprintf(title,sizeof title,"%s job · %s",rec ? "REC" : "This Device",
+    rec ? media_job(job->state) : media_device_stage(job));
+  if (rec || job->total_known) media_job_progress(progress,sizeof progress,job);
+  media_line(v,MV_JOB,table,index,title,progress);
 }
 
-static int media_local_ready(const App *app)
+static unsigned media_item_jobs(App *app,RFMediaPane *v)
 {
-  /* Do not advertise restored copies during the worker's initial disk scan.
-   * The adapter independently revalidates the exact file on every load. */
-  return !app->media_worker || app->media_status.revision!=0;
+  RFMediaRow *item=&v->rows[0];
+  RFMediaRow *rec=&v->rows[MEDIA_REC_JOB_ROW], *device=&v->rows[MEDIA_DEVICE_JOB_ROW];
+  unsigned hide=0;
+  if (!app->media_status.read_denied && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,1,rec)==RF_MEDIA_OK) {
+    media_job_link(v,RF_MEDIA_REC_JOBS,MEDIA_REC_JOB_ROW);
+    item->actions|=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD); /* can join without another REC write */
+    hide|=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE);
+  } else if (!app->media_status.read_denied && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,0,rec)==RF_MEDIA_OK) {
+    media_job_link(v,RF_MEDIA_REC_JOBS,MEDIA_REC_JOB_ROW);
+    if (rec->state==RF_MEDIA_JOB_FAILED || rec->state==RF_MEDIA_JOB_CANCELLED)
+      hide|=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE);
+  }
+  if (media_local_ready(app) &&
+      rf_media_store_item_job(app->media_store,RF_MEDIA_DEVICE_JOBS,&item->key,0,device)==RF_MEDIA_OK &&
+      device->state!=RF_MEDIA_JOB_CANCELLED) {
+    media_job_link(v,RF_MEDIA_DEVICE_JOBS,MEDIA_DEVICE_JOB_ROW);
+    if (device->state!=RF_MEDIA_JOB_COMPLETE) hide|=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD);
+  }
+  return hide;
 }
+// @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
 static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
 {
   RFMediaRow *r=&v->rows[0];
-  media_show_record(v,table,0,0);
+  media_show_record(app,v,table,0,0);
   if (table==RF_MEDIA_ITEMS || table==RF_MEDIA_HISTORY) {
     char stamp[32]="",position[32],viewed[96];
     media_date(stamp,sizeof stamp,r->published_ms,0);
@@ -441,10 +458,12 @@ static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
     media_info(v,viewed,NULL);
     media_info(v,r->source==RF_MEDIA_AVAILABLE ? "Source available" :
       r->source==RF_MEDIA_UNAVAILABLE ? "Source unavailable" : "Source availability unknown",
+      !media_local_ready(app) ? "Checking local files" :
       r->rec_copy.revision[0] ? (r->device_playable ? "On REC · On This Device" : "On REC · No device copy") :
         r->device_playable ? "No REC copy · On This Device" : "No REC or device copy");
   }
-  if (r->error<0) media_info(v,media_error(r->error),NULL);
+  const char *failure=media_job_failure(r);
+  if (failure) media_info(v,failure,NULL);
   if (rf_media_ui_playable(r) && app->media_session && media_local_ready(app)) {
     media_line(v,MV_PLAY,0,0,table==RF_MEDIA_HISTORY || r->completed || r->viewed ? "Replay from start" : "Play from start",NULL);
     if (r->entry.bookmark_ms>0) media_line(v,MV_RESUME,0,0,"Resume from bookmark",NULL);
@@ -452,18 +471,29 @@ static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
   if (v->playlist.id[0] && v->occurrence.id[0] && rf_media_ui_playable(r) && app->media_session && media_local_ready(app))
     media_line(v,MV_QUEUE,0,0,"Play downloaded playlist from here",NULL);
   if (table==RF_MEDIA_DEVICE_JOBS) {
-    /* The transfer row is independent of the REC job and can outlive it. */
-    media_info(v,"Device transfer",!r->entry.copy.revision[0] &&
-      (r->state==RF_MEDIA_JOB_ACQUIRING || r->state==RF_MEDIA_JOB_PROCESSING || r->state==RF_MEDIA_JOB_QUEUED) ?
-      "Waiting for a ready REC copy" : media_job(r->state));
-    if (r->job.id[0] && rf_media_store_get(app->media_store,RF_MEDIA_REC_JOBS,&r->job,&v->rows[1])==RF_MEDIA_OK)
-      media_info(v,"REC acquisition",media_job(v->rows[1].state));
-    else media_info(v,"REC acquisition",r->entry.copy.revision[0] ? "Ready" :
-      r->state==RF_MEDIA_JOB_ACQUIRING || r->state==RF_MEDIA_JOB_PROCESSING ? media_job(r->state) : "No confirmed status");
+    char progress[128];
+    RFMediaRow *rec=&v->rows[1];
+    if (!app->media_status.read_denied && !r->entry.copy.revision[0] && r->job.id[0] &&
+        rf_media_store_get(app->media_store,RF_MEDIA_REC_JOBS,&r->job,rec)==RF_MEDIA_OK) {
+      media_info(v,"REC acquisition",media_job(rec->state));
+      media_job_progress(progress,sizeof progress,rec);
+      media_info(v,"REC progress",progress);
+      const char *reason=media_job_failure(rec);
+      if (reason) media_info(v,reason,NULL);
+      media_job_link(v,RF_MEDIA_REC_JOBS,1);
+    } else media_info(v,"REC acquisition",r->entry.copy.revision[0] ? "Ready" : media_job(r->acquisition));
+    media_info(v,"This Device transfer",media_device_stage(r));
+    if (r->total_known || r->total_bytes) {
+      media_job_progress(progress,sizeof progress,r);
+      media_info(v,"Device progress",progress);
+    }
   }
   if ((table==RF_MEDIA_HISTORY || table==RF_MEDIA_REC_JOBS || table==RF_MEDIA_DEVICE_JOBS) && r->entry.label.item.id[0])
     media_line(v,MV_ROUTE,LINK_REC_VIDEO,0,"Open video",NULL);
-  for (int i=RF_MEDIA_ACQUIRE;i<=RF_MEDIA_HISTORY_REMOVE;i++) media_action(app,v,table,0,(RFMediaAction)i);
+  unsigned hide=table==RF_MEDIA_ITEMS ? media_item_jobs(app,v) : 0;
+  for (int i=RF_MEDIA_ACQUIRE;i<=RF_MEDIA_HISTORY_REMOVE;i++) {
+    if (!(hide&RF_MEDIA_ACTION_BIT(i))) media_action(app,v,table,0,(RFMediaAction)i);
+  }
 }
 
 // @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
@@ -535,26 +565,33 @@ static void media_prepare(App *app)
       for (size_t i=0;i<SDL_arraysize(media_downloads);i++)
         media_line(v,MV_TABLE,media_downloads[i].table,-1,media_downloads[i].title,NULL);
     } else {
-      if (p->media_route==LINK_REC_YOUTUBE) {
+      if (p->media_route==LINK_REC_YOUTUBE || app->media_status.read_denied ||
+          (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
-        media_action(app,v,RF_MEDIA_PLAYLISTS,-1,RF_MEDIA_REFRESH);
+      if (p->media_route==LINK_REC_YOUTUBE || p->media_route==LINK_REC_PLAYLIST) {
+        if (media_sync_read(app,v)) media_show_sync(v);
+        if (p->media_route==LINK_REC_YOUTUBE) media_action(app,v,RF_MEDIA_PLAYLISTS,-1,RF_MEDIA_REFRESH);
       }
       media_rows_read(app,p,v);
       if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v,v->table);
       else {
         if (v->object) {
-          media_show_record(v,RF_MEDIA_PLAYLISTS,0,0);
-          if (app->media_session && media_local_ready(app)) media_line(v,MV_QUEUE,0,0,"Play downloaded entries",NULL);
+          media_show_record(app,v,RF_MEDIA_PLAYLISTS,0,0);
+          if (app->media_session && media_local_ready(app)) {
+            if (v->rows[0].device_count) media_line(v,MV_QUEUE,0,0,"Play downloaded entries",NULL);
+            else media_info(v,"No playable entries on This Device",NULL);
+          }
           media_action(app,v,RF_MEDIA_PLAYLISTS,0,RF_MEDIA_ACQUIRE_PLAYLIST);
           if (v->count==1 && !v->after.key.id[0]) media_info(v,
             v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT ? "Empty playlist" : "No confirmed entries",NULL);
-        } else if (!v->count && !v->key.id[0]) media_info(v,v->after.key.id[0] ? "End of list" :
+        } else if (!v->count && !v->key.id[0] && !app->media_status.read_denied) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
-        if (v->table==RF_MEDIA_HISTORY && !v->object && v->count) media_action(app,v,v->table,0,RF_MEDIA_HISTORY_CLEAR);
+        if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,v))
+          media_action(app,v,v->table,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
         if (v->after.key.id[0]) media_line(v,MV_FIRST,0,-1,"First page",NULL);
         RFMediaTable table=v->object ? RF_MEDIA_OCCURRENCES : v->table;
-        for (size_t i=(size_t)v->object;i<v->count;i++) media_show_record(v,table,(int)i,
+        for (size_t i=(size_t)v->object;i<v->count;i++) media_show_record(app,v,table,(int)i,
           table!=RF_MEDIA_OCCURRENCES || v->rows[i].entry.label.item.id[0]);
         if (v->next.key.id[0]) media_line(v,MV_MORE,0,-1,"Next page",NULL);
       }
@@ -564,7 +601,7 @@ static void media_prepare(App *app)
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),(size_t)p->count);
   for (size_t i=visible.first;i<visible.end && i<(size_t)v->n;i++) {
     int source=v->lines[i].source;
-    if (source>=0 && v->lines[i].kind!=MV_ACTION) media_art_request(app,&v->rows[source].entry.label.artwork);
+    if (source>=0 && (v->lines[i].kind==MV_ROW || v->lines[i].kind==MV_INFO)) media_art_request(app,&v->rows[source].entry.label.artwork);
   }
 }
 
@@ -629,7 +666,7 @@ static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
     media_notice(app,"Media action unavailable"); return;
   }
   int confirm=action==RF_MEDIA_REC_REMOVE || action==RF_MEDIA_DEVICE_REMOVE ||
-    action==RF_MEDIA_HISTORY_CLEAR || action==RF_MEDIA_HISTORY_REMOVE;
+    action==RF_MEDIA_HISTORY_CLEAR || action==RF_MEDIA_HISTORY_REMOVE || media_reclaims_unusable(row,action);
   if (confirm && v->armed!=(int)action+1) { v->armed=(int)action+1; v->valid=0; app->dirty=1; return; }
   v->armed=0;
   uint64_t ticket=0;
@@ -745,6 +782,9 @@ static void media_activate(App *app,int id)
         line.value==LINK_REC_YOUTUBE ? RF_MEDIA_PLAYLISTS : line.value==LINK_REC_HISTORY ? RF_MEDIA_HISTORY : RF_MEDIA_ITEMS,NULL,NULL);
       break;
     case MV_TABLE: (void)media_open(app,LINK_REC_DOWNLOADS,NULL,(RFMediaTable)line.value,NULL,NULL); break;
+    case MV_JOB:
+      if (row) (void)media_open(app,LINK_REC_DOWNLOADS,&row->key,(RFMediaTable)line.value,NULL,NULL);
+      break;
     case MV_ROW:
       if (!row) break;
       if (p->media_route==LINK_REC_PLAYLIST) {
@@ -769,7 +809,9 @@ static RFMediaResult media_observe(void *context,const RFMediaObservation *obser
 {
   App *app=context;
   if (!app->media_worker || !(media_grants(app)&RF_MEDIA_ACTION_BIT(RF_MEDIA_SEND_OBSERVATION))) return RF_MEDIA_OK;
-  RFMediaResult result=rf_media_worker_observe(app->media_worker,observation);
+  RFMediaObservation captured=*observation;
+  rf_media_worker_capture_view(app->media_store,&captured);
+  RFMediaResult result=rf_media_worker_observe(app->media_worker,&captured);
   if (result<0 || observation->kind==RF_MEDIA_OBS_PLAYED) app->media_observation=result;
   app->dirty=1;
   return result;
@@ -820,8 +862,11 @@ static void media_foreground(App *app,int foreground)
   app->media_foreground=foreground;
   if (!foreground) media_surface(app,(RFMediaSurface){0});
   if (app->media_session) rf_media_session_foreground(app->media_session,foreground);
-  if (app->media_worker) rf_media_worker_foreground(app->media_worker,foreground);
-  app->dirty=1;
+  if (app->media_worker) {
+    rf_media_worker_foreground(app->media_worker,foreground);
+    if (foreground) app->media_status.device_ready=0;
+  }
+  media_invalidate(app);
 }
 
 static void media_place_surface(App *app)
@@ -858,12 +903,14 @@ static void media_update(App *app)
     RFMediaWorkerStatus status=rf_media_worker_status(app->media_worker);
     RFMediaWorkerStatus old=app->media_status;
     app->media_status=status;
+    if (status.read_denied && !old.read_denied) media_forget_art(app);
     if (status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) {
       for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
         if (!app->media_art[i].texture && !app->media_art[i].pending) app->media_art[i].key=(RFMediaKey){0};
       }
     }
     if (status.revision!=old.revision || status.actions!=old.actions || status.connection!=old.connection ||
+        status.device_ready!=old.device_ready || status.read_denied!=old.read_denied ||
         status.error!=old.error || status.usage.committed!=old.usage.committed || status.usage.partial!=old.usage.partial) {
       for (int i=LIST;i<=app->leaf;i++) if (app->panes[i].media) app->panes[i].media->armed=0;
       media_invalidate(app);
@@ -872,7 +919,7 @@ static void media_update(App *app)
     for (unsigned i=0;i<16 && rf_media_worker_take(app->media_worker,&outcome)==RF_MEDIA_OK;i++) {
       if (!app->media_ticket || outcome.ticket!=app->media_ticket) continue;
       app->media_ticket=0;
-      media_notice(app,outcome.result==RF_MEDIA_OK ? "Accepted · Check Downloads or REC status for progress" : media_error(outcome.result));
+      media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Downloads or REC status for progress" : media_error(outcome.result));
       media_invalidate(app);
     }
     if (!app->background) media_art_take(app);
@@ -883,6 +930,9 @@ static void media_update(App *app)
   rf_media_session_view(app->media_session,&current);
   const RFMediaKey *item=current.entry ? &current.entry->label.item : &empty;
   const RFMediaKey *occ=current.entry ? &current.entry->occurrence : &empty;
+  /* A session can advance while the user is elsewhere. Give its system
+   * metadata the same authorized cache as the visible SDL rows. */
+  if (current.entry) media_art_request(app,&current.entry->label.artwork);
   int video=current.entry && !strncmp(current.entry->copy.mime,"video/",6) &&
     !current.audio_only && current.state!=RF_MEDIA_SESSION_FAILED;
   unsigned flags=(unsigned)(!!current.can_prev | (!!current.can_next<<1) | (!!current.can_seek<<2) |

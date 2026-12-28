@@ -257,7 +257,7 @@ typedef struct {
     SDL_Texture *texture;
     unsigned stamp;
     int pending;
-  } media_art[16];
+  } media_art[RF_MEDIA_ARTWORK_SLOTS];
   unsigned media_art_clock;
 #endif
   struct RFListLoader *loader;

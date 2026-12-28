@@ -71,6 +71,7 @@ void rf_noc_response_free(RFResponse *response)
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {
+  if (json && !strcmp(path, "/api/rec/control")) return 0; /* explicit rec-control only */
   return rf_noc_request_kind(noc, path, rf_noc_intent(path), json, response);
 }
 
@@ -96,3 +97,43 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   body[response->length] = '\0';
   return (int)result[3];
 }
+
+#ifdef RF_WEB_MEDIA
+// @relation(RF-SW-MEDIA-HELM-010, scope=range_start, role=Implementation)
+_Static_assert(offsetof(RFNocMediaResponse, length) == 4 &&
+               offsetof(RFNocMediaResponse, content_range) == 8 &&
+               offsetof(RFNocMediaResponse, etag) == 104 &&
+               offsetof(RFNocMediaResponse, content_type) == 236 &&
+               offsetof(RFNocMediaResponse, content_length) == 364, "media HTTP layout");
+
+int rf_noc_media_get(const RFNoc *noc, const char *path, const char *range,
+                      const char *if_range, unsigned char *body, size_t cap,
+                      RFNocMediaResponse *response, RFNocMediaCancelled cancelled, void *context)
+{
+  (void)noc; /* The browser uses the mounted cookie/cache-scope profile. */
+  if (!path || strncmp(path, "/api/", 5) || strpbrk(path, "\r\n #\\") || !body || !response ||
+      emscripten_is_main_runtime_thread() || (cancelled && cancelled(context))) return 0;
+  unsigned char *staging = malloc(cap ? cap : 1);
+  if (!staging) return 0;
+  RFNocMediaResponse candidate = {0};
+  uint32_t mailbox[3] = {0}; /* done, cancellation request, transport OK */
+  MAIN_THREAD_EM_ASM({
+    if (!Module.media) Atomics.store(Module.HEAP32, $4 >>> 2, 1);
+    else Module.media.request(UTF8ToString($0), $1 ? UTF8ToString($1) : null,
+      $2 ? UTF8ToString($2) : null, $3, $4, $5, $6);
+  }, path, range, if_range, cap, mailbox, staging, &candidate);
+  while (!emscripten_atomic_load_u32(mailbox)) {
+    if (cancelled && cancelled(context)) emscripten_atomic_store_u32(mailbox + 1, 1);
+    emscripten_futex_wait(mailbox, 0, 25);
+  }
+  const int ok = mailbox[2] && !emscripten_atomic_load_u32(mailbox + 1) &&
+                 !(cancelled && cancelled(context)) && candidate.length <= cap;
+  if (ok) {
+    memcpy(body, staging, candidate.length);
+    *response = candidate;
+  }
+  free(staging);
+  return ok;
+}
+// @relation(RF-SW-MEDIA-HELM-010, scope=range_end)
+#endif

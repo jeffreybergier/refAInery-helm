@@ -14,6 +14,23 @@ export function reading(markdown) {
     offset:0, nextOffset:null, markdown};
 }
 
+// Build scalar-aligned pages for the connected transfer fixtures. The
+// revision covers the complete body, not just the current page.
+export function pagedReading(markdown) {
+  const full = reading(markdown), data = Buffer.from(markdown,'utf8');
+  return {
+    revision:full.revision,
+    page(offset=0) {
+      if (full.bytes>2*1024*1024) return {profile:full.profile,state:'oversized'};
+      if (!Number.isInteger(offset) || offset<0 || offset>data.length ||
+          (offset===data.length && offset!==0) || (data[offset]&0xc0)===0x80) return null;
+      let end = Math.min(offset+64*1024,data.length);
+      while ((data[end]&0xc0)===0x80) end--;
+      return {...full,markdown:data.toString('utf8',offset,end),offset,nextOffset:end<data.length?end:null};
+    }
+  };
+}
+
 export function messageDocument(message) {
   const parts = message.parts?.map(part => part.text === undefined ? part : {document:reading(part.text)});
   return {...message, document:reading(message.text ?? ''), ...(parts && {parts})};
@@ -66,7 +83,7 @@ function pngChunk(type, data) {
   crc.writeUInt32BE(crc32(body));
   return Buffer.concat([len, body, crc]);
 }
-function solidPng([r, g, b], size = 8) {
+export function solidPng([r, g, b], size = 8) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(size, 0);
   header.writeUInt32BE(size, 4);

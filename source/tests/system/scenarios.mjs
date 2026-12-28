@@ -174,14 +174,17 @@ mess(22,'Received sticker occupies an aspect-fit image region',text,async ({driv
   // below it into view before applying the unchanged pixel threshold.
   await d.wheel(360); await painted(d,red,12000);
 });
-mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d})=>{
+mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d,fixture:f})=>{
   await d.open(room); const s=await d.label('❤');
-  for (const [word,rgb] of [['check ',red],['cool ',blue]]) {
+  // Canonical text parts paint without the source's trailing separator space.
+  for (const [word,rgb] of [['check',red],['cool',blue]]) {
     const l=labels(s,word)[0]; assert.ok(l,word);
     await painted(d,rgb,210,{x:l.x-25,y:l.y,w:25,h:l.h});
   }
-  const before=labels(s,'break ')[0];
+  const before=labels(s,'break')[0]; assert.ok(before,'break');
   await painted(d,green,210,{x:before.x+before.w-6,y:before.y,w:32,h:before.h});
+  const parts = new Set(f.events.filter(e=>e.kind==='mess.media' && e.event==='$helm-multi').map(e=>Number(e.part)));
+  assert.deepEqual([...parts].sort((a,b)=>a-b),[1,3,7],'the fallback at part 5 must not request artwork');
 });
 // @relation(RF-SYST-HELM-004, RF-SWT-HELM-004, scope=range_end)
 

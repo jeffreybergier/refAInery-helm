@@ -44,7 +44,7 @@ static void identity(App *app, SDL_Rect bounds, int inset, RFState state, const 
     bg = t == &rf_cleanroom ? (SDL_Color){224,239,255,255} : (SDL_Color){64,45,57,255};
     if (state != RF_STATE_NORMAL) bg = t->edge;
   }
-  rf_fill(r, state == RF_STATE_NORMAL ? rect : bounds, bg);
+  rf_fill(r, bounds, bg);
   if (t == &rf_cleanroom)
     rf_fill(r, (SDL_Rect){rect.x+52,rect.y+rect.h-1,rect.w-52,1}, t->edge);
   if (unread || state == RF_STATE_PRESSED)

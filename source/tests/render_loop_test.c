@@ -712,7 +712,14 @@ int main(void)
         SDL_Color bg = row ? app->theme->plate : app->theme->edge;
         CHECK(!memcmp(&strip[1],&bg,sizeof bg) && !memcmp(&strip[399],&bg,sizeof bg));
       }
+      /* Leaving the unread row must not shrink its background into the text inset. */
       parent->hover = ELEM_NONE;
+      draw(app);
+      line_scan.y = row_y;
+      CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
+      SDL_Color unread = strip[385];
+      CHECK(memcmp(&unread,&app->theme->soot,sizeof unread));
+      CHECK(!memcmp(&strip[1],&unread,sizeof unread) && !memcmp(&strip[399],&unread,sizeof unread));
     }
     route_pointer(app,0,488,list_top(app)+15,1);
     route_pointer(app,2,488,list_top(app)+15,1);

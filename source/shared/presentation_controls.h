@@ -15,8 +15,9 @@ static void backdrop(App *app,RFControls *pass,SDL_Rect body,int cancel)
 }
 
 typedef struct {
-  const char *title,*icon;
-  int id,checked,disabled,heading,separator;
+  const char *title;
+  RFIcon icon;
+  int id,checked,disabled,heading,separator,has_icon;
 } RFMenuItem;
 typedef struct {
   RFMenuItem *items;
@@ -41,9 +42,11 @@ static int menu_choose(RFMenu *m,int index)
 static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
 {
   int width=(int)fmin(app->width-16,preferred);
-  int count=(int)fmin(menu->count,fmax(1,(app->height-24)/44));
+  if (!menu->count) return;
+  int stride=SDL_min(RF_CELL_HEIGHT,SDL_max(44,(app->height-24)/menu->count));
+  int count=(int)fmin(menu->count,fmax(1,(app->height-24)/stride));
   int first=(int)fmax(0,menu->focus-count+1);
-  int height=count*44+8;
+  int height=count*stride+8;
   int x=(int)fmax(8,fmin(anchor.x,app->width-width-8));
   int y=anchor.y-height-6;
   if (y<8) y=(int)fmax(0,fmin(anchor.y+anchor.h+6,app->height-height));
@@ -51,16 +54,15 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
   backdrop(app,pass,body,ELEM_LIST_DISMISS);
   if (pass->paint) surface(app,body,4,0);
   for (int i=0;i<count;++i) {
-    SDL_Rect b={x+4,y+4+i*44,width-8,44};
+    SDL_Rect b={x+4,y+4+i*stride,width-8,stride};
     const RFMenuItem *item=&menu->items[first+i];
     RFState state=rf_control(pass,(RFControl){.id=item->id,.title=item->title,.frame=b,.style=RF_CUSTOM,
       .disabled=item->disabled || item->heading,.selected=item->checked});
     if (!pass->paint) continue;
-    if (state!=RF_STATE_NORMAL || first+i==menu->focus) rf_fill(app->renderer,b,app->theme->edge);
-    if (item->separator) rf_fill(app->renderer,(SDL_Rect){b.x,b.y,b.w,1},app->theme->edge);
-    const char *mark=item->checked ? "✓" : item->icon;
-    if (mark) rf_label(&app->ui,mark,b.x+6,b.y+11,24,1,RF_SIGNAL);
-    rf_label(&app->ui,item->title,b.x+30,b.y+11,b.w-32,1,item->heading ? RF_CAPTION : item->disabled ? RF_BODY_MUTED : RF_BODY);
+    rf_cell_draw(pass->paint,b,(RFCell){.style=RF_CELL_STANDARD,.title=item->title,
+      .image=item->has_icon ? CELL_SYMBOL : CELL_NONE,.icon=item->icon,
+      .disabled=item->disabled || item->heading,.divider=item->separator,
+      .selected=first+i==menu->focus,.accessory=item->checked ? CELL_CHECK : CELL_PLAIN},state);
   }
 }
 
@@ -175,12 +177,12 @@ static void pack_sheet(App *app,RFControls *pass)
     const char *name=assets ? p->picker_assets[i].name : p->picker_packs[i].name;
     RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+i,.frame=b,.style=RF_CUSTOM,.title=name});
     if (!pass->paint) continue;
-    if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
     if (!assets) {
-      rf_label(&app->ui,name,b.x+4,b.y+3,b.w-8,1,RF_NOTE);
-      rf_label(&app->ui,p->picker_packs[i].imported ? p->picker_packs[i].kind : "Not imported",b.x+4,b.y+24,b.w-8,1,RF_FOOTNOTE);
+      rf_cell_draw(pass->paint,b,(RFCell){.style=RF_CELL_SUBTITLE,.title=name,.accessory=CELL_DISCLOSE,
+        .subtitle=p->picker_packs[i].imported ? p->picker_packs[i].kind : "Not imported"},state);
       continue;
     }
+    if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
 #ifdef RF_NOC_CLIENT
     int thumb=pack_texture(app,p->thread,p->picker_pack,p->picker_assets[i].id,0);
     if (thumb>=0) {

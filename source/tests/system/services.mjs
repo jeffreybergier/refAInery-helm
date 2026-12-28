@@ -62,7 +62,7 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown,
           if (q.mailbox !== 'in+box') return {status:400};
           if (action==='move' || action==='flag') return {result:{status:'queued'}};
           if (action === 'list') return {result:{messages:[
-            {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',from:[{email:'test@example.org'}],seen:false},
+            {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',date:'2026-12-27',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
           if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',text:'Not the requested object'}};
           if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,

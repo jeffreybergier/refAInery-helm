@@ -69,7 +69,7 @@ static void sheet_scroll(App *app,int delta)
   if (p->reader.text) reader_scroll(&p->reader,app->width,reader_height(app),delta);
   else if (p->stats_open) stats_move(app,delta);
   else if (p->agents_open || p->picker_view) {
-    int stride=p->agents_open ? 58 : picker_stride(app);
+    int stride=p->agents_open ? RF_CELL_HEIGHT : picker_stride(app);
     p->sheet_delta+=delta;
     int rows=p->sheet_delta/stride;
     p->sheet_delta%=stride;

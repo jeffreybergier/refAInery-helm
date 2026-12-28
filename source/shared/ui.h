@@ -1,5 +1,7 @@
 #ifndef RF_UI_H
 #define RF_UI_H
+
+#define RF_CELL_HEIGHT 60
 #include "theme.h"
 
 #ifndef RF_TEXT_BYTES
@@ -24,7 +26,7 @@ typedef enum {
   RF_ICON_INBOX, RF_ICON_DRAFTS, RF_ICON_SENT, RF_ICON_ARCHIVE,
   RF_ICON_JUNK, RF_ICON_TRASH, RF_ICON_FOLDER, RF_ICON_REPLY, RF_ICON_FORWARD,
   RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP,
-  RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_COUNT
+  RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -45,10 +47,9 @@ void rf_ui_purge(RFUIContext *ui);
 int rf_icon_size(RFIcon icon);
 void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink);
 typedef enum {
-  RF_LARGE_TITLE, RF_SMALL_TITLE, RF_NAV_TITLE, RF_PANEL_TITLE, RF_SUBTITLE,
-  RF_CARD_TITLE, RF_CARD_SMALL, RF_DISCLOSURE, RF_ROW_TITLE, RF_HEADLINE,
+  RF_LARGE_TITLE, RF_NAV_TITLE, RF_PANEL_TITLE, RF_CARD_SMALL, RF_ROW_TITLE, RF_HEADLINE,
   RF_DETAIL_TITLE, RF_BODY, RF_BODY_MUTED, RF_NOTE, RF_NOTE_MUTED, RF_DETAIL,
-  RF_CAPTION, RF_CAPTION_ALERT, RF_STATUS, RF_FOOTNOTE, RF_FOOTER,
+  RF_CAPTION, RF_CAPTION_ALERT, RF_FOOTNOTE, RF_FOOTER,
   RF_ACCENT, RF_SIGNAL
 } RFTextStyle;
 void rf_wordmark(RFUIContext *ui, int x, int y);
@@ -56,7 +57,7 @@ void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
               int lines, RFTextStyle style);
 
 typedef enum {
-  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_TOOL, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM
+  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM
 } RFStyle;
 typedef struct {
   int id;

@@ -49,16 +49,14 @@ void rf_ui_purge(RFUIContext *ui)
 typedef enum { INK, DIM, BRASS, SIGNAL } Tone;
 typedef struct { int size, bold; Tone tone; } Font;
 static const Font fonts[] = {
-  [RF_LARGE_TITLE] = { 29, 1, INK }, [RF_SMALL_TITLE] = { 23, 1, INK },
+  [RF_LARGE_TITLE] = { 29, 1, INK }, [RF_CARD_SMALL] = { 16, 1, BRASS },
   [RF_NAV_TITLE] = { 22, 1, BRASS }, [RF_PANEL_TITLE] = { 18, 1, BRASS },
-  [RF_SUBTITLE] = { 16, 0, DIM }, [RF_CARD_TITLE] = { 24, 1, BRASS },
-  [RF_CARD_SMALL] = { 16, 1, BRASS }, [RF_DISCLOSURE] = { 15, 1, BRASS },
   [RF_ROW_TITLE] = { 17, 1, INK }, [RF_HEADLINE] = { 16, 1, INK },
   [RF_DETAIL_TITLE] = { 14, 1, INK }, [RF_BODY] = { 15, 0, INK },
   [RF_BODY_MUTED] = { 15, 0, DIM }, [RF_NOTE] = { 14, 0, INK },
   [RF_NOTE_MUTED] = { 14, 0, DIM }, [RF_DETAIL] = { 13, 0, INK },
   [RF_CAPTION] = { 12, 0, DIM }, [RF_CAPTION_ALERT] = { 12, 0, BRASS },
-  [RF_STATUS] = { 12, 1, SIGNAL }, [RF_FOOTNOTE] = { 11, 0, DIM },
+  [RF_FOOTNOTE] = { 11, 0, DIM },
   [RF_FOOTER] = { 11, 1, SIGNAL }, [RF_ACCENT] = { 13, 1, BRASS },
   [RF_SIGNAL] = { 13, 1, SIGNAL }
 };
@@ -76,7 +74,6 @@ typedef struct { int left, top, right, size, bold; } Metrics;
 static const Metrics metrics[] = {
   [RF_BUTTON]     = { 12, 8, 9, 13, 1 },
   [RF_COMPACT]    = { 10, 9, 8, 12, 1 },
-  [RF_TOOL]       = { 4, 2, 4, 11, 1 },
   [RF_FIELD]      = { 12, 8, 15, 14, 0 },
   [RF_SEARCH]     = { 12, 8, 16, 13, 0 },
   [RF_SELECTOR]   = { 7, 8, 17, 12, 1 },

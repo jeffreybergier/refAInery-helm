@@ -17,6 +17,23 @@
 #include "arrows_icon_paths.h"
 #include "rec_icon_paths.h"
 
+/* Original cell symbols, 24-unit grid, y up. */
+#define M(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
+#define L(x,y) {x,y,0,0,0,0,STBTT_vline,0}
+static stbtt_vertex cell_chat[] = {
+  M(3,22),L(21,22),L(24,19),L(24,8),L(21,5),L(10,5),L(3,0),L(3,5),L(0,8),L(0,19),L(3,22),
+  M(5,17),L(5,15),L(19,15),L(19,17),L(5,17),
+  M(5,12),L(5,10),L(14,10),L(14,12),L(5,12)
+};
+static stbtt_vertex cell_down[] = {
+  M(10,23),L(14,23),L(14,9),L(20,15),L(23,12),L(12,1),L(1,12),L(4,15),L(10,9),L(10,23)
+};
+static stbtt_vertex cell_check[] = {
+  M(0,11),L(3,14),L(9,8),L(21,21),L(24,18),L(9,2),L(0,11)
+};
+#undef M
+#undef L
+
 typedef struct {
   stbtt_vertex *path;
   int count, points;
@@ -45,6 +62,9 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_JUNK] = GLYPH(junk, 22, 256, 208, 516),
   [RF_ICON_TRASH] = GLYPH(trash, 21, 224, 200, 528),
   [RF_ICON_FOLDER] = GLYPH(folder, 20, 256, 208, 512),
+  [RF_ICON_CHAT] = {cell_chat, SDL_arraysize(cell_chat), 22, 12, 12, 24},
+  [RF_ICON_DOWN] = {cell_down, SDL_arraysize(cell_down), 20, 12, 12, 24},
+  [RF_ICON_CHECK] = {cell_check, SDL_arraysize(cell_check), 17, 12, 12, 24},
   [RF_ICON_NEWS] = {rec_news, SDL_arraysize(rec_news), 22, 12, 12, 24},
   [RF_ICON_CLOCK] = {rec_clock, SDL_arraysize(rec_clock), 20, 12, 12, 24},
   [RF_ICON_REPLY] = GLYPH(reply, 22, 255, 201, 515),

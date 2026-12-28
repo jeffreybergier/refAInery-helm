@@ -146,7 +146,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 #include "presentation_controls.h"
 
 static int agent_capacity(const App *app)
-{ return (int)fmax(1,(sheet_bounds(app).h-78)/58); }
+{ return (int)fmax(1,(sheet_bounds(app).h-78)/RF_CELL_HEIGHT); }
 
 static void session_menu(App *app, RFControls *pass)
 {
@@ -163,15 +163,15 @@ static void session_menu(App *app, RFControls *pass)
       int indent = child ? (int)fmin(3,child->depth)*12 : 0;
       const char *key = child ? child->key : root->session_key;
       int selected = !strcmp(key,p->thread);
-      SDL_Rect box = {s.x+16+indent,s.y+68+i*58,s.w-32-indent,52};
+      SDL_Rect box = {s.x+indent,s.y+68+i*RF_CELL_HEIGHT,s.w-indent,RF_CELL_HEIGHT};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
-      identity(app,box,0,state,"",1,0);
       const char *name = child ? child->participant : root->participant;
       char label[196];
-      snprintf(label,sizeof label,"%s  ·  %s%s",*name ? name : "Agent",child ? child->agent : "Lead",selected ? "  ·  Viewing" : "");
-      rf_label(&app->ui,label,box.x+52,box.y+6,box.w-60,1,selected ? RF_SIGNAL : RF_ACCENT);
-      rf_label(&app->ui,child ? child->title : root->title,box.x+52,box.y+26,box.w-60,1,RF_DETAIL);
+      snprintf(label,sizeof label,"%s  ·  %s",*name ? name : "Agent",child ? child->agent : "Lead");
+      rf_cell_draw(pass->paint,box,(RFCell){.style=RF_CELL_SUBTITLE,.image=CELL_AGENT,
+        .title=label,.subtitle=child ? child->title : root->title,.selected=selected,
+        .accessory=selected ? CELL_CHECK : CELL_PLAIN},state);
     }
   } else conversation_actions(app,pass);
 }
@@ -207,7 +207,7 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[4];
     RFMenu menu=floor_menu(p,items);
-    choice_menu(app,pass,chip_box(app,p->list_menu==ELEM_SORT),&menu,p->tier_open ? 222 : 152);
+    choice_menu(app,pass,chip_box(app,p->list_menu==ELEM_SORT),&menu,p->tier_open ? 252 : 174);
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;
     int w=app->width,h=reader_height(app);

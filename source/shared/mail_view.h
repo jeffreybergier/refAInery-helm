@@ -14,20 +14,6 @@ static const struct { const char *role; RFIcon icon; } mailbox_roles[] = {
   {NULL, RF_ICON_FOLDER}
 };
 
-static void mailbox_draw(App *app, const RFMailView *m, int row, int x, int y, int width, RFState state)
-{
-  const RFMailRow *item=&m->rows[row];
-  const RFTheme *t=app->theme;
-  RFIcon icon=mailbox_roles[item->folder_rank].icon;
-  int special=icon!=RF_ICON_FOLDER;
-  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x,y,width,60},t->plate);
-  if (!special && row && m->rows[row-1].folder_rank!=item->folder_rank)
-    rf_fill(app->renderer,(SDL_Rect){x+18,y,width-36,2},t->edge);
-  rf_icon(&app->ui,icon,x+34,y+30,special ? t->brass : t->dim);
-  rf_label(&app->ui,item->title,x+60,y+20,width-103,1,special ? RF_ROW_TITLE : RF_BODY);
-  rf_icon(&app->ui,RF_ICON_NEXT,x+width-26,y+30,t->dim);
-}
-
 static const char *workspace_title(RFWorkspace w)
 {
   switch (w) {
@@ -43,40 +29,55 @@ static const char *workspace_title(RFWorkspace w)
 static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int width, RFState state)
 {
   const RFMailView *m = &p->mail;
-  const char *title = NULL, *sub = "";
   if (row < 0 || row >= p->count) return;
   if (p->workspace==MAIL_READ) {
     if (m->status) rf_label(&app->ui,m->status,x+20,y+2,width-40,1,RF_BODY_MUTED);
     else mail_document_draw(app,&m->document,row,x,y,width);
     return;
   }
-  if (p->workspace == MESS_MENU) {
-    if ((size_t)row >= SDL_arraysize(workspaces)) return;
-    title = workspaces[row].title; sub = workspaces[row].subtitle;
-  } else if (m->status) title = m->status;
-  else if (row < m->count) {
-    const RFMailRow *item = &m->rows[row];
-    title = item->title; sub = item->subtitle;
-    if (p->workspace == MAIL_FOLDERS) {
-      mailbox_draw(app,m,row,x,y,width,state);
-      return;
-    }
-    if (p->workspace == MAIL_LIST) {
-      const char *sender = strstr(sub,"  ");
-      sender = sender && sender[2] ? sender+2 : title;
-      identity(app,(SDL_Rect){x,y,width,60},14,state,sender,0,item->unread);
-      rf_label(&app->ui,title,66+x,y+7,width-82,1,item->unread ? RF_ROW_TITLE : RF_BODY);
-      rf_label(&app->ui,sub,66+x,y+31,width-82,1,item->unread ? RF_NOTE : RF_NOTE_MUTED);
-      return;
+  const Pane *child=cell_destination(app,p);
+  RFCell cell={.style=RF_CELL_STANDARD,.image=CELL_SYMBOL,.accessory=CELL_DISCLOSE};
+  if (p->workspace==MESS_MENU) {
+    if ((size_t)row>=SDL_arraysize(workspaces)) return;
+    cell.style=RF_CELL_SUBTITLE;
+    cell.icon=row ? RF_ICON_CLOSED_MAIL : RF_ICON_CHAT;
+    cell.title=workspaces[row].title;
+    cell.subtitle=workspaces[row].subtitle;
+    cell.emphasized=1;
+    cell.selected=child && child->workspace==(row ? MAIL_ACCOUNTS : CHAT_LIST);
+  } else if (m->status || row>=m->count) {
+    int older=!m->status && m->next[0] && row==m->count;
+    cell.icon=older ? RF_ICON_DOWN : RF_ICON_SYNC;
+    cell.title=m->status ? m->status : older ? "Older messages" : "Refresh";
+    cell.accessory=CELL_PLAIN;
+    cell.disabled=m->loading;
+  } else {
+    const RFMailRow *item=&m->rows[row];
+    const RFMailQuery *next=child ? &child->mail.query : NULL;
+    cell.title=item->title;
+    if (p->workspace==MAIL_FOLDERS) {
+      cell.icon=mailbox_roles[item->folder_rank].icon;
+      cell.emphasized=cell.icon!=RF_ICON_FOLDER;
+      cell.muted_icon=!cell.emphasized;
+      cell.divider=!cell.emphasized && row && m->rows[row-1].folder_rank!=item->folder_rank;
+      cell.selected=next && !strcmp(next->folder,item->id);
+    } else if (p->workspace==MAIL_LIST) {
+      cell.style=RF_CELL_SUMMARY;
+      cell.image=CELL_INITIALS;
+      cell.name=cell.subtitle=item->subtitle;
+      cell.value=item->date;
+      cell.unread=item->unread;
+      cell.accessory=CELL_PLAIN;
+      cell.selected=next && !strcmp(next->key,item->id);
+    } else {
+      cell.style=RF_CELL_SUBTITLE;
+      cell.icon=RF_ICON_CLOSED_MAIL;
+      cell.subtitle=item->subtitle;
+      cell.emphasized=1;
+      cell.selected=next && !strcmp(next->account,item->id);
     }
   }
-  else title = m->next[0] && row == m->count ? "Older messages" : "Refresh";
-  if (!title) return;
-  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,(SDL_Rect){x,y,width,60},app->theme->plate);
-  rf_label(&app->ui,title,x+20,y+7,width-56,1,RF_ROW_TITLE);
-  rf_label(&app->ui,sub,x+20,y+31,width-44,1,RF_BODY_MUTED);
-  if (!m->loading || p->workspace == MESS_MENU)
-    rf_label(&app->ui,">",x+width-30,y+17,24,1,RF_ACCENT);
+  rf_cell_draw(&app->ui,(SDL_Rect){x,y,width,RF_CELL_HEIGHT},cell,state);
 }
 
 #ifdef RF_NOC_CLIENT
@@ -170,7 +171,16 @@ static int mail_project(App *app,Pane *p,int legacy)
         r->source_index=m->count-1;
       }
       r->unread=p->workspace==MAIL_LIST && !strncmp(sub,"Unread  ",8);
-      sqlite3_snprintf(sizeof r->subtitle,r->subtitle,"%!.128s",sub+(r->unread ? 8 : 0));
+      if (r->unread) sub+=8;
+      /* The cache encodes a date of at most ten bytes, two spaces, then sender. */
+      r->date[0]=0;
+      const char *sep=p->workspace==MAIL_LIST ? strstr(sub,"  ") : NULL;
+      if (sep && (size_t)(sep-sub)<sizeof r->date) {
+        memcpy(r->date,sub,(size_t)(sep-sub));
+        r->date[sep-sub]=0;
+        sub=sep+2;
+      }
+      sqlite3_snprintf(sizeof r->subtitle,r->subtitle,"%!.128s",sub);
     }
     if (p->workspace==MAIL_FOLDERS && m->count>1)
       qsort(m->rows,(size_t)m->count,sizeof *m->rows,mailbox_compare);

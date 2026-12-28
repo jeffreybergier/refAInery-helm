@@ -10,7 +10,7 @@ typedef struct {
   char account[RF_ID_SIZE], folder[RF_ID_SIZE], key[RF_ID_SIZE];
 } RFMailQuery;
 typedef struct {
-  char id[RF_ID_SIZE], title[RF_TITLE_SIZE], subtitle[RF_TITLE_SIZE];
+  char id[RF_ID_SIZE], title[RF_TITLE_SIZE], subtitle[RF_TITLE_SIZE], date[11];
   int unread, folder_rank, source_index, local;
 } RFMailRow;
 enum { MAIL_LINE_HEIGHT = 24 };

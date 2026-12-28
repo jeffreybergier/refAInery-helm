@@ -58,7 +58,7 @@ static SDL_Rect sheet_bounds(const App *app)
 }
 
 static int picker_columns(const App *app) { return app->pane->picker_view==2 ? 3 : 1; }
-static int picker_stride(const App *app) { return app->pane->picker_view==2 ? 82 : 48; }
+static int picker_stride(const App *app) { return app->pane->picker_view==2 ? 82 : RF_CELL_HEIGHT; }
 static int picker_row_cap(const App *app)
 {
   SDL_Rect s=sheet_bounds(app);
@@ -70,6 +70,7 @@ static SDL_Rect picker_row_box(const App *app,int i)
 {
   SDL_Rect s=sheet_bounds(app);
   int cols=picker_columns(app), w=(s.w-24)/cols, h=picker_stride(app);
+  if (cols==1) return (SDL_Rect){s.x,s.y+66+i*h,s.w,h};
   return (SDL_Rect){s.x+12+i%cols*w,s.y+66+i/cols*h,w-2,h-2};
 }
 

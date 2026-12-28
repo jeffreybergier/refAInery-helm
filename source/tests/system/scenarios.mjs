@@ -380,7 +380,11 @@ add('HELM-FLOOR-001','Select scope and sort, then toggle unread',list,async ({dr
   await d.wait(s=>!has(s,'Oldest') && has(s,'Newest'),'outside tap dismisses without opening row');
   await d.click('Newest'); await d.click('Oldest');
   await d.wait(s=>has(s,'Oldest') && !has(s,'Newest'),'oldest selected');
-  await d.click('Goals'); await d.click('Pi');
+  await d.click('Goals');
+  // The session summary also says Pi. Wait for the actual choice, not its metadata.
+  const scope=await d.wait(s=>control(s,'Pi'),'Pi scope choice');
+  assert.equal(control(scope,'Pi').h,60);
+  await d.click('Pi');
   const pi=await d.label('Standalone Pi'); assert.ok(has(pi,'Pi') && !has(pi,'Fixture FLOOR'));
   await d.click('Pi'); await d.click('All');
   const all=await d.wait(s=>has(s,'Fixture FLOOR') && has(s,'Standalone Pi'),'both scopes');

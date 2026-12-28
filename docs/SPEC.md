@@ -24,6 +24,16 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 - The default art direction is oxidized brass, old enamel, and soot, with readable text, conventional controls and minimal motion in dense screens. Theme tokens and ornamental rendering are separate from app state. Keep all workflows usable independently of color.
 - Use Altivec conventions, warning-as-error Clang builds and zero Clang Static Analyzer findings. Both target builds and the packaged SDL code must meet the agreed warning policy. The iOS 6 VM proves runtime behavior, not iOS 5 compatibility or real-device performance.
 
+## List cells (RF-SW-HELM-019)
+
+Use `source/shared/cell.h` for whole-row presentation. `RFListView` still owns scrolling, clipping and viewport math. Choose a style for the content, not the module:
+
+- **Standard** centers a title vertically, with optional count and accessory. Use for mailboxes, REC collections and healthy feeds, choices, Refresh and Older messages. Actions do not have disclosure chevrons.
+- **Subtitle** adds one description. Use for workspaces, accounts, agents, packs, failed feeds and articles.
+- **Summary** independently reserves trailing space on each line for a date and optional service or status. Use for chats, sessions and mail envelopes. A missing value returns that space to the text.
+
+Rows are 60 logical units high except in height-constrained popovers. An image slot shifts the text inset from 16 to 64. Unread uses a bold 17-unit title, tinted background, leading stripe and dot. A trailing stripe marks the open destination in a visible parent pane, independently of unread state. Themes change colors, not geometry. Keep rich timelines, reader documents, action sheets, grids, dashboards and Home artwork independent.
+
 ## Global sync health (RF-SW-HELM-008)
 
 Show one tappable header icon across the connected pane strip, none in synthetic previews. Green circle: current and idle. Static green arrows: connecting, loading selected history, manually refreshing or actively replicating history or Mail. Routine unchanged checks do not trigger the arrows. Yellow triangle overrides both green icons when a check is stale, one subsystem is unavailable, or outbox reconciliation needs attention. Red octagon takes precedence when both core lists are unreachable or denied, or the worker stops. Routine polling, background hydration, queued sends and profile permissions do not change the color.

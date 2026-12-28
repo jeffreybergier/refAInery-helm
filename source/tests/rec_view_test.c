@@ -19,13 +19,16 @@ static int count_edge(App *a,int row,int divider)
   rec_draw(a,a->pane,row,0,0,360,RF_STATE_NORMAL);
   Uint32 pixels[60][360];
   assert(!SDL_RenderReadPixels(a->renderer,&rect,SDL_PIXELFORMAT_ARGB8888,pixels,sizeof pixels[0]));
-  assert((pixels[0][90]!=pixels[0][0])==divider);
+  /* Ordinary separators start at the title; only the section divider spans the icon slot. */
+  assert(pixels[0][90]!=pixels[0][0]);
+  assert((pixels[0][34]!=pixels[0][0])==divider);
+  assert((pixels[1][90]!=pixels[0][0])==divider);
   for (int x=320;x>=256;--x) for (int y=12;y<48;++y)
     if (pixels[y][x]!=pixels[0][0]) return x;
   return -1;
 }
 
-// @relation(RF-SWT-REC-006, scope=line, role=Test)
+// @relation(RF-SWT-REC-006, RF-SWT-HELM-010, scope=line, role=Test)
 static void check_collections(App *a)
 {
   assert(sqlite3_exec(a->store.db,"INSERT INTO rec_sources VALUES"

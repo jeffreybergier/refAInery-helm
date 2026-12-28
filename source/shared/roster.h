@@ -30,46 +30,49 @@ static const char *conversation_name(const RFThread *row, char *out)
   return out;
 }
 
-/* List, search results and participant picker share a leading identity,
- * two text baselines and a separate unread marker. */
-static void identity(App *app, SDL_Rect bounds, int inset, RFState state, const char *name,
-                     int agent, int unread)
+/* A wide parent follows its child by identity, never by a stale row index. */
+static const Pane *cell_destination(const App *app, const Pane *parent)
 {
-  SDL_Renderer *r = app->renderer;
-  const RFTheme *t = app->theme;
-  SDL_Rect rect = {bounds.x + inset, bounds.y, bounds.w - 2*inset, bounds.h};
-  int x = rect.x + 22, y = rect.y + rect.h / 2;
-  SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
-  if (unread) {
-    bg = t == &rf_cleanroom ? (SDL_Color){224,239,255,255} : (SDL_Color){64,45,57,255};
-    if (state != RF_STATE_NORMAL) bg = t->edge;
-  }
-  rf_fill(r, bounds, bg);
-  if (t == &rf_cleanroom)
-    rf_fill(r, (SDL_Rect){rect.x+52,rect.y+rect.h-1,rect.w-52,1}, t->edge);
-  if (unread || state == RF_STATE_PRESSED)
-    rf_fill(r, (SDL_Rect){rect.x-5,rect.y+2,4,rect.h-4}, t->brass);
-  if (agent) {
-    rf_icon(&app->ui,RF_ICON_DISC,x,y,t == &rf_cleanroom ? (SDL_Color){221,235,255,255} : (SDL_Color){67,46,54,255});
-    rf_icon(&app->ui,RF_ICON_ROBOT,x,y,t->brass);
-  } else {
-    unsigned hash = 0;
-    for (const char *s=name; *s; ++s) hash = hash*31 + (unsigned char)*s;
-    SDL_Color tint = t == &rf_cleanroom ? (SDL_Color){211,237,232,255} : (SDL_Color){38,68,73,255};
-    rf_icon(&app->ui,RF_ICON_DISC,x,y,hash % 2 ? tint : t->edge);
-    char initials[48] = "?";
-    size_t n = text_cluster(name,strlen(name));
-    if (n && n < sizeof initials) {
-      memcpy(initials,name,n);
-      const char *last = strrchr(name,' ');
-      if (n == 1 && last && last[1] && (unsigned char)last[1] < 128) initials[n++] = last[1];
-      initials[n] = 0;
+  int next=depth_of(app,parent)+1;
+  return app->multi && next<=app->leaf ? &app->panes[next] : NULL;
+}
+
+static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
+{
+  char age[32]="";
+  if (u->updated) fmt_age(age,sizeof age,u->updated);
+  int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
+  rf_cell_draw(&app->ui,box,(RFCell){
+    .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .value=age,
+    .subtitle=*u->preview ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session",
+    .detail=*u->status ? u->status : "Pi", .unread=u->unread,
+    .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,
+    .selected=child && !strcmp(child->group,u->key)
+  },state);
+}
+
+static void conversation_cell(App *app, SDL_Rect box, const RFThread *item, const Pane *list,
+                              const Pane *child, RFState state)
+{
+  char name[RF_TITLE_SIZE],age[32]="",text[48];
+  if (item->key.time) fmt_age(age,sizeof age,item->key.time);
+  int agent=list->module==RF_FLOOR || !strcmp(item->kind,"agent") || !strcmp(item->kind,"bot");
+  RFCell cell={.style=RF_CELL_SUMMARY, .image=agent ? CELL_AGENT : CELL_INITIALS,
+    .title=conversation_name(item,name), .value=age, .detail=service_badge(item,list->service),
+    .detail_tone=CELL_SIGNAL, .unread=item->unread,
+    .subtitle=*item->preview ? item->preview : "No cached messages",
+    .selected=child && !strcmp(child->thread,item->id)};
+  /* One bounded committed-state lookup per visible MESS row; accepted sends never mark. */
+  if (app->networked && list->module==RF_MESS) {
+    int urgent=0;
+    RFSendState mark=RF_QUEUED;
+    if (rf_store_thread_send_state(&app->store,list->module,item->id,(int64_t)time(NULL)-86400,
+                                   &urgent,&mark)==SQLITE_OK && urgent) {
+      snprintf(text,sizeof text,"OUTBOX · %s",outbox_label(mark));
+      cell.subtitle=text;
+      if (mark==RF_FAILED) cell.subtitle_tone=CELL_ALERT;
     }
-    rf_label(&app->ui,initials,x-(n==1?5:9),y-8,25,1,RF_DETAIL_TITLE);
   }
-  if (unread) {
-    rf_icon(&app->ui,RF_ICON_HALO,x+13,y+12,bg);
-    rf_icon(&app->ui,RF_ICON_DOT,x+13,y+12,t->brass);
-  }
+  rf_cell_draw(&app->ui,box,cell,state);
 }
 #endif

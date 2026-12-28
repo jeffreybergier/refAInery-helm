@@ -631,7 +631,7 @@ static void fmt_age(char *out, size_t size, int64_t t)
 }
 
 static int pane_row_height(const Pane *p)
-{ return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? 60 : 86; }
+{ return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? RF_CELL_HEIGHT : 86; }
 static int row_height(const App *app) { return pane_row_height(app->pane); }
 static int tools_visible(const App *app)
 {
@@ -1012,6 +1012,7 @@ static const char *outbox_label(RFSendState status)
 }
 
 #include "chat.h"
+#include "cell.h"
 #include "roster.h"
 #include "mail_view.h"
 #include "rec_view.h"
@@ -1037,56 +1038,18 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     chat_draw(rc, row, y, width, dx, theme);
     return;
   }
-  if (rows.kind == RF_ROWS_SESSIONS) {
-    int idx = rf_rows_slot(rows, row);
-    if (idx < 0) return;
-    const RFUnit *u = &rows.units[idx];
-    identity(app, (SDL_Rect){dx,y,width,height}, 14, row_state(ctx,row), u->title, 1, u->unread);
-    char age[32] = "";
-    if (u->updated) fmt_age(age, sizeof age, u->updated);
-    int right = width - 95 + dx;
-    rf_label(&app->ui, u->title, 66 + dx, y + 8, width - 168, 1, u->unread ? RF_ROW_TITLE : RF_BODY);
-    rf_label(&app->ui, age, right, y + 11, 82, 1, u->unread ? RF_ACCENT : RF_CAPTION);
-    const char *preview = u->preview[0] ? u->preview : u->has_session ? "No messages yet" : "Waiting for a session";
-    rf_label(&app->ui, preview, 66 + dx, y + 31, width - 168, 1, u->unread ? RF_NOTE : RF_NOTE_MUTED);
-    int alert = !strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
-    rf_label(&app->ui, u->status[0] ? u->status : "Pi", right, y + 33, 84, 1,
-             alert ? RF_CAPTION_ALERT : !strcmp(u->status,"running") ? RF_STATUS : RF_CAPTION);
+  if (rows.kind == RF_ROWS_SESSIONS || rows.kind == RF_ROWS_THREADS) {
+    int idx=rf_rows_slot(rows,row);
+    if (idx<0) return;
+    const Pane *list=&app->panes[rc->view->depth];
+    const Pane *child=rc->outgoing ? NULL : cell_destination(app,list);
+    SDL_Rect box={dx,y,width,height};
+    if (rows.kind==RF_ROWS_SESSIONS)
+      session_cell(app,box,&rows.units[idx],child,row_state(ctx,row));
+    else conversation_cell(app,box,&rows.threads[idx],list,child,row_state(ctx,row));
     return;
   }
-  if (rows.kind == RF_ROWS_THREADS) {
-    int idx = rf_rows_slot(rows, row);
-    if (idx < 0) return;
-    const RFThread *item = &rows.threads[idx];
-    int agent = rc->view->module == RF_FLOOR || !strcmp(item->kind,"agent") || !strcmp(item->kind,"bot");
-    char name[RF_TITLE_SIZE];
-    const char *title = conversation_name(item,name);
-    const char *badge = service_badge(item,app->panes[rc->view->depth].service);
-    identity(app, (SDL_Rect){dx,y,width,height}, 14, row_state(ctx,row), title, agent, item->unread);
-    char age[32] = "";
-    if (item->key.time) fmt_age(age,sizeof age,item->key.time);
-    rf_label(&app->ui,title,66+dx,y+7,width-157,1,item->unread ? RF_ROW_TITLE : RF_BODY);
-    rf_label(&app->ui,age,width-84+dx,y+10,72,1,item->unread ? RF_ACCENT : RF_CAPTION);
-    if (badge) rf_label(&app->ui,badge,width-84+dx,y+32,72,1,RF_SIGNAL);
-    const char *preview = *item->preview ? item->preview : "No cached messages";
-    RFTextStyle tone = item->unread ? RF_NOTE : RF_NOTE_MUTED;
-    char text[48];
-    /* MESS only: a small outbox marker projected from committed SQLite
-     * state (one bounded index-local read per visible row, the same
-     * pattern as the reaction summaries). Accepted sends never mark. */
-    if (app->networked && rc->view->module == RF_MESS) {
-      int urgent = 0;
-      RFSendState mark = RF_QUEUED;
-      if (rf_store_thread_send_state(&app->store, rc->view->module, item->id,
-                                     (int64_t)time(NULL) - 86400,
-                                     &urgent, &mark) == SQLITE_OK && urgent) {
-        (void)snprintf(text, sizeof text, "OUTBOX · %s", outbox_label(mark));
-        preview = text;
-        tone = mark == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION;
-      }
-    }
-    rf_label(&app->ui,preview,66+dx,y+31,width-(badge ? 157 : 84),1,tone);
-  } else if ((long)row < rc->view->count) {
+  if ((long)row < rc->view->count) {
     int idx = rf_rows_slot(rows, rc->view->count - 1 - (long)row);
     if (idx < 0) return;
     const RFEntry *item = &rows.entries[idx];

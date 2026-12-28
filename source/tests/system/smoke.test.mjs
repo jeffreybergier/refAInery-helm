@@ -115,6 +115,33 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
   },{mailSync});
 });
 
+// @relation(RF-SWT-HELM-010, scope=line, role=Test)
+test('shared cells align titles, separate mail metadata and distinguish actions', {timeout:35000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(320);
+    await d.click('MESS');
+    for (const title of ['Mail','Test & Mail','Inbox','Test letter','Read letter','Older messages','Refresh']) {
+      const s=await d.label(title);
+      const row=s.labels.find(l=>l.screen===s.leaf && l.text===title);
+      assert.equal(row.x,64,title);
+      assert.equal(row.size,17,title);
+      assert.ok(!s.labels.some(l=>l.text==='>'));
+      if (title==='Mail') assert.ok(s.labels.some(l=>l.text==='Accounts and mailboxes' && l.x===64 && l.size===14));
+      if (title==='Test letter') {
+        const sender=s.labels.find(l=>l.text==='test@example.org');
+        const date=s.labels.find(l=>l.text==='2026-12-27');
+        assert.ok(sender && sender.x===row.x && sender.size===14 && sender.y>row.y);
+        assert.ok(date && date.x>row.x && date.size<=13);
+      }
+      if (title==='Inbox' || title==='Refresh') {
+        const pixels=await d.count([191,188,204],{x:290,y:row.y,w:26,h:26});
+        assert.equal(pixels>0,title==='Inbox',title);
+      }
+      if (['Mail','Test & Mail','Inbox'].includes(title)) await d.click(title);
+    }
+  });
+});
+
 test('Mail groups role icons ahead of ordinary folders, including yearly archives', {timeout:30000}, async()=>{
   await withBrowser(async ({driver:d})=>{
     await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
@@ -249,8 +276,12 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const band={x:list.x+70,y:list.top+2,w:220,h:54};
     assert.ok(await d.count([64,45,57],band)>1000);
     assert.equal(await d.count([64,45,57],{...band,y:band.y+60}),0);
+    const marker={x:list.width-4,y:list.top+8,w:4,h:40};
+    assert.ok(await d.count([255,163,120],marker)>40);
     await d.at(list.x+120,list.top+80);
     await d.label('Second body');
+    assert.equal(await d.count([255,163,120],marker),0);
+    assert.ok(await d.count([255,163,120],{...marker,y:marker.y+60})>40);
     await d.resize(390);
     const narrow=await d.label('Second body');
     assert.deepEqual(narrow.panes.map(p=>p.screen),[5]);

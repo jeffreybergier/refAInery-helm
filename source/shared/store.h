@@ -10,8 +10,16 @@
 #define RF_TITLE_SIZE 513
 #define RF_ROOT_LIMIT 32
 typedef struct {
-  int count, selected;
+  char id[129], name[RF_TITLE_SIZE];
+  uint32_t roots;
+  unsigned supported;
+  int base, level;
+} RFThinkingRole;
+#define RF_ROLE_LIMIT 64
+typedef struct {
+  int count, selected, priority, bound, nroles;
   char ids[RF_ROOT_LIMIT][129], names[RF_ROOT_LIMIT][RF_TITLE_SIZE];
+  RFThinkingRole roles[RF_ROLE_LIMIT];
 } RFRoots;
 #define RF_TEXT_SIZE 3073
 /* Largest flat-encoded compose artwork selection (see parts.h): 16 entries of

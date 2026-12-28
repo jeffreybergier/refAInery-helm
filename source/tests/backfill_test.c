@@ -17,7 +17,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
 {
   if (!strcmp(path,"/api/roots")) {
     assert(!body && sqlite3_get_autocommit(db.db));
-    r->data=strdup("{\"defaultRoot\":\"local\",\"roots\":[\"paid\",\"local\"],\"agents\":[{\"id\":\"worker\"},{\"id\":\"paid\",\"name\":\"Paid\"},{\"id\":\"local\",\"name\":\"Local\"}]}");
+    r->data=strdup("{\"defaultRoot\":\"local\",\"roots\":[\"paid\",\"local\"],\"agents\":[{\"id\":\"worker\",\"thinkingLevels\":[\"off\",\"high\"],\"thinkingLevel\":\"high\"},{\"id\":\"paid\",\"name\":\"Paid\",\"allowedAgents\":[\"worker\"],\"thinkingLevels\":[\"high\",\"max\"],\"thinkingLevel\":\"high\"},{\"id\":\"local\",\"name\":\"Local\"}]}");
     r->length=strlen(r->data); r->status=200; return 1;
   }
   if (noc->origin && !strncmp(noc->origin, "mail", 4)) {
@@ -33,7 +33,10 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   if (noc->origin && !strcmp(noc->origin, "expired")) { r->status = 401; return 1; }
   if (noc->origin && !strcmp(noc->origin, "crash")) {
     assert(body && sqlite3_get_autocommit(db.db));
-    if (!strcmp(path,"/api/requests")) assert(strstr(body,"\"root\":\"paid\""));
+    if (!strcmp(path,"/api/requests")) {
+      assert(strstr(body,"\"root\":\"paid\"") && strstr(body,"\"priority\":\"background\""));
+      assert(strstr(body,"\"timeBound\":\"4h\"") && strstr(body,"\"paid\":\"max\"") && strstr(body,"\"worker\":\"off\""));
+    }
     else assert(!strstr(body,"\"root\":"));
     _exit(73); /* server received POST, client dies before recording ACK */
   }
@@ -246,8 +249,19 @@ int main(void)
       RFRoots roots={0};
       assert(rf_noc_roots(&noc,&db) && rf_store_roots(&db,&roots));
       assert(roots.count==2 && roots.selected==1 && !strcmp(roots.names[0],"Paid"));
-      assert(!rf_noc_queue_goal(&db,"goal","worker"));
-      assert(rf_noc_queue_goal(&db,"goal",roots.ids[0]));
+      assert(roots.nroles==3 && !roots.priority && !roots.bound);
+      roots.selected=0; roots.priority=2; roots.bound=2;
+      assert(!strcmp(roots.roles[0].id,"paid") && !strcmp(roots.roles[1].id,"worker"));
+      roots.roles[0].level=6; roots.roles[1].level=0;
+      assert(rf_goal_save(&db,&roots));
+      memset(&roots,0,sizeof roots);
+      assert(rf_store_roots(&db,&roots) && roots.selected==0 && roots.priority==2 && roots.bound==2);
+      assert(roots.roles[0].level==6 && roots.roles[1].level==0);
+      roots.roles[1].level=6;
+      assert(!rf_noc_queue_goal(&db,"goal",&roots));
+      roots.roles[1].level=0;
+      assert(rf_noc_queue_goal(&db,"goal",&roots));
+      assert(!count("SELECT count(*) FROM noc_goal_settings"));
       assert(sqlite3_exec(db.db,"DELETE FROM noc_roots",NULL,NULL,NULL)==SQLITE_OK);
     }
     if (i >= 2) assert(rf_noc_queue_floor_action(&db, i == 2 ? RF_NOC_REPLY : i == 3 ? RF_NOC_STEER : RF_NOC_PROMPT,

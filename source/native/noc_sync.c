@@ -160,30 +160,16 @@ int rf_noc_roots(const RFNoc *noc, RFStore *db)
       sqlite3_bind_text(q,2,name && *name ? name : id,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
       sqlite3_bind_int(q,3,preferred)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
   }
-  sqlite3_finalize(q); cJSON_Delete(doc);
+  sqlite3_finalize(q); q=NULL;
+  char *data=agents ? cJSON_PrintUnformatted(agents) : NULL;
+  ok=ok && (!agents || data) && sqlite3_prepare_v2(db->db,"INSERT OR REPLACE INTO noc_goal_catalog VALUES(1,?1)",-1,&q,NULL)==SQLITE_OK &&
+    sqlite3_bind_text(q,1,data ? data : "[]",-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+  sqlite3_finalize(q); cJSON_free(data); cJSON_Delete(doc);
   if (ok && (!n || found) && rf_store_commit(db)==SQLITE_OK) return 1;
   (void)rf_store_rollback(db); return 0;
 }
 
-int rf_store_roots(RFStore *db, RFRoots *roots)
-{
-  sqlite3_stmt *q=NULL;
-  if (sqlite3_prepare_v2(db->db,"SELECT id,name,preferred FROM noc_roots ORDER BY rowid",-1,&q,NULL)!=SQLITE_OK) return 0;
-  RFRoots next={0};
-  int rc, selected=-1;
-  while ((rc=sqlite3_step(q))==SQLITE_ROW && next.count<RF_ROOT_LIMIT) {
-    int i=next.count++;
-    utf8_copy(next.ids[i],sizeof next.ids[i],(const char *)sqlite3_column_text(q,0));
-    utf8_copy(next.names[i],sizeof next.names[i],(const char *)sqlite3_column_text(q,1));
-    if (sqlite3_column_int(q,2)) next.selected=i;
-    if (roots->count && !strcmp(roots->ids[roots->selected],next.ids[i])) selected=i;
-  }
-  sqlite3_finalize(q);
-  if (rc!=SQLITE_DONE) return 0;
-  if (selected>=0) next.selected=selected;
-  *roots=next;
-  return 1;
-}
+#include "goal_catalog.h"
 
 static void fill_session(RFSession *s, const cJSON *session)
 {

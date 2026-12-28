@@ -7,6 +7,7 @@ static int dismiss_id(const Pane *p)
     case PRESENT_CANCEL: return ELEM_KEEP;
     case PRESENT_TRASH: return ELEM_MAIL_CANCEL;
     case PRESENT_PHOTO: return ELEM_PHOTO_DONE;
+    case PRESENT_GOAL: return p->list_menu ? ELEM_LIST_DISMISS : ELEM_GOAL_CANCEL;
     case PRESENT_MENU: return ELEM_LIST_DISMISS;
     case PRESENT_REPLY: return ELEM_REPLYCLOSE;
     case PRESENT_PACKS: return ELEM_PICKERCLOSE;
@@ -23,6 +24,7 @@ static void dismiss_presentation(App *app,int id,Uint32 now)
 {
   RFPresentation *layer=app_layer(app) ? &app->overlay : &app->pane->presentation;
   if (layer->dismiss) return;
+  if (!app_layer(app) && app->pane->goal_open) { activate_control(app,id); return; }
   if (!app->animate_feedback || !layer->kind || layer->moving) {
     activate_control(app,id);
     return;
@@ -66,7 +68,16 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
 static void sheet_scroll(App *app,int delta)
 {
   Pane *p=app->pane;
-  if (p->reader.text) reader_scroll(&p->reader,app->width,reader_height(app),delta);
+  if (p->goal_open) {
+    p->sheet_delta+=delta;
+    int steps=p->sheet_delta/44;
+    p->sheet_delta%=44;
+    if (p->list_menu) p->menu_focus=SDL_max(0,SDL_min(menu_count(p)-1,p->menu_focus+steps));
+    else {
+      GoalLayout g=goal_layout(app);
+      p->goal_first=SDL_max(0,SDL_min(g.rows-g.visible,g.first+steps));
+    }
+  } else if (p->reader.text) reader_scroll(&p->reader,app->width,reader_height(app),delta);
   else if (p->stats_open) stats_move(app,delta);
   else if (p->agents_open || p->picker_view) {
     int stride=p->agents_open ? RF_CELL_HEIGHT : picker_stride(app);
@@ -121,6 +132,7 @@ static void layer_key(App *app,SDL_Keycode key)
   if (global || p->presentation.dismiss) return;
   if (p->tier_open || p->list_menu) {
     int count=menu_count(p);
+    if (!count) return;
     if (key==SDLK_UP || key==SDLK_DOWN) {
       p->menu_focus=(p->menu_focus+count+(key==SDLK_UP ? -1 : 1))%count;
       app->dirty=1;

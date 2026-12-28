@@ -412,27 +412,39 @@ add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})
   await d.click('Close'); await d.wait(s=>!s.editor && has(s,'Find'),'dismiss native search');
 });
 add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
-  const s=await floor(d), goal=control(s,'Goal'), toolbar=control(s,'Goals');
-  assert.ok(goal.disabled && goal.y+goal.h<=toolbar.y && toolbar.y+toolbar.h<=s.height);
+  await floor(d); await d.click('New Goal');
+  const s=await d.wait(s=>has(s,'Local') && has(s,'Submit Goal'),'new goal dialog');
+  assert.ok(control(s,'Submit Goal').disabled && has(s,'User Initiated') && has(s,'Unlimited'));
   const draft='Synthetic goal\nSecond line';
   await d.click('Describe a new goal…'); await d.fill(draft);
-  await d.wait(s=>s.editor?.y<goal.y,'multiline goal grows up');
-  await capture('goal'); await d.click('Find'); await d.fill('z');
+  await d.click('Done'); await d.click('Local');
+  const menu=await d.wait(s=>has(s,'Planner'),'eligible agents');
+  assert.ok(!has(menu,'Worker only'));
+  await d.click('Planner'); await d.label('Medium');
+  await d.click('High'); await d.click('Max');
+  await d.click('Medium'); await d.click('Off');
+  await d.click('Planner'); await d.click('Local');
+  await d.wait(s=>has(s,'High') && !has(s,'Off') && !has(s,'Max'),'unreachable workers hidden');
+  await d.click('Local'); await d.click('Planner');
+  await d.wait(s=>has(s,'Max') && has(s,'Off'),'role settings restored');
+  await d.click('User Initiated'); await d.click('Background');
+  await d.click('Unlimited'); await d.click('4 hours');
+  await capture('goal'); await d.click('Cancel'); await d.click('Find'); await d.fill('z');
   await d.press('Control+Enter'); await d.label('No matching sessions');
   assert.ok(!f.events.some(e=>e.kind==='floor.submit'));
   await d.click('Close');
-  await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.edit();
+  await d.label('Fixture FLOOR'); await d.reload(); await floor(d); await d.resize(375); await d.click('New Goal');
+  await d.wait(s=>has(s,'Planner') && has(s,'Background') && has(s,'4 hours') && has(s,'Max') && has(s,'Off'),'restored settings');
+  await capture('narrow-goal'); await d.edit();
   await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
-  await d.click('Local');
-  const menu=await d.wait(s=>has(s,'Planner'),'eligible agents');
-  assert.ok(!has(menu,'Worker only'));
-  await capture('root-menu');
-  await d.click('Planner');
-  await d.wait(s=>!has(s,'Local') && has(s,'Planner'),'selected goal agent');
-  await d.click('Goal');
-  await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'Describe a new goal…') &&
+  await d.click('Submit Goal');
+  await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'New Goal') &&
     f.events.some(e=>e.kind==='floor.submit'),'submitted without leaving list');
-  assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>[e.goal,e.root]),[[draft,'other']]);
+  assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>[e.goal,e.root,e.priority,e.timeBound,e.thinkingLevels]),
+    [[draft,'other','background','4h',{other:'max',worker:'off'}]]);
+  await d.click('New Goal');
+  await d.wait(s=>has(s,'Local') && has(s,'User Initiated') && has(s,'Unlimited') &&
+    has(s,'Describe a new goal…') && control(s,'Submit Goal')?.disabled,'fresh defaults after send');
 });
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);

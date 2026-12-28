@@ -324,23 +324,24 @@ int main(void)
   CHECK(list_top(app) == 44 && header_icon(app,0).y == 0);
   int pane_width = app->width;
   app->pane->roots=(RFRoots){.count=2,.ids={"gufo","astra"},.names={"GUFO","Astra"}};
+  SDL_Rect frame;
+  CHECK(!box_for(app,ELEM_COMPOSER,&frame) && box_for(app,ELEM_NEW_GOAL,&frame));
+  activate_control(app,ELEM_NEW_GOAL);
   for (int width = 320; width <= 430; ++width) {
     app->width = width;
-    SDL_Rect field = composer_box(app), button = queue_box(app);
-    SDL_Rect root=root_box(app);
-    CHECK(field.x+field.w<=root.x && root.x+root.w<=button.x);
+    SDL_Rect field = composer_box(app), button = queue_box(app), root;
+    CHECK(box_for(app,ELEM_ROOT,&root) && field.y+field.h<=root.y && root.y+root.h<=button.y);
     CHECK(hit(app,root.x+3,root.y+3)==ELEM_ROOT);
-    CHECK(chip_box(app, 0).x == field.x);
-    int right = field.x - 4;
+    int right = chip_box(app,0).x - 4;
     for (int i = 0; i < 4; ++i) {
       SDL_Rect chip = chip_box(app, i);
       CHECK(chip.x == right + 4);
       right = chip.x + chip.w;
     }
-    CHECK(right == button.x + button.w);
+    CHECK(right<=width && button.x+button.w<=width);
   }
   app->width = pane_width;
-  SDL_Rect frame, goal_field = composer_box(app), goal = queue_box(app);
+  SDL_Rect goal_field = composer_box(app), goal = queue_box(app);
   CHECK(hit(app, goal_field.x, goal_field.y) == ELEM_COMPOSER);
   CHECK(!compose_ready(app));
   strcpy(app->pane->draft, "one\ntwo");
@@ -349,13 +350,30 @@ int main(void)
   activate_control(app,ELEM_ROOT_OPTION+1);
   CHECK(app->pane->roots.selected==1 && !strcmp(app->pane->draft,"one\ntwo"));
   CHECK(hit(app, goal.x, goal.y) == ELEM_QUEUE);
-  CHECK(list_top(app) + list_height(app) <= goal_field.y);
-  CHECK(goal.y + goal.h <= chip_box(app, 0).y);
+  activate_control(app,ELEM_PRIORITY);
+  activate_control(app,ELEM_ROOT_OPTION+2);
+  activate_control(app,ELEM_GOAL_CANCEL);
+  CHECK(!app->pane->goal_open && !compose_ready(app));
+  activate_control(app,ELEM_NEW_GOAL);
+  CHECK(app->pane->roots.priority==2 && !strcmp(app->pane->draft,"one\ntwo"));
+  int saved_height=app->height;
+  app->height=320;
+  app->pane->roots.nroles=4;
+  for (int i=0;i<4;++i) {
+    RFThinkingRole *role=&app->pane->roots.roles[i];
+    role->roots=2; role->supported=1u<<4; role->base=role->level=4;
+  }
+  CHECK(goal_layout(app).rows==7 && box_for(app,ELEM_GOAL_NEXT,&frame));
+  for (int i=0;i<7;++i) goal_move(app,1);
+  CHECK(box_for(app,ELEM_LEVEL+3,&frame) && frame.y+frame.h<=queue_box(app).y);
+  app->pane->roots.selected=0;
+  CHECK(goal_layout(app).rows==3);
+  app->height=saved_height;
   CHECK(chip_box(app, 0).y + chip_box(app, 0).h <= app->height);
   app->pane->writing = 1;
   app->text_pane = app->pane;
-  CHECK(editor_visible(app) && editor_frame(app).y < goal_field.y && queue_box(app).y == goal.y);
-  stop_text(app);
+  CHECK(editor_visible(app) && editor_frame(app).y == goal_field.y && queue_box(app).y == goal.y);
+  activate_control(app,ELEM_GOAL_CANCEL);
   app->pane->search_on = 1;
   SDL_Rect search = search_box(app);
   int field = hit(app, search.x, search.y);

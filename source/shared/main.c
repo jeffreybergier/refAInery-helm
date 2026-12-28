@@ -165,6 +165,7 @@ typedef struct {
   int agents_open, more_open, agent_first, agent_root, agent_begin, agent_count;
   int search_on, list_menu;
   RFRoots roots;
+  int goal_open,goal_first,goal_focus;
   char search[RF_SMALL_SIZE];
   int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
   char cancel_target[RF_OPERATION_SIZE];
@@ -345,7 +346,7 @@ static int mail_writable(const App *app,const Pane *p)
 { return app->networked && app->writable && p->workspace==MAIL_READ && p->mail.local; }
 
 static int has_composer(const Pane *p)
-{ return p->mail.draft || p->screen == DETAIL || (floor_list(p) && !p->search_on); }
+{ return p->mail.draft || p->screen == DETAIL || p->goal_open; }
 
 static void stop_text(App *app)
 {
@@ -672,7 +673,7 @@ static int caption_height(const App *app)
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
-  if (!has_composer(p) || !p->writing) return 0;
+  if (p->goal_open || !has_composer(p) || !p->writing) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
     return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - caption_height(app) - toolbar_height(app) - 48));
@@ -779,29 +780,23 @@ static SDL_Rect card_box(const App *app, int i)
 static SDL_Rect stats_close_box(const App *app)
 { return (SDL_Rect){app->width-80,6,72,44}; }
 enum { SEND_WIDTH = 83, SEND_GAP = 8 };
-static int root_width(const App *app)
-{
-  return sessions_mode(app) && app->writable && !app->pane->search_on ? SDL_min(128,SDL_max(80,app->width/4)) : 0;
-}
+enum { ELEM_NEW_GOAL=90, ELEM_GOAL_CANCEL, ELEM_GOAL_PREV, ELEM_GOAL_NEXT, ELEM_GOAL_DONE,
+       ELEM_ROOT, ELEM_PRIORITY, ELEM_BOUND, ELEM_ROOT_OPTION=100, ELEM_LEVEL=150 };
+#include "goal_form.h"
 static SDL_Rect composer_box(const App *app)
 {
+  if (app->pane->goal_open) return goal_layout(app).field;
   SDL_Rect field = search_box(app);
   field.w -= SEND_WIDTH + SEND_GAP;
-  if (root_width(app)) field.w -= root_width(app) + SEND_GAP;
   field.h += composer_extra(app);
   return field;
 }
 static SDL_Rect queue_box(const App *app)
 {
+  if (app->pane->goal_open) return goal_layout(app).submit;
   SDL_Rect field=composer_box(app);
   int h = app->editor_fraction > 0 ? (int)fmax(35, field.h / 2) : 35;
-  return (SDL_Rect){ search_box(app).x + search_box(app).w - SEND_WIDTH, field.y + field.h - h, SEND_WIDTH, h };
-}
-static SDL_Rect root_box(const App *app)
-{
-  SDL_Rect b=queue_box(app);
-  b.w=root_width(app); b.x-=b.w+SEND_GAP;
-  return b;
+  return (SDL_Rect){field.x+field.w+SEND_GAP,field.y+field.h-h,SEND_WIDTH,h};
 }
 #include "presentation.h"
 
@@ -823,7 +818,6 @@ typedef enum {
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_MESS_READ,
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
   ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
-  ELEM_ROOT = 99, ELEM_ROOT_OPTION,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   ELEM_SERVICE0 = 1032,
   /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
@@ -1391,7 +1385,7 @@ static int compose_ready(const App *app)
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
   return composer_allowed(app, app->pane) && !app->pane->view_root[0] &&
-    (!sessions_mode(app) || app->pane->roots.count) &&
+    (!sessions_mode(app) || (app->pane->goal_open && !app->pane->list_menu && app->pane->roots.count)) &&
     (!app->pane->steer || app->pane->can_cancel) &&
     !app->pane->composing &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
@@ -1507,7 +1501,7 @@ static int queue_draft(App *app)
     }
     if (floor_list(app->pane)) {
       const RFRoots *roots=&app->pane->roots;
-      return roots->count && rf_noc_queue_goal(&app->store,app->pane->draft,roots->ids[roots->selected]);
+      return roots->count && rf_noc_queue_goal(&app->store,app->pane->draft,roots);
     }
     char text[RF_TEXT_SIZE], artwork[RF_ART_SIZE];
     rf_compose_send(app, text, sizeof text, artwork, sizeof artwork);
@@ -1529,8 +1523,8 @@ static void sessions_rebuild(App *app)
 {
   Pane *p = app->pane;
 #ifdef RF_NOC_CLIENT
-  /* Do not reorder the menu under a finger. Queueing rechecks eligibility. */
-  if (app->writable && p->list_menu!=ELEM_ROOT) (void)rf_store_roots(&app->store,&p->roots);
+  /* A modal opened before initial sync can acquire its first catalog. */
+  if (p->goal_open && !p->roots.count) (void)rf_store_roots(&app->store,&p->roots);
 #endif
   p->q.search = p->search;
   int rc = rf_session_refresh(&app->store, &p->q, &p->smodel);
@@ -2030,6 +2024,7 @@ static void activate_control(App *app, int id)
     return;
   }
   Pane *list = app->pane;
+  if (goal_action(app,id)) return;
   if (pane_layer(list)==PRESENT_MENU && id!=ELEM_LIST_DISMISS) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(list,items);
@@ -2038,10 +2033,6 @@ static void activate_control(App *app, int id)
   if (list->list_menu) {
     list->list_menu = ELEM_NONE;
     app->dirty = 1;
-    if (id>=ELEM_ROOT_OPTION && id<ELEM_ROOT_OPTION+list->roots.count) {
-      list->roots.selected=id-ELEM_ROOT_OPTION;
-      return;
-    }
     if (id >= ELEM_SCOPE_OPTION && id <= ELEM_SCOPE_OPTION + RF_SCOPE_ALL) {
       RFSessionScope scope = (RFSessionScope)(id - ELEM_SCOPE_OPTION);
       if (scope == list->q.scope) return;
@@ -2275,7 +2266,11 @@ static void activate_control(App *app, int id)
         app->pane->notice = NULL;
         stop_text(app);
         app->pane->writing = 0;
-        if (floor_list(app->pane)) app->pane->notice = "Goal queued locally";
+        if (floor_list(app->pane)) {
+          app->pane->goal_open=0;
+          app->pane->roots.count=0;
+          app->pane->notice = "Goal queued locally";
+        }
         else { refresh_pending(app); app->pane->chat_width = 0; }
         if (app->pane->module == RF_MESS) {
           app->pane->win_n = app->pane->chat_width = 0;
@@ -2373,12 +2368,11 @@ static void activate_control(App *app, int id)
     return;
   }
   if (sessions_mode(app)) {
-    if (id == ELEM_ROOT || (id >= ELEM_SCOPE && id <= ELEM_FIND)) {
-      if (id == ELEM_ROOT || id == ELEM_SCOPE || id == ELEM_SORT) {
-        if (id==ELEM_ROOT && !list->roots.count) return;
+    if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
+      if (id == ELEM_SCOPE || id == ELEM_SORT) {
         suspend_editor(app);
         list->list_menu = id;
-        list->menu_focus=id==ELEM_ROOT ? list->roots.selected : id==ELEM_SCOPE ? (int)list->q.scope : (int)list->q.sort;
+        list->menu_focus=id==ELEM_SCOPE ? (int)list->q.scope : (int)list->q.sort;
         app->dirty = 1;
         return;
       }
@@ -2718,8 +2712,28 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
   if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
     Pane *leaf=&app->panes[app->leaf];
-    Pane *owner=!app_layer(app) && app->panes[LIST].list_menu ? &app->panes[LIST] : leaf;
-    if (app_layer(app) || pane_layer(owner)) {
+    Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open) ? &app->panes[LIST] : leaf;
+    if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
+      app->pane=owner;
+      if (event->type==SDL_KEYDOWN) {
+        SDL_Keycode key=event->key.keysym.sym;
+        if (key==SDLK_ESCAPE) {
+          if (!event->key.repeat && !owner->composing) activate_control(app,ELEM_GOAL_CANCEL);
+          app->pane=leaf; return 1;
+        }
+        if (!app->text_pane && key!=SDLK_TAB) {
+          if (key==SDLK_DOWN || key==SDLK_UP) goal_move(app,key==SDLK_DOWN ? 1 : -1);
+          else if (key==SDLK_a) activate_control(app,ELEM_ROOT);
+          else if (key==SDLK_RETURN || key==SDLK_KP_ENTER) {
+            GoalLayout g=goal_layout(app);
+            if (event->key.keysym.mod & (KMOD_CTRL|KMOD_GUI)) activate_control(app,ELEM_QUEUE);
+            else if (owner->goal_focus>=0 && owner->goal_focus<g.rows)
+              activate_control(app,goal_row_id(&g,owner->goal_focus));
+          }
+          app->pane=leaf; return 1;
+        }
+      }
+    } else if (app_layer(app) || pane_layer(owner)) {
       app->pane=owner;
       if (event->type==SDL_KEYDOWN && !(event->key.repeat && event->key.keysym.sym==SDLK_ESCAPE))
         layer_key(app,event->key.keysym.sym);
@@ -2832,9 +2846,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         rf_list_scroll_to(&app->pane->lv,&model,list_height(app),app->pane->lv.pos+
                           (event->key.keysym.sym==SDLK_PAGEUP ? -page : page));
         app->dirty=1;
-      } else if (root_width(app) && !app->text_pane && !event->key.repeat &&
+      } else if (sessions_mode(app) && app->writable && !app->pane->search_on && !app->text_pane && !event->key.repeat &&
                  !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) && event->key.keysym.sym==SDLK_a) {
-        activate_control(app,ELEM_ROOT);
+        activate_control(app,ELEM_NEW_GOAL);
       } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
                  !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) &&
                  (event->key.keysym.sym == SDLK_s || event->key.keysym.sym == SDLK_o ||
@@ -3223,7 +3237,7 @@ static int render_frame(App *app, const char *snapshot)
 static int editor_visible(App *app)
 {
   Pane *p = app->text_pane;
-  if (app_layer(app) || (p && pane_layer(p))) return 0;
+  if (app_layer(app) || (p && pane_layer(p) && pane_layer(p)!=PRESENT_GOAL)) return 0;
   if (p && floor_list(p) && p->search_on) return 1;
   return p && (composer_allowed(app,p) || (mail_writable(app,p) && p->mail.draft && !p->mail.pending && !p->mail.token[0])) &&
     p->writing && !p->view_root[0] && !p->artwork[0];

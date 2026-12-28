@@ -1,4 +1,5 @@
 #include "noc_outbox.h"
+#include "goal.h"
 #include "noc_assets.h"
 
 #include "parts.h"
@@ -45,6 +46,8 @@ int rf_noc_outbox_init(RFStore *db)
   int ok = rf_assets_init(db) && rf_rec_init(db) && sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
+    "CREATE TABLE IF NOT EXISTS noc_goal_catalog(singleton INTEGER PRIMARY KEY,agents TEXT NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS noc_goal_settings(singleton INTEGER PRIMARY KEY,settings TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_roots(id TEXT PRIMARY KEY,name TEXT NOT NULL,preferred INTEGER NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
     "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
@@ -129,8 +132,38 @@ static int rec_overlay(RFStore *db,const RFSend *send)
   sqlite3_finalize(s); sqlite3_free(query); return ok;
 }
 
+static cJSON *goal_settings(const RFRoots *r,int submitting)
+{
+  if (!r || r->selected<0 || r->selected>=r->count || r->count>RF_ROOT_LIMIT ||
+      r->nroles>RF_ROLE_LIMIT || (unsigned)r->priority>=3 || (unsigned)r->bound>=4) return NULL;
+  cJSON *goal=cJSON_CreateObject(), *levels=NULL;
+  if (!goal || !cJSON_AddStringToObject(goal,"root",r->ids[r->selected]) ||
+      !cJSON_AddStringToObject(goal,"priority",goal_priorities[r->priority]) ||
+      !cJSON_AddStringToObject(goal,"timeBound",goal_bounds[r->bound])) goto fail;
+  for (int i=0;i<r->nroles;++i) {
+    const RFThinkingRole *role=&r->roles[i];
+    if ((submitting && !goal_reachable(r,i)) || role->level==role->base) continue;
+    if ((unsigned)role->level>=7 || !(role->supported & (1u<<role->level))) goto fail;
+    if (!levels) levels=cJSON_AddObjectToObject(goal,"thinkingLevels");
+    if (!levels || !cJSON_AddStringToObject(levels,role->id,goal_levels[role->level])) goto fail;
+  }
+  return goal;
+fail:
+  cJSON_Delete(goal); return NULL;
+}
+
+int rf_goal_save(RFStore *db,const RFRoots *r)
+{
+  cJSON *goal=goal_settings(r,0);
+  char *wire=goal ? cJSON_PrintUnformatted(goal) : NULL;
+  sqlite3_stmt *q=NULL;
+  int ok=wire && sqlite3_prepare_v2(db->db,"INSERT OR REPLACE INTO noc_goal_settings VALUES(1,?1)",-1,&q,NULL)==SQLITE_OK &&
+    sqlite3_bind_text(q,1,wire,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+  sqlite3_finalize(q); cJSON_free(wire); cJSON_Delete(goal); return ok;
+}
+
 static int queue(RFStore *db, RFModule module, const char *thread, const char *text,
-                 const char *kind, const char *path, const char *artwork, const char *draft, const char *root)
+                 const char *kind, const char *path, const char *artwork, const char *draft, const RFRoots *options)
 {
   if (!text) text = "";
   int rich = artwork && *artwork;
@@ -175,19 +208,19 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
     sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(t);
   sqlite3_finalize(q);
-  if (ok && root) {
-    /* Freeze the chosen root with the draft, not at first network delivery. */
-    cJSON *goal=cJSON_CreateObject();
+  if (ok && options) {
+    cJSON *goal=goal_settings(options,1);
     char *wire=goal && cJSON_AddStringToObject(goal,"operationId",send.operation) &&
-      cJSON_AddStringToObject(goal,"goal",text) && cJSON_AddStringToObject(goal,"root",root)
+      cJSON_AddStringToObject(goal,"goal",text)
       ? cJSON_PrintUnformatted(goal) : NULL;
     q=NULL;
     ok=wire && sqlite3_prepare_v2(db->db,"UPDATE noc_intents SET payload=?1 WHERE operation=?2 "
       "AND EXISTS(SELECT 1 FROM noc_roots WHERE id=?3)",-1,&q,NULL)==SQLITE_OK &&
       sqlite3_bind_text(q,1,wire,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
       sqlite3_bind_text(q,2,send.operation,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
-      sqlite3_bind_text(q,3,root,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
-      sqlite3_step(q)==SQLITE_DONE && sqlite3_changes(db->db)==1;
+      sqlite3_bind_text(q,3,options->ids[options->selected],-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_step(q)==SQLITE_DONE && sqlite3_changes(db->db)==1 &&
+      sqlite3_exec(db->db,"DELETE FROM noc_goal_settings",NULL,NULL,NULL)==SQLITE_OK;
     sqlite3_finalize(q); cJSON_free(wire); cJSON_Delete(goal);
   }
   if (ok && module==RF_REC) ok=rec_overlay(db,&send);
@@ -242,9 +275,9 @@ int rf_noc_queue_draft(RFStore *db, RFModule module, const char *thread,
   return queue(db, module, thread, text, NULL, NULL, artwork, draft, NULL);
 }
 
-int rf_noc_queue_goal(RFStore *db, const char *text, const char *root)
+int rf_noc_queue_goal(RFStore *db, const char *text, const RFRoots *options)
 {
-  return root && *root && queue(db,RF_FLOOR,"",text,NULL,NULL,NULL,text,root);
+  return options && queue(db,RF_FLOOR,"",text,NULL,NULL,NULL,text,options);
 }
 
 int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *session,

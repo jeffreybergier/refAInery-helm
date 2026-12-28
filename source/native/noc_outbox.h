@@ -4,7 +4,8 @@
 
 /* Shared by authenticated NOC clients. Targets and server policy govern actions. */
 int rf_noc_outbox_init(RFStore *db);
-int rf_noc_queue_goal(RFStore *db, const char *text, const char *root);
+int rf_noc_queue_goal(RFStore *db, const char *text, const RFRoots *options);
+int rf_goal_save(RFStore *db, const RFRoots *options);
 void rf_noc_project_art(RFSend *send);
 int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread);
 /* `artwork` is a flat-encoded selection (see parts.h) or NULL/"" for a plain

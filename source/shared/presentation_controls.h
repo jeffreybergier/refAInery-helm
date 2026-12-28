@@ -1,8 +1,8 @@
 #ifndef HELM_PRESENTATION_CONTROLS_H
 #define HELM_PRESENTATION_CONTROLS_H
 
-static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->list_menu==ELEM_ROOT ? p->roots.count : p->list_menu==ELEM_SCOPE ? 3 : 2; }
-static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->list_menu==ELEM_ROOT ? ELEM_ROOT_OPTION : p->list_menu==ELEM_SCOPE ? ELEM_SCOPE_OPTION : ELEM_SORT_OPTION; }
+static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->goal_open ? goal_choice_count(p) : p->list_menu==ELEM_SCOPE ? 3 : 2; }
+static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->goal_open ? ELEM_ROOT_OPTION : p->list_menu==ELEM_SCOPE ? ELEM_SCOPE_OPTION : ELEM_SORT_OPTION; }
 
 /* Register the backdrop first; actionable rows take precedence. Blank space
  * inside a sheet consumes the tap without dismissing it. */

@@ -47,7 +47,6 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
 {
   Pane *p = app->pane;
   const char *prompt = module == RF_MESS ? "Write a message" :
-    floor_list(p) ? "Describe a new goal…" :
     p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
   if (live && p->artwork[0]) prompt = "Sticker attached";
 #ifdef RF_PLATFORM_EDITOR
@@ -56,14 +55,8 @@ static void composer_controls(App *app, RFControls *pass, RFModule module, int l
   else if (live && p->draft[0]) prompt = p->draft;
   rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
     .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
-  if (root_width(app)) {
-    const RFRoots *roots=&p->roots;
-    rf_control(pass,(RFControl){.id=ELEM_ROOT,.frame=root_box(app),.style=RF_SELECTOR,
-      .title=roots->count ? roots->names[roots->selected] : "Agent…",
-      .selected=p->list_menu==ELEM_ROOT,.disabled=!live || !roots->count});
-  }
   rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = floor_list(p) ? "Goal" : p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
+    .title = p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
 }
 
 /* Keep a generous hit box and a semantic title even though only the icon
@@ -118,7 +111,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 #endif
     if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
     list_controls(app, pass);
-    if (composer_allowed(app, p)) composer_controls(app, pass, module, 1);
+    if (composer_allowed(app,p)) rf_button(pass,ELEM_NEW_GOAL,search_box(app),"New Goal");
     return;
   }
   if (tools_visible(app)) {
@@ -186,19 +179,22 @@ static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 {
   static const char *const tiers[]={"1 · Goal & reports","2 · Conversation","3 · Activity","4 · Thinking"};
   int scope=p->list_menu==ELEM_SCOPE;
-  int roots=p->list_menu==ELEM_ROOT;
-  int current=roots ? p->roots.selected : p->tier_open ? p->tier-1 : scope ? (int)p->q.scope : (int)p->q.sort;
+  int current=p->tier_open ? p->tier-1 : scope ? (int)p->q.scope : (int)p->q.sort;
   const char *const *names=p->tier_open ? tiers : scope ? scope_titles : sort_titles;
   int count=menu_count(p);
   for (int i=0;i<count;++i)
-    items[i]=(RFMenuItem){.id=menu_base(p)+i,.checked=i==current,.title=roots ? p->roots.names[i] : names[i]};
+    items[i]=(RFMenuItem){.id=menu_base(p)+i,.checked=i==current,.title=names[i]};
   return (RFMenu){.items=items,.count=count,.focus=p->menu_focus,.mode=MENU_SINGLE};
 }
+
+#include "goal_controls.h"
 
 static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
-  if (p->cancel_armed || p->mail.confirming) {
+  if (p->goal_open) {
+    goal_controls(app,pass);
+  } else if (p->cancel_armed || p->mail.confirming) {
     confirmation(app,pass);
   } else if (p->photo[0]) {
     SDL_Rect frame={0,0,app->width,app->height};
@@ -214,7 +210,7 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(p,items);
-    SDL_Rect anchor=p->list_menu==ELEM_ROOT ? root_box(app) : chip_box(app,p->list_menu==ELEM_SORT);
+    SDL_Rect anchor=chip_box(app,p->list_menu==ELEM_SORT);
     choice_menu(app,pass,anchor,&menu,p->tier_open ? 252 : 174);
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;

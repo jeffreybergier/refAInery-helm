@@ -77,6 +77,7 @@ typedef struct {
   RFMediaResult error;
   char receipt[RF_MEDIA_ID_CAP];
   char wire_play_id[37]; /* UUIDv4 assigned by worker; equals id for a start */
+  char predecessor[37]; /* exact earlier local observation, if required by a new start */
   uint64_t base_version, history_epoch;
   int frozen; /* replay the same normalized command and guards after uncertainty */
 } RFMediaIntent;

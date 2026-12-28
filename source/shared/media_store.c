@@ -233,6 +233,12 @@ static void intent_fields(Codec *c, RFMediaIntent *i)
     c->bad = 1;
   if (r->action == RF_MEDIA_DEVICE_DOWNLOAD && i->transfer == RF_MEDIA_JOB_COMPLETE && i->offset != i->source.bytes)
     c->bad = 1;
+  /* Optional suffix: preserve existing durable v1 records and frozen payloads. */
+  if (c->in ? c->used < c->cap : i->predecessor[0]) {
+    TEXT(i->predecessor);
+    if (r->action != RF_MEDIA_SEND_OBSERVATION || o->kind != RF_MEDIA_OBS_PLAYED ||
+        strlen(i->predecessor) != 36 || !strcmp(i->predecessor, i->id)) c->bad = 1;
+  }
 }
 
 #undef TEXT

@@ -1,6 +1,7 @@
 #include "media_worker.h"
 #include "media_wire.h"
 #include "media_storage.h"
+#include "media_lane.h"
 #include <SDL.h>
 #include <assert.h>
 #include <stdlib.h>
@@ -10,6 +11,26 @@
 static SDL_atomic_t online, pulls, writes, starts, progress, clears, revoked, acquiring;
 static SDL_atomic_t resume_fixture, first_slice, bad_etag, tail_slices;
 static char original_start[4097];
+static SDL_atomic_t replay_case, remote_version, remote_epoch, remote_events, rejected;
+static SDL_atomic_t reject_acquisition, many_ranges, stat_calls, block_discard;
+enum { RANGE_COUNT=5 };
+RFMediaResult __real_rf_media_disk_stat(RFMediaDisk *,const RFMediaCopy *,RFMediaFileState *);
+RFMediaResult __wrap_rf_media_disk_stat(RFMediaDisk *disk,const RFMediaCopy *file,RFMediaFileState *state)
+{
+  if (SDL_AtomicGet(&many_ranges)) SDL_AtomicAdd(&stat_calls,1);
+  return __real_rf_media_disk_stat(disk,file,state);
+}
+RFMediaResult __real_rf_media_disk_discard(RFMediaDisk *,const RFMediaCopy *);
+RFMediaResult __wrap_rf_media_disk_discard(RFMediaDisk *disk,const RFMediaCopy *file)
+{
+  return SDL_AtomicGet(&block_discard) ? RF_MEDIA_IO : __real_rf_media_disk_discard(disk,file);
+}
+static const char absent_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
+  "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
+  "\"nextEligibleAt\":null,\"failure\":null,\"historyEpoch\":7,\"completeBytes\":0,\"incompleteBytes\":0},"
+  "{\"type\":\"video\",\"id\":\"ytv_fixture\",\"title\":null,\"channel\":null,\"durationMs\":null,"
+  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"available\",\"file\":null,"
+  "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
 static const RFMediaKey video={"rec","ytv_fixture"};
 static const RFMediaCopy copy={.item={"rec","ytv_fixture"},.representation={"rec","rcf_fixture"},
   .revision="rv_fixture",.mime="video/mp4",.bytes=3};
@@ -38,12 +59,13 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
   assert(!strcmp(path,"/api/context") || !strcmp(path,"/api/rec/catalog"));
   if (SDL_AtomicGet(&revoked)) { r->status=401; return 1; }
   const char *body=!strcmp(path,"/api/context") ? (SDL_AtomicGet(&writes) ? "{\"writes\":true}" : "{\"writes\":false}") :
-    SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
+    SDL_AtomicGet(&reject_acquisition) ? absent_snapshot : SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
   char large[sizeof snapshot+20];
-  if (body==snapshot && SDL_AtomicGet(&resume_fixture)) {
+  if (body==snapshot && (SDL_AtomicGet(&resume_fixture) || SDL_AtomicGet(&many_ranges))) {
     const char *field=strstr(body,"\"total\":3");
     assert(field);
-    snprintf(large,sizeof large,"%.*s\"total\":%u%s",(int)(field-body),body,RF_MEDIA_CHUNK_MAX+3,field+9);
+    unsigned total=SDL_AtomicGet(&many_ranges) ? RANGE_COUNT*RF_MEDIA_CHUNK_MAX : RF_MEDIA_CHUNK_MAX+3;
+    snprintf(large,sizeof large,"%.*s\"total\":%u%s",(int)(field-body),body,total,field+9);
     body=large;
   }
   r->status=200; r->length=strlen(body); r->data=malloc(r->length+1);
@@ -60,7 +82,36 @@ int rf_noc_request_kind(const RFNoc *n,const char *p,const char *k,const char *j
   const char *action=cJSON_GetObjectItemCaseSensitive(root,"action")->valuestring;
   const char *op=cJSON_GetObjectItemCaseSensitive(root,"operationId")->valuestring;
   char body[512];
-  if (!strcmp(action,"clear")) {
+  if (SDL_AtomicGet(&reject_acquisition)) {
+    assert(!strcmp(action,"download"));
+    r->status=409;
+    cJSON_Delete(root);
+    return 1;
+  }
+  int scenario=SDL_AtomicGet(&replay_case);
+  if (scenario) {
+    assert(!strcmp(action,"view"));
+    int base=cJSON_GetObjectItemCaseSensitive(root,"baseVersion")->valueint;
+    int epoch=cJSON_GetObjectItemCaseSensitive(root,"historyEpoch")->valueint;
+    int version=SDL_AtomicGet(&remote_version);
+    if (base!=version || epoch!=SDL_AtomicGet(&remote_epoch)) {
+      /* The retry advances from its own ACK and never adopts the peer guard. */
+      if (scenario!=1) assert(base==2 && epoch==7);
+      SDL_AtomicAdd(&rejected,1);
+      r->status=409;
+      cJSON_Delete(root);
+      return 1;
+    }
+    int n=SDL_AtomicAdd(&remote_events,1);
+    const char *kind=cJSON_GetObjectItemCaseSensitive(root,"event")->valuestring;
+    assert(!strcmp(kind,n%2 ? "progress" : "start"));
+    SDL_AtomicSet(&remote_version,version+1);
+    /* A peer rewinds after the first play, or clears its history epoch. */
+    if (n==1 && scenario==2) SDL_AtomicAdd(&remote_version,1);
+    if (n==1 && scenario==3) SDL_AtomicAdd(&remote_epoch,1);
+    snprintf(body,sizeof body,"{\"operationId\":\"%s\",\"action\":\"view\",\"id\":\"ytv_fixture\",\"outcome\":\"accepted\","
+        "\"jobId\":null,\"viewVersion\":%d,\"historyEpoch\":%d}",op,version+1,epoch);
+  } else if (!strcmp(action,"clear")) {
     assert(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(root,"id")));
     assert(cJSON_GetObjectItemCaseSensitive(root,"historyEpoch")->valueint==7);
     SDL_AtomicAdd(&clears,1);
@@ -118,6 +169,18 @@ int rf_noc_media_get(const RFNoc *n,const char *path,const char *range,const cha
   assert(!strcmp(path,"/api/rec/file?id=rcf_fixture&revision=rv_fixture"));
   assert(!strcmp(tag,"\"rv_fixture\"") && cap>=3);
   if (cancel(context) || !SDL_AtomicGet(&online)) return 0;
+  if (SDL_AtomicGet(&many_ranges)) {
+    unsigned start=(unsigned)SDL_AtomicAdd(&tail_slices,1)*RF_MEDIA_CHUNK_MAX;
+    char expected[64];
+    snprintf(expected,sizeof expected,"bytes=%u-%u",start,start+RF_MEDIA_CHUNK_MAX-1);
+    assert(cap==RF_MEDIA_CHUNK_MAX && start<RANGE_COUNT*RF_MEDIA_CHUNK_MAX && !strcmp(range,expected));
+    memset(body,'x',cap);
+    *out=(RFNocMediaResponse){.status=206,.length=cap,.etag="\"rv_fixture\"",.content_type="video/mp4",
+       .content_length="262144"};
+    snprintf(out->content_range,sizeof out->content_range,"bytes %u-%u/%u",start,start+RF_MEDIA_CHUNK_MAX-1,
+      RANGE_COUNT*RF_MEDIA_CHUNK_MAX);
+    return 1;
+  }
   if (SDL_AtomicGet(&resume_fixture)) {
     *out=(RFNocMediaResponse){.status=206,.etag="\"rv_fixture\"",.content_type="video/mp4"};
     if (!SDL_AtomicGet(&first_slice)) {
@@ -176,19 +239,25 @@ static void close_worker(RFMediaWorker *w)
   assert(!"worker did not close");
 }
 
-static void post(RFMediaWorker *w,RFMediaRequest request)
+static RFMediaResult post_result(RFMediaWorker *w,RFMediaRequest request)
 {
   uint64_t ticket=0;
   assert(rf_media_worker_post(w,&request,&ticket)==RF_MEDIA_PENDING && ticket);
   for (int tries=0;tries<500;++tries) {
     RFMediaOutcome out={0};
     if (rf_media_worker_take(w,&out)==RF_MEDIA_OK) {
-      assert(out.ticket==ticket && out.result==RF_MEDIA_OK);
-      return;
+      assert(out.ticket==ticket);
+      return out.result;
     }
     SDL_Delay(10);
   }
   assert(!"missing command outcome");
+  return RF_MEDIA_BUSY;
+}
+
+static void post(RFMediaWorker *w,RFMediaRequest request)
+{
+  assert(post_result(w,request)==RF_MEDIA_OK);
 }
 
 static void copy_state(RFMediaWorker *w,uint64_t size)
@@ -347,16 +416,33 @@ static void cancelled_range(RFNocProfile *p)
   RFMediaRow row={0}; RFMediaCursor cursor={0}; size_t count=0;
   assert(rf_media_store_page(store,&q,NULL,&row,1,&count,&cursor)==RF_MEDIA_OK && count==1);
   RFMediaKey job=row.key;
-  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_CANCEL,.key=job});
-  assert(!rf_media_worker_status(w).usage.partial);
-  close_worker(w);
+  SDL_AtomicSet(&block_discard,1);
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_CANCEL,.key=job})==RF_MEDIA_IO);
+  assert(rf_media_worker_status(w).usage.partial==RF_MEDIA_CHUNK_MAX);
+  close_worker(w); /* cancelled but not yet cleaned: restart must retry cleanup, not transfer */
+  SDL_AtomicSet(&block_discard,0);
   SDL_AtomicSet(&online,1);
   assert(rf_media_worker_open(&w,p,"cancel-fixture")==RF_MEDIA_OK);
   wait_current(w);
-  assert(rf_media_store_get(store,RF_MEDIA_DEVICE_JOBS,&job,&row)==RF_MEDIA_OK && row.state==RF_MEDIA_JOB_CANCELLED);
+  assert(rf_media_store_get(store,RF_MEDIA_DEVICE_JOBS,&job,&row)==RF_MEDIA_MISSING); /* settled tombstone */
   assert(!SDL_AtomicGet(&tail_slices) && !rf_media_worker_status(w).usage.committed && !rf_media_worker_status(w).usage.partial);
   close_worker(w);
   rf_media_store_close(store); rf_store_close(&db);
+}
+
+static void range_offset_hot_path(RFNocProfile *p)
+{
+  SDL_AtomicSet(&resume_fixture,0); SDL_AtomicSet(&many_ranges,1);
+  SDL_AtomicSet(&tail_slices,0); SDL_AtomicSet(&stat_calls,0); SDL_AtomicSet(&online,1);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,"range-count")==RF_MEDIA_OK);
+  wait_current(w);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
+  copy_state(w,RANGE_COUNT*RF_MEDIA_CHUNK_MAX);
+  close_worker(w);
+  assert(SDL_AtomicGet(&tail_slices)==RANGE_COUNT);
+  assert(SDL_AtomicGet(&stat_calls)==1); /* one recovery check, not one prefix verification per range */
+  SDL_AtomicSet(&many_ranges,0);
 }
 // @relation(RF-SWT-MEDIA-HELM-010, scope=range_end)
 
@@ -393,6 +479,129 @@ static void corrupt_copy_reconciliation(RFNocProfile *p)
 }
 // @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, scope=range_end)
 
+// @relation(RF-SWT-MEDIA-HELM-029, scope=range_start, role=Test)
+static void repeated_offline_plays(RFNocProfile *p,int scenario)
+{
+  char ns[32];
+  snprintf(ns,sizeof ns,"repeat-%d",scenario);
+  SDL_AtomicSet(&replay_case,scenario);
+  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1);
+  SDL_AtomicSet(&remote_version,0); SDL_AtomicSet(&remote_epoch,7);
+  SDL_AtomicSet(&remote_events,0); SDL_AtomicSet(&rejected,0);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
+  wait_current(w);
+  rf_media_worker_foreground(w,0);
+  for (uint64_t play=1;play<=2;++play) {
+    RFMediaObservation o={.kind=RF_MEDIA_OBS_PLAYED,.item=video,.play_id=play,.sequence=1,.basis="0:7",
+        .position_ms=0,.duration_ms=600000};
+    assert(rf_media_worker_observe(w,&o)==RF_MEDIA_PENDING);
+    o.kind=RF_MEDIA_OBS_PAUSE; o.sequence=2; o.position_ms=90000*(int64_t)play;
+    assert(rf_media_worker_observe(w,&o)==RF_MEDIA_PENDING);
+  }
+  close_worker(w); /* dependencies must survive restart, not just the in-memory play table */
+  assert(!SDL_AtomicGet(&remote_events));
+  assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
+  for (int n=0;n<500 && SDL_AtomicGet(&remote_events)<4 && !SDL_AtomicGet(&rejected);++n) SDL_Delay(10);
+  close_worker(w);
+  assert(SDL_AtomicGet(&remote_events)==(scenario==1 ? 4 : 2));
+  assert(SDL_AtomicGet(&rejected)==(scenario==1 ? 0 : 1));
+  if (scenario!=1) {
+    /* Restart discards the rejected replay's progress, but permits a genuinely
+     * new play from a fresh guard without reviving the stale chain. */
+    assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
+    wait_current(w);
+    RFMediaObservation fresh={.kind=RF_MEDIA_OBS_PLAYED,.item=video,.play_id=3,.sequence=1,
+      .position_ms=0,.duration_ms=600000};
+    snprintf(fresh.basis,sizeof fresh.basis,"%d:%d",SDL_AtomicGet(&remote_version),SDL_AtomicGet(&remote_epoch));
+    assert(rf_media_worker_observe(w,&fresh)==RF_MEDIA_PENDING);
+    for (int n=0;n<500 && SDL_AtomicGet(&remote_events)<3;++n) SDL_Delay(10);
+    close_worker(w);
+    assert(SDL_AtomicGet(&remote_events)==3 && SDL_AtomicGet(&rejected)==1);
+  }
+  SDL_AtomicSet(&replay_case,0);
+}
+// @relation(RF-SWT-MEDIA-HELM-029, scope=range_end)
+
+// @relation(RF-SWT-MEDIA-HELM-011, scope=range_start, role=Test)
+static void unaccepted_acquisition_can_be_cancelled(RFNocProfile *p)
+{
+  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&reject_acquisition,1);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,"rejected-acquire")==RF_MEDIA_OK);
+  wait_current(w);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
+  RFStore db={0}; RFMediaStore *store=NULL;
+  assert(rf_store_open(&db,p->db)==SQLITE_OK);
+  assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
+  RFMediaRow row={0};
+  for (int n=0;n<500;++n) {
+    if (rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row)==RF_MEDIA_OK &&
+        row.state==RF_MEDIA_JOB_FAILED) break;
+    SDL_Delay(10);
+  }
+  assert(row.state==RF_MEDIA_JOB_FAILED && !row.job.id[0] && !row.entry.copy.bytes);
+  assert(row.actions==RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_CANCEL));
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_RETRY,.key=row.key})==RF_MEDIA_STALE);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_CANCEL,.key=row.key});
+  SDL_AtomicSet(&reject_acquisition,0);
+  rf_media_worker_foreground(w,1);
+  wait_current(w);
+  /* Admission of a fresh intent is explicit, never a side effect of Retry. */
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
+  rf_media_store_close(store); rf_store_close(&db);
+  close_worker(w);
+}
+// @relation(RF-SWT-MEDIA-HELM-011, scope=range_end)
+
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-012, RF-SWT-MEDIA-HELM-013, scope=range_start, role=Test)
+static RFMediaResult count_intent(void *context,const RFMediaIntent *intent)
+{
+  assert(intent->request.action==RF_MEDIA_DEVICE_DOWNLOAD && intent->transfer==RF_MEDIA_JOB_COMPLETE);
+  ++*(unsigned *)context;
+  return RF_MEDIA_OK;
+}
+
+static void journal_capacity(RFNocProfile *p,int completed)
+{
+  const char *ns=completed ? "retained-limit" : "tombstone-limit";
+  RFMediaDisk *disk=NULL; RFStore db={0}; RFMediaStore *store=NULL;
+  assert(rf_media_disk_open(&disk,ns)==RF_MEDIA_OK && rf_store_open(&db,p->db)==SQLITE_OK);
+  assert(rf_media_store_open(&store,&db,disk)==RF_MEDIA_OK);
+  for (unsigned n=1;n<=RF_MEDIA_RECORD_LIMIT;++n) {
+    RFMediaIntent i={.request={.action=RF_MEDIA_DEVICE_DOWNLOAD,.key={.scope="rec"}},
+      .transfer=completed ? RF_MEDIA_JOB_COMPLETE : RF_MEDIA_JOB_CANCELLED};
+    snprintf(i.id,sizeof i.id,"00000000-0000-4000-8000-%012u",n);
+    snprintf(i.order,sizeof i.order,"%020u",n);
+    snprintf(i.request.key.id,sizeof i.request.key.id,"ytv_retained_%u",n);
+    if (completed) {
+      i.source=copy; i.source.item=i.request.key; i.offset=i.source.bytes;
+      assert(rf_media_disk_write(disk,&i.source,0,"abc",3)==RF_MEDIA_OK);
+      assert(rf_media_disk_commit(disk,&i.source)==RF_MEDIA_OK);
+    } else strcpy(i.receipt,"clean"); /* old successful cancellation records */
+    assert(rf_media_store_intent_put(store,&i)==RF_MEDIA_OK);
+  }
+  rf_media_store_close(store); rf_store_close(&db); rf_media_disk_close(disk);
+  SDL_AtomicSet(&online,1); SDL_AtomicSet(&writes,1);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
+  wait_current(w);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
+  copy_state(w,3*(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u));
+  close_worker(w);
+  /* The journal and committed copies both survive another worker startup. */
+  assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
+  copy_state(w,3*(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u));
+  close_worker(w);
+  assert(rf_media_disk_open(&disk,ns)==RF_MEDIA_OK && rf_store_open(&db,p->db)==SQLITE_OK);
+  assert(rf_media_store_open(&store,&db,disk)==RF_MEDIA_OK);
+  unsigned count=0;
+  assert(rf_media_store_intents(store,count_intent,&count)==RF_MEDIA_OK);
+  assert(count==(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u));
+  rf_media_store_close(store); rf_store_close(&db); rf_media_disk_close(disk);
+}
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-012, RF-SWT-MEDIA-HELM-013, scope=range_end)
+
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-008, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-013, scope=range_start, role=Test)
 int main(int argc,char **argv)
 {
@@ -400,6 +609,16 @@ int main(int argc,char **argv)
   RFNocProfile p={.writable=1};
   assert(strlen(argv[1])<sizeof p.db && strlen(argv[2])<sizeof p.db);
   strcpy(p.db,argv[1]);
+  const char *focused=getenv("RF_MEDIA_LANE_CASE");
+  if (focused) {
+    if (!strcmp(focused,"replay")) repeated_offline_plays(&p,1);
+    else if (!strcmp(focused,"retry")) unaccepted_acquisition_can_be_cancelled(&p);
+    else if (!strcmp(focused,"retained")) journal_capacity(&p,1);
+    else if (!strcmp(focused,"tombstones")) journal_capacity(&p,0);
+    else if (!strcmp(focused,"ranges")) range_offset_hot_path(&p);
+    else assert(!"unknown lane case");
+    return 0;
+  }
   RFMediaWorker *w=NULL;
   SDL_AtomicSet(&online,1);
   assert(rf_media_worker_open(&w,&p,"fixture")==RF_MEDIA_OK);
@@ -443,6 +662,11 @@ int main(int argc,char **argv)
   reuse_processing_acquisition(&p);
   resumed_range(&p);
   cancelled_range(&p);
+  range_offset_hot_path(&p);
   corrupt_copy_reconciliation(&p);
+  for (int scenario=1;scenario<=3;++scenario) repeated_offline_plays(&p,scenario);
+  unaccepted_acquisition_can_be_cancelled(&p);
+  journal_capacity(&p,0);
+  journal_capacity(&p,1);
 }
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-008, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-013, scope=range_end)

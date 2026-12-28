@@ -87,7 +87,7 @@ static unsigned media_grants(App *app)
 static int media_reclaims_unusable(const RFMediaRow *row,RFMediaAction action)
 {
   return action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
-    row->error==RF_MEDIA_CORRUPT && row->entry.copy.bytes &&
+    (row->error==RF_MEDIA_CORRUPT || row->error==RF_MEDIA_MISSING) && row->entry.copy.bytes &&
     !(row->actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_RETRY));
 }
 
@@ -100,6 +100,8 @@ static void media_action(App *app,RFMediaPane *v,RFMediaTable table,int index,RF
       v->armed==(int)action+1 ? "Tap again to confirm" :
       app->media_status.connection==RF_MEDIA_STALE_REMOTE &&
       !(action>=RF_MEDIA_DEVICE_PAUSE && action<=RF_MEDIA_DEVICE_REMOVE) ? "Requires REC connectivity to settle" : NULL;
+    if (!hint && action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
+        !row->entry.copy.bytes && !row->job.id[0]) hint="Cancel, then choose Download again";
     media_line(v,MV_ACTION,action,index,media_reclaims_unusable(row,action) ?
       "Remove unusable file from This Device" : media_actions[action],hint);
   }
@@ -817,6 +819,14 @@ static RFMediaResult media_observe(void *context,const RFMediaObservation *obser
   return result;
 }
 
+// @relation(RF-SW-MEDIA-HELM-013, scope=line, role=Implementation)
+static void media_local_failure(void *context,const RFMediaCopy *copy,RFMediaResult error)
+{
+  App *app=context;
+  if (app->media_worker && !app->media_closing)
+    (void)rf_media_worker_local_failure(app->media_worker,copy,error);
+}
+
 static void media_start(App *app)
 {
   const RFNocProfile *profile=rf_noc_worker_profile(app->noc);
@@ -842,8 +852,10 @@ static void media_start(App *app)
 #endif
   (void)rf_media_store_open(&app->media_store,&app->store,NULL);
   (void)rf_media_worker_open(&app->media_worker,profile,name);
-  if (app->media_mounted)
+  if (app->media_mounted) {
     app->media_player_error=rf_media_session_open(&app->media_session,media_observe,app);
+    rf_media_session_local_failure(app->media_session,media_local_failure);
+  }
   app->media_foreground=1;
   app->media_last_pump=SDL_GetTicks();
 }

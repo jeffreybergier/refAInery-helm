@@ -23,6 +23,8 @@ RFMediaResult rf_media_worker_post(RFMediaWorker *, const RFMediaRequest *, uint
  * of an already queued event. The worker still validates the play chain. */
 void rf_media_worker_capture_view(RFMediaStore *, RFMediaObservation *);
 RFMediaResult rf_media_worker_observe(RFMediaWorker *, const RFMediaObservation *);
+/* Report a definitive preparation failure for an exact local representation. */
+RFMediaResult rf_media_worker_local_failure(RFMediaWorker *, const RFMediaCopy *, RFMediaResult);
 void rf_media_worker_link(RFMediaWorker *, uint64_t generation, const RFRoute *);
 RFMediaResult rf_media_worker_link_result(RFMediaWorker *, uint64_t generation);
 void rf_media_worker_foreground(RFMediaWorker *, int foreground);

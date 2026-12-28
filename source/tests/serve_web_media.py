@@ -21,18 +21,19 @@ const fail = error => {
 };
 window.addEventListener('error', event => fail(event.error ?? event.message));
 window.addEventListener('unhandledrejection', event => fail(event.reason));
+const activate = label => play => new Promise((resolve, reject) => {
+  const button = document.createElement('button');
+  button.textContent = label;
+  button.onclick = () => {
+    button.remove();
+    try { play(); resolve(); } catch (error) { reject(error); }
+  };
+  document.body.append(button);
+});
 try {
-  await testStorage();
+  await testStorage(activate('Play large local fixture'));
   await testHTTP();
-  await testPlayer(play => new Promise((resolve, reject) => {
-    const button = document.createElement('button');
-    button.textContent = 'Play local fixture';
-    button.onclick = () => {
-      button.remove();
-      try { play(); resolve(); } catch (error) { reject(error); }
-    };
-    document.body.append(button);
-  }));
+  await testPlayer(activate('Play local fixture'));
   let progress = 0;
   const done = () => { if (++progress === 2 && !failed) status.textContent = 'PASS: browser JS and WASM ABI'; };
   const scope = 'abi-' + crypto.randomUUID();

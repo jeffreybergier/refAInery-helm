@@ -44,6 +44,9 @@ typedef struct {
 } RFMediaObservation;
 typedef RFMediaResult (*RFMediaObserveFn)(void *, const RFMediaObservation *);
 RFMediaResult rf_media_session_open(RFMediaSession **, RFMediaObserveFn, void *);
+typedef void (*RFMediaLocalFailureFn)(void *, const RFMediaCopy *, RFMediaResult);
+/* Main-thread notification using the session's context; the copy is borrowed. */
+void rf_media_session_local_failure(RFMediaSession *, RFMediaLocalFailureFn);
 RFMediaResult rf_media_session_start(RFMediaSession *, const RFMediaEntry *,
     size_t count, size_t start, int resume);
 RFMediaResult rf_media_session_command(RFMediaSession *, const RFMediaCommand *);

@@ -3,7 +3,7 @@ const nameFor = scope => 'helm-media-v1-' + scope;
 const max = (1n << 64n) - 1n;
 const chunkMax = 256 * 1024;
 const fail = code => { throw Object.assign(new Error('HELM media storage'), {code}); };
-export const storageError = error => error?.code ??
+export const storageError = error => Number.isInteger(error?.code) && error.code < 0 ? error.code :
   ({QuotaExceededError: -8, SecurityError: -10, NotSupportedError: -10}[error?.name] ?? -9);
 
 function result(request) {
@@ -56,11 +56,15 @@ function scan(request, visit) {
 
 const offsetKey = offset => offset.toString(16).padStart(16, '0');
 const chunkRange = key => IDBKeyRange.bound([key, ''], [key, []]);
+// The empty offset is reserved for the published Blob. Existing databases
+// and incomplete transfers keep the same keys and transactional offsets.
+const publishedKey = key => [key, ''];
 
 function exact(row, copy) {
   if (row.total !== copy.total || row.mime !== copy.mime) fail(-7);
   if (typeof row.bytes !== 'bigint' || row.bytes <= 0n || row.bytes > row.total ||
-      typeof row.complete !== 'boolean' || (row.complete && row.bytes !== row.total)) fail(-11);
+      typeof row.complete !== 'boolean' || (row.complete && row.bytes !== row.total) ||
+      (row.packed !== undefined && (row.packed !== true || !row.complete))) fail(-11);
   return row;
 }
 
@@ -77,21 +81,29 @@ async function checkChunks(chunks, copy, expected, parts) {
   if (offset !== expected) fail(-11);
 }
 
+function checkedBlob(blob, copy) {
+  if (!(blob instanceof Blob) || blob.type !== copy.mime ||
+      !Number.isSafeInteger(blob.size) || BigInt(blob.size) !== copy.total) fail(-11);
+  return blob;
+}
+
+async function compose(chunks, copy, bytes) {
+  const parts = [];
+  await checkChunks(chunks, copy, bytes, parts);
+  // Blob composition avoids copying media into the JS/WASM heap.
+  return checkedBlob(new Blob(parts, {type: copy.mime}), copy);
+}
+
 export async function leaseMedia(scope, copy) {
   const db = await connect(scope);
   try {
-    const parts = await transact(db, ['copies', 'chunks'], false, async (copies, chunks) => {
+    return await transact(db, ['copies', 'chunks'], false, async (copies, chunks) => {
       const row = await result(copies.get(copy.key));
       if (!row || !exact(row, copy).complete) fail(-3);
-      const blobs = [];
-      await checkChunks(chunks, copy, row.bytes, blobs);
-      return blobs;
+      // The returned Blob is a seekable snapshot, including after removal.
+      return row.packed ? checkedBlob(await result(chunks.get(publishedKey(copy.key))), copy) :
+        compose(chunks, copy, row.bytes); // read-only fallback for older completed files
     });
-    // Blob composition keeps decoder seeking native and never copies payload
-    // into the JS/WASM heap. The Blob is a snapshot, including after removal.
-    const blob = new Blob(parts, {type: copy.mime});
-    if (!Number.isSafeInteger(blob.size) || BigInt(blob.size) !== copy.total) fail(-11);
-    return blob;
   } finally { db.close(); }
 }
 
@@ -118,20 +130,36 @@ async function copyOperation(db, op, copy, offset, data) {
       await result(copies.put(row, key));
     } else {
       if (!stored) fail(-3);
+      if (row.packed) {
+        checkedBlob(await result(chunks.get(publishedKey(key))), copy);
+        return row;
+      }
       if (op === 'stat') {
         await checkChunks(chunks, copy, row.bytes);
         return row;
       }
       if (row.bytes !== row.total) fail(-11);
-      await checkChunks(chunks, copy, row.bytes);
-      if (!row.complete) await result(copies.put({...row, complete: true}, key));
+      const blob = await compose(chunks, copy, row.bytes);
+      // Publication and replacement of the chunks are atomic. An abort
+      // leaves all partial bytes and their offset intact for explicit retry.
+      await result(chunks.delete(chunkRange(key)));
+      await result(chunks.add(blob, publishedKey(key)));
+      await result(copies.put({...row, complete: true, packed: true}, key));
     }
   });
 }
 
 async function operate(db, op, target, offset, data) {
   switch (op) {
-    case 'stat': case 'write': case 'commit': case 'discard': case 'remove':
+    case 'stat': {
+      const row = await copyOperation(db, op, target);
+      // Upgrade a verified legacy copy at recovery, not on Play. If storage
+      // cannot rewrite it (e.g. quota), the original stays readable.
+      if (row.complete && !row.packed)
+        await copyOperation(db, 'commit', target).catch(() => {});
+      return row;
+    }
+    case 'write': case 'commit': case 'discard': case 'remove':
       return copyOperation(db, op, target, offset, data);
     case 'usage':
       return transact(db, ['copies'], false, async copies => {

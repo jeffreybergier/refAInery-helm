@@ -122,7 +122,8 @@ build/media-catalog-test: $(MEDIA_TEST)/media_catalog_test.c source/native/media
 
 build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
   source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
+	  -Wl,--wrap=rf_media_disk_stat,--wrap=rf_media_disk_discard $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
 build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) \
   $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c source/native/noc_platform.c \

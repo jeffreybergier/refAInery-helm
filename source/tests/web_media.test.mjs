@@ -1,4 +1,4 @@
-import { createMediaDisk, leaseMedia } from '../web/media-storage.mjs';
+import { createMediaDisk, leaseMedia, storageError } from '../web/media-storage.mjs';
 import { createMediaPlayer } from '../web/media-player.mjs';
 import { readMedia } from '../web/media-http.mjs';
 
@@ -8,7 +8,7 @@ const equal = (actual, expected) => {
 const scope = 'test-' + crypto.randomUUID();
 const copy = { key: ['rec', 'video', 'rec', 'file', 'revision'], total: 4n, mime: 'audio/wav' };
 
-export async function testStorage() {
+export async function testStorage(activate) {
   // @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_start, role=Test)
   const disk = await createMediaDisk(scope);
   try {
@@ -22,6 +22,21 @@ export async function testStorage() {
   try {
     equal((await reopened.run('stat', copy)).bytes, 2n);
     await reopened.run('write', copy, 2n, Uint8Array.of(3, 4));
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (...args) {
+      if (this.name === 'chunks' && args[1][1] === '')
+        throw new DOMException('fixture quota fault at publication', 'QuotaExceededError');
+      return add.apply(this, args);
+    };
+    try {
+      // Fail after the transactional chunk deletion; abort must restore the
+      // entire partial, not just its metadata.
+      equal(await reopened.run('commit', copy).catch(storageError), -8);
+    } finally { IDBObjectStore.prototype.add = add; }
+    const partial = await reopened.run('stat', copy);
+    equal(partial.bytes, 4n);
+    equal(partial.complete, false);
+    equal(await leaseMedia(scope, copy).catch(e => e.code), -3);
     await reopened.run('commit', copy);
     await reopened.run('discard', copy);
     await reopened.run('remove', {...copy, key: [...copy.key.slice(0, -1), 'old']});
@@ -36,7 +51,124 @@ export async function testStorage() {
     equal([...new Uint8Array(await blob.arrayBuffer())].join(), '1,2,3,4');
   } finally { await reopened.close(); }
   // @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_end)
+  await recoverLegacyCopy();
+  await largeLocalFile(activate);
 }
+
+async function alterStorage(table, change) {
+  const open = indexedDB.open('helm-media-v1-' + scope);
+  const db = await new Promise((resolve, reject) => {
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  try {
+    const tx = db.transaction(table, 'readwrite');
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+      change(tx.objectStore(table));
+    });
+  } finally { db.close(); }
+}
+
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_start, role=Test)
+async function recoverLegacyCopy() {
+  const disk = await createMediaDisk(scope);
+  try {
+    await disk.run('write', copy, 0n, Uint8Array.of(1, 2));
+    await disk.run('write', copy, 2n, Uint8Array.of(3, 4));
+    await alterStorage('copies', table => table.put({
+      bytes: 4n, total: 4n, mime: copy.mime, complete: true,
+    }, copy.key));
+    const legacy = await leaseMedia(scope, copy);
+    equal((await disk.run('stat', copy)).complete, true);
+    equal((await disk.run('stat', copy)).packed, true);
+    equal([...new Uint8Array(await legacy.arrayBuffer())].join(), '1,2,3,4');
+    await alterStorage('chunks', table => table.delete([copy.key, '']));
+    equal(await leaseMedia(scope, copy).catch(e => e.code), -11);
+    equal(await disk.run('stat', copy).catch(e => e.code), -11);
+    await disk.run('remove', copy);
+    await disk.run('write', copy, 0n, Uint8Array.of(1, 2));
+    await disk.run('write', copy, 2n, Uint8Array.of(3, 4));
+    await alterStorage('chunks', table => table.delete([copy.key, '0000000000000000']));
+    equal(await disk.run('stat', copy).catch(e => e.code), -11);
+    equal(await disk.run('commit', copy).catch(e => e.code), -11);
+    equal(await leaseMedia(scope, copy).catch(e => e.code), -3);
+    await disk.run('discard', copy);
+  } finally { await disk.close(); }
+}
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_end)
+
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_start, role=Test)
+async function largeLocalFile(activate) {
+  const count = 128, size = 256 * 1024;
+  const target = {...copy, key: [...copy.key.slice(0, -1), 'large'], total: BigInt(count * size)};
+  const bytes = new Uint8Array(size).fill(128);
+  const h = new DataView(bytes.buffer);
+  const text = (at, value) => bytes.set(new TextEncoder().encode(value), at);
+  text(0, 'RIFF'); h.setUint32(4, count * size - 8, true); text(8, 'WAVEfmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, 8000, true); h.setUint32(28, 8000, true);
+  h.setUint16(32, 1, true); h.setUint16(34, 8, true);
+  text(36, 'data'); h.setUint32(40, count * size - 44, true);
+  const disk = await createMediaDisk(scope);
+  const original = IDBCursor.prototype.continue;
+  let visits = 0;
+  IDBCursor.prototype.continue = function (...args) {
+    if (this.source.name === 'chunks') ++visits;
+    return original.apply(this, args);
+  };
+  const canvas = document.createElement('canvas');
+  document.body.append(canvas);
+  let player;
+  try {
+    const start = performance.now();
+    for (let i = 0; i < count; ++i) {
+      await disk.run('write', target, BigInt(i * size), bytes);
+      if (!i) bytes.fill(128, 0, 44);
+    }
+    const writeMs = performance.now() - start;
+    equal(visits, 0);
+    const publish = performance.now();
+    await disk.run('commit', target);
+    const commitMs = performance.now() - publish;
+    equal(visits, count);
+    const prepare = performance.now();
+    const blob = await leaseMedia(scope, target);
+    equal(blob.size, count * size);
+    equal(visits, count); // no chunk cursor work at time of play
+    const leaseMs = performance.now() - prepare;
+    const events = [];
+    const expect = async kind => {
+      for (let n = 0; n < 500 && !events.includes(5); ++n) {
+        if (events.includes(kind)) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error(`large file missing player event ${kind}: ${events}`);
+    };
+    player = createMediaPlayer(canvas, scope, kind => events.push(kind));
+    const metadata = performance.now();
+    player.load(1n, target, 0n);
+    await expect(0);
+    const readyMs = performance.now() - metadata;
+    let playAt;
+    await activate(() => {
+      playAt = performance.now();
+      equal(player.control(1n, 1n, 1, 0n, 0, false), 0);
+    });
+    await expect(1);
+    equal(visits, count);
+    document.body.dataset.largeMedia = JSON.stringify({count, bytes: count * size, visits,
+      writeMs, commitMs, leaseMs, readyMs, activationToPlayMs: performance.now() - playAt});
+  } finally {
+    player?.close();
+    canvas.remove();
+    IDBCursor.prototype.continue = original;
+    await disk.run('remove', target);
+    await disk.close();
+  }
+}
+// @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-014, scope=range_end)
 
 // @relation(RF-SWT-MEDIA-HELM-010, scope=range_start, role=Test)
 export async function testHTTP() {
@@ -165,6 +297,11 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     video.dispatchEvent(new Event('loadedmetadata'));
     return {player, system, events, document};
   }
+
+  // @relation(RF-SWT-MEDIA-HELM-013, scope=line, role=Test)
+  test('browser quota failure is no-space, not the legacy positive DOMException code', () => {
+    assert.equal(storageError(new DOMException('full', 'QuotaExceededError')), -8);
+  });
 
   // @relation(RF-SWT-MEDIA-HELM-025, scope=range_start, role=Test)
   test('system metadata updates on late cached artwork and removes it on eviction', () => {

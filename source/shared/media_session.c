@@ -13,6 +13,7 @@
 struct RFMediaSession {
   RFMediaPlayer *player;
   RFMediaObserveFn observe;
+  RFMediaLocalFailureFn local_failure;
   void *context;
   RFMediaEntry *queue;
   RFMediaSessionView view;
@@ -125,6 +126,15 @@ static RFMediaResult fail(RFMediaSession *s, RFMediaResult error)
   return s->view.error;
 }
 
+// @relation(RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
+static RFMediaResult preparation_failed(RFMediaSession *s, RFMediaResult r)
+{
+  if (s->local_failure && (r == RF_MEDIA_MISSING || r == RF_MEDIA_CORRUPT))
+    s->local_failure(s->context, &s->view.entry->copy, r);
+  return fail(s, r);
+}
+// @relation(RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-023, scope=range_end)
+
 // @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, scope=range_start, role=Implementation)
 static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, int play)
 {
@@ -145,7 +155,7 @@ static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, i
   int64_t bookmark = v->entry->bookmark_ms;
   RFMediaResult r = rf_media_player_load(s->player, s->id, &v->entry->copy,
       resume && eligible(bookmark, v->entry->duration_ms) ? bookmark : 0);
-  if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return fail(s, r);
+  if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return preparation_failed(s, r);
   s->loaded = 1;
   publish(s);
   return RF_MEDIA_OK;
@@ -368,7 +378,11 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
       break;
     case RF_MEDIA_FAILED:
       if (acknowledged == RF_MEDIA_PLAY && e->error == RF_MEDIA_DENIED) play_denied(s);
-      else { fail(s, e->error); return; }
+      else {
+        if (!s->ready && !e->serial) preparation_failed(s, e->error);
+        else fail(s, e->error);
+        return;
+      }
       break;
     default: return;
   }
@@ -389,6 +403,11 @@ RFMediaResult rf_media_session_open(RFMediaSession **out, RFMediaObserveFn obser
   s->view.rate = 1;
   *out = s;
   return RF_MEDIA_OK;
+}
+
+void rf_media_session_local_failure(RFMediaSession *s, RFMediaLocalFailureFn fn)
+{
+  if (s) s->local_failure = fn;
 }
 
 RFMediaResult rf_media_session_start(RFMediaSession *s, const RFMediaEntry *entries,

@@ -15,8 +15,8 @@
 #define WRITE_ACTIONS (BIT(REFRESH)|BIT(ACQUIRE)|BIT(ACQUIRE_PLAYLIST)|BIT(REC_PAUSE)|BIT(REC_RESUME)|\
     BIT(REC_CANCEL)|BIT(REC_RETRY)|BIT(REC_REMOVE)|BIT(HISTORY_REMOVE)|BIT(HISTORY_CLEAR)|BIT(SEND_OBSERVATION))
 
-typedef struct { RFMediaRequest request; uint64_t ticket; } Mail;
-typedef struct { uint64_t play, sequence; RFMediaKey item; char wire[37]; } Play;
+typedef struct { RFMediaRequest request; uint64_t ticket; RFMediaResult local_failure; } Mail;
+typedef struct { uint64_t play, sequence; RFMediaKey item; char wire[37], basis[RF_MEDIA_ID_CAP]; } Play;
 
 struct RFMediaWorker {
   SDL_Thread *thread;
@@ -113,25 +113,36 @@ static void uuid(char out[37])
   out[36]=0;
 }
 
-static RFMediaRecord **tail(RFMediaLane *lane)
+static void append_record(RFMediaLane *lane,RFMediaRecord *node)
 {
-  RFMediaRecord **p=&lane->records;
-  while (*p) p=&(*p)->next;
-  return p;
+  *lane->end=node;
+  lane->end=&node->next;
+}
+
+// @relation(RF-SW-MEDIA-HELM-010, RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-029, scope=range_start, role=Implementation)
+static int pending_slot(const RFMediaIntent *i)
+{
+  if (i->request.action!=RF_MEDIA_DEVICE_DOWNLOAD) return 1;
+  return i->transfer!=RF_MEDIA_JOB_COMPLETE &&
+    !(i->transfer==RF_MEDIA_JOB_FAILED && !strcmp(i->receipt,"corrupt")) &&
+    !(i->transfer==RF_MEDIA_JOB_CANCELLED && !strcmp(i->receipt,"clean"));
 }
 
 RFMediaResult rf_media_record_save(RFMediaLane *lane,RFMediaRecord *record,const RFMediaIntent *value)
 {
   RFMediaRecord *node=record;
+  int pending=pending_slot(value);
   if (!node) {
-    if (lane->count>=RF_MEDIA_RECORD_LIMIT) return RF_MEDIA_BUSY;
-    node=malloc(sizeof *node);
+    if (pending && lane->pending>=RF_MEDIA_RECORD_LIMIT) return RF_MEDIA_BUSY;
+    node=calloc(1,sizeof *node);
     if (!node) return RF_MEDIA_NOMEM;
   }
   RFMediaResult r=rf_media_store_intent_put(lane->store,value);
   if (r==RF_MEDIA_OK) {
+    if (record) lane->pending-=(size_t)pending_slot(&record->value);
+    else append_record(lane,node);
     node->value=*value;
-    if (!record) { node->next=NULL; *tail(lane)=node; ++lane->count; }
+    lane->pending+=(size_t)pending;
   } else if (!record) free(node);
   return r;
 }
@@ -139,7 +150,6 @@ RFMediaResult rf_media_record_save(RFMediaLane *lane,RFMediaRecord *record,const
 static RFMediaResult load_record(void *context,const RFMediaIntent *i)
 {
   RFMediaLane *lane=context;
-  if (lane->count>=RF_MEDIA_RECORD_LIMIT) return RF_MEDIA_BUSY;
   if (strlen(i->order)!=20 || strspn(i->order,"0123456789")!=20 || strlen(i->id)!=36) return RF_MEDIA_CORRUPT;
   uint64_t n=0;
   for (size_t k=0;k<20;++k) {
@@ -150,7 +160,9 @@ static RFMediaResult load_record(void *context,const RFMediaIntent *i)
   if (n<=lane->order) return RF_MEDIA_CORRUPT;
   RFMediaRecord *node=malloc(sizeof *node);
   if (!node) return RF_MEDIA_NOMEM;
-  *node=(RFMediaRecord){.value=*i}; *tail(lane)=node; ++lane->count;
+  *node=(RFMediaRecord){.value=*i};
+  append_record(lane,node);
+  lane->pending+=(size_t)pending_slot(i);
   lane->order=n;
   return RF_MEDIA_OK;
 }
@@ -159,9 +171,15 @@ static RFMediaResult remove_record(RFMediaLane *lane,RFMediaRecord **p)
 {
   RFMediaRecord *i=*p;
   RFMediaResult r=rf_media_store_intent_remove(lane->store,i->value.id);
-  if (r==RF_MEDIA_OK) { *p=i->next; free(i); --lane->count; }
+  if (r==RF_MEDIA_OK) {
+    *p=i->next;
+    if (!*p) lane->end=p;
+    lane->pending-=(size_t)pending_slot(&i->value);
+    free(i);
+  }
   return r;
 }
+// @relation(RF-SW-MEDIA-HELM-010, RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-029, scope=range_end)
 
 static int observation(const RFMediaIntent *i)
 {
@@ -204,6 +222,22 @@ static RFMediaResult discard_chain(Engine *e,RFMediaRecord *marker)
   return remove_record(lane,p);
 }
 
+// @relation(RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-013, scope=range_start, role=Implementation)
+static RFMediaResult compact_device(RFMediaLane *lane)
+{
+  for (RFMediaRecord **p=&lane->records;*p;) {
+    RFMediaIntent *i=&(*p)->value;
+    if (i->request.action==RF_MEDIA_DEVICE_DOWNLOAD && i->transfer==RF_MEDIA_JOB_CANCELLED &&
+        !strcmp(i->receipt,"clean")) {
+      RFMediaResult r=rf_media_device_forget_job(lane,i);
+      if (r==RF_MEDIA_OK) r=remove_record(lane,p);
+      if (r!=RF_MEDIA_OK) return r;
+    } else p=&(*p)->next;
+  }
+  return RF_MEDIA_OK;
+}
+// @relation(RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-013, scope=range_end)
+
 // @relation(RF-SW-MEDIA-HELM-029, scope=range_start, role=Implementation)
 static RFMediaResult compact(Engine *e,int current)
 {
@@ -224,6 +258,9 @@ static RFMediaResult compact(Engine *e,int current)
         if (!strcmp(next->value.receipt,"ack")) { keep=0; break; }
         keep=1;
       }
+      if (!keep && observation(i))
+        for (RFMediaRecord *next=r->next;next;next=next->next)
+          if (!next->value.frozen && !strcmp(next->value.predecessor,i->id)) { keep=1; break; }
       if (!keep && current) {
         RFMediaResult result=remove_record(lane,p);
         if (result!=RF_MEDIA_OK) return result;
@@ -235,19 +272,43 @@ static RFMediaResult compact(Engine *e,int current)
   return RF_MEDIA_OK;
 }
 
-static RFMediaResult admit_observation(Engine *e,RFMediaIntent *i)
+/* Link only to local intent from the same guard, or a projection version
+ * proved to be ours by an ACK on that lineage. Never adopt a peer version. */
+static void capture_predecessor(RFMediaLane *lane,RFMediaIntent *i)
 {
   const RFMediaObservation *o=&i->request.observation;
+  const RFMediaIntent *previous=NULL;
+  for (RFMediaRecord *p=lane->records;p;p=p->next)
+    if (observation(&p->value) && same_key(&o->item,&p->value.request.observation.item))
+      previous=&p->value;
+  if (!previous || previous->history_epoch!=i->history_epoch) return;
+  const char *basis=previous->request.observation.basis;
+  int local=!strcmp(basis,o->basis);
+  for (RFMediaRecord *p=lane->records;!local && p;p=p->next) {
+    RFMediaIntent *ack=&p->value;
+    if (observation(ack) && same_key(&o->item,&ack->request.observation.item) &&
+        !strcmp(ack->request.observation.basis,basis) && !strcmp(ack->receipt,"ack") &&
+        ack->history_epoch==i->history_epoch && ack->base_version+1==i->base_version) local=1;
+  }
+  if (local) strcpy(i->predecessor,previous->id);
+}
+
+static RFMediaResult admit_observation(Engine *e,RFMediaIntent *i)
+{
+  RFMediaObservation *o=&i->request.observation;
   if (!e->lane.can_write) return RF_MEDIA_DENIED;
-  if (!rf_media_wire_basis(o->basis,&i->base_version,&i->history_epoch)) return RF_MEDIA_INVALID;
   Play *p=find_play(e,o);
-  if (o->kind==RF_MEDIA_OBS_PLAYED) {
+  int start=o->kind==RF_MEDIA_OBS_PLAYED;
+  if (start) {
     if (p) return RF_MEDIA_STALE;
     strcpy(i->wire_play_id,i->id);
   } else {
     if (!p || o->sequence<=p->sequence) return RF_MEDIA_STALE;
     strcpy(i->wire_play_id,p->wire);
+    strcpy(o->basis,p->basis);
   }
+  if (!rf_media_wire_basis(o->basis,&i->base_version,&i->history_epoch)) return RF_MEDIA_INVALID;
+  if (start) capture_predecessor(&e->lane,i);
   /* Check canonical wire encodability now; only the predecessor version is
    * resolved later, and the resulting frozen message is then immutable. */
   char body[4097];
@@ -256,10 +317,11 @@ static RFMediaResult admit_observation(Engine *e,RFMediaIntent *i)
   i->frozen=0;
   RFMediaResult r=rf_media_record_save(&e->lane,NULL,i);
   if (r!=RF_MEDIA_OK) return r;
-  if (o->kind==RF_MEDIA_OBS_PLAYED) {
+  if (start) {
     p=&e->plays[e->play_next++%PLAY_CAP];
     *p=(Play){.play=o->play_id,.item=o->item};
     strcpy(p->wire,i->wire_play_id);
+    strcpy(p->basis,o->basis);
   }
   p->sequence=o->sequence;
   if (o->kind==RF_MEDIA_OBS_COMPLETE) p->play=0;
@@ -272,17 +334,23 @@ static RFMediaResult settle(Engine *e,RFMediaRecord *record)
   if (!lane->can_write) return RF_MEDIA_DENIED;
   RFMediaIntent i=record->value;
   if (!i.frozen) {
-    if (observation(&i) && i.request.observation.kind!=RF_MEDIA_OBS_PLAYED) {
+    if (observation(&i) && (i.predecessor[0] || i.request.observation.kind!=RF_MEDIA_OBS_PLAYED)) {
       const RFMediaIntent *previous=NULL;
-      for (RFMediaRecord *p=lane->records;p!=record;p=p->next)
-        if (same_chain(&i,&p->value) && !strcmp(p->value.receipt,"ack")) previous=&p->value;
-      if (!previous || (previous->history_epoch!=i.history_epoch && previous->base_version+1!=i.base_version)) {
+      for (RFMediaRecord *p=lane->records;p!=record;p=p->next) {
+        RFMediaIntent *candidate=&p->value;
+        int match=i.predecessor[0] ? observation(candidate) && !strcmp(i.predecessor,candidate->id) &&
+          same_key(&i.request.observation.item,&candidate->request.observation.item) : same_chain(&i,candidate);
+        if (match && !strcmp(candidate->receipt,"ack")) previous=candidate;
+      }
+      if (!previous || previous->history_epoch!=i.history_epoch ||
+          (i.predecessor[0] && previous->base_version+1<i.base_version)) {
         strcpy(i.receipt,"drop");
         RFMediaResult r=rf_media_record_save(lane,record,&i);
         if (r==RF_MEDIA_OK) r=discard_chain(e,record);
         return r==RF_MEDIA_OK ? RF_MEDIA_STALE : r;
       }
-      if (previous->history_epoch==i.history_epoch) i.base_version=previous->base_version+1;
+      /* wire_send validates the ACK version as exactly baseVersion + 1. */
+      i.base_version=previous->base_version+1;
     }
     i.frozen=1;
     RFMediaResult r=rf_media_record_save(lane,record,&i);
@@ -388,7 +456,10 @@ static RFMediaResult admit(Engine *e,const Mail *mail,char id[RF_MEDIA_ID_CAP])
   RFMediaAction a=mail->request.action;
   unsigned bit=RF_MEDIA_ACTION_BIT(a);
   if (!(permissions(lane)&bit)) return RF_MEDIA_DENIED;
-  if (bit&LOCAL_ACTIONS) return rf_media_device_control(lane,&mail->request);
+  if (bit&LOCAL_ACTIONS) {
+    RFMediaResult r=rf_media_device_control(lane,&mail->request);
+    return r==RF_MEDIA_OK ? compact_device(lane) : r;
+  }
   RFMediaIntent i={.request=mail->request};
   RFMediaResult r=stable_order(lane,i.order);
   if (r!=RF_MEDIA_OK) return r;
@@ -471,7 +542,8 @@ static RFMediaResult catalog(Engine *e,uint64_t generation)
   e->diagnostic=r;
   status(e,r);
   if (r==RF_MEDIA_OK) {
-    RFMediaResult cleanup=compact(e,1);
+    RFMediaResult cleanup=compact_device(lane);
+    if (cleanup==RF_MEDIA_OK) cleanup=compact(e,1);
     if (cleanup!=RF_MEDIA_OK) status(e,cleanup);
   }
   e->need_catalog=0;
@@ -614,6 +686,7 @@ static int thread_main(void *context)
     e->owner=w;
     e->connection=RF_MEDIA_CONNECTING;
     RFMediaLane *lane=&e->lane;
+    lane->end=&lane->records;
     lane->noc=(RFNoc){w->profile.origin,w->profile.pat,w->profile.ca};
     lane->cancelled=transfer_cancelled; lane->context=w;
     init=rf_media_disk_open(&lane->disk,w->ns);
@@ -653,6 +726,8 @@ static int thread_main(void *context)
     SDL_UnlockMutex(w->mutex);
     if (init==RF_MEDIA_OK && reconcile) {
       RFMediaResult r=rf_media_device_reconcile(&e->lane);
+      RFMediaResult cleanup=compact_device(&e->lane);
+      if (r==RF_MEDIA_OK) r=cleanup;
       SDL_LockMutex(w->mutex);
       w->status.device_ready=!w->reconcile && r==RF_MEDIA_OK;
       SDL_UnlockMutex(w->mutex);
@@ -661,8 +736,11 @@ static int thread_main(void *context)
     }
     if (have_mail) {
       RFMediaOutcome out={0};
-      out.result=init==RF_MEDIA_OK ? admit(e,&mail,out.intent) : init;
-      if (init==RF_MEDIA_OK && (RF_MEDIA_ACTION_BIT(mail.request.action)&LOCAL_ACTIONS)) { usage(e); status(e,out.result); }
+      out.result=init!=RF_MEDIA_OK ? init : mail.local_failure ?
+        rf_media_device_invalidate(&e->lane,&mail.request.copy,mail.local_failure) : admit(e,&mail,out.intent);
+      if (init==RF_MEDIA_OK && (mail.local_failure || (RF_MEDIA_ACTION_BIT(mail.request.action)&LOCAL_ACTIONS))) {
+        usage(e); status(e,out.result);
+      }
       if (interrupts_transfer(mail.request.action)) SDL_AtomicAdd(&w->pending_interrupts,-1);
       complete(w,&mail,&out);
       continue;
@@ -733,13 +811,15 @@ static int request_valid(const RFMediaRequest *r)
     memchr(r->basis,0,sizeof r->basis);
 }
 
-static RFMediaResult enqueue(RFMediaWorker *w,const RFMediaRequest *request,uint64_t *ticket)
+static RFMediaResult enqueue(RFMediaWorker *w,const RFMediaRequest *request,uint64_t *ticket,
+    RFMediaResult local_failure)
 {
   SDL_LockMutex(w->mutex);
   RFMediaResult r=RF_MEDIA_PENDING;
   if (SDL_AtomicGet(&w->stopping)) r=RF_MEDIA_BUSY;
-  else if (w->count==MAIL_CAP || (ticket && (w->reserved==MAIL_CAP || w->ticket==UINT64_MAX))) r=RF_MEDIA_BUSY;
-  else if (!(w->status.actions&RF_MEDIA_ACTION_BIT(request->action))) r=RF_MEDIA_DENIED;
+  else if (w->count>=MAIL_CAP-(unsigned)!local_failure ||
+      (ticket && (w->reserved==MAIL_CAP || w->ticket==UINT64_MAX))) r=RF_MEDIA_BUSY;
+  else if (!local_failure && !(w->status.actions&RF_MEDIA_ACTION_BIT(request->action))) r=RF_MEDIA_DENIED;
   else {
     unsigned pos=(w->head+w->count)%MAIL_CAP;
     /* A trailing tick is redundant only within the same play, guard and mailbox ordering barrier. */
@@ -754,7 +834,7 @@ static RFMediaResult enqueue(RFMediaWorker *w,const RFMediaRequest *request,uint
         return r;
       }
     }
-    w->mail[pos]=(Mail){.request=*request};
+    w->mail[pos]=(Mail){.request=*request,.local_failure=local_failure};
     ++w->count;
     if (interrupts_transfer(request->action)) SDL_AtomicAdd(&w->pending_interrupts,1);
     if (ticket) { *ticket=w->mail[pos].ticket=++w->ticket; ++w->reserved; }
@@ -769,18 +849,17 @@ RFMediaResult rf_media_worker_post(RFMediaWorker *w,const RFMediaRequest *r,uint
 {
   if (!ticket || !w || !request_valid(r) || r->action==RF_MEDIA_SEND_OBSERVATION) return RF_MEDIA_INVALID;
   *ticket=0;
-  return enqueue(w,r,ticket);
+  return enqueue(w,r,ticket,RF_MEDIA_OK);
 }
 
 // @relation(RF-SW-MEDIA-HELM-027, RF-SW-MEDIA-HELM-029, scope=range_start, role=Implementation)
 void rf_media_worker_capture_view(RFMediaStore *store,RFMediaObservation *event)
 {
+  if (event->kind!=RF_MEDIA_OBS_PLAYED) return; /* admission binds progress to the original play */
   RFMediaRow row;
   if (rf_media_store_get(store,RF_MEDIA_ITEMS,&event->item,&row)!=RF_MEDIA_OK) return;
-  uint64_t base, epoch, projected_base, projected_epoch;
-  if (!rf_media_wire_basis(row.entry.viewing_basis,&projected_base,&projected_epoch)) return;
-  if (event->kind==RF_MEDIA_OBS_PLAYED ||
-      (rf_media_wire_basis(event->basis,&base,&epoch) && projected_epoch>epoch))
+  uint64_t base, epoch;
+  if (rf_media_wire_basis(row.entry.viewing_basis,&base,&epoch))
     strcpy(event->basis,row.entry.viewing_basis);
 }
 // @relation(RF-SW-MEDIA-HELM-027, RF-SW-MEDIA-HELM-029, scope=range_end)
@@ -790,7 +869,16 @@ RFMediaResult rf_media_worker_observe(RFMediaWorker *w,const RFMediaObservation 
   if (!w || !o || !key_terminated(&o->item) || !rf_media_wire_key(&o->item,"ytv_") ||
       !memchr(o->basis,0,sizeof o->basis) || (unsigned)o->kind>RF_MEDIA_OBS_COMPLETE || !o->play_id || !o->sequence) return RF_MEDIA_INVALID;
   if (o->position_ms<0 && o->kind!=RF_MEDIA_OBS_PLAYED && o->kind!=RF_MEDIA_OBS_COMPLETE) return RF_MEDIA_EMPTY;
-  return enqueue(w,&(RFMediaRequest){.action=RF_MEDIA_SEND_OBSERVATION,.observation=*o},NULL);
+  return enqueue(w,&(RFMediaRequest){.action=RF_MEDIA_SEND_OBSERVATION,.observation=*o},NULL,RF_MEDIA_OK);
+}
+
+RFMediaResult rf_media_worker_local_failure(RFMediaWorker *w,const RFMediaCopy *copy,RFMediaResult reason)
+{
+  RFMediaRequest request={0};
+  if (!w || !copy || (reason!=RF_MEDIA_MISSING && reason!=RF_MEDIA_CORRUPT)) return RF_MEDIA_INVALID;
+  request.copy=*copy;
+  if (!request_valid(&request) || !rf_media_wire_copy(copy)) return RF_MEDIA_INVALID;
+  return enqueue(w,&request,NULL,reason);
 }
 
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)

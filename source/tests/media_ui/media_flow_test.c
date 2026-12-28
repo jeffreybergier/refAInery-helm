@@ -2,7 +2,10 @@
 #define RF_NOC_CLIENT 1
 #define RF_HELM_MEDIA 1
 #include <assert.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #define main helm_main
+#include "../../native/media_storage.h"
 #include "../../shared/main.c"
 #undef main
 
@@ -147,14 +150,73 @@ static void capture_live_view_basis(RFMediaStore *store)
   assert(!strcmp(event.basis,"99:7")); /* never adopt an unrelated version within the same epoch */
   strcpy(event.basis,"1:0");
   rf_media_worker_capture_view(store,&event);
-  assert(!strcmp(event.basis,"0:7")); /* worker must check the acknowledged predecessor */
+  assert(!strcmp(event.basis,"1:0")); /* a newer projected epoch cannot rebase an existing play */
 }
 // @relation(RF-SWT-MEDIA-HELM-027, RF-SWT-MEDIA-HELM-029, scope=range_end)
+
+// @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, RF-SWT-MEDIA-HELM-023, scope=range_start, role=Test)
+static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpath)
+{
+  RFMediaRow row={0};
+  RFMediaKey item={"rec","ytv_song"}, list={"rec","ytp_mix"};
+  assert(rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&item,&row)==RF_MEDIA_OK);
+  RFMediaCopy copy=row.entry.copy;
+  RFMediaStore *journal=NULL;
+  assert(rf_media_store_open(&journal,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaIntent i={.id="00000000-0000-4000-8000-000000000001",.order="00000000000000000001",
+    .request={.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=item},.source=copy,.offset=4,.transfer=RF_MEDIA_JOB_COMPLETE};
+  assert(rf_media_store_intent_put(journal,&i)==RF_MEDIA_OK);
+  rf_media_store_close(journal);
+  rf_media_disk_close(disk);
+  RFNocProfile profile={0};
+  assert(strlen(dbpath)<sizeof profile.db);
+  strcpy(profile.db,dbpath);
+  assert(rf_media_worker_open(&app->media_worker,&profile,"ui-fixture")==RF_MEDIA_OK);
+  rf_media_worker_foreground(app->media_worker,0);
+  for (int n=0;n<500 && !rf_media_worker_status(app->media_worker).device_ready;++n) SDL_Delay(10);
+  assert(rf_media_worker_status(app->media_worker).device_ready);
+  RFMediaCopy obsolete=copy;
+  strcpy(obsolete.revision,"rv_older");
+  uint64_t revision=rf_media_worker_status(app->media_worker).revision;
+  assert(rf_media_worker_local_failure(app->media_worker,&obsolete,RF_MEDIA_MISSING)==RF_MEDIA_PENDING);
+  for (int n=0;n<500 && rf_media_worker_status(app->media_worker).revision==revision;++n) SDL_Delay(10);
+  assert(rf_media_worker_status(app->media_worker).revision!=revision);
+
+  RFMediaEntry *queue=NULL; size_t count=0;
+  assert(rf_media_store_queue(app->media_store,&list,&queue,&count)==RF_MEDIA_OK && count==2);
+  RFMediaLease pin={0};
+  assert(rf_media_lease_acquire("ui-fixture",&copy,&pin)==RF_MEDIA_OK);
+  assert(truncate(pin.path,1)==0);
+  assert(rf_media_session_start(app->media_session,queue,count,1,0)==RF_MEDIA_OK);
+  rf_media_store_queue_free(queue);
+  rf_media_host_pump(0);
+  RFMediaSessionView v={0};
+  rf_media_session_view(app->media_session,&v);
+  assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==RF_MEDIA_CORRUPT && v.count==2 && v.index==1);
+  assert(!strcmp(v.entry->occurrence.id,"yte_second"));
+  for (int n=0;n<500;++n) {
+    if (rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&item,&row)==RF_MEDIA_MISSING) break;
+    SDL_Delay(10);
+  }
+  assert(rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&item,&row)==RF_MEDIA_MISSING);
+  assert(rf_media_store_get(app->media_store,RF_MEDIA_PLAYLISTS,&list,&row)==RF_MEDIA_OK && !row.device_count);
+  assert(access(pin.path,F_OK)==0);
+  /* Even if a size-only check would pass again, the confirmed failure must
+   * not resurrect the copy on foreground verification. */
+  assert(truncate(pin.path,4)==0);
+  rf_media_lease_release(&pin);
+  rf_media_worker_foreground(app->media_worker,1);
+  for (int n=0;n<500 && !rf_media_worker_status(app->media_worker).device_ready;++n) SDL_Delay(10);
+  assert(rf_media_worker_status(app->media_worker).device_ready);
+  assert(rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&item,&row)==RF_MEDIA_MISSING);
+}
+// @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, RF-SWT-MEDIA-HELM-023, scope=range_end)
 
 int main(void)
 {
   /* Runner must explicitly supply a disposable native storage root. */
-  assert(getenv("RF_MEDIA_TEST_STORAGE") && getenv("XDG_STATE_HOME"));
+  const char *state=getenv("XDG_STATE_HOME");
+  assert(getenv("RF_MEDIA_TEST_STORAGE") && state);
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
   App *app=calloc(1,sizeof *app);
   assert(app);
@@ -169,7 +231,10 @@ int main(void)
   layout(app,app->window);
   RFMediaDisk *disk=NULL;
   RFMediaStore *projector=NULL;
-  assert(rf_store_open(&app->store,":memory:")==SQLITE_OK);
+  char dbpath[1024];
+  assert(snprintf(dbpath,sizeof dbpath,"%s/cache.sqlite",state)<(int)sizeof dbpath);
+  assert(mkdir(state,0700)==0);
+  assert(rf_store_open(&app->store,dbpath)==SQLITE_OK);
   assert(rf_media_disk_open(&disk,"ui-fixture")==RF_MEDIA_OK);
   assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
   fixture(projector,disk);
@@ -179,10 +244,13 @@ int main(void)
   assert(rf_media_host_mount("ui-fixture")==RF_MEDIA_OK);
   app->media_mounted=1;
   assert(rf_media_session_open(&app->media_session,media_observe,app)==RF_MEDIA_OK);
+  rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
+  lost_copy_in_foreground(app,disk,dbpath);
   media_stop(app);
-  assert(media_drain(app));
-  rf_media_disk_close(disk);
+  int drained=0;
+  for (int n=0;n<500 && !(drained=media_drain(app));++n) SDL_Delay(10);
+  assert(drained);
   rf_store_close(&app->store);
   for (int i=0;i<=LAST_DEPTH;i++) {
     free(app->panes[i].media);

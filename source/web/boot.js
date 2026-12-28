@@ -70,7 +70,7 @@ var Module = {
       return;
     }
     // A mode change needs a new undo stack, composition and byte limit.
-    if (this.field && this.field.searchMode !== search) {
+    if (this.field && (this.field.searchMode !== search || this.field.byteLimit !== limit)) {
       const previous = this.field;
       this.field = null;
       previous.remove();
@@ -94,6 +94,7 @@ var Module = {
   createEditor(limit, search) {
     const field = document.createElement(search ? 'input' : 'textarea');
     field.searchMode = search;
+    field.byteLimit = limit;
     if (search) {
       field.placeholder = 'Search sessions';
       field.enterKeyHint = 'search';

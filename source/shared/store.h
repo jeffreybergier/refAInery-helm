@@ -22,6 +22,8 @@ typedef struct {
   RFThinkingRole roles[RF_ROLE_LIMIT];
 } RFRoots;
 #define RF_TEXT_SIZE 3073
+/* New FLOOR goals only. Keep chat rows and transcript caches small. */
+#define RF_GOAL_LIMIT 65536
 /* Largest flat-encoded compose artwork selection (see parts.h): 16 entries of
  * pack(<=70) + asset(<=128) + offset, plus the NUL. */
 #define RF_ART_SIZE 3328
@@ -205,7 +207,7 @@ int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap);
 /* Per-conversation compose drafts: local client state keyed by
  * (module,thread), persisted so drafts survive restarts. An empty thread is
  * a valid key (the new-goal composer has no conversation yet). Text is
- * bounded by RF_TEXT_SIZE, matching the compose buffer; a missing draft
+ * bounded by RF_TEXT_SIZE (RF_GOAL_LIMIT+1 for new goals); a missing draft
  * reads back empty. The composer reads exactly one row when it opens, so
  * navigation and scrolling stay index-local. */
 int rf_store_compose_set(RFStore *, RFModule, const char *, const char *, const char *, const char *);
@@ -292,6 +294,7 @@ int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out);
 int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor);
 int rf_store_send(RFStore *store, const RFSend *send);
+int rf_store_send_goal(RFStore *store, const RFSend *send, const char *goal);
 /* Guarded state transition. The allowed graph is the dispatch contract:
  * QUEUED/SENDING/UNKNOWN -> SENDING (dispatch attempt), SENDING -> UNKNOWN
  * (interrupted outcome), SENDING/UNKNOWN -> ACCEPTED/FAILED (receipt), and

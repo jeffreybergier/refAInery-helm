@@ -415,7 +415,8 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
   await floor(d); await d.click('New Goal');
   const s=await d.wait(s=>has(s,'Local') && has(s,'Submit Goal'),'new goal dialog');
   assert.ok(control(s,'Submit Goal').disabled && has(s,'User Initiated') && has(s,'Unlimited'));
-  const draft='Synthetic goal\nSecond line';
+  const draft='Synthetic goal\n'+'plain text line\n'.repeat(220)+'雪'.repeat(5);
+  assert.equal(Buffer.byteLength(draft),3550);
   await d.click('Describe a new goal…'); await d.fill(draft);
   await d.click('Done'); await d.click('Local');
   const menu=await d.wait(s=>has(s,'Planner'),'eligible agents');

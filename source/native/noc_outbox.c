@@ -167,7 +167,7 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
 {
   if (!text) text = "";
   int rich = artwork && *artwork;
-  if (strlen(text) > 3000 || strlen(thread) >= RF_ID_SIZE) return 0;
+  if (strlen(text) > (options ? RF_GOAL_LIMIT : 3000) || strlen(thread) >= RF_ID_SIZE) return 0;
   if (module == RF_MESS) {
     if (rich) {
       /* The selection must be a valid, self-consistent artwork array for the
@@ -193,13 +193,14 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
     pos += snprintf(send.operation + pos, 3, "%02x", uuid[i]);
   }
   snprintf(send.thread, sizeof send.thread, "%s", thread);
-  snprintf(send.text, sizeof send.text, "%s", text);
+  if (!options) snprintf(send.text, sizeof send.text, "%s", text);
   /* Persist the wire JSON array (ASCII-safe) beside the exact text; the render
    * loop never sees this, and dispatch replays the committed bytes. */
   if (rich && rf_artwork_json(send.artwork, sizeof send.artwork, artwork) != 0) return 0;
   if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *t = target(db, module, thread), *q = NULL;
-  int ok = (t || module==RF_REC || (module == RF_FLOOR && !*thread)) && rf_store_send(db, &send) == SQLITE_OK &&
+  int ok = (t || module==RF_REC || (module == RF_FLOOR && !*thread)) &&
+    (options ? rf_store_send_goal(db,&send,text) : rf_store_send(db,&send)) == SQLITE_OK &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
                       -1, &q, NULL) == SQLITE_OK &&
     sqlite3_bind_text(q, 1, send.operation, -1, SQLITE_TRANSIENT) == SQLITE_OK &&

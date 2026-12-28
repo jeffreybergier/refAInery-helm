@@ -1141,7 +1141,7 @@ int rf_store_pref_get(RFStore *store, const char *key, char *out, size_t cap)
  * (module,thread) primary key, so set/get/clear are single index-local
  * reads or writes and never touch the projection tables. An empty thread
  * is a valid bucket (the new-goal composer); text is bounded by
- * RF_TEXT_SIZE, the compose buffer size. */
+ * the editor capacity for this draft type. */
 int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
                        const char *text)
 {
@@ -1151,7 +1151,8 @@ int rf_store_draft_set(RFStore *store, RFModule module, const char *thread,
 int rf_store_compose_set(RFStore *store, RFModule module, const char *thread,
                          const char *text, const char *sticker, const char *bindings)
 {
-  if (!valid(thread, RF_ID_SIZE) || !valid(text, RF_TEXT_SIZE))
+  if (!valid(thread, RF_ID_SIZE) ||
+      !valid(text, module==RF_FLOOR && !*thread ? RF_GOAL_LIMIT+1 : RF_TEXT_SIZE))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -1348,13 +1349,13 @@ int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor)
   return write_and_finish(stmt, rc);
 }
 
-int rf_store_send(RFStore *store, const RFSend *send)
+static int store_send_body(RFStore *store, const RFSend *send, const char *body, size_t capacity)
 {
   /* A send needs text, or a MESS artwork selection (a standalone sticker has
    * empty text); the two are never both blank. */
   if (!valid(send->operation, sizeof send->operation) || !send->operation[0] ||
       !valid(send->thread, sizeof send->thread) || (!send->thread[0] && send->module != RF_FLOOR) ||
-      !valid(send->text, sizeof send->text) || (!send->text[0] && !send->artwork[0]))
+      !valid(body, capacity) || (!body[0] && !send->artwork[0]))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -1367,13 +1368,24 @@ int rf_store_send(RFStore *store, const RFSend *send)
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, send->operation);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, send->module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, send->thread);
-  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, send->text);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, body);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 5, send->created);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 6, RF_QUEUED);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 7, send->artwork);
   rc = write_and_finish(stmt, rc);
   if (rc == SQLITE_OK && sqlite3_changes(store->db) != 1) rc = SQLITE_CONSTRAINT;
   return rc;
+}
+
+int rf_store_send(RFStore *store, const RFSend *send)
+{
+  return store_send_body(store,send,send->text,sizeof send->text);
+}
+
+int rf_store_send_goal(RFStore *store, const RFSend *send, const char *goal)
+{
+  if (send->module!=RF_FLOOR || send->thread[0] || send->artwork[0]) return SQLITE_RANGE;
+  return store_send_body(store,send,goal,RF_GOAL_LIMIT+1);
 }
 
 int rf_store_send_state(RFStore *store, const char *operation,
@@ -1443,7 +1455,15 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
     row->created = sqlite3_column_int64(stmt, 2);
     row->status = (RFSendState)sqlite3_column_int(stmt, 3);
     rc = copy_column(stmt, 0, row->operation, sizeof row->operation);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->text, sizeof row->text);
+    /* Only this list preview is bounded. Delivery uses the full saved payload. */
+    if (rc == SQLITE_OK && module==RF_FLOOR && !*thread &&
+        sqlite3_column_bytes(stmt,1)>=(int)sizeof row->text) {
+      const unsigned char *body=sqlite3_column_text(stmt,1);
+      if (!body) { rc=SQLITE_NOMEM; break; }
+      size_t n=sizeof row->text-1;
+      while (n && (body[n]&0xc0)==0x80) --n;
+      memcpy(row->text,body,n); row->text[n]=0;
+    } else if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->text, sizeof row->text);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->artwork, sizeof row->artwork);
     if (rc == SQLITE_OK) {
       size_t len = strlen(thread);

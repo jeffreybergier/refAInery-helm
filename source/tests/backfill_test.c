@@ -35,6 +35,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
     assert(body && sqlite3_get_autocommit(db.db));
     if (!strcmp(path,"/api/requests")) {
       assert(strstr(body,"\"root\":\"paid\"") && strstr(body,"\"priority\":\"background\""));
+      assert(strlen(body)>65536 && strstr(body,"xxx雪\""));
       assert(strstr(body,"\"timeBound\":\"4h\"") && strstr(body,"\"paid\":\"max\"") && strstr(body,"\"worker\":\"off\""));
     }
     else assert(!strstr(body,"\"root\":"));
@@ -260,7 +261,20 @@ int main(void)
       roots.roles[1].level=6;
       assert(!rf_noc_queue_goal(&db,"goal",&roots));
       roots.roles[1].level=0;
-      assert(rf_noc_queue_goal(&db,"goal",&roots));
+      static char large[65538],restored[65537];
+      memset(large,'x',65537);
+      assert(rf_store_draft_set(&db,RF_FLOOR,"",large)==SQLITE_RANGE);
+      assert(!rf_noc_queue_goal(&db,large,&roots));
+      large[65536]=0; memcpy(large+3071,"雪",3); memcpy(large+65533,"雪",3);
+      assert(rf_store_draft_set(&db,RF_FLOOR,"",large)==SQLITE_OK);
+      assert(rf_store_draft_get(&db,RF_FLOOR,"",restored,sizeof restored)==SQLITE_OK && !strcmp(restored,large));
+      assert(rf_store_draft_set(&db,RF_MESS,"room",large)==SQLITE_RANGE);
+      assert(rf_noc_queue_goal(&db,large,&roots));
+      assert(count("SELECT length(CAST(body AS BLOB)) FROM outbox")==65536);
+      RFSend preview; size_t previews=0;
+      assert(rf_store_outbox(&db,RF_FLOOR,"",&preview,1,&previews)==SQLITE_OK && previews==1);
+      assert(strlen(preview.text)==3071); /* Preview ends before the split UTF-8 character. */
+      assert(!count("SELECT count(*) FROM drafts WHERE module=2 AND thread=''"));
       assert(!count("SELECT count(*) FROM noc_goal_settings"));
       assert(sqlite3_exec(db.db,"DELETE FROM noc_roots",NULL,NULL,NULL)==SQLITE_OK);
     }

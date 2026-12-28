@@ -133,7 +133,7 @@ typedef struct {
   RFSend win_pending[OUTBOX_MAX];
   char thread[RF_ID_SIZE], read_target[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
-  char draft[RF_TEXT_SIZE];
+  char draft[RF_GOAL_LIMIT+1];
   int composing;
   /* Flat-encoded compose artwork selection (see parts.h), built by the LINE
    * pack picker; empty for a plain send. Validated and cleared on queue. */
@@ -323,6 +323,7 @@ static void reveal_leaf(App *app)
 }
 
 static int draft_flush(App *app);
+static int draft_limit(const Pane *p) { return p && p->goal_open ? RF_GOAL_LIMIT : TEXT_LIMIT; }
 
 #ifndef RF_PLATFORM_EDITOR
 /* Linux smoke preview only. Shipping targets supply complete drafts. */
@@ -330,7 +331,7 @@ static void host_append(App *app, const char *text)
 {
   Pane *p = app->pane;
   size_t used = strlen(p->draft), n = strlen(text);
-  if (used + n <= TEXT_LIMIT) {
+  if (used + n <= (size_t)draft_limit(p)) {
     memcpy(p->draft + used, text, n + 1);
     draft_flush(app);
   } else p->notice = "Draft full";
@@ -1515,6 +1516,7 @@ static int queue_draft(App *app)
   (void)snprintf(send.operation, sizeof send.operation,
                  "preview-%08x%08x%08x%08x", nonce[0], nonce[1], nonce[2], nonce[3]);
   (void)snprintf(send.thread, sizeof send.thread, "%s", app->pane->thread);
+  if (app->pane->goal_open) return rf_store_send_goal(&app->store,&send,app->pane->draft)==SQLITE_OK;
   (void)snprintf(send.text, sizeof send.text, "%s", app->pane->draft);
   return rf_store_send(&app->store, &send) == SQLITE_OK;
 }
@@ -1689,7 +1691,7 @@ static void draft_load(App *app)
   Pane *p = app->pane;
   char bindings[sizeof p->emoji_tokens + 1];
   p->emoji_n = 0;
-  int rc = rf_store_compose_get(&app->store, p->module, p->thread, p->draft, sizeof p->draft,
+  int rc = rf_store_compose_get(&app->store, p->module, p->thread, p->draft, floor_list(p) ? sizeof p->draft : RF_TEXT_SIZE,
                                 p->artwork, sizeof p->artwork, bindings, sizeof bindings);
   if (rc != SQLITE_OK) { p->notice = "Cannot load draft"; return; }
   /* Pack and asset ids are ASCII identifiers, never whitespace. */
@@ -3269,7 +3271,7 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
     return 1;
   }
   static const char full[] = "Draft full";
-  if (!text || length > TEXT_LIMIT || memchr(text, 0, length)) {
+  if (!text || length > (size_t)draft_limit(p) || memchr(text, 0, length)) {
     p->notice = full;
     return 0;
   }
@@ -3332,7 +3334,7 @@ extern int rf_web_location(char *url,int capacity);
 extern void rf_web_history(const char *url,int replace);
 extern void rf_web_editor(const char *draft, int x, int y, int w, int h,
                           int viewport_w, int viewport_h, int color, int limit, int search);
-static char browser_text[RF_TEXT_SIZE];
+static char browser_text[RF_GOAL_LIMIT+1];
 EMSCRIPTEN_KEEPALIVE char *rf_browser_buffer(void) { return browser_text; }
 EMSCRIPTEN_KEEPALIVE int rf_browser_input(int preedit, int length)
 {
@@ -3370,7 +3372,7 @@ static void browser_frame(void *data)
     int search = p && p->search_on;
     rf_web_editor(p ? editor_value(p) : NULL, box.x, box.y, box.w, box.h,
                   app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b,
-                  search ? RF_SMALL_SIZE - 1 : TEXT_LIMIT, search);
+                  search ? RF_SMALL_SIZE - 1 : draft_limit(p), search);
   }
   /* No pthread join on the browser main thread. The page owns this process. */
   if (drew < 0) {

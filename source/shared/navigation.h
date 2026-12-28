@@ -14,8 +14,10 @@ static int navigation_url(const Pane *p,char *url)
     if (p->workspace==REC_MEDIA) {
       r.kind=p->media_route;
       if (p->media && rf_route_media_object(r.kind)) {
-        strcpy(r.id[0],p->media->key.scope);
-        strcpy(r.id[1],p->media->key.id);
+        const RFMediaKey *key=r.kind==LINK_REC_OCCURRENCE ? &p->media->playlist : &p->media->key;
+        strcpy(r.id[0],key->scope);
+        strcpy(r.id[1],key->id);
+        if (r.kind==LINK_REC_OCCURRENCE) strcpy(r.id[2],p->media->occurrence.id);
       }
       return rf_route_format(&r,url);
     }
@@ -181,7 +183,13 @@ static int navigation_start(App *app,const RFRoute *r)
     if (app->leaf!=LIST) return -1;
 #ifdef RF_HELM_MEDIA
     if (rf_route_media(r->kind)) {
-      if (r->kind==LINK_REC_PLAYLIST && !media_open(app,LINK_REC_YOUTUBE,NULL,RF_MEDIA_PLAYLISTS,NULL,NULL)) return -1;
+      if ((r->kind==LINK_REC_PLAYLIST || r->kind==LINK_REC_OCCURRENCE) &&
+          !media_open(app,LINK_REC_YOUTUBE,NULL,RF_MEDIA_PLAYLISTS,NULL,NULL)) return -1;
+      if (r->kind==LINK_REC_OCCURRENCE) {
+        RFMediaKey playlist={0};
+        strcpy(playlist.scope,r->id[0]); strcpy(playlist.id,r->id[1]);
+        if (!media_open(app,LINK_REC_PLAYLIST,&playlist,RF_MEDIA_PLAYLISTS,NULL,NULL)) return -1;
+      }
       return media_link_start(app,r);
     }
     if (r->kind!=LINK_REC && !media_open(app,LINK_REC_NEWS,NULL,RF_MEDIA_ITEMS,NULL,NULL)) return -1;

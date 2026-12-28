@@ -95,11 +95,13 @@ enum { RFToggle = -1 };
   RFMediaRemoteTarget *remote;
   RFMediaSurface surface;
   RFMediaNow now;
+  RFIOSMediaAudioLifetime audio;
   BOOL foreground, active, picture, audioOnly, fullscreen, fill;
 }
 - (void)updateSurface;
 - (void)clearNow;
 - (void)unload;
+- (void)releaseIdleAudio;
 - (void)remote:(int)kind position:(int64_t)position loadID:(uint64_t)loadID;
 @end
 
@@ -332,17 +334,54 @@ RF_SYSTEM_COMMANDS(HANDLER)
   [remote release]; remote = nil;
 }
 
+// @relation(RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-024, scope=range_start, role=Implementation)
+static void deactivate_audio(void *context)
+{
+  (void)context;
+  AVAudioSession *session = [AVAudioSession sharedInstance];
+  /* Notify the interrupted app on both the old and newer audio-session API. */
+  SEL selector = [session respondsToSelector:@selector(setActive:withOptions:error:)]
+    ? @selector(setActive:withOptions:error:) : @selector(setActive:withFlags:error:);
+  NSMethodSignature *signature = [session methodSignatureForSelector:selector];
+  if (signature) {
+    NSInvocation *call = [NSInvocation invocationWithMethodSignature:signature];
+    BOOL active = NO;
+    NSUInteger options = 1;
+    NSError **error = NULL;
+    [call setTarget:session];
+    [call setSelector:selector];
+    [call setArgument:&active atIndex:2];
+    [call setArgument:&options atIndex:3];
+    [call setArgument:&error atIndex:4];
+    [call invoke];
+  } else [session setActive:NO error:NULL];
+}
+
+- (void)releaseIdleAudio
+{
+  rf_ios_media_audio_cleanup(&audio, load != nil, deactivate_audio, NULL);
+}
+
 - (void)unload
 {
   [self clearNow];
   RDLPDownloadedPlayerViewController *old = load;
+  BOOL checkAudio = old != nil && audio.active;
   load = nil;
   picture = NO;
   [self updateSurface];
   [leaseQueue cancelAllOperations];
   [old invalidate];
   [old release];
+  if (checkAudio) {
+    /* The shared session unloads then starts the successor in the same turn.
+     * Drop the old item and lease now, but keep the OS audio session through
+     * that handoff and the asynchronous preparation of the next item. */
+    [self performSelector:@selector(releaseIdleAudio) withObject:nil afterDelay:0
+                  inModes:@[NSRunLoopCommonModes]];
+  }
 }
+// @relation(RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-024, scope=range_end)
 
 - (void)dealloc
 {
@@ -435,7 +474,7 @@ RFMediaResult rf_media_player_control(RFMediaPlayer *player, uint64_t loadID,
   case RF_MEDIA_FULLSCREEN: bridge->fullscreen = command->enabled != 0; break;
   case RF_MEDIA_FILL: bridge->fill = command->enabled != 0; break;
   case RF_MEDIA_PLAY: case RF_MEDIA_PAUSE: case RF_MEDIA_SEEK: case RF_MEDIA_RATE:
-    return [bridge->load control:command serial:serial];
+    return [bridge->load control:command serial:serial audio:&bridge->audio];
   default: return RF_MEDIA_INVALID;
   }
   [bridge updateSurface];
@@ -548,6 +587,8 @@ void rf_media_player_close(RFMediaPlayer *player)
   bridge->event = NULL;
   bridge->context = NULL;
   [bridge unload];
+  [NSObject cancelPreviousPerformRequestsWithTarget:bridge selector:@selector(releaseIdleAudio) object:nil];
+  [bridge releaseIdleAudio];
   for (unsigned i=0;i<RF_MEDIA_ARTWORK_SLOTS;++i) rf_media_platform_artwork(i,NULL,NULL,0,0);
   [bridge release];
   activePlayer = NULL;

@@ -37,6 +37,75 @@ static void address(App *app,const char *expected)
   assert(navigation_url(app->pane,url) && !strcmp(url,expected));
 }
 
+/* Uses the normal shared navigation and a fresh pane stack on a committed replica. */
+// @relation(RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-021, scope=range_start, role=Test)
+static void occurrence_round_trip(App *app,RFMediaDisk *disk)
+{
+  RFMediaStore *projector=NULL;
+  assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaChange reorder[2]={0};
+  RFMediaRow moved[2];
+  int64_t original_order[2];
+  const RFMediaKey ids[]={{"rec","yte_first"},{"rec","yte_second"}};
+  for (size_t i=0;i<SDL_arraysize(moved);i++) {
+    assert(rf_media_store_get(projector,RF_MEDIA_OCCURRENCES,&ids[i],&moved[i])==RF_MEDIA_OK);
+    original_order[i]=moved[i].ordinal;
+    moved[i].ordinal=(int64_t)(1-i);
+    reorder[i]=(RFMediaChange){.table=RF_MEDIA_OCCURRENCES,.key=ids[i],.row=&moved[i]};
+  }
+  assert(rf_media_store_apply(projector,reorder,SDL_arraysize(reorder),NULL)==RF_MEDIA_OK);
+  rf_media_store_close(projector);
+  RFRoute route;
+  const char *first="/rec/youtube/occurrences/rec/ytp_mix/yte_first";
+  const char *second="/rec/youtube/occurrences/rec/ytp_mix/yte_second";
+  assert(!rf_route_parse("/rec/youtube/occurrences/other/ytp_mix/yte_first",&route));
+  assert(!rf_route_parse("/rec/youtube/occurrences/rec/ytv_song/yte_first",&route));
+  assert(!rf_route_parse("/rec/youtube/occurrences/rec/ytp_mix/ytv_song",&route));
+  assert(!rf_route_parse("/rec/youtube/occurrences/rec/ytp_mix/yte_first/extra",&route));
+  assert(go(app,HOME));
+  assert(rf_route_parse(first,&route));
+  assert(navigation_start(app,&route)==1);
+  address(app,first);
+  assert(shows(app,"Local video"));
+  assert(!strcmp(app->pane->media->occurrence.id,"yte_first"));
+  assert(go(app,HOME));
+  assert(rf_route_parse(second,&route));
+  assert(navigation_start(app,&route)==1);
+  address(app,second);
+  assert(shows(app,"Local video"));
+  assert(!strcmp(app->pane->media->occurrence.id,"yte_second"));
+  RFMediaSessionView current={0};
+  rf_media_session_view(app->media_session,&current);
+  assert(!current.entry);
+  choose(app,MV_QUEUE,0);
+  rf_media_session_view(app->media_session,&current);
+  assert(current.entry && !strcmp(current.entry->occurrence.id,"yte_second"));
+  assert(current.index==0); /* Fixture was reordered: the second ID is now first. */
+  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+
+  assert(go(app,HOME));
+  assert(rf_route_parse("/rec/youtube/occurrences/rec/ytp_other/yte_second",&route));
+  assert(navigation_start(app,&route)==1);
+  assert(shows(app,"Media unavailable"));
+  assert(!shows(app,"Local video"));
+  assert(go(app,HOME));
+  assert(rf_route_parse("/rec/youtube/occurrences/rec/ytp_mix/yte_removed",&route));
+  assert(navigation_start(app,&route)==1);
+  assert(shows(app,"Media unavailable"));
+  assert(go(app,HOME));
+  assert(rf_route_parse(second,&route));
+  app->media_status.read_denied=1;
+  assert(navigation_start(app,&route)==1);
+  assert(shows(app,"Media unavailable"));
+  assert(!shows(app,"Local video"));
+  app->media_status.read_denied=0;
+  assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  for (size_t i=0;i<SDL_arraysize(moved);i++) moved[i].ordinal=original_order[i];
+  assert(rf_media_store_apply(projector,reorder,SDL_arraysize(reorder),NULL)==RF_MEDIA_OK);
+  rf_media_store_close(projector);
+}
+// @relation(RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-021, scope=range_end)
+
 static void fixture(RFMediaStore *store,RFMediaDisk *disk)
 {
   RFMediaRow rows[]={
@@ -99,7 +168,7 @@ static void navigate_and_play(App *app)
   choose(app,MV_ROW,0);
   address(app,"/rec/youtube/playlists/rec/ytp_mix");
   choose(app,MV_ROW,2);
-  address(app,"/rec/media/rec/ytv_song");
+  address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
   RFMediaSessionView current={0};
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);
@@ -123,7 +192,7 @@ static void navigate_and_play(App *app)
   media_place_surface(app);
   assert(app->media_surface.visible && app->media_surface.y==y); /* controls may scroll, not video */
   activate_control(app,ELEM_BACK);
-  address(app,"/rec/media/rec/ytv_song");
+  address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
   media_place_surface(app);
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
@@ -246,6 +315,7 @@ int main(void)
   assert(rf_media_session_open(&app->media_session,media_observe,app)==RF_MEDIA_OK);
   rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
+  occurrence_round_trip(app,disk);
   lost_copy_in_foreground(app,disk,dbpath);
   media_stop(app);
   int drained=0;

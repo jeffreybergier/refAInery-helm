@@ -125,13 +125,17 @@ build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STO
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=rf_media_disk_stat,--wrap=rf_media_disk_discard $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
+build/media-ios-sample-test: source/iOS/tests/playback_sample_test.c source/iOS/media_sample.h source/iOS/media_audio_lifetime.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/iOS $< $(LDFLAGS) -lm -o $@
+
 build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) \
   $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c source/native/noc_platform.c \
   source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
-test-media: $(MEDIA_BINS)
+test-media: $(MEDIA_BINS) build/media-ios-sample-test
+	build/media-ios-sample-test
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
 	@set -eu; state=$$(mktemp -d); trap 'rm -rf "$$state"' EXIT; \

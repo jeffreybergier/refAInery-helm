@@ -2,6 +2,7 @@
  * now the owner of queue, transport intention and viewing policy. */
 #import <AVFoundation/AVFoundation.h>
 #include "media_platform.h"
+#include "media_audio_lifetime.h"
 
 @interface RDLPDownloadedPlayerViewController : NSObject
 /* Main thread. Callback/context borrowed until invalidate. */
@@ -13,5 +14,6 @@
 - (void)invalidate;
 - (uint64_t)loadID;
 - (AVPlayer *)player;
-- (RFMediaResult)control:(const RFMediaCommand *)command serial:(uint64_t)serial;
+- (RFMediaResult)control:(const RFMediaCommand *)command serial:(uint64_t)serial
+                   audio:(RFIOSMediaAudioLifetime *)audio;
 @end

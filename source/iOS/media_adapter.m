@@ -1,0 +1,510 @@
+#import "media_platform.h"
+#import "RDLPDownloadedPlayerViewController.h"
+#import "player/RDLPPlayerVideoLayer.h"
+#import <MediaPlayer/MediaPlayer.h>
+#include <SDL.h>
+#include <stdlib.h>
+#include <string.h>
+#include "media_sample.h"
+#include "window.h"
+
+static UIView *mountedHost;
+static SDL_Renderer *mountedRenderer;
+static NSString *mountedProfile;
+static RFIOSMediaFiles mountedFiles;
+static NSOperationQueue *leaseQueue;
+static RFMediaPlayer *activePlayer;
+
+static BOOL valid_text(const char *text, size_t cap, BOOL required)
+{
+  const char *end = memchr(text, 0, cap);
+  return end && (!required || end != text) &&
+    [NSString stringWithUTF8String:text] != nil;
+}
+
+// @relation(RF-SW-MEDIA-HELM-000, scope=line, role=Implementation)
+RFMediaResult rf_ios_media_mount_view(UIView *host, SDL_Renderer *renderer,
+                                      const char *profile, const RFIOSMediaFiles *files)
+{
+  if (activePlayer) return RF_MEDIA_BUSY;
+  NSString *name = nil;
+  if (host) {
+    if (!profile || !files || !files->acquire || !files->release) return RF_MEDIA_INVALID;
+    size_t length = 0;
+    while (length < RF_MEDIA_ID_CAP && profile[length]) ++length;
+    if (!length || length == RF_MEDIA_ID_CAP) return RF_MEDIA_INVALID;
+    name = [[NSString alloc] initWithUTF8String:profile];
+    if (!name) return RF_MEDIA_INVALID;
+  } else if (renderer || profile || files) return RF_MEDIA_INVALID;
+  [host retain];
+  [mountedHost release]; mountedHost = host;
+  [mountedProfile release]; mountedProfile = name;
+  mountedRenderer = renderer;
+  mountedFiles = files ? *files : (RFIOSMediaFiles){0};
+  return RF_MEDIA_OK;
+}
+
+RFMediaResult rf_ios_media_mount(SDL_Window *window, SDL_Renderer *renderer,
+                                 const char *profile, const RFIOSMediaFiles *files)
+{
+  if (!window) return rf_ios_media_mount_view(nil, renderer, profile, files);
+  UIView *host = rf_ios_host_view(window);
+  return host && renderer ? rf_ios_media_mount_view(host, renderer, profile, files) : RF_MEDIA_INVALID;
+}
+
+@class RFIOSMediaBridge;
+/* Typed selector dispatch: the SDK predates the position command and ARMv7
+ * has no @available runtime. Every optional selector is feature-checked. */
+@protocol RFMediaRemoteRuntime
++ (id)sharedCommandCenter;
+- (double)positionTime;
+- (void)addTarget:(id)target action:(SEL)action;
+- (void)removeTarget:(id)target action:(SEL)action;
+- (void)setEnabled:(BOOL)enabled;
+@end
+
+enum { RFToggle = -1 };
+
+// @relation(RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
+@interface RFMediaRemoteTarget : UIView {
+  RFIOSMediaBridge *bridge_; /* only read or cleared on the main thread */
+  uint64_t loadID_;
+  id center_;
+  BOOL legacy_;
+}
+- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID host:(UIView *)host;
+- (void)update:(const RFMediaNow *)now;
+- (void)invalidate;
+@end
+
+@interface RFIOSMediaBridge : NSObject {
+@public
+  UIView *host, *video;
+  UIButton *done;
+  SDL_Renderer *renderer;
+  NSString *profile;
+  RFIOSMediaFiles files;
+  RFMediaPlayerEventFn event;
+  void *context;
+  RDLPDownloadedPlayerViewController *load;
+  AVPlayerLayer *layer;
+  RFMediaRemoteTarget *remote;
+  RFMediaSurface surface;
+  RFMediaNow now;
+  BOOL foreground, active, picture, audioOnly, fullscreen, fill;
+}
+- (void)updateSurface;
+- (void)clearNow;
+- (void)unload;
+- (void)remote:(int)kind position:(int64_t)position loadID:(uint64_t)loadID;
+@end
+
+#define RF_SYSTEM_COMMANDS(X) \
+  X(playCommand,           playEvent,   RF_MEDIA_PLAY,  now->can_play) \
+  X(pauseCommand,          pauseEvent,  RF_MEDIA_PAUSE, now->can_pause) \
+  X(togglePlayPauseCommand,toggleEvent, RFToggle,       now->can_play || now->can_pause) \
+  X(stopCommand,           stopEvent,   RF_MEDIA_STOP,  YES) \
+  X(previousTrackCommand,  prevEvent,   RF_MEDIA_PREV,  now->can_prev) \
+  X(nextTrackCommand,      nextEvent,   RF_MEDIA_NEXT,  now->can_next) \
+  X(changePlaybackPositionCommand, seekEvent, RF_MEDIA_SEEK, now->can_seek)
+
+typedef struct { int kind; int64_t position; } RFSystemCommand;
+
+@implementation RFMediaRemoteTarget
+- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID host:(UIView *)host
+{
+  self = [super initWithFrame:CGRectZero];
+  if (!self) return nil;
+  bridge_ = bridge;
+  loadID_ = loadID;
+  Class center = NSClassFromString(@"MPRemoteCommandCenter");
+  if ([center respondsToSelector:@selector(sharedCommandCenter)])
+    center_ = [(id<RFMediaRemoteRuntime>)center sharedCommandCenter];
+  if (center_) {
+#define REGISTER(command, handler, kind, enabled) \
+    [(id<RFMediaRemoteRuntime>)[self commandNamed:@#command] addTarget:self action:@selector(handler:)];
+    RF_SYSTEM_COMMANDS(REGISTER)
+#undef REGISTER
+  } else {
+    /* iOS 5–7.0 delivers the supported UIEvent subtypes via the responder chain. */
+    legacy_ = YES;
+    [host addSubview:self];
+    [[UIApplication sharedApplication] beginReceivingRemoteControlEvents];
+    [self becomeFirstResponder];
+  }
+  return self;
+}
+
+- (id)commandNamed:(NSString *)name
+{
+  SEL selector = NSSelectorFromString(name);
+  if (![center_ respondsToSelector:selector]) return nil;
+  IMP getter = [center_ methodForSelector:selector];
+  id command = ((id (*)(id, SEL))getter)(center_, selector);
+  return [command respondsToSelector:@selector(addTarget:action:)] &&
+         [command respondsToSelector:@selector(removeTarget:action:)] &&
+         [command respondsToSelector:@selector(setEnabled:)] ? command : nil;
+}
+
+- (BOOL)canBecomeFirstResponder { return YES; }
+
+- (void)update:(const RFMediaNow *)now
+{
+#define ENABLE(command, handler, kind, enabled) \
+  [(id<RFMediaRemoteRuntime>)[self commandNamed:@#command] setEnabled:(enabled) != 0];
+  RF_SYSTEM_COMMANDS(ENABLE)
+#undef ENABLE
+}
+
+- (void)invalidate
+{
+  bridge_ = nil;
+  if (legacy_) {
+    [self resignFirstResponder];
+    [[UIApplication sharedApplication] endReceivingRemoteControlEvents];
+    [self removeFromSuperview];
+    legacy_ = NO;
+  }
+#define REMOVE(command, handler, kind, enabled) do { \
+  id<RFMediaRemoteRuntime> target = [self commandNamed:@#command]; \
+  [target setEnabled:NO]; [target removeTarget:self action:@selector(handler:)]; \
+} while (0);
+  RF_SYSTEM_COMMANDS(REMOVE)
+#undef REMOVE
+  center_ = nil;
+}
+
+- (void)enqueue:(RFSystemCommand)command
+{
+  NSValue *value = [NSValue value:&command withObjCType:@encode(RFSystemCommand)];
+  if ([NSThread isMainThread])
+    [self performSelector:@selector(deliver:) withObject:value afterDelay:0
+                  inModes:@[NSRunLoopCommonModes]];
+  else [self performSelectorOnMainThread:@selector(deliver:) withObject:value
+                           waitUntilDone:NO modes:@[NSRunLoopCommonModes]];
+}
+- (void)deliver:(NSValue *)value
+{
+  RFSystemCommand command;
+  [value getValue:&command];
+  [bridge_ remote:command.kind position:command.position loadID:loadID_];
+}
+
+#define HANDLER(command, handler, kind, enabled) \
+- (NSInteger)handler:(id)input \
+{ \
+  int64_t position = -1; \
+  if (kind == RF_MEDIA_SEEK) { \
+    if (![input respondsToSelector:@selector(positionTime)]) return MPRemoteCommandHandlerStatusCommandFailed; \
+    position = rf_ios_media_ms([(id<RFMediaRemoteRuntime>)input positionTime]); \
+    if (position < 0) return MPRemoteCommandHandlerStatusCommandFailed; \
+  } \
+  [self enqueue:(RFSystemCommand){ kind, position }]; \
+  return MPRemoteCommandHandlerStatusSuccess; \
+}
+/* The status values were added with MPRemoteCommandCenter. These handlers
+ * are registered only when that class and the command selectors exist. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability"
+RF_SYSTEM_COMMANDS(HANDLER)
+#pragma clang diagnostic pop
+#undef HANDLER
+
+- (void)remoteControlReceivedWithEvent:(UIEvent *)input
+{
+  if ([input type] != UIEventTypeRemoteControl) return;
+  int kind;
+  switch ([input subtype]) {
+  case UIEventSubtypeRemoteControlPlay: kind = RF_MEDIA_PLAY; break;
+  case UIEventSubtypeRemoteControlPause: kind = RF_MEDIA_PAUSE; break;
+  case UIEventSubtypeRemoteControlTogglePlayPause: kind = RFToggle; break;
+  case UIEventSubtypeRemoteControlStop: kind = RF_MEDIA_STOP; break;
+  case UIEventSubtypeRemoteControlPreviousTrack: kind = RF_MEDIA_PREV; break;
+  case UIEventSubtypeRemoteControlNextTrack: kind = RF_MEDIA_NEXT; break;
+  default: return;
+  }
+  [self enqueue:(RFSystemCommand){kind, -1}];
+}
+@end
+// @relation(RF-SW-MEDIA-HELM-025, scope=range_end)
+
+@implementation RFIOSMediaBridge
+- (void)willResign:(NSNotification *)note
+{
+  (void)note;
+  active = NO;
+  [self updateSurface];
+}
+- (void)didBecome:(NSNotification *)note
+{
+  (void)note;
+  active = YES;
+  [self updateSurface];
+}
+
+// @relation(RF-SW-MEDIA-HELM-019, scope=range_start, role=Implementation)
+// @relation(RF-SW-MEDIA-HELM-018, scope=range_start, role=Implementation)
+- (void)updateSurface
+{
+  CGRect bounds = [host bounds];
+  CGRect frame = CGRectZero;
+  int w = 0, h = 0;
+  if (load && picture && foreground && active && !audioOnly && surface.visible &&
+      surface.w > 0 && surface.h > 0) {
+    if (fullscreen) frame = bounds;
+    else if (!renderer || (SDL_GetRendererOutputSize(renderer, &w, &h) == 0 && w > 0 && h > 0)) {
+      CGFloat sx = renderer ? CGRectGetWidth(bounds) / w : 1;
+      CGFloat sy = renderer ? CGRectGetHeight(bounds) / h : 1;
+      frame = CGRectIntersection(bounds, CGRectMake(CGRectGetMinX(bounds) + surface.x * sx,
+                                 CGRectGetMinY(bounds) + surface.y * sy, surface.w * sx, surface.h * sy));
+    }
+  }
+  if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) {
+    RDLPDetachVideoLayer(layer);
+    [layer release]; layer = nil;
+    [video removeFromSuperview];
+    return;
+  }
+  if (!video) {
+    video = [[UIView alloc] initWithFrame:frame];
+    [video setBackgroundColor:[UIColor blackColor]];
+    [video setClipsToBounds:YES];
+    done = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+    [done setTitle:NSLocalizedString(@"Done", nil) forState:UIControlStateNormal];
+    [done setBackgroundColor:[UIColor colorWithWhite:0 alpha:0.75]];
+    [done addTarget:self action:@selector(dismissFullscreen:) forControlEvents:UIControlEventTouchUpInside];
+    [video addSubview:done];
+  }
+  if ([video superview] != host) [host addSubview:video];
+  [video setFrame:frame];
+  [video setUserInteractionEnabled:fullscreen];
+  [done setHidden:!fullscreen];
+  [done setFrame:CGRectMake(MAX(0, CGRectGetWidth(frame) - 88), 8, 80, 44)];
+  if (!layer) {
+    layer = [[AVPlayerLayer alloc] init];
+    [[video layer] insertSublayer:layer atIndex:0];
+  }
+  RDLPPlaceVideoLayer(layer, [video bounds], fill ? AVLayerVideoGravityResizeAspectFill :
+                      AVLayerVideoGravityResizeAspect, [load player]);
+}
+// @relation(RF-SW-MEDIA-HELM-018, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-019, scope=range_end)
+
+- (void)dismissFullscreen:(id)sender
+{
+  (void)sender;
+  fullscreen = NO;
+  [self updateSurface];
+  [self remote:RF_MEDIA_FULLSCREEN position:-1 loadID:[load loadID]];
+}
+
+- (void)remote:(int)kind position:(int64_t)position loadID:(uint64_t)loadID
+{
+  if (!event || !loadID || loadID != [load loadID]) return;
+  if (kind != RF_MEDIA_FULLSCREEN && loadID != now.load_id) return;
+  if (kind == RFToggle) kind = now.playing ? RF_MEDIA_PAUSE : RF_MEDIA_PLAY;
+  switch (kind) {
+  case RF_MEDIA_PLAY: if (!now.can_play) return; break;
+  case RF_MEDIA_PAUSE: if (!now.can_pause) return; break;
+  case RF_MEDIA_SEEK: if (!now.can_seek) return; break;
+  case RF_MEDIA_PREV: if (!now.can_prev) return; break;
+  case RF_MEDIA_NEXT: if (!now.can_next) return; break;
+  case RF_MEDIA_STOP: case RF_MEDIA_FULLSCREEN: break;
+  default: return;
+  }
+  RFMediaPlayerEvent value = { .kind = RF_MEDIA_REMOTE, .load_id = loadID,
+    .position_ms = -1, .duration_ms = -1,
+    .command = { .kind = (RFMediaCommandKind)kind, .position_ms = position } };
+  [self retain];
+  event(context, &value);
+  [self release];
+}
+
+- (void)clearNow
+{
+  if (now.load_id) [[MPNowPlayingInfoCenter defaultCenter] setNowPlayingInfo:nil];
+  memset(&now, 0, sizeof(now));
+  [remote invalidate];
+  [remote release]; remote = nil;
+}
+
+- (void)unload
+{
+  [self clearNow];
+  RDLPDownloadedPlayerViewController *old = load;
+  load = nil;
+  picture = NO;
+  [self updateSurface];
+  [leaseQueue cancelAllOperations];
+  [old invalidate];
+  [old release];
+}
+
+- (void)dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+  [done release]; [video release]; [host release]; [profile release];
+  [super dealloc];
+}
+@end
+
+struct RFMediaPlayer { RFIOSMediaBridge *bridge; };
+
+static void player_event(void *context, const RFMediaPlayerEvent *value)
+{
+  RFIOSMediaBridge *bridge = context;
+  if (!bridge->event || value->load_id != [bridge->load loadID]) return;
+  if (value->kind == RF_MEDIA_READY || value->kind == RF_MEDIA_FAILED) {
+    bridge->picture = value->kind == RF_MEDIA_READY;
+    [bridge updateSurface];
+  }
+  RFMediaPlayerEventFn sink = bridge->event;
+  sink(bridge->context, value);
+}
+
+RFMediaResult rf_media_player_open(RFMediaPlayer **out, RFMediaPlayerEventFn event, void *context)
+{
+  if (!out || !event) return RF_MEDIA_INVALID;
+  *out = NULL;
+  if (activePlayer) return RF_MEDIA_BUSY;
+  if (!mountedHost) return RF_MEDIA_INVALID;
+  RFMediaPlayer *player = calloc(1, sizeof(*player));
+  RFIOSMediaBridge *bridge = [[RFIOSMediaBridge alloc] init];
+  if (!leaseQueue) {
+    leaseQueue = [[NSOperationQueue alloc] init];
+    [leaseQueue setMaxConcurrentOperationCount:1];
+  }
+  if (!player || !bridge || !leaseQueue) {
+    free(player);
+    [bridge release];
+    return RF_MEDIA_NOMEM;
+  }
+  bridge->host = [mountedHost retain];
+  bridge->renderer = mountedRenderer;
+  bridge->profile = [mountedProfile retain];
+  bridge->files = mountedFiles;
+  bridge->event = event;
+  bridge->context = context;
+  bridge->foreground = YES;
+  bridge->active = [[UIApplication sharedApplication] applicationState] != UIApplicationStateBackground;
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  [center addObserver:bridge selector:@selector(willResign:)
+                 name:UIApplicationWillResignActiveNotification object:nil];
+  [center addObserver:bridge selector:@selector(didBecome:)
+                 name:UIApplicationDidBecomeActiveNotification object:nil];
+  player->bridge = bridge;
+  *out = activePlayer = player;
+  return RF_MEDIA_OK;
+}
+
+RFMediaResult rf_media_player_load(RFMediaPlayer *player, uint64_t loadID,
+                                    const RFMediaCopy *copy, int64_t start)
+{
+  if (!player || !loadID || !copy || start < 0 || !copy->bytes ||
+      !valid_text(copy->item.scope, sizeof(copy->item.scope), YES) ||
+      !valid_text(copy->item.id, sizeof(copy->item.id), YES) ||
+      !valid_text(copy->representation.scope, sizeof(copy->representation.scope), YES) ||
+      !valid_text(copy->representation.id, sizeof(copy->representation.id), YES) ||
+      !valid_text(copy->revision, sizeof(copy->revision), YES) ||
+      !valid_text(copy->mime, sizeof(copy->mime), YES)) return RF_MEDIA_INVALID;
+  RFIOSMediaBridge *bridge = player->bridge;
+  if (loadID == [bridge->load loadID]) return RF_MEDIA_INVALID;
+  RDLPDownloadedPlayerViewController *load = [[RDLPDownloadedPlayerViewController alloc]
+    initWithLoadID:loadID copy:copy start:start profile:bridge->profile files:&bridge->files
+    event:player_event context:bridge];
+  if (!load) return RF_MEDIA_NOMEM;
+  [bridge unload];
+  bridge->load = load;
+  [bridge updateSurface];
+  [load prepareOnQueue:leaseQueue];
+  return RF_MEDIA_OK;
+}
+
+RFMediaResult rf_media_player_control(RFMediaPlayer *player, uint64_t loadID,
+                                      uint64_t serial, const RFMediaCommand *command)
+{
+  if (!player || !loadID || !serial || !command) return RF_MEDIA_INVALID;
+  RFIOSMediaBridge *bridge = player->bridge;
+  if (loadID != [bridge->load loadID]) return RF_MEDIA_STALE;
+  switch (command->kind) {
+  case RF_MEDIA_AUDIO_ONLY: bridge->audioOnly = command->enabled != 0; break;
+  case RF_MEDIA_FULLSCREEN: bridge->fullscreen = command->enabled != 0; break;
+  case RF_MEDIA_FILL: bridge->fill = command->enabled != 0; break;
+  case RF_MEDIA_PLAY: case RF_MEDIA_PAUSE: case RF_MEDIA_SEEK: case RF_MEDIA_RATE:
+    return [bridge->load control:command serial:serial];
+  default: return RF_MEDIA_INVALID;
+  }
+  [bridge updateSurface];
+  return RF_MEDIA_OK;
+}
+
+void rf_media_player_surface(RFMediaPlayer *player, const RFMediaSurface *surface)
+{
+  RFIOSMediaBridge *bridge = player->bridge;
+  bridge->surface = *surface;
+  [bridge updateSurface];
+}
+
+static void set_string(NSMutableDictionary *info, NSString *key, const char *text, size_t cap)
+{
+  if (valid_text(text, cap, YES)) [info setObject:[NSString stringWithUTF8String:text] forKey:key];
+}
+
+// @relation(RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
+void rf_media_player_now(RFMediaPlayer *player, const RFMediaNow *now)
+{
+  RFIOSMediaBridge *bridge = player->bridge;
+  if (!now) { [bridge clearNow]; return; }
+  if (!now->load_id || now->load_id != [bridge->load loadID]) return;
+  if (bridge->now.load_id != now->load_id) [bridge clearNow];
+  bridge->now = *now;
+  NSMutableDictionary *info = [[NSMutableDictionary alloc] init];
+  set_string(info, MPMediaItemPropertyTitle, now->label.title, sizeof(now->label.title));
+  set_string(info, MPMediaItemPropertyArtist, now->label.channel, sizeof(now->label.channel));
+  if (now->duration_ms >= 0)
+    [info setObject:@(now->duration_ms / 1000.0) forKey:MPMediaItemPropertyPlaybackDuration];
+  if (now->position_ms >= 0)
+    [info setObject:@(now->position_ms / 1000.0) forKey:MPNowPlayingInfoPropertyElapsedPlaybackTime];
+  [info setObject:@(now->playing && isfinite(now->rate) ? now->rate : 0.0)
+           forKey:MPNowPlayingInfoPropertyPlaybackRate];
+  const RFMediaKey *artwork = &now->label.artwork;
+  if (bridge->files.artwork && valid_text(artwork->scope, sizeof(artwork->scope), YES) &&
+      valid_text(artwork->id, sizeof(artwork->id), YES)) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    /* iOS 5 has only the original initializer; the SDK is 8.4. */
+    UIImage *image = bridge->files.artwork([bridge->profile UTF8String], artwork);
+    MPMediaItemArtwork *art = image ? [[MPMediaItemArtwork alloc] initWithImage:image] : nil;
+#pragma clang diagnostic pop
+    if (art) [info setObject:art forKey:MPMediaItemPropertyArtwork];
+    [art release];
+  }
+  [[MPNowPlayingInfoCenter defaultCenter] setNowPlayingInfo:info];
+  [info release];
+  if (!bridge->remote) bridge->remote = [[RFMediaRemoteTarget alloc]
+    initWithBridge:bridge loadID:now->load_id host:bridge->host];
+  [bridge->remote update:now];
+}
+// @relation(RF-SW-MEDIA-HELM-025, scope=range_end)
+
+void rf_media_player_foreground(RFMediaPlayer *player, int foreground)
+{
+  player->bridge->foreground = foreground != 0;
+  [player->bridge updateSurface];
+}
+
+void rf_media_player_unload(RFMediaPlayer *player, uint64_t loadID)
+{
+  if (loadID && loadID == [player->bridge->load loadID]) [player->bridge unload];
+}
+
+void rf_media_player_close(RFMediaPlayer *player)
+{
+  RFIOSMediaBridge *bridge = player->bridge;
+  bridge->event = NULL;
+  bridge->context = NULL;
+  [bridge unload];
+  [bridge release];
+  activePlayer = NULL;
+  free(player);
+}

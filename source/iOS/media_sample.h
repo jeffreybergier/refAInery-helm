@@ -1,0 +1,27 @@
+#ifndef RF_IOS_MEDIA_SAMPLE_H
+#define RF_IOS_MEDIA_SAMPLE_H
+
+#include <math.h>
+#include <stdint.h>
+
+// @relation(RF-SW-MEDIA-HELM-016, scope=range_start, role=Implementation)
+static inline int64_t rf_ios_media_ms(double seconds)
+{
+  double ms = round(seconds * 1000.0);
+  return isfinite(ms) && seconds >= 0 && ms < 0x1p63 ? (int64_t)ms : -1;
+}
+
+static inline int rf_ios_media_seek_reached(int64_t actual, int64_t target)
+{
+  return actual >= 0 && target >= 0 &&
+    (actual >= target ? actual - target : target - actual) <= 1;
+}
+// @relation(RF-SW-MEDIA-HELM-016, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-027, scope=line, role=Implementation)
+static inline int rf_ios_media_has_started(int64_t anchor, int64_t actual, double rate)
+{
+  return anchor >= 0 && actual > anchor && rate > 0;
+}
+
+#endif

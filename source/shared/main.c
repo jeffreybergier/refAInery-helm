@@ -21,6 +21,18 @@
 #ifdef RF_NOC_CLIENT
 #include "noc_worker.h"
 #include "noc_outbox.h"
+#ifdef RF_HELM_MEDIA
+#include "media_worker.h"
+#include "media_ui_model.h"
+#ifdef __EMSCRIPTEN__
+extern int rf_web_media_namespace(char *,size_t);
+#elif defined(__IPHONEOS__)
+#include "../iOS/media_platform.h"
+#include "media_storage.h"
+#else
+#include "media_host.h"
+#endif
+#endif
 #endif
 
 #include <limits.h>
@@ -32,6 +44,9 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+#ifdef RF_HELM_MEDIA
+#include <emscripten/html5.h>
+#endif
 #endif
 
 #define WIDTH 360
@@ -85,7 +100,13 @@ typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
  * Home → MESS → Chats → conversation, or Mail → folders → envelopes → reader.
  * FLOOR has no workspace menu, so its detail is one column earlier. */
-enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5 };
+enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
+#ifdef RF_HELM_MEDIA
+  LAST_DEPTH = READER_DEPTH+1 /* Global Now Playing can open over a reader. */
+#else
+  LAST_DEPTH = READER_DEPTH
+#endif
+};
 
 /* One screen's virtualized content: a total row count plus the small
  * cached DESC-ordered window that covers the visible cells. */
@@ -115,6 +136,10 @@ typedef struct {
   RFWorkspace workspace;
   RFMailView mail;
   RFRecView rec;
+#ifdef RF_HELM_MEDIA
+  struct RFMediaPane *media;
+  RFDestination media_route;
+#endif
   int can_queue, writing;
   int down, dragged, y_down, y_last;
   int pressed, hover, pop_id, pop_age;
@@ -210,6 +235,31 @@ typedef struct {
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
+#ifdef RF_HELM_MEDIA
+  RFMediaStore *media_store;
+  RFMediaSession *media_session;
+  RFMediaWorker *media_worker;
+  RFMediaWorkerStatus media_status;
+  RFMediaResult media_observation, media_player_error, media_session_error;
+  RFMediaSurface media_surface;
+  RFMediaKey media_playing, media_occurrence;
+  RFMediaPlayback media_state;
+  int64_t media_time, media_duration;
+  double media_rate;
+  unsigned media_flags;
+  int media_video;
+  size_t media_index, media_count;
+  int media_closing, media_mounted, media_foreground;
+  uint64_t media_link_generation, media_ticket;
+  Uint32 media_next_poll, media_last_pump;
+  struct {
+    RFMediaKey key;
+    SDL_Texture *texture;
+    unsigned stamp;
+    int pending;
+  } media_art[16];
+  unsigned media_art_clock;
+#endif
   struct RFListLoader *loader;
   unsigned next_generation;
   unsigned noc_revision;
@@ -233,7 +283,7 @@ typedef struct {
   const RFTheme *theme;
   /* Home, list, detail. `pane` is the context for one operation; outside
    * dispatch/draw/update it always points at the navigation leaf. */
-  Pane panes[READER_DEPTH + 1];
+  Pane panes[LAST_DEPTH + 1];
   Pane *pane, *mail_pending;
   int leaf;
   Pane *captured, *hovered, *text_pane, *resume_editor;
@@ -412,8 +462,14 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
+#ifdef RF_HELM_MEDIA
+static void media_forget_art(App *app);
+#endif
 static void release_textures(App *app)
 {
+#ifdef RF_HELM_MEDIA
+  media_forget_art(app);
+#endif
   rf_factory_clear(&app->factory);
   rf_ui_purge(&app->ui);
   for (int i = 0; i < MEDIA_CACHE; ++i) {
@@ -645,10 +701,20 @@ static int tools_visible(const App *app)
     app->pane->screen == DETAIL && app->pane->session_detail;
 }
 
+static int media_bar_height(const App *app)
+{
+#ifdef RF_HELM_MEDIA
+  if (app->media_count && app->pane==&app->panes[app->leaf] && app->pane->media_route!=LINK_REC_NOW)
+    return 34;
+#else
+  (void)app;
+#endif
+  return 0;
+}
+
 static int detail_top(const App *app)
 {
-  (void)app;
-  return NAV_BAR_H + 44;
+  return NAV_BAR_H + 44 + media_bar_height(app);
 }
 
 static int packs_toolbar(const App *app)
@@ -725,10 +791,24 @@ static int service_filter_on(const App *app)
   return app->pane->screen == LIST && app->pane->module == RF_MESS &&
     app->pane->workspace == CHAT_LIST && app->networked;
 }
+#ifdef RF_HELM_MEDIA
+static int media_video_height(const App *app)
+{
+  if (!app->media_video || app->pane!=&app->panes[app->leaf] || app->pane->media_route!=LINK_REC_NOW) return 0;
+  /* Keep at least two control rows usable even on a short landscape screen. */
+  int room=footer_top(app)-NAV_BAR_H-2*RF_CELL_HEIGHT;
+  return room>=62 ? SDL_min(room,(app->width-24)*9/16+10) : 0;
+}
+#endif
+
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  return NAV_BAR_H;
+  int top=NAV_BAR_H+media_bar_height(app);
+#ifdef RF_HELM_MEDIA
+  top+=media_video_height(app);
+#endif
+  return top;
 }
 static int list_height(const App *app)
 {
@@ -766,7 +846,7 @@ static SDL_Rect header_icon(const App *app, int slot)
 { return (SDL_Rect){ app->width - 54 - slot*46, 0, 44, NAV_BAR_H }; }
 static SDL_Rect card_box(const App *app, int i)
 {
-  int top = app->height < 560 ? 65 : 100;
+  int top = (app->height < 560 ? 65 : 100) + media_bar_height(app);
   int end=footer_top(app)-8;
   if (app->networked) {
     int span=end-top+6;
@@ -835,6 +915,7 @@ typedef enum {
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
+  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1031,6 +1112,9 @@ static const char *outbox_label(RFSendState status)
 #include "cell.h"
 #include "roster.h"
 #include "mail_view.h"
+#ifdef RF_HELM_MEDIA
+#include "media_view.h"
+#endif
 #include "rec_view.h"
 
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
@@ -1403,6 +1487,9 @@ static int hit(App *app, int x, int y)
   if (query_controls(app, &pass) || pass.result || p->screen == HOME)
     return pass.result;
   if (p->workspace==MAIL_READ) return ELEM_NONE;
+#ifdef RF_HELM_MEDIA
+  if (media_hit_seek(app,x,y)) return ELEM_MEDIA_SEEK;
+#endif
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
       (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
@@ -1829,7 +1916,7 @@ static void freeze_outgoing(App *app)
 static void mail_cleanup(RFMailView *m);
 static int go(App *app, int next)
 {
-  if (next<HOME || next>READER_DEPTH) return 0;
+  if (next<HOME || next>LAST_DEPTH) return 0;
   Pane *leaf=&app->panes[app->leaf];
   if (leaf->workspace==MAIL_READ && (leaf->mail.pending || !mail_save(app,leaf))) return 0;
   if (app->leaf >= LIST && next <= LIST && floor_list(&app->panes[LIST])) {
@@ -1878,6 +1965,9 @@ static int go(App *app, int next)
     rf_markdown_clear(&app->pane->rec.document);
     free(app->pane->rec.menu);
     free(app->pane->mail.rows);
+#ifdef RF_HELM_MEDIA
+    free(app->pane->media);
+#endif
     memset(app->pane, 0, sizeof *app->pane);
     app->pane->screen = next == HOME ? HOME :
       next >= WORKSPACE_DEPTH && origin->workspace == CHAT_LIST ? DETAIL : LIST;
@@ -1999,6 +2089,12 @@ static void activate_control(App *app, int id)
   if (id==ELEM_SYNC_CLOSE) { app->sync_open=0; app->dirty=1; return; }
   if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
+#ifdef RF_HELM_MEDIA
+  if (id==ELEM_MEDIA_NOW) {
+    if (app->media_count) (void)media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL);
+    return;
+  }
+#endif
   if (app->pane->cancel_armed) {
     Pane *p=app->pane;
     p->cancel_armed=0;
@@ -2120,7 +2216,14 @@ static void activate_control(App *app, int id)
       if (!go(app, LIST)) return;
       app->pane->module = module;
       if (module == RF_MESS) app->pane->workspace = MESS_MENU;
-      if (module == RF_REC) app->pane->workspace = REC_SOURCES;
+      if (module == RF_REC) {
+#ifdef RF_HELM_MEDIA
+        app->pane->workspace = REC_MEDIA;
+        app->pane->media_route = LINK_REC;
+#else
+        app->pane->workspace = REC_SOURCES;
+#endif
+      }
       select_screen(app);
       refresh_list(app);
       if (module == RF_FLOOR && app->writable) draft_load(app);
@@ -2566,6 +2669,15 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     if (event!=1) app->dirty=1;
     return;
   }
+#ifdef RF_HELM_MEDIA
+  if (app->captured && app->captured->pressed==ELEM_MEDIA_SEEK && event!=0) {
+    app->pane=app->captured;
+    media_scrub(app,x-pane_x(app,depth_of(app,app->pane)),event==2);
+    if (event==2) cancel_pointer(app);
+    app->pane=&app->panes[app->leaf];
+    return;
+  }
+#endif
   if (mouse) app->mouse_x = x;
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
@@ -2594,6 +2706,12 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_offset = app->offset;
     app->gesture = 0;
     pointer(app, event, local_x, y, mouse);
+#ifdef RF_HELM_MEDIA
+    if (target->pressed==ELEM_MEDIA_SEEK && target->media) {
+      target->media->scrub=0;
+      media_scrub(app,local_x,0);
+    }
+#endif
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
@@ -2760,11 +2878,17 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 #endif
     case SDL_APP_WILLENTERBACKGROUND:
       app->background = 1;
+#ifdef RF_HELM_MEDIA
+      media_foreground(app,0);
+#endif
       draft_flush(app);
       release_textures(app);
       break;
     case SDL_APP_DIDENTERFOREGROUND:
       app->background = 0;
+#ifdef RF_HELM_MEDIA
+      media_foreground(app,1);
+#endif
       layout(app, window);
       app->dirty = 1;
       break;
@@ -3112,6 +3236,9 @@ static int advance(App *app, int snapshot_chat)
      * revision; refresh the open picker from committed state here. */
     if (app->pane->picker_view) picker_refresh(app);
   }
+#ifdef RF_HELM_MEDIA
+  media_update(app);
+#endif
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
 #endif
@@ -3149,6 +3276,9 @@ static int advance(App *app, int snapshot_chat)
       if (!app->slide && !app->panel_gap && !app->strip_shift) remember_reading(app);
     }
     app->pane = &app->panes[app->leaf];
+#ifdef RF_HELM_MEDIA
+    media_place_surface(app);
+#endif
     return 1;
   }
   app->pane = &app->panes[app->leaf];
@@ -3329,6 +3459,18 @@ void rf_ios_keyboard(void *context, double fraction, double editor)
 
 #if defined(__EMSCRIPTEN__)
 static App *browser_app;
+#ifdef RF_HELM_MEDIA
+static EM_BOOL browser_visibility(int type,const EmscriptenVisibilityChangeEvent *event,void *data)
+{
+  (void)type;
+  App *app=data;
+  if (!app->media_closing) {
+    app->background=!!event->hidden;
+    media_foreground(app,!event->hidden);
+  }
+  return EM_FALSE;
+}
+#endif
 extern void rf_web_observe_viewport(void);
 extern int rf_web_location(char *url,int capacity);
 extern void rf_web_history(const char *url,int replace);
@@ -3363,6 +3505,15 @@ EMSCRIPTEN_KEEPALIVE void rf_browser_resize(int w, int h)
 static void browser_frame(void *data)
 {
   App *app = data;
+#ifdef RF_HELM_MEDIA
+  if (app->media_closing) {
+    if (media_drain(app)) {
+      browser_app=NULL;
+      emscripten_cancel_main_loop();
+    }
+    return;
+  }
+#endif
   int drew = advance(app, 0);
   if (drew > 0) {
     (void)render_frame(app, NULL);
@@ -3374,10 +3525,16 @@ static void browser_frame(void *data)
                   app->viewport_w, app->height, (ink.r << 16) | (ink.g << 8) | ink.b,
                   search ? RF_SMALL_SIZE - 1 : draft_limit(p), search);
   }
-  /* No pthread join on the browser main thread. The page owns this process. */
+  /* No pthread join on the browser main thread. The page owns the base NOC
+   * runtime; keep the event loop live while the media lane drains JS work. */
   if (drew < 0) {
+#ifdef RF_HELM_MEDIA
+    (void)emscripten_set_visibilitychange_callback(NULL,EM_FALSE,NULL);
+    media_stop(app);
+#else
     browser_app = NULL;
     emscripten_cancel_main_loop();
+#endif
   }
 }
 #endif
@@ -3631,6 +3788,9 @@ start_session: ;
 #endif
   if (!app->networked) (void)seed(&app->store);
   apply_theme(app, saved_theme(app));
+#ifdef RF_HELM_MEDIA
+  media_start(app);
+#endif
   app->animate_feedback = !snapshot;
   wake_factory(app);
   app->enter_started = app->pane->tick_last = SDL_GetTicks();
@@ -3648,6 +3808,12 @@ start_session: ;
 #ifdef RF_NOC_CLIENT
     app->navigation.read=rf_web_location;
     app->navigation.write=rf_web_history;
+#ifdef RF_HELM_MEDIA
+    EmscriptenVisibilityChangeEvent initial={0};
+    if (emscripten_get_visibility_status(&initial)==EMSCRIPTEN_RESULT_SUCCESS)
+      (void)browser_visibility(0,&initial,app);
+    (void)emscripten_set_visibilitychange_callback(app,EM_FALSE,browser_visibility);
+#endif
 #endif
     emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
   }
@@ -3723,6 +3889,9 @@ start_session: ;
         if (wait<0 || until<wait) wait=until;
       }
     }
+#ifdef RF_HELM_MEDIA
+    if ((app->media_worker || app->media_count) && (wait<0 || wait>100)) wait=100;
+#endif
     if (snapshot && (wait < 0 || (Uint32)wait > deadline - now))
       wait = (int)(deadline - now);
 #ifdef RF_BENCHMARK
@@ -3743,6 +3912,12 @@ start_session: ;
     if (wait && SDL_WaitEventTimeout(&event, wait) && !input(app, window, &event)) break;
   }
 cleanup:
+#ifdef RF_HELM_MEDIA
+  if (app) {
+    media_stop(app);
+    while (!media_drain(app)) { SDL_PumpEvents(); SDL_Delay(10); }
+  }
+#endif
 #ifdef __IPHONEOS__
   rf_ios_editor_close();
   rf_ios_window_theme(window, NULL);
@@ -3760,7 +3935,10 @@ cleanup:
     rf_store_close(&app->store);
     release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);
-    for (int i=LIST;i<=READER_DEPTH;++i) {
+    for (int i=LIST;i<=LAST_DEPTH;++i) {
+#ifdef RF_HELM_MEDIA
+      free(app->panes[i].media);
+#endif
       reader_close(&app->panes[i].reader);
       rf_markdown_clear(&app->panes[i].rec.document);
       free(app->panes[i].rec.menu);

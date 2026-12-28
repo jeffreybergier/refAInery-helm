@@ -65,6 +65,9 @@ static int rec_picture(App *app,const Pane *p,const char *url,int request)
 static void rec_prepare(App *app)
 {
   Pane *p=app->pane;
+#ifdef RF_HELM_MEDIA
+  if (p->workspace==REC_MEDIA) { media_prepare(app); return; }
+#endif
   RFRecView *v=&p->rec;
   int reader=p->workspace==REC_READER;
   unsigned revision=app->sync.rec_revision+(reader ? app->sync.rec_body_revision : 0);
@@ -120,6 +123,9 @@ static void rec_prepare(App *app)
 }
 static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {
+#ifdef RF_HELM_MEDIA
+  if (p->workspace==REC_MEDIA) { media_draw(a,p,row,x,y,width,state); return; }
+#endif
   RFRecView *v=&p->rec;
   if (p->workspace!=REC_READER) {
     int slot=row-v->first;
@@ -213,6 +219,9 @@ static int rec_open(App *a,const char *id,const char *name,int article,int autom
 static void rec_activate(App *a,int id)
 {
   Pane *p=a->pane;
+#ifdef RF_HELM_MEDIA
+  if (p->workspace==REC_MEDIA) { media_activate(a,id); return; }
+#endif
   RFRecView *v=&p->rec;
   if (id==ELEM_REC_READ) {
     int bulk=p->workspace==REC_ITEMS;

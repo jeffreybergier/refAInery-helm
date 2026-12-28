@@ -4,13 +4,14 @@
 // @relation(RF-SW-HELM-019, scope=range_start, role=Implementation)
 /* Borrowed strings for one draw. Only the owner knows what a row opens. */
 typedef enum { RF_CELL_STANDARD, RF_CELL_SUBTITLE, RF_CELL_SUMMARY } RFCellStyle;
-typedef enum { CELL_NONE, CELL_SYMBOL, CELL_INITIALS, CELL_AGENT, CELL_MARKER } RFCellImage;
+typedef enum { CELL_NONE, CELL_SYMBOL, CELL_INITIALS, CELL_AGENT, CELL_MARKER, CELL_RASTER } RFCellImage;
 typedef enum { CELL_PLAIN, CELL_DISCLOSE, CELL_CHECK } RFCellAccessory;
 typedef enum { CELL_DEFAULT, CELL_SIGNAL, CELL_ALERT } RFCellTone;
 typedef struct {
   RFCellStyle style;
   RFCellImage image;
   RFIcon icon;
+  SDL_Texture *texture; /* Borrowed for this draw only. */
   RFCellAccessory accessory;
   const char *title, *subtitle, *name, *value, *detail;
   RFCellTone subtitle_tone, detail_tone;
@@ -25,7 +26,15 @@ static SDL_Color cell_tone(const RFTheme *t, RFCellTone tone, SDL_Color normal)
 static void cell_image(RFUIContext *ui, const RFCell *c, int x, int y, SDL_Color bg)
 {
   const RFTheme *t=ui->theme;
-  if (c->image==CELL_SYMBOL) {
+  if (c->image==CELL_RASTER) {
+    int w=0,h=0;
+    if (c->texture && SDL_QueryTexture(c->texture,NULL,NULL,&w,&h)==0 && w>0 && h>0) {
+      double scale=40.0/(w>h ? w : h);
+      int dw=SDL_max(1,(int)(w*scale)),dh=SDL_max(1,(int)(h*scale));
+      SDL_Rect fit={x-dw/2,y-dh/2,dw,dh};
+      SDL_RenderCopy(ui->renderer,c->texture,NULL,&fit);
+    }
+  } else if (c->image==CELL_SYMBOL) {
     rf_icon(ui,c->icon,x,y,c->muted_icon || c->disabled ? t->dim : t->brass);
   } else if (c->image==CELL_AGENT) {
     SDL_Color disc=t==&rf_cleanroom ? (SDL_Color){221,235,255,255} : (SDL_Color){67,46,54,255};

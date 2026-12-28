@@ -10,7 +10,23 @@ static int navigation_url(const Pane *p,char *url)
   const RFReader *reader=&p->reader;
   if (p->screen==HOME) r.kind=LINK_HOME;
   else if (p->module==RF_REC) {
-    r.kind=p->workspace==REC_SOURCES ? LINK_REC : p->workspace==REC_ITEMS ? LINK_REC_SCOPE : LINK_ARTICLE;
+#ifdef RF_HELM_MEDIA
+    if (p->workspace==REC_MEDIA) {
+      r.kind=p->media_route;
+      if (p->media && rf_route_media_object(r.kind)) {
+        strcpy(r.id[0],p->media->key.scope);
+        strcpy(r.id[1],p->media->key.id);
+      }
+      return rf_route_format(&r,url);
+    }
+#endif
+    r.kind=p->workspace==REC_SOURCES ?
+#ifdef RF_HELM_MEDIA
+      LINK_REC_NEWS :
+#else
+      LINK_REC :
+#endif
+      p->workspace==REC_ITEMS ? LINK_REC_SCOPE : LINK_ARTICLE;
     strcpy(r.id[0],p->thread);
   } else if (p->module==RF_FLOOR) {
     if (p->screen==LIST) r.kind=LINK_FLOOR;
@@ -163,6 +179,17 @@ static int navigation_start(App *app,const RFRoute *r)
   if (r->kind>=LINK_REC) {
     activate_control(app,ELEM_REC);
     if (app->leaf!=LIST) return -1;
+#ifdef RF_HELM_MEDIA
+    if (rf_route_media(r->kind)) {
+      if (r->kind==LINK_REC_PLAYLIST && !media_open(app,LINK_REC_YOUTUBE,NULL,RF_MEDIA_PLAYLISTS,NULL,NULL)) return -1;
+      return media_link_start(app,r);
+    }
+    if (r->kind!=LINK_REC && !media_open(app,LINK_REC_NEWS,NULL,RF_MEDIA_ITEMS,NULL,NULL)) return -1;
+    if (r->kind==LINK_REC_NEWS) return 1;
+#else
+    if (r->kind==LINK_REC_NEWS) return 1;
+    if (rf_route_media(r->kind)) return -1;
+#endif
     return r->kind==LINK_REC ? 1 : 0;
   }
   activate_control(app,r->kind>=LINK_FLOOR ? ELEM_FLOOR : ELEM_MESS);
@@ -180,7 +207,10 @@ static int navigation_start(App *app,const RFRoute *r)
 
 static int navigation_continue(App *app,const RFRoute *r)
 {
-  if (r->kind>=LINK_REC_SCOPE) {
+#ifdef RF_HELM_MEDIA
+  if (rf_route_media(r->kind)) return media_link_continue(app);
+#endif
+  if (r->kind==LINK_REC_SCOPE || r->kind==LINK_ARTICLE) {
     const char *id=r->id[0];
     if (app->sync.rec_absent) return -1;
     int article=r->kind==LINK_ARTICLE;
@@ -221,6 +251,9 @@ static void navigation_tick(App *app)
   int result=0;
   if (incoming) {
     rf_noc_worker_link(app->noc,NULL);
+#ifdef RF_HELM_MEDIA
+    media_link_cancel(app);
+#endif
     app->navigation.pending=1;
     app->navigation.since=SDL_GetTicks();
     app->navigation.started=0;
@@ -228,7 +261,12 @@ static void navigation_tick(App *app)
   } else if (!app->navigation.pending || app->navigation.started) {
     if (!navigation_url(&app->panes[app->leaf],url)) return;
     if (strcmp(current,url)) {
-      if (app->navigation.pending) rf_noc_worker_link(app->noc,NULL);
+      if (app->navigation.pending) {
+        rf_noc_worker_link(app->noc,NULL);
+#ifdef RF_HELM_MEDIA
+        media_link_cancel(app);
+#endif
+      }
       app->navigation.pending=0;
       app->navigation.write(url,0);
       strcpy(current,url);
@@ -236,8 +274,19 @@ static void navigation_tick(App *app)
   }
   if (!app->navigation.pending) return;
   if (r->kind==LINK_COUNT || SDL_GetTicks()-app->navigation.since>60000u) result=-1;
+#ifdef RF_HELM_MEDIA
+  if (result<0 && app->navigation.started && rf_route_media(r->kind) && app->pane->media) {
+    media_link_cancel(app);
+    app->pane->media->resolving=0;
+    app->pane->media->resolved=RF_MEDIA_OFFLINE;
+    app->pane->media->valid=0;
+    app->dirty=1;
+    result=1;
+  }
+#endif
   if (!app->navigation.started) {
-    if (app->captured || app->pane->mail.pending || rf_noc_worker_busy(app->noc)) return;
+    if (app->captured || app->pane->mail.pending ||
+        (!rf_route_media(r->kind) && rf_noc_worker_busy(app->noc))) return;
     if (app->leaf!=HOME && !go(app,HOME)) {
       app->navigation.pending=0;
       app->navigation.write(current,1);

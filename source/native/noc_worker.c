@@ -62,6 +62,11 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
   return status;
 }
 
+#ifdef RF_HELM_MEDIA
+const RFNocProfile *rf_noc_worker_profile(const RFNocWorker *w)
+{ return w ? &w->profile : NULL; }
+#endif
+
 /* Publish state first, then wake the UI. The event carries no owned data. */
 static void wake_ui(RFNocWorker *w)
 {

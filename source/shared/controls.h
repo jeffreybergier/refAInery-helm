@@ -95,6 +95,9 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     rf_control(pass,(RFControl){.id=ELEM_SYNC,.frame=box,.style=RF_CUSTOM,.title="Sync Status"});
     if (pass->paint) sync_mark(app,app->sync_level,box.x+22+pass->dx,box.y+22);
   }
+#ifdef RF_HELM_MEDIA
+  if (live) media_indicator(app,pass);
+#endif
   if (screen == HOME) return;
   if (app->multi) header_button(app,pass,0,ELEM_BACK,
     screen == LIST && p->workspace!=MAIL_READ ? "Close list" : "Close detail");

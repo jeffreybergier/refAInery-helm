@@ -6,6 +6,11 @@
 typedef struct RFNocWorker RFNocWorker;
 /* Missing profile means synthetic mode (0); malformed profile is an error (-1). */
 int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t size);
+#ifdef RF_HELM_MEDIA
+#include "noc_platform.h"
+/* Immutable, borrowed only while starting the sibling media lane. */
+const RFNocProfile *rf_noc_worker_profile(const RFNocWorker *);
+#endif
 int rf_noc_worker_start(RFNocWorker *worker);
 int rf_noc_worker_writable(const RFNocWorker *worker);
 /* Enqueue one action; "statistics" takes the session key as path. */

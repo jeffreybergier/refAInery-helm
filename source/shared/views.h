@@ -13,7 +13,7 @@ static void room_view(App *app, int i, double zoom)
   SDL_Rect box = card_box(app,i);
   if (box.h < 1) return;
   static const char *const title[RF_ROOM_COUNT]={"MESS","FLOOR","REC"};
-  static const char *const caption[RF_ROOM_COUNT]={"Chats & Mail","Sessions","News & feeds"};
+  static const char *const caption[RF_ROOM_COUNT]={"Chats & Mail","Sessions","News & media"};
   int tower = app->theme == &rf_after_hours;
   int side = tower || card_box(app,1).h < 140;
   RFState state = state_for(app,room_element(i));
@@ -103,7 +103,11 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     home(app);
     return;
   }
-  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
+#ifdef RF_HELM_MEDIA
+  int video_height=live ? media_video_height(app) : 0;
+  if (video_height) rf_fill(app->renderer,(SDL_Rect){dx+12,NAV_BAR_H+5,app->width-24,video_height-10},theme->dark);
+#endif
+  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11 + media_bar_height(app), app->width - 32, 1, RF_DETAIL_TITLE);
   {
     RowCtx rc = { app, v, !live };
     RFListModel model = make_model(&rc);
@@ -188,7 +192,11 @@ static void draw_pane(App *app)
       hint=p->view_root[0] ? "Thread · read only" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
     if (p->workspace==MAIL_READ && !mail_writable(app,p)) hint="Mail · read only";
-    if (p->module==RF_REC && p->screen==LIST) {
+#ifdef RF_HELM_MEDIA
+    if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC && p->media_route!=LINK_REC_NOW)
+      hint=media_connection(app);
+#endif
+    if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
       if (!p->count) rf_label(&app->ui,"No articles here",24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
       hint=app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ? "Offline · Cached articles" :
         p->rec.pending ? "Reading state pending" : !app->writable ? "Read only" :

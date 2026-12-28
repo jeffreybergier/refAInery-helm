@@ -115,10 +115,25 @@ static int mail_trim(RFStore *db)
 static int mail_publish(RFStore *db,const RFMailQuery *q,const char *ref,const cJSON *doc,
                         const char *title,const char *subtitle)
 {
+  int pending=wire_state(doc)==RF_DOC_PENDING;
+  if (*ref && !mail_sql(db,"UPDATE mail_items SET retry=CASE WHEN %d THEN strftime('%%s','now')+600 ELSE 0 END WHERE ref=%Q",
+                        pending,ref)) return 0;
+  if (pending) {
+    /* Keep verified bytes only for this exact placement and revision hint.
+     * Stale is local only; a successful retry restores ready even if the
+     * provider returns the same revision. */
+    if (!mail_sql(db,"UPDATE documents SET state=%d WHERE module=4 AND owner=%Q AND box=%Q AND id=%Q "
+        "AND slot=-1 AND profile='rf-md-1' AND ref=%Q AND state IN (%d,%d) AND markdown!=''",
+        RF_DOC_STALE,q->account,q->folder,q->key,ref,RF_DOC_READY,RF_DOC_STALE)) return 0;
+    if (sqlite3_changes(db->db)) return 1;
+    /* A pending placeholder would also shadow the legacy UNION fallback. */
+    if (*ref) {
+      if (!mail_sql(db,"UPDATE mail_bodies SET html='' WHERE ref=%Q AND body!=''",ref)) return 0;
+      if (sqlite3_changes(db->db)) return 1;
+    }
+  }
   if (!publish_doc(db,DOC_MAIL,q->account,q->key,q->folder,-1,ref,doc,1,title,subtitle)) return 0;
-  return !*ref || mail_sql(db,"DELETE FROM mail_bodies WHERE ref=%Q;"
-    "UPDATE mail_items SET retry=CASE WHEN %d THEN strftime('%%s','now')+600 ELSE 0 END WHERE ref=%Q",
-    ref,wire_state(doc)==RF_DOC_PENDING,ref);
+  return !*ref || mail_sql(db,"DELETE FROM mail_bodies WHERE ref=%Q",ref);
 }
 
 /* Resolve the sync ref back to its native owner before the first request;
@@ -141,6 +156,13 @@ static int mail_owner(RFStore *db,const char *ref,MailOwner *o)
   return ok;
 }
 
+static void mail_revoke(RFStore *db,const RFMailQuery *q);
+
+static int mail_denied(long status)
+{
+  return status==401 || status==403 || status==404;
+}
+
 // @relation(RF-SW-MESS-DOC-002, scope=line, role=Implementation)
 static int mail_bodies(RFStore *db,const RFNoc *noc,const cJSON *doc,const char *refs,long *status)
 {
@@ -158,7 +180,10 @@ static int mail_bodies(RFStore *db,const RFNoc *noc,const cJSON *doc,const char 
     char *path=mail_content(o->q.account,o->q.folder,o->q.key);
     int ok=path && wire_fields(row,2) && assemble(noc,cJSON_GetObjectItemCaseSensitive(row,"document"),DOC_MAIL,path,NULL,status);
     sqlite3_free(path);
-    if (!ok) return 0;
+    if (!ok) {
+      if (mail_denied(*status)) mail_revoke(db,&o->q);
+      return 0;
+    }
   }
   if (*refs || rf_store_begin(db)!=SQLITE_OK) return 0;
   count=0;
@@ -222,7 +247,7 @@ static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQ
     RFMailQuery target={.kind=MAIL_READ};
     if (exact) target=*exact;
     else utf8_copy(target.account,sizeof target.account,account);
-    if (status==401 || status==403 || status==404) {
+    if (mail_denied(status)) {
       if (exact) mail_revoke(db,exact);
       else mail_sql(db,"DELETE FROM mail_thread_members WHERE a=%Q AND root=%Q",account,root);
     }
@@ -238,7 +263,7 @@ static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQ
         assemble(noc,value,DOC_MAIL,content,NULL,&status) && (size_t)number(value,"bytes")<=left;
       sqlite3_free(content);
       if (ok) left-=(size_t)number(value,"bytes");
-      else if (status==401 || status==403 || status==404) mail_revoke(db,&target);
+      else if (mail_denied(status)) mail_revoke(db,&target);
     }
     if (ok && rf_store_begin(db)==SQLITE_OK) {
       int pos=0;
@@ -278,6 +303,18 @@ static int mail_fetch(RFStore *db,const RFNoc *noc,const char *page,const char *
     for (int i=0;i<2;++i) {
       long status=0;
       cJSON *doc=json_status(noc,path,NULL,&status);
+      /* A denied envelope covers every requested owner. Continuation
+       * denials inside mail_bodies are scoped to just that member. */
+      if (!doc && mail_denied(status)) {
+        for (const char *p=refs;*p;) {
+          char ref[65];
+          MailOwner owner;
+          sqlite3_snprintf(sizeof ref,ref,"%.64s",p);
+          if (key_ok(ref) && mail_owner(db,ref,&owner)) mail_revoke(db,&owner.q);
+          p+=strcspn(p,",");
+          if (*p) ++p;
+        }
+      }
       if (doc && mail_bodies(db,noc,doc,refs,&status)) result=1;
       cJSON_Delete(doc);
       if (status!=409) break;

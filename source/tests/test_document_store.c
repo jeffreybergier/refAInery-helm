@@ -168,6 +168,12 @@ int main(void)
   assert(s && sqlite3_step(s)==SQLITE_DONE);
   sqlite3_finalize(s);
   q.account[0]='a';
+  head="{\"id\":\"e\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"pending\"}}";
+  assert(rf_noc_mail(&n,&db,&q)==2);
+  s=rf_mail_cached(&db,&q);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_STALE);
+  assert(!strcmp((const char *)sqlite3_column_text(s,1),"**A reply**"));
+  sqlite3_finalize(s);
   denied=1;
   assert(!rf_noc_mail(&n,&db,&q));
   denied=0;

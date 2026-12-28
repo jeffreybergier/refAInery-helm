@@ -22,9 +22,22 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   }
   if (noc->origin && !strncmp(noc->origin, "mail", 4)) {
     assert(!body && sqlite3_get_autocommit(db.db));
+    if (!strcmp(noc->origin,"mail-denied") && strstr(path,"/mail/content?")) {
+      r->status=403;
+      return 1;
+    }
     const char *reply = !strcmp(noc->origin,"mail-empty") ? "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[]}" :
       !strcmp(noc->origin,"mail-bad") ? "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{}]}" :
       strstr(path,"?page=") ? "{\"messages\":[{\"id\":\"1\",\"ref\":\"" KEY "\",\"subject\":\"Test\",\"hydrate\":true}]}" :
+      strstr(path,"&since=") && !strcmp(noc->origin,"mail-again") ?
+        "{\"unchanged\":true,\"revalidate\":[\"" KEY "\"]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-denied") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\","
+        "\"revision\":\"" KEY "\",\"bytes\":6,\"assets\":[]}}]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-pending") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"pending\"}}]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-gone") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"unavailable\"}}]}" :
       strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"8bfc494501373bbc80f8b8884d824b794413b43968aa349283c7e360c5d824b2\",\"bytes\":6,\"offset\":0,\"nextOffset\":null,\"markdown\":\"Letter\",\"assets\":[]}}]}" :
       "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
     r->data=strdup(reply); r->length=strlen(reply); r->status=200; return 1;
@@ -202,6 +215,27 @@ int main(void)
   sqlite3_finalize(s);
   rf_store_close(&db);
   assert(rf_store_open(&db,file)==SQLITE_OK);
+  RFNoc again={.origin="mail-again"};
+  /* First a warm profile upgrade, then a ready document revalidation. */
+  for (int current=0;current<2;++current) {
+    if (current) assert(rf_mail_step(&again,&db,1)==0);
+    assert(rf_mail_step(&(RFNoc){.origin="mail-pending"},&db,0)>0);
+    rf_store_close(&db);
+    assert(rf_store_open(&db,file)==SQLITE_OK);
+    s=rf_mail_cached(&db,&old);
+    assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_STALE &&
+           !strcmp((const char *)sqlite3_column_text(s,1),current ? "Letter" : "*literal*"));
+    sqlite3_finalize(s);
+    assert(rf_mail_step(&mail,&db,0)==0);
+    assert(count("SELECT count(*) FROM mail_items WHERE retry>0")==1);
+    assert(!sqlite3_exec(db.db,"UPDATE mail_items SET retry=1",NULL,NULL,NULL));
+    assert(rf_mail_step(&mail,&db,0)>0);
+    assert(count("SELECT count(*) FROM documents WHERE state=1 AND markdown='Letter'")==1);
+  }
+  assert(rf_mail_step(&again,&db,1)==0);
+  assert(rf_mail_step(&(RFNoc){.origin="mail-gone"},&db,0)>0);
+  assert(!count("SELECT count(*) FROM documents WHERE markdown='Letter'"));
+  assert(rf_mail_step(&again,&db,1)==0);
   assert(rf_mail_step(&mail,&db,0)>0);
   assert(rf_mail_step(&mail,&db,0)==0);
   assert(rf_mail_step(&(RFNoc){.origin="mail-bad"},&db,1)<0);
@@ -216,6 +250,19 @@ int main(void)
   sqlite3_finalize(cached);
   assert(count("SELECT count(*) FROM documents WHERE markdown='Letter'")==1);
   assert(!count("SELECT count(*) FROM mail_bodies"));
+  /* Denial of either the batch or the exact continuation invalidates
+   * this placement even if the last usable copy was already stale. */
+  for (int continuation=0;continuation<2;continuation++) {
+    assert(rf_mail_step(&again,&db,1)==0);
+    assert(rf_mail_step(&(RFNoc){.origin="mail-pending"},&db,0)>0);
+    assert(!sqlite3_exec(db.db,"UPDATE mail_items SET retry=1",NULL,NULL,NULL));
+    RFNoc denied={.origin=continuation ? "mail-denied" : "expired"};
+    assert(rf_mail_step(&denied,&db,0)<0);
+    cached=rf_mail_cached(&db,&query);
+    assert(cached && sqlite3_step(cached)==SQLITE_DONE);
+    sqlite3_finalize(cached);
+    assert(rf_mail_step(&mail,&db,0)>0);
+  }
   RFMailJob action={.target=query,.op=MAIL_SEEN,.seen=1};
   rf_noc_mail_action(&mail,&db,&action);
   assert(action.ok && action.queued);

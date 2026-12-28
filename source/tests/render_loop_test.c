@@ -1036,6 +1036,22 @@ int main(void)
   int list_y = list_top(app) + 15;
   RFListView *list = &app->panes[WORKSPACE_DEPTH].lv, *history = &app->panes[CHAT_DEPTH].lv;
   CHECK(!list->bar && !history->bar);
+  /* A press and normal click jitter must not flash the scroll indicator. */
+  route_pointer(app,0,40,list_y,1);
+  CHECK(app->panes[WORKSPACE_DEPTH].down);
+  advance(app,0);
+  CHECK(!list->bar && !history->bar);
+  route_pointer(app,1,40,list_y-2,1);
+  advance(app,0);
+  CHECK(!list->bar);
+  route_pointer(app,1,40,list_y-12,1);
+  advance(app,0);
+  CHECK(list->bar && !history->bar);
+  route_pointer(app,2,40,list_y-12,1);
+  rf_list_press(list,list->pos,SDL_GetTicks());
+  rf_list_bar_tick(list,0,0);
+  rf_list_bar_tick(list,0,1000);
+  CHECK(!list->bar);
   wheel_at(app, 40, 0, -2);
   CHECK(list->pos > 0 && list->bar && !history->bar);
   unsigned tick = SDL_GetTicks();

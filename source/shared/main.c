@@ -3198,13 +3198,18 @@ static void advance_effects(App *app, Uint32 now)
   }
 }
 
+static int list_dragging(const Pane *pane)
+{
+  return pane->down && pane->dragged && !pane_layer(pane);
+}
+
 static int animating(const App *app)
 {
   if (app->entering || app->fade || app->factory_moving || app->overlay.moving) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
     if (pane->presentation.moving || pane->pop_id != ELEM_NONE || pane->lv.fling ||
-        (pane->screen != HOME && pane->lv.bar && !pane->down)) return 1;
+        (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }
   return 0;
 }
@@ -3350,7 +3355,7 @@ static int advance(App *app, int snapshot_chat)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     if (rf_list_physics(&pane->lv, &model, list_height(app), dt)) app->dirty = 1;
-    if (rf_list_bar_tick(&pane->lv, pane->down || pane->lv.fling, now)) {
+    if (rf_list_bar_tick(&pane->lv, list_dragging(pane) || pane->lv.fling, now)) {
       app->dirty = 1;
 #ifdef RF_NOC_CLIENT
       if (!pane->lv.bar && scrolling && app->loader) {

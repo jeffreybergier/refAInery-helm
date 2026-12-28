@@ -6,7 +6,7 @@
 static size_t text_run(const char *s,size_t len,int limit,int *width);
 typedef struct {
   const char *text,*url;
-  int row,x,width,n,image,rule;
+  int row,x,n,image,rule;
   RFTextStyle style;
 } RFMarkdownRun;
 typedef struct {
@@ -91,7 +91,7 @@ static inline int rf_md_line(RFMarkdown *d,char *p,int *code)
       size_t n=text_run(s,(size_t)(p-s),style==RF_ROW_TITLE ? limit*4/5 : limit,&used);
       if (!n) { if (!x) return 0; ++row; x=0; continue; }
       if (style==RF_ROW_TITLE) used=used*5/4;
-      if (!rf_md_push(d,(RFMarkdownRun){s,url,row,x,used,(int)n,0,0,style})) return 0;
+      if (!rf_md_push(d,(RFMarkdownRun){.text=s,.url=url,.row=row,.x=x,.n=(int)n,.style=style})) return 0;
       s+=n; x+=used;
       if (s<p) { ++row; x=0; }
     }

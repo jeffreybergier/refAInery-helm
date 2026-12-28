@@ -122,7 +122,12 @@ int main(void)
   int links=0,strong=0;
   for (int i=0;i<doc.count;++i) {
     if (doc.runs[i].url) { CHECK(!strcmp(doc.runs[i].url,"https://example.org/")); ++links; }
-    if (doc.runs[i].style==RF_HEADLINE) ++strong;
+    if (doc.runs[i].style==RF_HEADLINE) {
+      /* Bold text must follow the Japanese prefix without overlapping it. */
+      CHECK(i>0 && doc.runs[i].row==doc.runs[i-1].row && doc.runs[i].x>doc.runs[i-1].x);
+      CHECK(doc.runs[i].n==4 && !memcmp(doc.runs[i].text,"bold",4));
+      ++strong;
+    }
   }
   CHECK(links==1 && strong==1);
   CHECK(rf_markdown(&doc,"[Read \\[more\\]](https://example.org/)",320));

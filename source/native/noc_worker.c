@@ -428,9 +428,8 @@ static int work(void *opaque)
     /* One background operation per turn. Give visible artwork first use
      * of the connection but still advance on every fourth busy turn. */
     ++turns;
-    int rec_focus=rec_changed;
     int rec_catalog=poll || rec_more;
-    if ((rec_catalog || rec_focus || rec_bodies) && !SDL_AtomicGet(&w->stop)) {
+    if ((rec_catalog || rec_changed || rec_bodies) && !SDL_AtomicGet(&w->stop)) {
       int result=rf_rec_step(&noc,&db,rec_catalog,module==RF_REC ? selected : "");
       rec_more=result==2;
       rec_bodies=result>0 || (rec_catalog && result==0);

@@ -192,7 +192,8 @@ def build():
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
     frameworks = ('UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
-                  'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio')
+                  'CoreText', 'QuartzCore', 'OpenGLES', 'AudioToolbox', 'CoreAudio',
+                  'AVFoundation', 'CoreMedia', 'MediaPlayer')
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model')]
     sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m'))
@@ -200,6 +201,12 @@ def build():
                     ROOT / 'source/native/noc_platform.c'])
 
     account = not any(os.environ.get(key) == '1' for key in ('HELM_BENCHMARK', 'HELM_FILE_FIXTURE'))
+    if account:
+        sources.extend(ROOT / 'source/shared' / f'media_{name}.c' for name in ('session', 'store'))
+        sources.extend(ROOT / 'source/native' / f'media_{name}.c'
+                       for name in ('worker', 'wire', 'catalog', 'device', 'storage'))
+        sources.extend(ROOT / 'source/iOS' / name
+                       for name in ('media_adapter.m', 'RDLPDownloadedPlayerViewController.m'))
     cocoa = Path('/altivec/libs/cocoa/build-phone')
     if account:
         sources.append(ROOT / 'source/iOS/account.m')
@@ -229,13 +236,15 @@ def build():
         flags = [*external, '-isystem', str(gfx), '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
                  '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
         if account:
-            flags.extend(['-DRF_IOS_ACCOUNT', '-isystem', str(cocoa / 'include')])
+            flags.extend(['-DRF_IOS_ACCOUNT', '-DRF_HELM_MEDIA', '-I', str(ROOT / 'source/iOS'),
+                          '-isystem', str(cocoa / 'include')])
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
             flags.append('-DRF_TRACE_FRAMES')
         if os.environ.get('HELM_BENCHMARK') == '1':
             flags.append('-DRF_BENCHMARK')
         app = []
         for source in sources:
+            unit_flags = [*flags, '-fno-objc-arc'] if source.suffix == '.m' else flags
             # The iOS 5 ARMv7 deployment target has no TLS; Helm only uses
             # stb_image's default decode settings and never reads its failure
             # strings, so keep the decoder single-threaded on both slices.
@@ -245,9 +254,9 @@ def build():
                 app.append(compile_source(source, [*flags, '-DSTBI_NO_THREAD_LOCALS',
                                                    '-DSTBI_NO_FAILURE_STRINGS']))
             else:
-                run(*base, *flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
+                run(*base, *unit_flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
                     source, '-o', objects / (source.stem + '.plist'))
-                app.append(compile_source(source, flags))
+                app.append(compile_source(source, unit_flags))
         binary = OUT / f'{NAME}-{arch}'
         run(*base, '-o', binary, *app, archive, *libraries,
             '-lobjc', '-lm', *network_frameworks,
@@ -267,8 +276,14 @@ def build():
 
     payload = OUT / 'Payload'
     bundle = payload / (NAME + '.app')
-    bundle.mkdir(parents=True, exist_ok=True)
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    bundle.mkdir(parents=True)
     binary = bundle / NAME
+    if account:
+        player = ROOT / 'source/iOS/player'
+        shutil.copyfile(player / 'LICENSE-Retro-DLP.txt', bundle / 'LICENSE-Retro-DLP.txt')
+        shutil.copytree(player / 'RDLPPlayer.bundle', bundle / 'RDLPPlayer.bundle')
     for image, width, height in (('Default.png', 320, 480),
                                  ('Default@2x.png', 640, 960),
                                  ('Default-568h@2x.png', 640, 1136)):
@@ -291,14 +306,16 @@ def build():
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
+        **({'UIBackgroundModes': ['audio']} if account else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],
         'CFBundleURLTypes': [{'CFBundleURLSchemes': ['refainery-foundry-preview']}],
     }))
     with ZipFile(OUT / (NAME + '.ipa'), 'w', ZIP_DEFLATED) as ipa:
-        for path in sorted(bundle.iterdir()):
-            ipa.write(path, path.relative_to(OUT))
+        for path in sorted(bundle.rglob('*')):
+            if path.is_file():
+                ipa.write(path, path.relative_to(OUT))
     print(OUT / (NAME + '.ipa'))
 
 

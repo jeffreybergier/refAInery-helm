@@ -78,9 +78,9 @@ node --test source/tests/browser-mess.test.mjs
 node --test source/tests/noc_browser_test.mjs
 ```
 
-For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only.
+For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only. With sibling REC and NOC checkouts, `node --test source/tests/system/media-transfer.test.mjs` checks explicit transfer through the real REC child and NOC in Chromium using non-playback fixture bytes.
 
-NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bundle together: the loader requires `helm.js`, `helm.wasm` and `helm.css`. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
+NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bundle together: the loader requires the full bundle, including the four `media-*.mjs` modules for REC downloads and playback. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
 
 ## Frame pacing and diagnostics
 

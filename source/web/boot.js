@@ -45,6 +45,8 @@ var Module = {
       const { mountCache } = await import('./noc-storage.mjs');
       Module.flushCache = await mountCache(Module.FS, context.cacheScope, () => Module.storageError(), () => Module.retryQuota());
       Module.nocContext = context;
+      const { installMedia } = await import('./media-bridge.mjs');
+      installMedia(Module, Module.UTF8ToString);
       Module.removeRunDependency('helm-context');
     })().catch(error => Module.storageError(error.message === 'already open' ?
       'HELM is open in another tab. Close it and reload.' : 'Cannot open HELM. Check your connection and browser storage, then reload.'));

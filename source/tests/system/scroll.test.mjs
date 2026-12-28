@@ -55,7 +55,7 @@ for (const name of ['Chats','REC sources','REC articles','Mail','FLOOR']) {
     await withBrowser(async({driver:d})=>{
       await d.resize(320);
       if (name.startsWith('REC')) {
-        await d.click('REC'); await d.label('Feed 000');
+        await d.click('REC'); await d.click('News'); await d.label('Feed 000');
         if (name==='REC articles') await d.click('All articles');
         await scroll(d,name,name==='REC sources' ? /^Feed / : /^Article /);
         if (name==='REC articles') {

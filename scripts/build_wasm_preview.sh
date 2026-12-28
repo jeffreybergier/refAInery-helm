@@ -25,23 +25,27 @@ if [ ! -f "$cjson/cJSON.c" ] || [ ! -f source/deps/stb/stb_image.h ]; then
 fi
 emcc -O2 -Wall -Werror -pthread -c "$sqlite/sqlite3.c" -o "$src/sqlite.o"
 emcc -O2 -pthread -c "$cjson/cJSON.c" -o "$src/cjson.o"
-emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native $flags \
+emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native -DRF_WEB_MEDIA $flags \
   -c source/web/noc_platform.c -o "$src/noc_platform.o"
+emcc -O2 -std=gnu11 -Wall -Wextra -Werror -pthread -Isource/native -Isource/shared \
+  -c source/web/media_adapter.c -o "$src/media_adapter.o"
 gfx=source/deps/SDL2_gfx
 for unit in SDL2_gfxPrimitives SDL2_rotozoom; do
   emcc -O2 -pthread -sUSE_SDL=2 -c "$gfx/$unit.c" -o "$src/$unit.o"
 done
 emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
-  -sPTHREAD_POOL_SIZE=2 -sINITIAL_MEMORY=67108864 \
-  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency \
+  -sPTHREAD_POOL_SIZE=3 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 \
+  -sWASM_BIGINT=1 -sEXPORTED_FUNCTIONS=_main,_malloc \
+  -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency,UTF8ToString \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
-  $flags -DRF_NOC_CLIENT -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
+  $flags -DRF_NOC_CLIENT -DRF_HELM_MEDIA -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \
   source/native/noc_worker.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \
-  source/native/noc_media.c \
-  "$src/SDL2_gfxPrimitives.o" "$src/SDL2_rotozoom.o" "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/helm.js"
+  source/native/noc_media.c source/shared/media_session.c source/shared/media_store.c \
+  source/native/media_worker.c source/native/media_wire.c source/native/media_catalog.c source/native/media_device.c \
+  "$src/media_adapter.o" "$src/SDL2_gfxPrimitives.o" "$src/SDL2_rotozoom.o" "$src/sqlite.o" "$src/cjson.o" "$src/noc_platform.o" -o "$out/helm.js"
 # The pinned emsdk clang is built without the analyzer. Export target headers
 # so the full host Clang can analyze the WASM translation units separately.
 sysroot="$(em-config CACHE)/sysroot"
@@ -50,7 +54,8 @@ cp -R "$sysroot/include" "$src/analyzer-sysroot/"
 rm -f "$out/foundry.js" "$out/foundry.css" "$out/foundry.wasm"
 rm -f "$out"/*workspace*.mjs "$out"/workspace.html "$out"/workspace.css "$out"/noc-actions.mjs
 cp source/web/index.html source/web/helm.css source/web/boot.js \
-  source/web/noc-protocol.mjs source/web/noc-worker.mjs source/web/noc-storage.mjs "$out/"
+  source/web/noc-protocol.mjs source/web/noc-worker.mjs source/web/noc-storage.mjs \
+  source/web/media-bridge.mjs source/web/media-http.mjs source/web/media-player.mjs source/web/media-storage.mjs "$out/"
 if [ -n "$flags" ]; then
   # The observer and input adapter must never be served by ordinary HELM.
   cat source/tests/system/observe.js source/tests/system/input.js >> "$out/boot.js"
@@ -58,5 +63,7 @@ if [ -n "$flags" ]; then
   # separate database/lock namespace, stable through document reloads only.
   sed -i 's/helm-sqlite-v1-/helm-system-${sessionStorage.helmRun || (sessionStorage.helmRun = crypto.randomUUID())}-/; /navigator.storage?.persist/d' "$out/noc-storage.mjs"
   grep -q 'helm-system-' "$out/noc-storage.mjs"
+  sed -i 's/helm-media-v1-/helm-media-system-${sessionStorage.helmRun || (sessionStorage.helmRun = crypto.randomUUID())}-/' "$out/media-storage.mjs"
+  grep -q 'helm-media-system-' "$out/media-storage.mjs"
 fi
 ls "$out"

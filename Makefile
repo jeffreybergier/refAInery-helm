@@ -22,7 +22,17 @@ NOC_HEADERS = $(wildcard source/native/*.h)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 
-.PHONY: all test analyze demo bench clean
+MEDIA_LANE = $(addprefix source/native/media_,worker.c wire.c catalog.c device.c)
+MEDIA_STORE = source/shared/media_store.c source/shared/store.c
+MEDIA_SESSION = source/shared/media_session.c
+MEDIA_DISK = source/native/media_storage.c
+MEDIA_HOST = $(MEDIA_DISK) source/native/media_host.c
+MEDIA_UI = source/tests/media_ui
+MEDIA_TEST = source/tests/media_worker
+MEDIA_BINS = $(addprefix build/media-,session-test native-test store-test wire-test catalog-test http-test lane-test view-test flow-test)
+MEDIA_FLAGS = -DRF_NOC_CLIENT -DRF_HELM_MEDIA
+
+.PHONY: all test test-media analyze demo bench clean
 all: build/refainery-preview
 
 build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
@@ -89,7 +99,46 @@ build/rec-test: source/tests/rec_test.c source/native/noc_sync.c source/native/n
 build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c source/native/noc_media.c $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DRF_NOC_CLIENT $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
 
-test: all build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@
+
+build/media-native-test: source/tests/media_native_test.c $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
+
+build/media-store-test: source/tests/media_store/media_store_test.c $(MEDIA_STORE) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
+
+build/media-view-test: $(MEDIA_UI)/media_view_test.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@
+
+build/media-http-test: $(MEDIA_TEST)/media_http_test.c source/native/noc_transport.c $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) -o $@
+
+build/media-wire-test build/media-catalog-test: source/native/media_wire.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) -ffunction-sections $(filter %.c,$^) $(LDFLAGS) -Wl,--gc-sections $(NOC_LIBS) -o $@
+
+build/media-wire-test: $(MEDIA_TEST)/media_worker_test.c
+build/media-catalog-test: $(MEDIA_TEST)/media_catalog_test.c source/native/media_catalog.c
+
+build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
+  source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
+
+build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) \
+  $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c source/native/noc_platform.c \
+  source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+
+test-media: $(MEDIA_BINS)
+	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
+	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
+	@set -eu; state=$$(mktemp -d); trap 'rm -rf "$$state"' EXIT; \
+	  XDG_STATE_HOME="$$state/native" build/media-native-test; \
+	  XDG_STATE_HOME="$$state/lane" build/media-lane-test "$$state/cache.sqlite" "$$state/replacement.sqlite"; \
+	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test
+
+test: all test-media build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs
 	build/noc-probe
 	build/store-test
@@ -121,6 +170,10 @@ bench: build/helm-benchmark
 analyze: | build
 	@set -e; for source in $(GUI) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
+	done
+	@set -e; for source in source/shared/main.c source/native/noc_worker.c $(MEDIA_LANE) \
+	  $(MEDIA_SESSION) source/shared/media_store.c $(MEDIA_HOST) $(wildcard source/tests/media_*/*.c); do \
+		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/media-$$(basename "$${source}" .c).plist"; \
 	done
 
 clean:

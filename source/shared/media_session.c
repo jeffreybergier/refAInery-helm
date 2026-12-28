@@ -1,0 +1,437 @@
+#include "media_session.h"
+
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+
+#define SHORT_MS INT64_C(480000)
+#define RESTART_MS INT64_C(5000)
+#define TICK_MS INT64_C(5000)
+
+struct RFMediaSession {
+  RFMediaPlayer *player;
+  RFMediaObserveFn observe;
+  void *context;
+  RFMediaEntry *queue;
+  RFMediaSessionView view;
+  RFMediaResult admission;
+  uint64_t id, serial, pending, sequence;
+  struct { uint64_t serial; int previous; } presentation[3];
+  RFMediaCommandKind pending_kind;
+  int loaded, ready, wants_play, interrupted, played, started;
+  int64_t last_sample;
+};
+
+static _Atomic(uint64_t) last_id;
+
+static int text(const char *s, size_t cap, int required)
+{
+  return (!required || *s) && memchr(s, 0, cap) != NULL;
+}
+
+static int key(const RFMediaKey *k, int required)
+{
+  return text(k->scope, sizeof k->scope, required) && text(k->id, sizeof k->id, required) &&
+         (!!*k->scope == !!*k->id);
+}
+
+static int valid(const RFMediaEntry *e)
+{
+  return key(&e->occurrence, 0) && key(&e->label.item, 1) && key(&e->label.artwork, 0) &&
+         key(&e->copy.item, 1) && key(&e->copy.representation, 1) &&
+         !strcmp(e->label.item.scope, e->copy.item.scope) &&
+         !strcmp(e->label.item.id, e->copy.item.id) &&
+         text(e->label.title, sizeof e->label.title, 0) &&
+         text(e->label.channel, sizeof e->label.channel, 0) &&
+         text(e->copy.revision, sizeof e->copy.revision, 1) &&
+         text(e->copy.mime, sizeof e->copy.mime, 1) && e->copy.bytes &&
+         text(e->viewing_basis, sizeof e->viewing_basis, 0) &&
+         e->duration_ms >= -1 && e->bookmark_ms >= -1;
+}
+
+static int eligible(int64_t position, int64_t duration)
+{
+  if (duration <= SHORT_MS || position <= duration / 10) return 0;
+  /* ceil(0.9 * duration), without overflow or floating-point rounding. */
+  return position < duration - duration / 10;
+}
+
+// @relation(RF-SW-MEDIA-HELM-027, scope=range_start, role=Implementation)
+static void observe(RFMediaSession *s, RFMediaObservationKind kind)
+{
+  if (!s->observe || !s->view.entry || !s->played) return;
+  RFMediaSessionView *v = &s->view;
+  RFMediaObservation o = {.kind = kind, .item = v->entry->label.item,
+      .play_id = s->id, .sequence = ++s->sequence, .position_ms = v->position_ms,
+      .duration_ms = v->duration_ms, .observed_unix_ms = -1};
+  struct timeval tv;
+  if (gettimeofday(&tv, NULL) == 0)
+    o.observed_unix_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+  memcpy(o.basis, v->entry->viewing_basis, sizeof o.basis);
+  if (kind == RF_MEDIA_OBS_COMPLETE) o.bookmark = RF_MEDIA_BOOKMARK_CLEAR;
+  else if (v->position_ms < 0 || v->duration_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
+  else o.bookmark = eligible(v->position_ms, v->duration_ms) ?
+      RF_MEDIA_BOOKMARK_SET : RF_MEDIA_BOOKMARK_CLEAR;
+  RFMediaResult result = s->observe(s->context, &o);
+  if (result != RF_MEDIA_OK && result != RF_MEDIA_PENDING) s->admission = result;
+  s->last_sample = v->position_ms;
+}
+// @relation(RF-SW-MEDIA-HELM-027, scope=range_end)
+
+static void unload(RFMediaSession *s)
+{
+  if (s->loaded) rf_media_player_unload(s->player, s->id);
+  s->loaded = s->ready = s->started = s->played = s->interrupted = 0;
+  s->pending = 0;
+  memset(s->presentation, 0, sizeof s->presentation);
+}
+
+// @relation(RF-SW-MEDIA-HELM-017, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
+static void publish(RFMediaSession *s)
+{
+  RFMediaSessionView *v = &s->view;
+  if (!v->entry) {
+    rf_media_player_now(s->player, NULL);
+    return;
+  }
+  int long_item = v->duration_ms > SHORT_MS;
+  int position_known = v->position_ms >= 0;
+  v->can_seek = s->ready && !s->interrupted && v->duration_ms > 0 && position_known;
+  int navigable = !s->interrupted;
+  v->can_prev = navigable && (long_item ? v->can_seek && v->position_ms > 0 :
+      v->index > 0 || (v->duration_ms >= 0 && v->can_seek && v->position_ms > RESTART_MS));
+  v->can_next = navigable && (long_item ? v->can_seek && v->position_ms < v->duration_ms :
+      v->index + 1 < v->count);
+  RFMediaNow n = {.load_id = s->id, .label = v->entry->label, .position_ms = v->position_ms,
+      .duration_ms = v->duration_ms, .rate = v->rate, .playing = v->state == RF_MEDIA_PLAYING,
+      .can_play = !s->wants_play || v->state == RF_MEDIA_SESSION_FAILED ||
+          v->state == RF_MEDIA_SESSION_COMPLETE,
+      .can_pause = s->wants_play && (s->loaded || s->interrupted),
+      .can_seek = v->can_seek, .can_prev = v->can_prev, .can_next = v->can_next};
+  rf_media_player_now(s->player, &n);
+}
+// @relation(RF-SW-MEDIA-HELM-017, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-025, scope=range_end)
+
+static RFMediaResult fail(RFMediaSession *s, RFMediaResult error)
+{
+  observe(s, RF_MEDIA_OBS_LEAVE);
+  unload(s);
+  s->wants_play = 0;
+  s->view.state = RF_MEDIA_SESSION_FAILED;
+  s->view.error = error < 0 ? error : RF_MEDIA_IO;
+  publish(s);
+  return s->view.error;
+}
+
+// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, scope=range_start, role=Implementation)
+static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, int play)
+{
+  observe(s, RF_MEDIA_OBS_LEAVE);
+  unload(s);
+  s->id = atomic_fetch_add_explicit(&last_id, 1, memory_order_relaxed) + 1;
+  s->serial = s->sequence = 0;
+  s->last_sample = -1;
+  s->wants_play = play;
+  RFMediaSessionView *v = &s->view;
+  v->entry = &s->queue[index];
+  v->index = index;
+  v->position_ms = -1;
+  v->duration_ms = -1;
+  v->rate = 1;
+  v->error = RF_MEDIA_OK;
+  v->state = RF_MEDIA_LOADING;
+  int64_t bookmark = v->entry->bookmark_ms;
+  RFMediaResult r = rf_media_player_load(s->player, s->id, &v->entry->copy,
+      resume && eligible(bookmark, v->entry->duration_ms) ? bookmark : 0);
+  if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return fail(s, r);
+  s->loaded = 1;
+  publish(s);
+  return RF_MEDIA_OK;
+}
+// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, scope=range_start, role=Implementation)
+static int *presentation_flag(RFMediaSession *s, RFMediaCommandKind kind)
+{
+  switch (kind) {
+    case RF_MEDIA_AUDIO_ONLY: return &s->view.audio_only;
+    case RF_MEDIA_FULLSCREEN: return &s->view.fullscreen;
+    case RF_MEDIA_FILL: return &s->view.fill;
+    default: return NULL;
+  }
+}
+
+static RFMediaResult control(RFMediaSession *s, const RFMediaCommand *c)
+{
+  int *presentation = presentation_flag(s, c->kind);
+  if (!s->loaded || (!presentation && !s->ready)) return RF_MEDIA_BUSY;
+  if (!presentation && s->pending && c->kind != RF_MEDIA_PAUSE) return RF_MEDIA_BUSY;
+  uint64_t serial = ++s->serial;
+  RFMediaResult r = rf_media_player_control(s->player, s->id, serial, c);
+  if (r != RF_MEDIA_OK) return r;
+  if (presentation) {
+    size_t i = (size_t)(c->kind - RF_MEDIA_AUDIO_ONLY);
+    s->presentation[i].serial = serial;
+    s->presentation[i].previous = *presentation;
+    *presentation = !!c->enabled;
+  } else {
+    s->pending = serial;
+    s->pending_kind = c->kind;
+  }
+  return RF_MEDIA_OK;
+}
+// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, scope=range_end)
+
+static RFMediaResult play_pause(RFMediaSession *s, RFMediaCommandKind kind)
+{
+  int play = kind == RF_MEDIA_PLAY;
+  if (s->interrupted || !s->ready) {
+    s->wants_play = play;
+    return RF_MEDIA_OK;
+  }
+  if ((!s->pending || s->pending_kind == kind) && s->wants_play == play)
+    return RF_MEDIA_OK;
+  RFMediaResult r = control(s, &(RFMediaCommand){.kind = kind});
+  if (r == RF_MEDIA_OK) {
+    s->wants_play = play;
+    if (s->view.error == RF_MEDIA_DENIED) s->view.error = RF_MEDIA_OK;
+  }
+  return r;
+}
+
+/* An activation denial leaves the ready browser source intact, so a later
+ * explicit Play can call video.play() in the actual user input turn. */
+static void play_denied(RFMediaSession *s)
+{
+  s->wants_play = 0;
+  s->view.state = RF_MEDIA_SESSION_PAUSED;
+  s->view.error = RF_MEDIA_DENIED;
+}
+
+static void request_play(RFMediaSession *s)
+{
+  RFMediaResult r = control(s, &(RFMediaCommand){.kind = RF_MEDIA_PLAY});
+  if (r == RF_MEDIA_DENIED) play_denied(s);
+  else if (r != RF_MEDIA_OK) fail(s, r);
+}
+
+static void stop(RFMediaSession *s)
+{
+  observe(s, RF_MEDIA_OBS_STOP);
+  unload(s);
+  s->wants_play = 0;
+  free(s->queue);
+  s->queue = NULL;
+  s->view = (RFMediaSessionView){.state = RF_MEDIA_IDLE, .position_ms = -1,
+      .duration_ms = -1, .rate = 1};
+  publish(s);
+}
+
+static RFMediaResult previous_next(RFMediaSession *s, int next)
+{
+  RFMediaSessionView *v = &s->view;
+  if (!(next ? v->can_next : v->can_prev)) return RF_MEDIA_EMPTY;
+  int64_t target = 0;
+  if (v->duration_ms > SHORT_MS) {
+    int64_t p = v->position_ms;
+    target = next ? p + (v->duration_ms - p < 60000 ? v->duration_ms - p : 60000) :
+        (p > 30000 ? p - 30000 : 0);
+  } else if (next || v->duration_ms < 0 || !v->can_seek || v->position_ms <= RESTART_MS) {
+    return select_entry(s, next ? v->index + 1 : v->index - 1, 1, s->wants_play);
+  }
+  return control(s, &(RFMediaCommand){.kind = RF_MEDIA_SEEK, .position_ms = target});
+}
+
+RFMediaResult rf_media_session_command(RFMediaSession *s, const RFMediaCommand *command)
+{
+  if (!s || !command || command->kind <= RF_MEDIA_START || command->kind > RF_MEDIA_FILL ||
+      (command->kind == RF_MEDIA_RATE && (!isfinite(command->rate) || command->rate <= 0)) ||
+      (command->kind == RF_MEDIA_SEEK && command->position_ms < 0)) return RF_MEDIA_INVALID;
+  RFMediaCommand c = *command;
+  RFMediaSessionView *v = &s->view;
+  if (c.kind == RF_MEDIA_STOP) { stop(s); return RF_MEDIA_OK; }
+  if (!v->entry) return RF_MEDIA_EMPTY;
+  RFMediaResult result;
+  switch (c.kind) {
+    case RF_MEDIA_PLAY:
+      if (!s->loaded) return select_entry(s, v->index, 0, 1);
+      /* fall through */
+    case RF_MEDIA_PAUSE: result = play_pause(s, c.kind); break;
+    case RF_MEDIA_PREV: case RF_MEDIA_NEXT: return previous_next(s, c.kind == RF_MEDIA_NEXT);
+    case RF_MEDIA_SEEK:
+      if (!v->can_seek) return RF_MEDIA_BUSY;
+      if (c.position_ms > v->duration_ms) c.position_ms = v->duration_ms;
+      result = control(s, &c);
+      break;
+    case RF_MEDIA_RATE:
+      if (s->interrupted) return RF_MEDIA_BUSY;
+      result = control(s, &c);
+      break;
+    default: result = control(s, &c); break;
+  }
+  if (result < 0 && result != RF_MEDIA_BUSY) v->error = result;
+  publish(s);
+  return result;
+}
+
+static void sample(RFMediaSessionView *v, const RFMediaPlayerEvent *e)
+{
+  if (e->duration_ms >= 0) v->duration_ms = e->duration_ms;
+  if (e->position_ms >= 0) v->position_ms = e->position_ms;
+  if (v->duration_ms >= 0 && v->position_ms > v->duration_ms)
+    v->position_ms = v->duration_ms;
+  if (isfinite(e->rate) && e->rate > 0) v->rate = e->rate;
+}
+
+// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, scope=range_start, role=Implementation)
+static void player_event(void *context, const RFMediaPlayerEvent *e)
+{
+  RFMediaSession *s = context;
+  if (!s->view.entry || e->load_id != s->id) return;
+  if (e->kind == RF_MEDIA_REMOTE) { rf_media_session_command(s, &e->command); return; }
+  if (!s->loaded) return;
+  if (e->serial && e->serial != s->pending) {
+    if (e->kind == RF_MEDIA_FAILED) {
+      for (size_t i = 0; i < sizeof s->presentation / sizeof *s->presentation; ++i) {
+        if (s->presentation[i].serial != e->serial) continue;
+        *presentation_flag(s, (RFMediaCommandKind)(RF_MEDIA_AUDIO_ONLY + i)) =
+            s->presentation[i].previous;
+        s->presentation[i].serial = 0;
+        s->view.error = e->error < 0 ? e->error : RF_MEDIA_IO;
+        publish(s);
+        break;
+      }
+    }
+    return;
+  }
+  if (s->interrupted && e->kind != RF_MEDIA_INTERRUPTION_ENDED && e->kind != RF_MEDIA_FAILED)
+    return;
+  if (!s->interrupted && e->kind == RF_MEDIA_INTERRUPTION_ENDED) return;
+  RFMediaCommandKind acknowledged = e->serial ? s->pending_kind : RF_MEDIA_START;
+  if (e->serial) s->pending = 0;
+  RFMediaSessionView *v = &s->view;
+  sample(v, e);
+  switch (e->kind) {
+    case RF_MEDIA_READY:
+      if (s->ready) break;
+      s->ready = 1;
+      v->state = RF_MEDIA_SESSION_PAUSED;
+      if (v->audio_only) control(s, &(RFMediaCommand){.kind = RF_MEDIA_AUDIO_ONLY, .enabled = 1});
+      if (v->fill) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FILL, .enabled = 1});
+      if (v->fullscreen) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FULLSCREEN, .enabled = 1});
+      if (s->wants_play) request_play(s);
+      break;
+    case RF_MEDIA_STARTED:
+      s->started = 1;
+      v->state = RF_MEDIA_PLAYING;
+      if (!s->played && e->position_ms >= 0) {
+        s->played = 1;
+        observe(s, RF_MEDIA_OBS_PLAYED);
+      }
+      break;
+    case RF_MEDIA_POSITION:
+      if (!s->played && s->started && e->position_ms >= 0) {
+        s->played = 1;
+        observe(s, RF_MEDIA_OBS_PLAYED);
+      }
+      if (acknowledged == RF_MEDIA_SEEK && e->position_ms >= 0) observe(s, RF_MEDIA_OBS_SEEK);
+      else if (v->state == RF_MEDIA_PLAYING && e->position_ms >= 0 && s->last_sample >= 0 &&
+               v->position_ms >= s->last_sample && v->position_ms - s->last_sample >= TICK_MS)
+        observe(s, RF_MEDIA_OBS_TICK);
+      break;
+    case RF_MEDIA_PAUSED:
+      v->state = RF_MEDIA_SESSION_PAUSED;
+      if (!s->pending) s->wants_play = 0;
+      observe(s, RF_MEDIA_OBS_PAUSE);
+      break;
+    case RF_MEDIA_INTERRUPTED:
+      s->interrupted = 1;
+      s->pending = 0;
+      v->state = RF_MEDIA_SESSION_INTERRUPTED;
+      observe(s, RF_MEDIA_OBS_INTERRUPT);
+      break;
+    case RF_MEDIA_INTERRUPTION_ENDED:
+      s->interrupted = 0;
+      v->state = RF_MEDIA_SESSION_PAUSED;
+      if (e->may_resume && s->wants_play) request_play(s);
+      else s->wants_play = 0;
+      break;
+    case RF_MEDIA_ENDED:
+      if (!s->started) { fail(s, RF_MEDIA_IO); return; }
+      observe(s, RF_MEDIA_OBS_COMPLETE);
+      unload(s);
+      if (v->index + 1 < v->count) { select_entry(s, v->index + 1, 1, 1); return; }
+      v->state = RF_MEDIA_SESSION_COMPLETE;
+      s->wants_play = 0;
+      break;
+    case RF_MEDIA_FAILED:
+      if (acknowledged == RF_MEDIA_PLAY && e->error == RF_MEDIA_DENIED) play_denied(s);
+      else { fail(s, e->error); return; }
+      break;
+    default: return;
+  }
+  publish(s);
+}
+// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, scope=range_end)
+
+RFMediaResult rf_media_session_open(RFMediaSession **out, RFMediaObserveFn observe_fn, void *ctx)
+{
+  if (!out) return RF_MEDIA_INVALID;
+  RFMediaSession *s = calloc(1, sizeof *s);
+  if (!s) return RF_MEDIA_NOMEM;
+  RFMediaResult r = rf_media_player_open(&s->player, player_event, s);
+  if (r != RF_MEDIA_OK) { free(s); return r; }
+  s->observe = observe_fn;
+  s->context = ctx;
+  s->view.position_ms = s->view.duration_ms = -1;
+  s->view.rate = 1;
+  *out = s;
+  return RF_MEDIA_OK;
+}
+
+RFMediaResult rf_media_session_start(RFMediaSession *s, const RFMediaEntry *entries,
+    size_t count, size_t start, int resume)
+{
+  if (!s) return RF_MEDIA_INVALID;
+  if (!count) return RF_MEDIA_EMPTY;
+  if (!entries || start >= count || count > SIZE_MAX / sizeof *entries) return RF_MEDIA_INVALID;
+  for (size_t i = 0; i < count; ++i) if (!valid(&entries[i])) return RF_MEDIA_INVALID;
+  RFMediaEntry *snapshot = malloc(count * sizeof *snapshot);
+  if (!snapshot) return RF_MEDIA_NOMEM;
+  memcpy(snapshot, entries, count * sizeof *snapshot);
+  observe(s, RF_MEDIA_OBS_LEAVE);
+  unload(s);
+  free(s->queue);
+  s->queue = snapshot;
+  s->view.entry = NULL;
+  s->view.count = count;
+  return select_entry(s, start, resume, 1);
+}
+
+void rf_media_session_view(const RFMediaSession *s, RFMediaSessionView *out)
+{
+  *out = s->view;
+  if (out->error == RF_MEDIA_OK) out->error = s->admission;
+}
+
+// @relation(RF-SW-MEDIA-HELM-019, scope=range_start, role=Implementation)
+void rf_media_session_surface(RFMediaSession *s, const RFMediaSurface *surface)
+{
+  rf_media_player_surface(s->player, surface);
+}
+
+void rf_media_session_foreground(RFMediaSession *s, int foreground)
+{
+  rf_media_player_foreground(s->player, foreground);
+}
+// @relation(RF-SW-MEDIA-HELM-019, scope=range_end)
+
+void rf_media_session_close(RFMediaSession *s)
+{
+  if (!s) return;
+  stop(s);
+  rf_media_player_close(s->player);
+  free(s);
+}

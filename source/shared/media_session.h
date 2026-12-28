@@ -1,0 +1,55 @@
+#ifndef RF_MEDIA_SESSION_H
+#define RF_MEDIA_SESSION_H
+
+#include "media_adapter.h"
+
+/* Owned by the UI thread. View entries are borrowed until the next call or
+ * player event. Observe must copy/enqueue synchronously and never reenter.
+ * View.error also surfaces observation admission failures without stopping play. */
+typedef struct RFMediaSession RFMediaSession;
+typedef struct {
+  RFMediaKey occurrence; /* nonempty for playlist; empty for standalone */
+  RFMediaLabel label;
+  RFMediaCopy copy;
+  int64_t duration_ms, bookmark_ms;
+  char viewing_basis[RF_MEDIA_ID_CAP]; /* opaque REC reconciliation context */
+} RFMediaEntry;
+typedef enum {
+  RF_MEDIA_IDLE, RF_MEDIA_LOADING, RF_MEDIA_PLAYING, RF_MEDIA_SESSION_PAUSED,
+  RF_MEDIA_SESSION_INTERRUPTED, RF_MEDIA_SESSION_COMPLETE, RF_MEDIA_SESSION_FAILED
+} RFMediaPlayback;
+typedef struct {
+  RFMediaPlayback state;
+  size_t index, count;
+  int64_t position_ms, duration_ms;
+  double rate;
+  int audio_only, fullscreen, fill, can_prev, can_next, can_seek;
+  RFMediaResult error;
+  const RFMediaEntry *entry;
+} RFMediaSessionView;
+typedef enum {
+  RF_MEDIA_OBS_PLAYED, RF_MEDIA_OBS_TICK, RF_MEDIA_OBS_PAUSE,
+  RF_MEDIA_OBS_SEEK, RF_MEDIA_OBS_INTERRUPT, RF_MEDIA_OBS_STOP,
+  RF_MEDIA_OBS_LEAVE, RF_MEDIA_OBS_COMPLETE
+} RFMediaObservationKind;
+typedef enum { RF_MEDIA_BOOKMARK_KEEP, RF_MEDIA_BOOKMARK_SET,
+               RF_MEDIA_BOOKMARK_CLEAR } RFMediaBookmark;
+typedef struct {
+  RFMediaObservationKind kind;
+  RFMediaKey item;
+  uint64_t play_id, sequence;
+  int64_t position_ms, duration_ms, observed_unix_ms;
+  RFMediaBookmark bookmark;
+  char basis[RF_MEDIA_ID_CAP];
+} RFMediaObservation;
+typedef RFMediaResult (*RFMediaObserveFn)(void *, const RFMediaObservation *);
+RFMediaResult rf_media_session_open(RFMediaSession **, RFMediaObserveFn, void *);
+RFMediaResult rf_media_session_start(RFMediaSession *, const RFMediaEntry *,
+    size_t count, size_t start, int resume);
+RFMediaResult rf_media_session_command(RFMediaSession *, const RFMediaCommand *);
+void rf_media_session_view(const RFMediaSession *, RFMediaSessionView *);
+void rf_media_session_surface(RFMediaSession *, const RFMediaSurface *);
+void rf_media_session_foreground(RFMediaSession *, int foreground);
+void rf_media_session_close(RFMediaSession *);
+
+#endif

@@ -1,9 +1,40 @@
 #include "media_sample.h"
+#include "media_audio_lifetime.h"
 #include <assert.h>
 #include <math.h>
 
+static void deactivate(void *context)
+{
+  ++*(int *)context;
+}
+
+// @relation(RF-SWT-MEDIA-HELM-022, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-024, scope=range_start, role=Test)
+static void audio_lifetime(void)
+{
+  RFIOSMediaAudioLifetime audio={0};
+  int releases=0;
+  /* Play activated audio, then EOF unloads it. A synchronous replacement is
+   * already resolving its lease by the queued idle-cleanup turn. */
+  rf_ios_media_audio_acquired(&audio);
+  rf_ios_media_audio_cleanup(&audio,1,deactivate,&releases);
+  assert(releases==0);
+  /* A second cleanup with the replacement still present changes nothing. */
+  rf_ios_media_audio_cleanup(&audio,1,deactivate,&releases);
+  assert(releases==0);
+  /* Stop, final EOF or failure of the replacement: no current load. */
+  rf_ios_media_audio_cleanup(&audio,0,deactivate,&releases);
+  assert(releases==1);
+  rf_ios_media_audio_cleanup(&audio,0,deactivate,&releases);
+  assert(releases==1);
+  rf_ios_media_audio_acquired(&audio);
+  rf_ios_media_audio_cleanup(&audio,0,deactivate,&releases);
+  assert(releases==2);
+}
+// @relation(RF-SWT-MEDIA-HELM-022, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-024, scope=range_end)
+
 int main(void)
 {
+  audio_lifetime();
   // @relation(RF-SWT-MEDIA-HELM-016, scope=range_start, role=Test)
   assert(rf_ios_media_ms(NAN) == -1);
   assert(rf_ios_media_ms(INFINITY) == -1);

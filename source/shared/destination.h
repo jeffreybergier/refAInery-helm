@@ -12,7 +12,7 @@ typedef enum {
   LINK_MAIL, LINK_ACCOUNT, LINK_FOLDER, LINK_EMAIL, LINK_FLOOR, LINK_JOB, LINK_RUN,
   LINK_SESSION, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
   LINK_REC_NEWS, LINK_REC_YOUTUBE, LINK_REC_PLAYLIST, LINK_REC_VIDEO,
-  LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_COUNT
+  LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_REC_OCCURRENCE, LINK_COUNT
 } RFDestination;
 typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
@@ -22,30 +22,35 @@ static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/floor/runs",1}, {"/floor/sessions",1}, {"/floor/entries",3},
   {"/rec",0}, {"/rec/feeds",1}, {"/rec/items",1},
   {"/rec/news",0}, {"/rec/youtube",0}, {"/rec/youtube/playlists",2},
-  {"/rec/media",2}, {"/rec/downloads",0}, {"/rec/history",0}, {"/rec/now-playing",0}
+  {"/rec/media",2}, {"/rec/downloads",0}, {"/rec/history",0}, {"/rec/now-playing",0},
+  {"/rec/youtube/occurrences",3}
 };
 
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
 static inline int rf_route_media(RFDestination kind)
 {
-  return kind>=LINK_REC_YOUTUBE && kind<=LINK_REC_NOW;
+  return kind>=LINK_REC_YOUTUBE && kind<=LINK_REC_OCCURRENCE;
 }
 
 static inline int rf_route_media_object(RFDestination kind)
 {
-  return kind==LINK_REC_PLAYLIST || kind==LINK_REC_VIDEO;
+  return kind==LINK_REC_PLAYLIST || kind==LINK_REC_VIDEO || kind==LINK_REC_OCCURRENCE;
+}
+
+static inline int rf_route_media_id(const char *id,const char *prefix)
+{
+  size_t n=0;
+  while (n<=128 && id[n]) ++n;
+  return n>4 && n<=128 && !strncmp(id,prefix,4) &&
+    strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")==n;
 }
 
 static inline int rf_route_media_valid(const RFRoute *r)
 {
   if (!rf_route_media_object(r->kind)) return 1;
-  const char *prefix=r->kind==LINK_REC_PLAYLIST ? "ytp_" : "ytv_";
-  const char *id=r->id[1];
-  size_t n=0;
-  while (n<=128 && id[n]) ++n;
-  return r->id[0][0]=='r' && r->id[0][1]=='e' && r->id[0][2]=='c' && !r->id[0][3] &&
-    n>4 && n<=128 && !strncmp(id,prefix,4) &&
-    strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")==n;
+  return !strncmp(r->id[0],"rec",4) &&
+    rf_route_media_id(r->id[1],r->kind==LINK_REC_VIDEO ? "ytv_" : "ytp_") &&
+    (r->kind!=LINK_REC_OCCURRENCE || rf_route_media_id(r->id[2],"yte_"));
 }
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_end)
 static const char route_alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

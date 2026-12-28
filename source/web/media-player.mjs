@@ -12,7 +12,7 @@ const seconds = ms => Number(ms / 1000n) + Number(ms % 1000n) / 1000;
 
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
 export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
-  let active, closed = false, foreground = !document.hidden;
+  let video, active, closed = false, foreground = !document.hidden;
   let surface = [0, 0, 0, 0, false];
   let now, publishedArtwork;
   const artwork = new Map();
@@ -98,21 +98,29 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     active = undefined;
     if (now?.id === id) metadata(null);
     load.listeners.abort();
-    const {video, url} = load;
+    const {url} = load;
     if (document.fullscreenElement === video) document.exitFullscreen().catch(() => {});
+    video.style.display = 'none';
     video.pause();
     video.removeAttribute('src');
+    // Reset the old resource (including its queued media events) before
+    // installing any listeners for a new load. Retain no blob between loads.
     video.load();
-    video.remove();
     if (url) URL.revokeObjectURL(url);
   }
 
   function load(id, copy, start) {
+    if (closed) return;
     if (active) unload(active.id);
-    const video = document.createElement('video');
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.className = 'helm-media-surface';
+    if (!video) {
+      // Some browsers authorize playback per element. Keep that transport
+      // across queue loads, even though each lease and load ID is independent.
+      video = document.createElement('video');
+      video.playsInline = true;
+      video.preload = 'auto';
+      video.className = 'helm-media-surface';
+      canvas.after(video);
+    }
     const state = active = {id, video, listeners: new AbortController()};
     const listen = (name, fn) => video.addEventListener(name, fn, {signal: state.listeners.signal});
     document.addEventListener('fullscreenchange', () => {
@@ -159,14 +167,13 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
         report(state, INTERRUPTION_ENDED);
       }
     });
-    listen('ended', () => { if (state.ready && !video.error) report(state, ENDED); });
+    listen('ended', () => { if (state.ready && video.ended && !video.error) report(state, ENDED); });
     listen('error', () => {
       const serial = state.seek ?? state.play?.serial ?? 0n;
       state.seek = state.play = undefined;
       fail(-11, serial);
     });
     presentation(state);
-    canvas.after(video);
     Promise.resolve().then(() => active === state && lease(scope, copy)).then(blob => {
       if (active !== state) return;
       state.url = URL.createObjectURL(blob);
@@ -255,6 +262,8 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     close() {
       closed = true;
       if (active) unload(active.id);
+      video?.remove();
+      video = undefined;
       if (now) metadata(null);
       artwork.clear();
     },

@@ -196,4 +196,86 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     } finally { player.close(); }
   });
   // @relation(RF-SWT-MEDIA-HELM-016, scope=range_end)
+
+  // @relation(RF-SWT-MEDIA-HELM-022, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-024, scope=range_start, role=Test)
+  test('hidden queue advance reuses the one element authorized by the first gesture', async () => {
+    let gesture = false;
+    const mounted = new Set();
+    class Video extends EventTarget {
+      style = {};
+      paused = true;
+      ended = false;
+      currentTime = 0;
+      duration = 4;
+      playbackRate = 1;
+      async play() {
+        if (gesture) this.authorized = true;
+        if (!this.authorized) throw new DOMException('Tap required', 'NotAllowedError');
+        this.paused = false;
+      }
+      pause() { this.paused = true; }
+      removeAttribute() { this.src = ''; }
+      load() { this.currentTime = 0; this.ended = false; }
+      remove() { mounted.delete(this); }
+      end() {
+        this.currentTime = this.duration;
+        this.ended = this.paused = true;
+        this.dispatchEvent(new Event('ended'));
+      }
+    }
+    const document = Object.assign(new EventTarget(), {hidden: false, createElement: () => new Video()});
+    for (const [key, value] of Object.entries({document, navigator: {}})) {
+      Object.defineProperty(globalThis, key, {configurable: true, value});
+    }
+    const events = [];
+    const canvas = {width: 320, height: 480, after(video) { mounted.add(video); }};
+    let resolveNext;
+    const next = new Promise(resolve => { resolveNext = resolve; });
+    const player = createMediaPlayer(canvas, 'fixture', (...event) => {
+      events.push(event);
+      if (event[0] === 4 && event[1] === 1n) {
+        player.unload(1n);
+        player.load(2n, 'next', 0n);
+      }
+      if (event[0] === 0 && event[1] === 2n) player.control(2n, 2n, 1, 0n, 0, false);
+    }, (_, copy) => copy === 'next' ? next : new Blob());
+    try {
+      player.load(1n, 'first', 0n);
+      await wait();
+      const [first] = mounted;
+      const outgoingURL = first.src;
+      first.dispatchEvent(new Event('loadedmetadata'));
+      await wait();
+      gesture = true;
+      assert.equal(player.control(1n, 1n, 1, 0n, 0, false), 0);
+      gesture = false;
+      await wait();
+      assert.ok(events.some(e => e[0] === 1 && e[1] === 1n));
+      document.hidden = true;
+      player.foreground(false);
+      first.end();
+      await wait();
+      assert.equal(first.src, '');
+      await assert.rejects(fetch(outgoingURL));
+      assert.equal(mounted.size, 1);
+      resolveNext(new Blob());
+      await wait();
+      const [second] = mounted;
+      second.dispatchEvent(new Event('loadedmetadata'));
+      await wait();
+      assert.ok(events.some(e => e[0] === 1 && e[1] === 2n), 'next item starts without a new gesture');
+      assert.equal(second, first);
+      // A queued notification without an ended resource must not end the new load.
+      second.dispatchEvent(new Event('ended'));
+      await wait();
+      assert.ok(!events.some(e => e[0] === 4 && e[1] === 2n));
+      const nextURL = second.src;
+      player.unload(2n);
+      assert.equal(second.paused, true);
+      assert.equal(second.src, '');
+      await assert.rejects(fetch(nextURL));
+    } finally { player.close(); }
+    assert.equal(mounted.size, 0);
+  });
+  // @relation(RF-SWT-MEDIA-HELM-022, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-024, scope=range_end)
 }

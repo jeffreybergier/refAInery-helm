@@ -346,7 +346,7 @@ waiting:
   if (now >= deadline_) [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
 }
 
-- (BOOL)activateAudio
+- (BOOL)activateAudio:(RFIOSMediaAudioLifetime *)lifetime
 {
   AVAudioSession *audio = [AVAudioSession sharedInstance];
   if (![audio setCategory:AVAudioSessionCategoryPlayback error:NULL]) return NO;
@@ -356,10 +356,12 @@ waiting:
     return NO;
   }
   activeAudio_ = YES;
+  rf_ios_media_audio_acquired(lifetime);
   return YES;
 }
 
 - (RFMediaResult)control:(const RFMediaCommand *)command serial:(uint64_t)serial
+                   audio:(RFIOSMediaAudioLifetime *)audio
 {
   if (phase_ != Ready) return RF_MEDIA_BUSY;
   if (pending_ != NoCommand && command->kind != RF_MEDIA_PAUSE) return RF_MEDIA_BUSY;
@@ -368,7 +370,7 @@ waiting:
     if (interrupted_) return RF_MEDIA_BUSY;
     anchor_ = [self position];
     if (anchor_ < 0) return RF_MEDIA_BUSY;
-    if (![self activateAudio]) return RF_MEDIA_IO;
+    if (![self activateAudio:audio]) return RF_MEDIA_IO;
     wantsPlay_ = YES;
     pending_ = Playing;
     [player_ setRate:selectedRate_];
@@ -466,22 +468,6 @@ waiting:
   if (activeAudio_) {
     AVAudioSession *audio = [AVAudioSession sharedInstance];
     if (!interruption_name()) [audio performSelector:@selector(setDelegate:) withObject:nil];
-    /* Notify the interrupted app on both the old and newer audio-session API. */
-    SEL selector = [audio respondsToSelector:@selector(setActive:withOptions:error:)]
-      ? @selector(setActive:withOptions:error:) : @selector(setActive:withFlags:error:);
-    NSMethodSignature *signature = [audio methodSignatureForSelector:selector];
-    if (signature) {
-      NSInvocation *call = [NSInvocation invocationWithMethodSignature:signature];
-      BOOL active = NO;
-      NSUInteger options = 1;
-      NSError **error = NULL;
-      [call setTarget:audio];
-      [call setSelector:selector];
-      [call setArgument:&active atIndex:2];
-      [call setArgument:&options atIndex:3];
-      [call setArgument:&error atIndex:4];
-      [call invoke];
-    } else [audio setActive:NO error:NULL];
     activeAudio_ = NO;
   }
 }

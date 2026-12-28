@@ -64,7 +64,8 @@ static const char *const media_actions[]={
 static const char *media_heading(RFDestination route)
 {
   for (size_t i=0;i<SDL_arraysize(media_menu);i++) if (route==media_menu[i].route) return media_menu[i].title;
-  return route==LINK_REC_PLAYLIST ? "Playlist" : route==LINK_REC_VIDEO ? "Video" : "REC";
+  return route==LINK_REC_PLAYLIST ? "Playlist" :
+    route==LINK_REC_VIDEO || route==LINK_REC_OCCURRENCE ? "Video" : "REC";
 }
 
 static void media_line(RFMediaPane *v,RFMediaLineKind kind,int value,int source,const char *title,const char *sub)
@@ -221,17 +222,23 @@ static void media_link_cancel(App *app)
 
 static int media_link_start(App *app,const RFRoute *r)
 {
-  RFMediaKey key={0};
-  int object=rf_route_media_object(r->kind);
+  RFMediaKey key={0}, occurrence={0};
+  int object=rf_route_media_object(r->kind), member=r->kind==LINK_REC_OCCURRENCE;
   if (object) { strcpy(key.scope,r->id[0]); strcpy(key.id,r->id[1]); }
+  if (member) { strcpy(occurrence.scope,r->id[0]); strcpy(occurrence.id,r->id[2]); }
   RFMediaTable table=r->kind==LINK_REC_YOUTUBE || r->kind==LINK_REC_PLAYLIST ? RF_MEDIA_PLAYLISTS :
     r->kind==LINK_REC_HISTORY ? RF_MEDIA_HISTORY : RF_MEDIA_ITEMS;
-  if (!media_open(app,r->kind,object ? &key : NULL,table,NULL,NULL)) return -1;
+  if (!media_open(app,r->kind,object && !member ? &key : NULL,table,
+      member ? &key : NULL,member ? &occurrence : NULL)) return -1;
   RFMediaPane *v=app->pane->media;
   if (!object || !app->media_worker) return 1;
   v->resolving=++app->media_link_generation;
   v->resolved=RF_MEDIA_PENDING;
-  rf_media_worker_link(app->media_worker,v->resolving,r);
+  /* Reuse the scoped playlist read/refresh; validate exact membership in the
+   * committed UI projection, not in a new worker protocol or by row number. */
+  RFRoute parent={.kind=LINK_REC_PLAYLIST};
+  if (member) { strcpy(parent.id[0],key.scope); strcpy(parent.id[1],key.id); }
+  rf_media_worker_link(app->media_worker,v->resolving,member ? &parent : r);
   return 0;
 }
 
@@ -286,19 +293,34 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
   RFMediaResult result=RF_MEDIA_OK;
   RFMediaQuery q={.table=v->table};
   int playlist=p->media_route==LINK_REC_PLAYLIST;
-  if (v->key.id[0]) {
+  RFMediaKey key=v->key;
+  // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
+  if (p->media_route==LINK_REC_OCCURRENCE) {
+    RFMediaRow *member=&v->rows[0];
+    result=denied ? RF_MEDIA_DENIED :
+      rf_media_store_get(app->media_store,RF_MEDIA_OCCURRENCES,&v->occurrence,member);
+    if (result==RF_MEDIA_OK && (!rf_media_ui_key_equal(&member->playlist,&v->playlist) ||
+        !member->entry.label.item.id[0])) result=RF_MEDIA_MISSING;
+    if (result!=RF_MEDIA_OK) {
+      media_info(v,"Media unavailable",media_error(result));
+      return;
+    }
+    key=member->entry.label.item;
+  }
+  // @relation(RF-SW-MEDIA-HELM-006, scope=range_end)
+  if (key.id[0]) {
     result=denied && v->table==RF_MEDIA_ITEMS ? RF_MEDIA_MISSING :
-      rf_media_store_get(app->media_store,v->table,&v->key,&v->rows[0]);
+      rf_media_store_get(app->media_store,v->table,&key,&v->rows[0]);
     if (v->table==RF_MEDIA_ITEMS) {
       /* Local copy rows outlive catalog rows. Exact-copy actions may be
        * advertised on the copy rows, not the remote item projection. */
       RFMediaRow *item=&v->rows[0], *copy=&v->rows[1];
-      if (result==RF_MEDIA_MISSING)
-        result=rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&v->key,item);
+      if (result==RF_MEDIA_MISSING && p->media_route!=LINK_REC_OCCURRENCE)
+        result=rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&key,item);
       if (result==RF_MEDIA_OK) {
-        if (item->rec_copy.revision[0] && rf_media_store_get(app->media_store,RF_MEDIA_REC_COPIES,&v->key,copy)==RF_MEDIA_OK)
+        if (item->rec_copy.revision[0] && rf_media_store_get(app->media_store,RF_MEDIA_REC_COPIES,&key,copy)==RF_MEDIA_OK)
           item->actions|=copy->actions & RF_MEDIA_ACTION_BIT(RF_MEDIA_REC_REMOVE);
-        if (item->device_playable && rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&v->key,copy)==RF_MEDIA_OK)
+        if (item->device_playable && rf_media_store_get(app->media_store,RF_MEDIA_DEVICE_COPIES,&key,copy)==RF_MEDIA_OK)
           item->actions|=copy->actions & RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_REMOVE);
       }
     }
@@ -584,7 +606,7 @@ static void media_prepare(App *app)
           media_action(app,v,RF_MEDIA_PLAYLISTS,0,RF_MEDIA_ACQUIRE_PLAYLIST);
           if (v->count==1 && !v->after.key.id[0]) media_info(v,
             v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT ? "Empty playlist" : "No confirmed entries",NULL);
-        } else if (!v->count && !v->key.id[0] && !app->media_status.read_denied) media_info(v,v->after.key.id[0] ? "End of list" :
+        } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && !app->media_status.read_denied) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,v))
@@ -788,7 +810,7 @@ static void media_activate(App *app,int id)
     case MV_ROW:
       if (!row) break;
       if (p->media_route==LINK_REC_PLAYLIST) {
-        (void)media_open(app,LINK_REC_VIDEO,&row->entry.label.item,RF_MEDIA_ITEMS,&v->key,&row->key);
+        (void)media_open(app,LINK_REC_OCCURRENCE,NULL,RF_MEDIA_ITEMS,&v->key,&row->key);
       } else if (v->table==RF_MEDIA_PLAYLISTS) {
         (void)media_open(app,LINK_REC_PLAYLIST,&row->key,RF_MEDIA_PLAYLISTS,NULL,NULL);
       } else if (v->table==RF_MEDIA_REC_COPIES || v->table==RF_MEDIA_DEVICE_COPIES) {

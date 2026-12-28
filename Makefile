@@ -1,5 +1,6 @@
 CC = clang
 PKG_CONFIG ?= pkg-config
+FFMPEG ?= ffmpeg
 SDL_FLAGS := $(shell $(PKG_CONFIG) --cflags sdl2)
 SDL_LIBS := $(shell $(PKG_CONFIG) --libs sdl2)
 # pkg-config supplies third-party include paths; keep diagnostics on our code.
@@ -29,7 +30,7 @@ MEDIA_DISK = source/native/media_storage.c
 MEDIA_HOST = $(MEDIA_DISK) source/native/media_host.c
 MEDIA_UI = source/tests/media_ui
 MEDIA_TEST = source/tests/media_worker
-MEDIA_BINS = $(addprefix build/media-,session-test native-test store-test wire-test catalog-test http-test lane-test view-test flow-test)
+MEDIA_BINS = $(addprefix build/media-,session-test native-test store-test wire-test catalog-test http-test lane-test view-test flow-test parity-test)
 MEDIA_FLAGS = -DRF_NOC_CLIENT -DRF_HELM_MEDIA
 
 .PHONY: all test test-media analyze demo bench clean
@@ -134,14 +135,25 @@ build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
-test-media: $(MEDIA_BINS) build/media-ios-sample-test
+build/media-parity-test: $(MEDIA_UI)/media_parity_test.c $(MEDIA_SESSION) $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
+
+build/media-fixture.wav: Makefile | build
+	$(FFMPEG) -nostdin -v error -y -f lavfi -i anullsrc=r=8000:cl=mono -t 0.5 -c:a pcm_s16le $@
+
+build/media-fixture.mp4: Makefile | build
+	$(FFMPEG) -nostdin -v error -y -f lavfi -i testsrc2=s=32x32:r=8 \
+	  -f lavfi -i anullsrc=r=44100:cl=mono -t 0.5 -c:v libx264 -profile:v baseline -c:a aac $@
+
+test-media: $(MEDIA_BINS) build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
 	@set -eu; state=$$(mktemp -d); trap 'rm -rf "$$state"' EXIT; \
 	  XDG_STATE_HOME="$$state/native" build/media-native-test; \
 	  XDG_STATE_HOME="$$state/lane" build/media-lane-test "$$state/cache.sqlite" "$$state/replacement.sqlite"; \
-	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test
+	  XDG_STATE_HOME="$$state/parity" build/media-parity-test; \
+	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test build/media-fixture.wav build/media-fixture.mp4
 
 test: all test-media build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/web_media.test.mjs

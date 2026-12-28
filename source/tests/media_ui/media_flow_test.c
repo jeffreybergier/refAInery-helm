@@ -281,8 +281,164 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
 }
 // @relation(RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-021, RF-SWT-MEDIA-HELM-023, scope=range_end)
 
-int main(void)
+static void open_player_fixture(App *app,const RFMediaRow *row,const char *occurrence)
 {
+  assert(go(app,HOME));
+  if (occurrence) {
+    char path[128];
+    int n=snprintf(path,sizeof path,"/rec/youtube/occurrences/rec/ytp_player/%s",occurrence);
+    assert(n>0 && n<(int)sizeof path);
+    RFRoute route;
+    assert(rf_route_parse(path,&route) && navigation_start(app,&route)==1);
+    choose(app,MV_QUEUE,0);
+  } else {
+    activate_control(app,ELEM_REC);
+    choose(app,MV_ROUTE,LINK_REC_DOWNLOADS);
+    choose(app,MV_TABLE,RF_MEDIA_DEVICE_COPIES);
+    prepare_rows(app);
+    RFMediaPane *v=app->pane->media;
+    int i=0;
+    for (;i<v->n;i++) {
+      RFMediaLine *line=&v->lines[i];
+      if (line->kind==MV_ROW && rf_media_ui_key_equal(&v->rows[line->source].key,&row->key)) break;
+    }
+    assert(i<v->n);
+    activate_control(app,ELEM_ROWS+i);
+    choose(app,MV_PLAY,0);
+  }
+  address(app,"/rec/now-playing");
+}
+
+static void check_player_fixture(App *app,const RFMediaRow *row,const char *occurrence,RFMediaResult error)
+{
+  RFMediaSession *session=app->media_session;
+  open_player_fixture(app,row,occurrence);
+  assert(app->media_session==session);
+  RFMediaSessionView v;
+  rf_media_session_view(session,&v);
+  assert(v.state==RF_MEDIA_LOADING && v.entry && v.count==(occurrence ? 2u : 1u));
+  assert(!strcmp(v.entry->occurrence.id,occurrence ? occurrence : ""));
+  assert(rf_media_ui_key_equal(&v.entry->label.item,&row->key));
+  const RFMediaCopy *copy=&v.entry->copy, *expected=&row->entry.copy;
+  assert(rf_media_ui_key_equal(&copy->item,&expected->item));
+  assert(rf_media_ui_key_equal(&copy->representation,&expected->representation));
+  assert(!strcmp(copy->revision,expected->revision) && !strcmp(copy->mime,expected->mime));
+  assert(copy->bytes==expected->bytes);
+  rf_media_host_pump(0); /* lease + ready or exact-copy failure */
+  rf_media_host_pump(0); /* acknowledge Play, if admitted */
+  rf_media_session_view(session,&v);
+  if (error!=RF_MEDIA_OK) {
+    assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==error && !v.can_seek);
+  } else {
+    assert(v.state==RF_MEDIA_PLAYING && v.error==RF_MEDIA_OK);
+    choose(app,MV_TRANSPORT,RF_MEDIA_PAUSE);
+    rf_media_host_pump(0);
+    rf_media_session_view(session,&v);
+    assert(v.state==RF_MEDIA_SESSION_PAUSED);
+    choose(app,MV_TRANSPORT,RF_MEDIA_PLAY);
+    rf_media_host_pump(0);
+    rf_media_host_pump(100);
+    rf_media_session_view(session,&v);
+    assert(v.state==RF_MEDIA_PLAYING && v.position_ms==100);
+  }
+  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  rf_media_session_view(session,&v);
+  assert(v.state==RF_MEDIA_IDLE && !v.entry);
+}
+
+static void publish_fixture(RFMediaDisk *disk,RFMediaCopy *copy,const char *path)
+{
+  FILE *f=fopen(path,"rb");
+  assert(f);
+  unsigned char bytes[16384];
+  size_t n=fread(bytes,1,sizeof bytes,f);
+  assert(n>0 && n<sizeof bytes && feof(f) && !ferror(f));
+  assert(!fclose(f));
+  copy->bytes=n;
+  assert(rf_media_disk_write(disk,copy,0,bytes,n)==RF_MEDIA_OK);
+  assert(rf_media_disk_commit(disk,copy)==RF_MEDIA_OK);
+}
+
+// @relation(RF-SWT-MEDIA-HELM-015, scope=range_start, role=Test)
+static void reusable_player(App *app,RFMediaDisk *disk,const char *audio,const char *av)
+{
+  RFMediaStore *projector=NULL;
+  assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaRow playlist={.key={"rec","ytp_player"},.entry.label.title="Player fixtures",.entry_count=2};
+  RFMediaRow copies[]={
+    {.key={"rec","ytv_player_audio"},.entry.label.title="Standalone audio",
+     .entry.copy={.representation={"rec","rcf_audio"},.revision="rv_pcm",.mime="audio/wav"}},
+    {.key={"rec","ytv_player_video"},.entry.label.title="Audiovisual sample",
+     .entry.copy={.representation={"rec","rcf_av"},.revision="rv_av",.mime="video/mp4"}},
+  };
+  RFMediaRow members[]={
+    {.key={"rec","yte_player_audio"}},
+    {.key={"rec","yte_player_video"},.ordinal=1},
+  };
+  RFMediaChange catalog[5]={{.table=RF_MEDIA_PLAYLISTS,.key=playlist.key,.row=&playlist}};
+  RFMediaRow items[SDL_arraysize(copies)]={0};
+  RFMediaChange local[SDL_arraysize(copies)];
+  for (size_t i=0;i<SDL_arraysize(copies);i++) {
+    RFMediaRow *row=&copies[i];
+    row->device_playable=1;
+    row->entry.label.item=row->entry.copy.item=row->key;
+    publish_fixture(disk,&row->entry.copy,i==0 ? audio : av);
+    members[i].playlist=playlist.key;
+    members[i].entry.label=row->entry.label;
+    members[i].entry.occurrence=members[i].key;
+    catalog[1+i]=(RFMediaChange){.table=RF_MEDIA_OCCURRENCES,.key=members[i].key,.row=&members[i]};
+    items[i]=(RFMediaRow){.key=row->key,.entry.label=row->entry.label};
+    catalog[3+i]=(RFMediaChange){.table=RF_MEDIA_ITEMS,.key=row->key,.row=&items[i]};
+    local[i]=(RFMediaChange){.table=RF_MEDIA_DEVICE_COPIES,.key=row->key,.row=row};
+  }
+  assert(rf_media_store_apply(projector,catalog,SDL_arraysize(catalog),NULL)==RF_MEDIA_OK);
+  assert(rf_media_store_apply(projector,local,SDL_arraysize(local),NULL)==RF_MEDIA_OK);
+  for (size_t i=0;i<SDL_arraysize(copies);i++) {
+    check_player_fixture(app,&copies[i],members[i].key.id,RF_MEDIA_OK);
+    check_player_fixture(app,&copies[i],NULL,RF_MEDIA_OK);
+  }
+  /* Leave stale replica rows: both entry points must recheck the exact lease,
+   * not trust a playable badge or fall back to a different revision/stream. */
+  RFMediaCopy *audio_copy=&copies[0].entry.copy;
+  RFMediaCopy alternate=*audio_copy;
+  strcpy(alternate.revision,"rv_other");
+  publish_fixture(disk,&alternate,audio);
+  assert(rf_media_disk_remove(disk,audio_copy)==RF_MEDIA_OK);
+  RFMediaLease pin={0};
+  assert(rf_media_lease_acquire("ui-fixture",&copies[1].entry.copy,&pin)==RF_MEDIA_OK);
+  assert(truncate(pin.path,1)==0);
+  rf_media_lease_release(&pin);
+  for (size_t i=0;i<SDL_arraysize(copies);i++) {
+    RFMediaResult error=i==0 ? RF_MEDIA_MISSING : RF_MEDIA_CORRUPT;
+    check_player_fixture(app,&copies[i],members[i].key.id,error);
+    check_player_fixture(app,&copies[i],NULL,error);
+  }
+  assert(rf_media_disk_write(disk,audio_copy,0,"partial",7)==RF_MEDIA_OK);
+  check_player_fixture(app,&copies[0],members[0].key.id,RF_MEDIA_MISSING);
+  check_player_fixture(app,&copies[0],NULL,RF_MEDIA_MISSING);
+  assert(rf_media_disk_discard(disk,audio_copy)==RF_MEDIA_OK);
+  assert(rf_media_disk_remove(disk,&alternate)==RF_MEDIA_OK);
+  assert(rf_media_disk_remove(disk,&copies[1].entry.copy)==RF_MEDIA_OK);
+  publish_fixture(disk,audio_copy,audio);
+  publish_fixture(disk,&copies[1].entry.copy,av);
+  for (size_t i=0;i<SDL_arraysize(catalog);i++) {
+    catalog[i].row=NULL;
+    catalog[i].remove=1;
+  }
+  assert(rf_media_store_apply(projector,catalog,SDL_arraysize(catalog),NULL)==RF_MEDIA_OK);
+  rf_media_store_close(projector);
+  RFMediaEntry *queue=NULL;
+  size_t count=0;
+  assert(rf_media_store_queue(app->media_store,&playlist.key,&queue,&count)==RF_MEDIA_EMPTY);
+  assert(!queue && !count);
+  for (size_t i=0;i<SDL_arraysize(copies);i++) check_player_fixture(app,&copies[i],NULL,RF_MEDIA_OK);
+  puts("PASS: playlist and Downloads share playback and exact local-copy admission");
+}
+// @relation(RF-SWT-MEDIA-HELM-015, scope=range_end)
+
+int main(int argc,char **argv)
+{
+  assert(argc==3);
   /* Runner must explicitly supply a disposable native storage root. */
   const char *state=getenv("XDG_STATE_HOME");
   assert(getenv("RF_MEDIA_TEST_STORAGE") && state);
@@ -316,6 +472,7 @@ int main(void)
   rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
   occurrence_round_trip(app,disk);
+  reusable_player(app,disk,argv[1],argv[2]);
   lost_copy_in_foreground(app,disk,dbpath);
   media_stop(app);
   int drained=0;

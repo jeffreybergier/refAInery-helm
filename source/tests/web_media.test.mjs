@@ -265,6 +265,32 @@ export async function testPlayer(activate) {
 if (typeof process !== 'undefined' && process.versions?.node) {
   const {default: assert} = await import('node:assert/strict');
   const {default: test} = await import('node:test');
+
+  // @relation(RF-SWT-MEDIA-HELM-000, scope=range_start, role=Test)
+  test('WASM preview links the shared UI, media lane and session with only web platform units', async () => {
+    const {readFile} = await import('node:fs/promises');
+    const manifest = (await readFile(new URL('../../scripts/build_wasm_preview.sh',import.meta.url),'utf8'))
+      .replace(/\\\n/g,' ');
+    const commands = manifest.split('\n');
+    const link = commands.find(line => line.startsWith('emcc ') && line.includes('-o "$out/helm.js"'));
+    assert.ok(link,'missing preview link command');
+    for (const unit of ['source/shared/main.c','source/shared/ui.c','source/shared/media_store.c',
+      'source/shared/media_session.c','source/native/noc_worker.c','source/native/media_worker.c',
+      'source/native/media_wire.c','source/native/media_catalog.c','source/native/media_device.c']) {
+      assert.equal(link.split(/\s+/).filter(word => word===unit).length,1,unit);
+    }
+    const web = commands.filter(line => line.startsWith('emcc '))
+      .flatMap(line => line.match(/source\/web\/\S+\.c\b/g) ?? []).sort();
+    assert.deepEqual(web,['source/web/media_adapter.c','source/web/noc_platform.c']);
+    assert.doesNotMatch(link,/source\/(?:iOS\/|native\/media_(?:host|storage)\.c)/);
+    const assets = commands.find(line => line.startsWith('cp source/web/index.html '));
+    assert.ok(assets);
+    assert.deepEqual((assets.match(/source\/web\/media-\S+\.mjs\b/g) ?? []).sort(),
+      ['source/web/media-bridge.mjs','source/web/media-http.mjs',
+        'source/web/media-player.mjs','source/web/media-storage.mjs']);
+  });
+  // @relation(RF-SWT-MEDIA-HELM-000, scope=range_end)
+
   function platform() {
     const document = new EventTarget();
     document.hidden = false;

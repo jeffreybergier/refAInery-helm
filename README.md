@@ -36,7 +36,7 @@ git submodule update --init --recursive
 
 The patched iOS SDL release and WASM SQLite amalgamation remain checksum-verified build inputs under `build/`.
 
-On Linux with Clang and the SDL2, SQLite, PangoCairo, libcurl and cJSON development headers:
+On Linux with Clang and the SDL2, SQLite, PangoCairo, libcurl and cJSON development headers, plus FFmpeg with libx264 for synthetic media fixtures:
 
 ```sh
 make -j4 test analyze
@@ -77,6 +77,8 @@ WASM links the same SQLite source version as the pinned Altivec image. NOC hosts
 node --test source/tests/browser-mess.test.mjs
 node --test source/tests/noc_browser_test.mjs
 ```
+
+For the browser-free media component checks and adapter ownership review, see [Media parity checks](docs/MEDIA-PARITY.md).
 
 For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only. With sibling REC and NOC checkouts, `node --test source/tests/system/media-transfer.test.mjs` checks explicit transfer through the real REC child and NOC in Chromium using non-playback fixture bytes.
 

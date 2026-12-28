@@ -23,12 +23,43 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def symbols(path, *flags):
+    output = subprocess.check_output([TOOLS + '/nm', *flags, path], text=True)
+    return {line.split()[-1] for line in output.splitlines() if line.strip()}
+
+
+# @relation(RF-SWT-MEDIA-HELM-000, scope=range_start, role=Test)
+def check_workflow_ownership(arch):
+    """Inspect real preview objects and the linked release-shaped slice."""
+    objects = PREVIEW / f'objects-{arch}'
+    linked = symbols(PREVIEW / f'refAInery-{arch}', '-g')
+    fork = '_OBJC_CLASS_$_RDLPDownloadedPlayerViewController'
+    for symbol in ('_rf_media_session_start', '_rf_media_store_queue', '_rf_media_worker_open',
+                   '_rf_media_player_load', '_rf_ios_native_lease_acquire', fork):
+        assert symbol in linked, (arch, symbol)
+    shared_ui = symbols(objects / 'source_shared_main.c.o', '-u')
+    shared_session = symbols(objects / 'source_shared_media_session.c.o', '-u')
+    adapter = symbols(objects / 'source_iOS_media_adapter.m.o', '-u')
+    assert {'_rf_media_session_start', '_rf_media_session_command'} <= shared_ui
+    assert '_rf_media_player_load' in shared_session
+    assert fork in adapter
+    imported = {'RDLPPlayerQueue', 'RDLPPlayerViewController', 'RDLPPlayerControls',
+                'RDLPPlayerNavigationController'}
+    assert not {f'_OBJC_CLASS_$_{name}' for name in imported} & linked
+    dependencies = symbols(objects / 'source_iOS_RDLPDownloadedPlayerViewController.m.o', '-u')
+    assert not any(value.startswith(('_sqlite3_', '_rf_media_session_', '_rf_media_store_')) or
+                   value in ('_OBJC_CLASS_$_NSUserDefaults', '_OBJC_CLASS_$_NSFileManager')
+                   for value in dependencies)
+    print(f'PASS: {arch} shared UI/session -> adapter -> single-item fork, no legacy workflow',
+          flush=True)
+# @relation(RF-SWT-MEDIA-HELM-000, scope=range_end)
+
+
 def main():
     abi = Path(sys.argv[1]).resolve()
     if not (abi / 'media_adapter.h').is_file():
         raise SystemExit(f'Missing private test ABI in {abi}')
     OUT.mkdir(parents=True, exist_ok=True)
-    # @relation(RF-SWT-MEDIA-HELM-000, scope=line, role=Test)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror',
                     '-I', abi, '-I', IOS, '-x', 'c', '-fsyntax-only', '-'],
                    input=b'#include "media_platform.h"\n', check=True)
@@ -44,6 +75,7 @@ def main():
                   'AVFoundation', 'MediaPlayer', 'OpenGLES', 'AudioToolbox',
                   'CoreAudio', 'CoreFoundation')
     for arch, minimum in [('armv7', '5.0'), ('arm64', '7.0')]:
+        check_workflow_ownership(arch)
         compiler = ['clang', '-target', f'{arch}-apple-ios{minimum}', '-isysroot', SDK, '-B' + TOOLS]
         flags = ['-std=c11', '-Wall', '-Wextra', '-Wpedantic', '-Werror',
                  '-Wunguarded-availability', '-fno-objc-arc', '-I', abi, '-I', IOS,

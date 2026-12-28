@@ -146,7 +146,7 @@ export async function services({floor, sms, mailSync, mailReadOnly, mailUnknown,
     }
     await online();
     return { events, state:fixture.state, room, lineRoom, session, close, online,
-      url:`http://127.0.0.1:${port}/helm/`,
+      url:`http://127.0.0.1:${port}/`,
       receiveLine() { incoming = {id:'$later',timestamp:912,sender:'Fixture sender',text:'New incoming message',fromMe:false}; },
       async offline() {
         await listeners.close(); listeners = null;

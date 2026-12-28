@@ -2,7 +2,7 @@
 
 var Module = {
   canvas: document.getElementById('canvas'),
-  nocEnabled: location.pathname === '/helm/',
+  nocEnabled: location.pathname === '/',
   nocRevoked: false,
   nocUnauthorized() {
     this.nocRevoked = true;
@@ -38,7 +38,7 @@ var Module = {
     Module.addRunDependency('helm-context');
     // Fail closed: never show a cached account before verifying the session.
     (async () => {
-      const response = await fetch('/helm/context', { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const response = await fetch('/api/context', { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if ([401, 403].includes(response.status)) { Module.nocUnauthorized(); return; }
       if (!response.ok) { Module.storageError('NOC unavailable. Reconnect and reload.'); return; }
       const context = await response.json();

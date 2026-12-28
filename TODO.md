@@ -1,14 +1,14 @@
 # HELM 1.0 — finish existing workflows
 
-Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. Legacy NOC is the behavior reference, not a pixel template. Keep legacy routing until cutover acceptance. Use isolated fixtures for automated tests and mutations; no live sends. The user authorized a read-only Chromium walkthrough of deployed FLOOR. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
+Freeze new features until the shared SDL client is dependable. WASM and iOS ship the same workflows. HELM is the sole application UI at the NOC root. Use isolated fixtures for automated tests and mutations; no live sends. The user authorized a read-only Chromium walkthrough of deployed FLOOR. See [the release contract](docs/SPEC.md) and [system test guide](docs/SYSTEM-TESTS.md).
 
 ## Acceptance checkpoint — 2026-12-27
 
 The visual design and MESS filter decisions are settled. Checked items below identify their evidence: design approval, deployed read-only inspection, isolated tests or device interaction. A build or fixture pass is not connected device acceptance.
 
-1. **Next: finish the connected FLOOR walkthrough.** Recheck Find, sorting and filters, then compare conversations and Stats with legacy NOC. Use isolated NOC for mutations, targeting and recovery.
+1. **Next: finish the connected FLOOR walkthrough.** Recheck Find, sorting and filters, then check conversations and Stats against the NOC API. Use isolated NOC for mutations, targeting and recovery.
 2. Finish MESS media and recovery checks. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
-3. Complete shared device, storage and recovery checks before cutover.
+3. Complete shared device, storage and recovery checks.
 
 ### Shared appearance and navigation
 
@@ -38,11 +38,11 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 ### Connected and device checks
 
 - [ ] In Chromium, try Find with selection, paste, undo and real Japanese conversion/cancellation. Close Find and confirm the goal draft survives. Repeat on iOS.
-- [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Compare with legacy NOC; displayed age is last activity, not necessarily creation time.
-- [ ] Watch a queued goal become a running conversation without reopening. Compare scope, creation order, unread filters, receipts and Find with legacy NOC as children update.
+- [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Displayed age is last activity, not necessarily creation time.
+- [ ] Watch a queued goal become a running conversation without reopening. Check scope, creation order, unread filters, receipts and Find as children update.
 - [ ] Exercise goal submission, replies, steering, ad-hoc prompts, mark read, wrap-up and confirmed cancellation against authorized synthetic targets. Verify disabled or forbidden actions, agent switching, draft isolation and actual server effects.
-- [ ] Compare mixed-card transcripts with legacy NOC. Check tier changes, child backfill, ordering and reader position during live updates.
-- [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with legacy NOC.
+- [ ] Compare mixed-card transcripts with the NOC API. Check tier changes, child backfill, ordering and reader position during live updates.
+- [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with the NOC API.
 
 ## MESS — Chats
 
@@ -94,11 +94,11 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 - [x] Pin Delete, Archive, Reply, Forward and Read/Unread to the reader. Verify targeting, Trash confirmation, read-only accounts and list updates in Chromium. Check spacing, confirmation and explicit Read on the iOS 6 VM.
 - [x] In Chromium, verify separate reply and forward drafts, review including forwarded attachments, queue acceptance and draft retention without automatic retry after an uncertain result.
 
-### Remaining before legacy Mail cutover
+### Remaining Mail work
 
 - [ ] Repeat reply, forward, draft recovery and review/queue with an isolated NOC on iOS. Verify cross-client reconciliation after moves and read changes.
 - [ ] Add scoped search with coverage, thread navigation, HTML and body continuation, and attachment downloads.
-- [ ] Complete flag/unflag, move and restore; add new mail, Cc/Bcc, Reply All, larger drafts, outbound attachment selection and outbox status. Keep legacy Mail available until parity is verified.
+- [ ] Complete flag/unflag, move and restore; add new mail, Cc/Bcc, Reply All, larger drafts, outbound attachment selection and outbox status.
 
 ## Shared release checks
 
@@ -139,7 +139,7 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ## Before lifting the freeze
 
 - [ ] Add regression tests for every fix. Exercise every visible control against isolated NOC, not just the model.
-- [ ] Compare narrow phone, tablet and desktop workflows with legacy NOC. Test iOS VM and WASM independently, including live updates during composition.
+- [ ] Compare narrow phone, tablet and desktop workflows. Test iOS VM and WASM independently, including live updates during composition.
 - [ ] Exercise long histories, large lists, cold caches, slow connections, disconnects, credential expiry and storage pressure.
 - [ ] Verify bounded memory, artwork caches, background replication, old-event invalidation and scroll/frame latency. Do not infer physical-device performance from a VM.
 - [ ] Keep host tests and static analysis clean. Record target-specific gaps before release.
@@ -148,4 +148,4 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 - [ ] Simplify MESS quote/thread navigation and distinguish a retry status check from an unknown delivery outcome.
 
-Defer new modules, expanded media, additional themes, specialized controls, unrelated replication optimizations and retirement of legacy NOC. Prior engineering backlog is in Git history; release invariants still apply.
+Defer new modules, expanded media, additional themes, specialized controls and unrelated replication optimizations. Prior engineering backlog is in Git history; release invariants still apply.

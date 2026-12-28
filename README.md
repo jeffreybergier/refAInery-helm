@@ -1,6 +1,6 @@
 # refAInery Foundry
 
-Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client, replacing the legacy NOC UI after [cutover acceptance](docs/browser-cutover.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room and uses Back. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+Foundry is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client and the only [NOC browser UI](docs/browser.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. The compact layout zooms into a room and uses Back. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
 Unread rows have a tinted background, accent stripe, dot and bold title in both lists. MESS has three filters: ALL (including unclassified Matrix rooms), LINE, and Messages (iMessage and SMS together). ALL distinguishes the services with badges. The filtered lists hide badges, and conversation titles omit redundant service suffixes. Opening, scrolling and restoring chats never send receipts. In writable MESS chats, **Read** beside PACKS sends both public and private Matrix receipts and advances the personal marker for the newest cached message. This is public. HELM disables Read after confirmation or a matching synced marker; a newer incoming message enables it again. Unconfirmed requests are never automatically retried. Without a provider flag, an outgoing last message is not presented as unread.
 
@@ -20,7 +20,7 @@ Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in 
 
 On a connected client, tap the header circle (current), static green arrows (connecting or syncing), triangle (degraded) or stop sign (sync unavailable) for **Sync Status**. Times show the last successful check during this run, not how old the newest message is. **Sync Now** checks the lists, selected history and mail catalog without submitting sends. Close or Escape returns to the same screen.
 
-**Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted WASM build attaches to the regular NOC at `/helm/`. Both compile the same SDL client and C NOC worker. The release contract and cutover blockers are in [SPEC.md](docs/SPEC.md).
+**Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted WASM build attaches to the regular NOC at `/`. Both compile the same SDL client and C NOC worker. The release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check
 
@@ -48,7 +48,7 @@ Disconnected desktop and browser previews use an in-memory SQLite database by de
 
 In narrow windows, Foundry shows one screen at a time. At 720 window units of width, the Home → List → Detail path opens side by side, with a separate vertical scroll position for each pane. Drag the strip horizontally, swipe on a trackpad, or use Shift + wheel when it overflows. On desktop/browser, **1 / 2** open MESS / FLOOR, **Enter** opens the first visible list item, **Esc** goes back, and **Left / Right** pan the strip when not editing.
 
-In **MESS → Mail**, opening a message does not mark it read. The pinned toolbar on writable pimdir mail offers **Delete** (confirm a move to Trash), **Archive**, **Reply**, **Forward**, and **Read / Unread**. Archive and Trash require unique, different destination mailboxes. The reader stays available offline; actions require NOC. Reply and Forward have separate local drafts. Switch between To, Subject and Body, then Review. Check the actual sender, recipients, subject, original quote and any forwarded attachments before choosing Queue. Edit invalidates the review. Queue acceptance is not delivery; if the outcome is uncertain, check the legacy Mail outbox before doing anything else.
+In **MESS → Mail**, opening a message does not mark it read. The pinned toolbar on writable pimdir mail offers **Delete** (confirm a move to Trash), **Archive**, **Reply**, **Forward**, and **Read / Unread**. Archive and Trash require unique, different destination mailboxes. The reader stays available offline; actions require NOC. Reply and Forward have separate local drafts. Switch between To, Subject and Body, then Review. Check the actual sender, recipients, subject, original quote and any forwarded attachments before choosing Queue. Edit invalidates the review. Queue acceptance is not delivery; if the outcome is uncertain, check the MESS outbox before doing anything else.
 
 Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe vertically, scroll the wheel, or press **Page Up / Page Down**. **Quote** opens reply context. **Close** or **Esc** returns to the timeline. On FLOOR, open a goal and use **Agents** to switch transcripts. **View** changes transcript detail; Activity and Thinking also show available timestamped child output from the local cache. **Stats** opens an interactive dashboard. **More** contains ordering and available session actions. In an editable composer, use arrows, Shift-selection, Home/End, standard clipboard shortcuts and Shift+Return for a newline. In MESS, tap a photo to enlarge it and tap again or press Escape to close. Tap the message field or press Tab to compose; Enter sends. A failed bubble can be tapped to recheck the same operation. Sent means accepted by Matrix, not read by the recipient.
 
@@ -71,7 +71,7 @@ podman compose run --rm wasm-preview
 sh scripts/analyze_wasm_preview.sh
 ```
 
-WASM links the same SQLite source version as the pinned Altivec image. NOC hosts `/helm/` with the cross-origin isolation headers the worker needs. The browser adapter uses the normal NOC authentication policy: PAT-backed sign-in on the protected listener, no PAT on the dedicated loopback listener. The following test drives the SDL MESS workflow through both listeners with synthetic data and no deployed service or credentials:
+WASM links the same SQLite source version as the pinned Altivec image. NOC hosts `/` with the cross-origin isolation headers the worker needs. The browser adapter uses the normal NOC authentication policy: PAT-backed sign-in on the protected listener, no PAT on the dedicated loopback listener. The following test drives the SDL MESS workflow through both listeners with synthetic data and no deployed service or credentials:
 
 ```sh
 node --test source/tests/browser-mess.test.mjs
@@ -80,7 +80,7 @@ node --test source/tests/noc_browser_test.mjs
 
 For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only.
 
-NOC loads `build/noc-helm/` at startup. To update `/helm/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. Do not redirect legacy routes yet.
+NOC loads `build/noc-helm/` at startup. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
 
 ## Frame pacing and diagnostics
 
@@ -106,7 +106,7 @@ Only use `podman compose run --rm -e HELM_FILE_FIXTURE=1 ios-preview` for the fo
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
 
-**Connected clients can perform real actions.** Native profiles (including existing two-line profiles) and both browser listeners use server authorization and per-target capabilities. The old optional `mess-text` line is accepted but unnecessary. The browser verifies `/helm/context` before opening the cache. A different browser, origin or authenticated identity has a separate cache.
+**Connected clients can perform real actions.** Native profiles (including existing two-line profiles) and both browser listeners use server authorization and per-target capabilities. The old optional `mess-text` line is accepted but unnecessary. The browser verifies `/api/context` before opening the cache. A different browser, origin or authenticated identity has a separate cache.
 
 The WASM adapter requests persistent storage and mirrors SQLite files in IndexedDB, including history, media, drafts, reading anchors and pending sends. On reload it restores the local files before starting incremental sync. One active tab per scope owns the database. Use a secure context (HTTPS or loopback) with Web Locks and IndexedDB. Private sessions, eviction and clearing site data can remove local state. Storage errors block sends rather than silently falling back to a temporary database.
 

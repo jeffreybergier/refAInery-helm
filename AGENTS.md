@@ -14,7 +14,7 @@ SQLite schema, replication and outbox behavior in shared C. Limit platform
 adapters to transport, storage, text, input and lifecycle. Never add a second
 HTML workflow or a preview-only write gate. Use normal NOC authorization.
 Test changes on both targets; record any unverified target or unavoidable
-platform exception. Keep legacy NOC entry points until cutover acceptance.
+platform exception. Serve HELM directly at `/` without alternate application routes.
 
 ## Layout
 

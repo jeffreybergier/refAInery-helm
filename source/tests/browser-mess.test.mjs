@@ -95,17 +95,17 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
   t.after(listeners.close);
   const origin = `http://localhost:${listeners.web.port}`;
-  assert.equal((await fetch(`${origin}/helm/context`)).status, 401);
-  let target = `http://127.0.0.1:${listeners.local.port}/helm`;
+  assert.equal((await fetch(`${origin}/api/context`)).status, 401);
+  let target = `http://127.0.0.1:${listeners.local.port}/`;
   if (!trustedLocal) {
     // Obtain a real NOC session with the synthetic PAT, without typing a
     // token in Chromium. The throwaway bootstrap server issues the cookie.
-    const login = await fetch(`${origin}/helm/`, { method: 'POST', redirect: 'manual',
+    const login = await fetch(`${origin}/`, { method: 'POST', redirect: 'manual',
       headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ pat }) });
     assert.equal(login.status, 303);
     const bootstrap = createServer((req, res) => {
-      res.writeHead(303, { Location: `${origin}/helm/`, 'Set-Cookie': login.headers.get('set-cookie') }).end();
+      res.writeHead(303, { Location: `${origin}/`, 'Set-Cookie': login.headers.get('set-cookie') }).end();
     });
     bootstrap.listen(0, '127.0.0.1');
     await once(bootstrap, 'listening');
@@ -115,7 +115,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const tab = String((await pw('open', target)).tabId);
   t.after(() => pw('close', tab).catch(() => {}));
   await waitFor(() => seen.list > 0, 'HELM did not request MESS conversations from NOC');
-  await pw('click', tab, '--selector', 'canvas');
+  // A click at the canvas center can activate a module on the home screen.
+  const focus = () => pw('evaljs', tab, '(document.querySelector("canvas").focus(), true)');
+  await focus();
   await pw('press', tab, '1');
   await waitFor(async () => (await pw('evaljs', tab, '({ title: document.title })')).title === 'MESS', 'SDL did not open MESS');
   await pw('press', tab, 'Enter');
@@ -164,9 +166,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await delay(750);
   cachedOnly = true;
   const before = seen.list;
-  await pw('goto', tab, `${trustedLocal ? `http://127.0.0.1:${listeners.local.port}` : origin}/helm/`);
+  await pw('goto', tab, `${trustedLocal ? `http://127.0.0.1:${listeners.local.port}` : origin}/`);
   await waitFor(() => seen.list > before, 'client did not reconnect after reload');
-  await pw('click', tab, '--selector', 'canvas');
+  await focus();
   await pw('press', tab, '1');
   await waitFor(() => titleIs('MESS'), 'cached list unavailable');
   await pw('press', tab, 'Enter');
@@ -180,10 +182,10 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => seen.sent.length, 'the restored draft did not send');
   assert.deepEqual(seen.sent.map(p => [p.id, p.text]), [[room, 'hi雪日本語']]);
   if (trustedLocal) {
-    await pw('goto', tab, `http://127.0.0.1:${listeners.local.port}/helm/`);
+    await pw('goto', tab, `http://127.0.0.1:${listeners.local.port}/`);
     await waitFor(() => reconciled, 'lost ACK was not reconciled after reload');
     assert.equal(seen.sent.length, 1);
-    await pw('click', tab, '--selector', 'canvas');
+    await focus();
   } else {
     await pw('press', tab, 'Escape');
     await waitFor(() => titleIs('Chats'), 'SDL did not return to conversations');

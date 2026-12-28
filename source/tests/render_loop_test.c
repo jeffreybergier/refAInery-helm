@@ -571,6 +571,35 @@ int main(void)
   activate_control(app,ELEM_ROWS);
   CHECK(!strcmp(rf_md_copy(&app->pane->reader.doc,0),"One🍵two🍵"));
   reader_close(&app->pane->reader);
+  /* MESS padding and body share one gesture, even across a poll. */
+  draw(app);
+  int body_x=inline_doc->box.x+4,body_y=inline_doc->box.y+8;
+  pointer(app,0,body_x,body_y,1);
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  draw(app);
+  pointer(app,2,body_x,body_y,1);
+  CHECK(app->pane->tap.serial && !app->pane->reader.text);
+  document_tick(app,SDL_GetTicks()+500);
+  CHECK(app->pane->reader.text);
+  reader_close(&app->pane->reader);
+  draw(app);
+  int pad_x=inline_doc->box.x-6,pad_y=inline_doc->box.y+inline_doc->box.h+5;
+  CHECK(hit(app,pad_x,pad_y)==ELEM_ROWS);
+  for (int i=0;i<2;i++) {
+    pointer(app,0,pad_x,pad_y,1); pointer(app,2,pad_x,pad_y,1);
+    CHECK(!app->pane->reader.text);
+  }
+  document_tick(app,SDL_GetTicks()+500);
+  CHECK(!app->pane->reader.text);
+  copied=SDL_GetClipboardText();
+  CHECK(copied && !strcmp(copied,"One🍵two🍵"));
+  SDL_free(copied);
+  pointer(app,0,pad_x,pad_y,1); pointer(app,2,pad_x,pad_y,1);
+  CHECK(!app->pane->reader.text);
+  document_tick(app,SDL_GetTicks()+500);
+  CHECK(app->pane->reader.text);
+  reader_close(&app->pane->reader);
   /* A poll can land between the first post-Done click and the end of
    * the double-tap window. Only the unchanged message may still open. */
   for (int changed=0;changed<2;changed++) {
@@ -583,8 +612,10 @@ int main(void)
       "UPDATE documents SET markdown='**New**' WHERE owner='fixture' AND slot=0",NULL,NULL,NULL));
     refresh_visible_detail(app);
     prepare_rows(app);
-    draw(app);
+    /* The main loop ticks before the refreshed layout is painted. */
     document_tick(app,SDL_GetTicks()+500);
+    draw(app);
+    document_tick(app,SDL_GetTicks()+550);
     if (!changed) {
       CHECK(app->pane->reader.text && !strcmp(app->pane->reader.selection,"long"));
       reader_close(&app->pane->reader);

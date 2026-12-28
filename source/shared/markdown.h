@@ -23,7 +23,7 @@ typedef struct RFMarkdown {
   int rows,count,capacity,width,nblocks,nspans,used,targets;
   int block_cap,span_cap,text_cap,url_cap;
   unsigned serial,frame;
-  SDL_Rect box;
+  SDL_Rect box,bubble; /* Text layout and optional MESS gesture bounds. */
   int incomplete,compact,has_pieces;
 } RFMarkdown;
 

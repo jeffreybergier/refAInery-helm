@@ -2602,8 +2602,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->pane->y_last = y;
     if (!pane_layer(app->pane)) rf_list_press(&app->pane->lv,app->pane->lv.pos,SDL_GetTicks());
     int id = hit(app, x, y);
-    app->pane->press=document_target(app,x,y,id);
-    if (!app->pane->press.serial) app->pane->tap.serial=0;
+    document_press(app,x,y,id);
     app->pane->sheet_drag=id==ELEM_GRAB;
     if (id != app->pane->pressed) {
       app->pane->pressed = id;

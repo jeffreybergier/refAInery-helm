@@ -30,6 +30,26 @@ test('first click after Done opens the selected chat message without a second ta
   },{documentProbe:true});
 });
 
+test('MESS bubble padding copies on double-click and expands on single click', {timeout:60000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.open('Fixture MESS');
+    await d.label('Refused attachment');
+    await d.wheel(-4000);
+    const s=await d.wait(s=>s.panes.at(-1)?.pos===0,'conversation at top');
+    const l=match(s,'The quoted root message');
+    const padding=[l.x-6,l.y+l.h/2];
+    await d.at(...padding,{double:true});
+    await d.label('Copied');
+    await delay(400);
+    assert.deepEqual(await d.documentCalls(),write(l.text));
+    assert.ok(!done(await d.state()));
+    await d.at(...padding);
+    await d.label('Done');
+    assert.ok((await d.fragment()).endsWith('/~JGhlbG0tcm9vdA'));
+    noMutation(f);
+  },{documentProbe:true});
+});
+
 // A sheet is painted over its timeline; ignore the covered timeline's labels
 // even when their coordinates would otherwise qualify as visible.
 function body(s) {

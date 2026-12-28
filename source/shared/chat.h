@@ -197,9 +197,10 @@ static void chat_measure(App *app, int area)
   /* A background poll can rebuild the entire window during the double-tap
    * interval. Hold at most the tapped preview until its replacement is known. */
   RFMarkdown tapped={0};
-  if (p->tap.serial && *p->tap_event && p->module==RF_MESS &&
+  unsigned serial=p->down && !p->dragged ? p->press.serial : p->tap.serial;
+  if (serial && *p->tap_event && p->module==RF_MESS &&
       !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root)) {
-    for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==p->tap.serial) {
+    for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==serial) {
       tapped=p->documents[i];
       p->documents[i]=(RFMarkdown){0};
       break;
@@ -324,6 +325,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
       rf_fill(app->renderer, (SDL_Rect){x+inset,bottom-1-j,w-2*inset,1}, tint);
     }
   }
+  if (doc && !floor) doc->bubble=(SDL_Rect){x,y,w,bottom-y};
   x += 12; y += 6;
   if (v->name[i]) {
     const char *who = e->author;
@@ -361,6 +363,8 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     for (int j=0;j<rows;j++)
       document_row(app,doc,j,x,y+j*RF_MD_LINE,w-24,view->thread,e->id);
     doc->box.h=rows*RF_MD_LINE;
+    /* Keep the image itself available to the photo viewer. */
+    if (!floor && art) { doc->bubble.y=y; doc->bubble.h=bottom-y; }
     flow.clipped=doc->rows>rows || doc->incomplete;
   } else if (e && !e->redacted && e->doc_state!=RF_DOC_STALE && !rc->outgoing) {
     if (!art) chat_text(&flow,"Document unavailable",20);

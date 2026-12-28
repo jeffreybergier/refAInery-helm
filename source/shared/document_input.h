@@ -24,9 +24,9 @@ static RFMarkdown *document_at(App *app,int x,int y)
     else if (p->screen==DETAIL) {
       for (int i=0;i<p->win_n;i++) {
         RFMarkdown *candidate=p->documents+i;
-        if (candidate->frame==app->frame && document_contains(candidate->box,x,y)) {
-          d=candidate; break;
-        }
+        if (candidate->serial && candidate->frame==app->frame &&
+            (document_contains(candidate->box,x,y) || document_contains(candidate->bubble,x,y)))
+          return candidate;
       }
     }
   }
@@ -37,8 +37,9 @@ static RFDocTap document_target(App *app,int x,int y,int id)
 {
   RFMarkdown *d=document_at(app,x,y);
   if (!d || (id && id<ELEM_ROWS)) return (RFDocTap){0};
-  int row=(y-d->box.y)/RF_MD_LINE;
-  int run=rf_md_hit(d,row,x-d->box.x);
+  /* Padding belongs to the nearest displayed block, never to a link. */
+  int row=SDL_max(0,SDL_min(y-d->box.y,d->box.h-1))/RF_MD_LINE;
+  int run=document_contains(d->box,x,y) ? rf_md_hit(d,row,x-d->box.x) : -1;
   int block=document_block(d,row);
   if (block<0 || d->blocks[block].rule) return (RFDocTap){0};
   return (RFDocTap){d->serial,block,run,x,y,id,SDL_GetTicks()};
@@ -67,6 +68,26 @@ static void document_copy(App *app,RFMarkdown *d,int block)
   document_feedback(app,!result ? "Copying…" : result>0 ? "Copied" : "Copy failed");
 }
 
+/* A poll can replace the window even before pointer-up. Bind the press
+ * to the message now, not just while waiting for a possible second tap. */
+static void document_press(App *app,int x,int y,int id)
+{
+  Pane *p=app->pane;
+  p->press=document_target(app,x,y,id);
+  if (p->press.serial && p->press.serial==p->tap.serial) return;
+  p->tap=(RFDocTap){0};
+  p->tap_event[0]=0;
+  if (!p->press.serial || p->module!=RF_MESS || p->screen!=DETAIL || id<ELEM_ROWS || pane_layer(p)) return;
+  long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
+  if (slot>=0 && slot<p->win_n && p->documents[slot].serial==p->press.serial &&
+      p->win_entries[slot].doc_state==RF_DOC_READY) {
+    strcpy(p->tap_room,p->thread);
+    strcpy(p->tap_root,p->view_root);
+    strcpy(p->tap_event,p->win_entries[slot].id);
+    p->tap_box=p->documents[slot].box;
+  }
+}
+
 static int document_release(App *app,int x,int y,int id)
 {
   Pane *p=app->pane;
@@ -74,24 +95,12 @@ static int document_release(App *app,int x,int y,int id)
   p->tap=(RFDocTap){0};
   if (!p->press.serial) return 0;
   if (p->press.serial!=tap.serial || p->press.block!=tap.block || p->press.id!=id) return 1;
+  RFMarkdown *d=document_at(app,x,y);
+  if (*p->tap_event && !SDL_RectEquals(&p->tap_box,&d->box)) return 1;
   if (prev.serial==tap.serial && prev.block==tap.block &&
-      (!*p->tap_event || SDL_RectEquals(&p->tap_box,&document_at(app,x,y)->box)) &&
       tap.when-prev.when<=DOCUMENT_DOUBLE_MS && abs(tap.x-prev.x)<=24 && abs(tap.y-prev.y)<=24) {
-    document_copy(app,document_at(app,x,y),tap.block);
-  } else {
-    p->tap=tap;
-    p->tap_event[0]=0;
-    if (p->module==RF_MESS && p->screen==DETAIL && id>=ELEM_ROWS && !pane_layer(p)) {
-      long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
-      if (slot>=0 && slot<p->win_n && p->documents[slot].serial==tap.serial &&
-          p->win_entries[slot].doc_state==RF_DOC_READY) {
-        strcpy(p->tap_room,p->thread);
-        strcpy(p->tap_root,p->view_root);
-        strcpy(p->tap_event,p->win_entries[slot].id);
-        p->tap_box=p->documents[slot].box;
-      }
-    }
-  }
+    document_copy(app,d,tap.block);
+  } else p->tap=tap;
   return 1;
 }
 
@@ -121,6 +130,17 @@ static void document_tick(App *app,Uint32 now)
   }
   RFDocTap tap=p->tap;
   if (!tap.serial || p->down || now-tap.when<=DOCUMENT_DOUBLE_MS) return;
+  /* A preserved preview has no hit geometry until the next paint. Wait
+   * briefly for that paint, but never replay an old tap on a hidden pane. */
+  if (*p->tap_event && !app->background && !app_layer(app) && !pane_layer(p) &&
+      now-tap.when<=2*DOCUMENT_DOUBLE_MS) {
+    for (int i=0;i<p->win_n;i++) {
+      if (p->documents[i].serial==tap.serial && !p->documents[i].frame) {
+        app->dirty=1;
+        return;
+      }
+    }
+  }
   p->tap=(RFDocTap){0};
   RFMarkdown *d=document_at(app,tap.x,tap.y);
   if (!d || d->serial!=tap.serial || app_layer(app) || app->background ||

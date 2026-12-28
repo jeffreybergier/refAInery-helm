@@ -58,12 +58,17 @@ class Browser {
     await pw('goto',this.tab,this.url+'#'+new URLSearchParams({...args,step}));
     return this.wait(next => next.step === step && next.frame >= s.frame, `browser input ${Object.keys(args).join('/')}`);
   }
-  async at(x,y) {
+  async at(x,y,{double=false, denyClipboard=false} = {}) {
     x = Math.floor(x); y = Math.floor(y);
-    await this.raw({x,y});
+    await this.raw({x,y,denyClipboard});
     await pw('click',this.tab,'--selector','#helm-aim');
+    if (double) await pw('click',this.tab,'--selector','#helm-aim');
     await this.wait(s=>s.trusted && s.point === `${x},${y}`,`trusted canvas click ${x},${y}`);
   }
+  documentCalls() {
+    return this.read("JSON.parse(document.getElementById('helm-aim').dataset.documentCalls)");
+  }
+  drag(x,y,dx,dy) { return this.raw({x,y,drag:`${dx},${dy}`}); }
   async click(text) {
     const s = await this.wait(s=>match(s,text,'controls') || match(s,text), `target ${text}`);
     const l = match(s,text,'controls') || match(s,text);

@@ -22,10 +22,16 @@ int rf_noc_origin_valid(const char *origin)
   return value > 0 && value <= 65535 && value != 8000;
 }
 
+typedef struct {
+  RFResponse *response;
+  size_t limit;
+} RFDownload;
+
 static size_t receive(char *incoming, size_t size, size_t count, void *opaque)
 {
-  RFResponse *response = opaque;
-  if (size && count > (RF_BODY_MAX - response->length) / size) return 0;
+  RFDownload *download=opaque;
+  RFResponse *response=download->response;
+  if (size && count > (download->limit - response->length) / size) return 0;
   size_t n = size * count;
   char *buffer = realloc(response->data, response->length + n + 1);
   if (!buffer) return 0;
@@ -49,14 +55,14 @@ static int header(struct curl_slist **list, const char *value)
   return next != NULL;
 }
 
-static int endpoint(const RFNoc *noc, const char *path, char url[4600])
+static int endpoint(const RFNoc *noc, const char *path, char url[10240])
 {
   if (!noc || !path || !rf_noc_origin_valid(noc->origin) || !noc->ca || !*noc->ca || !noc->pat ||
       strlen(noc->pat) != 68 || strncmp(noc->pat, "rfn_", 4) ||
       strspn(noc->pat + 4, "0123456789abcdef") != 64 ||
       strncmp(path, "/api/", 5) || strpbrk(path, "\r\n #\\")) return 0;
-  int length = snprintf(url, 4600, "%s%s", noc->origin, path);
-  return length >= 0 && length < 4600;
+  int length = snprintf(url, 10240, "%s%s", noc->origin, path);
+  return length >= 0 && length < 10240;
 }
 
 #define SET(option, value) do { if (curl_easy_setopt(curl, option, value) != CURLE_OK) goto done; } while (0)
@@ -83,7 +89,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
 int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
                         const char *json, RFResponse *response)
 {
-  char url[4600];
+  char url[10240];
   if (!endpoint(noc, path, url) ||
       (json && (!kind || (!strcmp(path, "/api/rec/control") && strcmp(kind, "rec-control"))))) return 0;
   char auth[96];
@@ -108,7 +114,9 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   }
   SET_ENDPOINT(stream ? 1800L : 8000L);
   SET(CURLOPT_WRITEFUNCTION, receive);
-  SET(CURLOPT_WRITEDATA, response);
+  RFDownload download={response,strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?")
+    ? 1048576u : RF_BODY_MAX};
+  SET(CURLOPT_WRITEDATA, &download);
   CURLcode result = curl_easy_perform(curl);
   (void)curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->status);
   ok = result == CURLE_OK || (stream && result == CURLE_OPERATION_TIMEDOUT &&
@@ -224,7 +232,7 @@ int rf_noc_media_get(const RFNoc *noc, const char *path, const char *range,
     const char *if_range, unsigned char *body, size_t cap, RFNocMediaResponse *response,
     RFNocMediaCancelled cancelled, void *context)
 {
-  char url[4600];
+  char url[10240];
   if (!media_path(path) || !endpoint(noc, path, url) || !body || !response ||
       (cancelled && cancelled(context))) return 0;
   MediaTransfer t = {.cap=cap, .cancelled=cancelled, .context=context};

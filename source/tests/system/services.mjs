@@ -1,25 +1,27 @@
 // Never discover a service or use a caller-supplied origin. Only the listeners
 // created here can receive test requests. The provider boundary is synthetic.
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { listenForWebListeners } from '../../../../refAInery-noc/source/web.js';
 import { createPatStore } from '../../../../refAInery-noc/source/pats.js';
-import { syntheticHub, room, lineRoom, session } from '../../../scripts/synthetic-hub.mjs';
+import { syntheticHub, reading, pagedReading, messageDocument, room, lineRoom, session } from '../../../scripts/synthetic-hub.mjs';
 
 export const root = resolve(import.meta.dirname, '../../..');
 export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
+export async function services({floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
   let echo = null, incoming = null;
   const pats = createPatStore(() => []);
   let fixture, listeners, port = 0;
-  const history = Array.from({length:32}, (_,i) => event(i, `Reading row ${String(i).padStart(2,'0')}`));
+  const history = Array.from({length:archiveRows || 32}, (_,i) => event(i,archiveRows
+    ? 'Same opening.\n\nRow '+i+'\n\n'+(`row ${i} 内容です。 `).repeat(34)
+    : `Reading row ${String(i).padStart(2,'0')}`));
   const extra = [event(50, 'A photo'), event(51, 'A sticker'), event(52, 'A long message ' + '雪'.repeat(1200) + ' END')];
   extra[0].media = {kind:'image', name:'image.png', available:true};
   extra[1].media = {kind:'sticker', name:'sticker.png', available:true};
@@ -28,13 +30,41 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
     finally { fixture?.close(); pats.close(); await rm(directory, {recursive:true,force:true}); }
   };
   try {
+    let helmDirectory = build;
+    if (documentProbe) {
+      // Do not rebuild or alter the supplied WASM bundle.
+      helmDirectory = join(directory,'wasm');
+      await cp(build,helmDirectory,{recursive:true});
+      const probe = await readFile(new URL('./document-probe.js',import.meta.url),'utf8');
+      await appendFile(join(helmDirectory,'boot.js'),'\n'+probe);
+    }
     await pats.refresh();
     fixture = await syntheticHub({noc:resolve(root,'../refAInery-noc'), directory, browser:true, record});
     const base = fixture.hub;
+    const chat = chatDocument && pagedReading(chatDocument.markdown);
+    function chatPage(offset) {
+      const page = chat.page(offset);
+      if (page?.state==='ready')
+        record({kind:'document-page',offset,end:page.nextOffset ?? page.bytes,first:page.markdown[0]});
+      return page;
+    }
     const hub = {...base,
       async callModule(role, method, input) {
-        if (role==='rec') return rec ? rec.callModule(role,method,input) : {status:404};
+        if (role==='rec') {
+          if (!rec) return {status:404};
+          record({kind:method, input});
+          return rec.callModule(role,method,input);
+        }
         if (role !== 'mess') throw new Error('Unexpected module');
+        if (chat && method==='mess.event' && input.id===photos) {
+          record({kind:method,input});
+          const offset = Number(input.offset);
+          if (input.event!==extra[2].id || input.part!=null || input.revision!==chat.revision || !offset)
+            return {status:404};
+          if (chatDocument.dropContinuation) return {status:503};
+          const page = chatPage(offset);
+          return page ? {result:{document:page}} : {status:400};
+        }
         if (method === 'mess.mail') {
           const {action, input:q} = input;
           record({kind:method, action, batch:Boolean(q.bodies), q});
@@ -67,10 +97,10 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
           if (action === 'list') return {result:{messages:[
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',date:'2026-12-27',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
-          if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',text:'Not the requested object'}};
+          if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',document:reading('Not the requested object')}};
           if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,
             subject:q.id==='seen' ? 'Read letter' : 'Test letter',from:[{email:'test@example.org'}],date:'2026-12-27',
-            text:q.id==='seen' ? 'Second body' : 'Hello mail\r\n'+'日本語 and English\n'.repeat(36)+'End of letter'}};
+            document:reading(q.id==='seen' ? 'Second body' : markdown ?? ('Hello mail  \n'+'日本語 and English  \n'.repeat(36)+'End of letter'))}};
           return {status:400};
         }
         if (method === 'mess.read') {
@@ -91,17 +121,24 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
           return preview;
         }
         if (sms && method === 'mess.history' && input.id === '!sms:fixture.test')
-          return {result:{messages:[event(1,'SMS history')],next:null}};
+          return {result:{messages:[messageDocument(event(1,'SMS history'))],next:null}};
         if (method === 'mess.history' && [archive,photos].includes(input.id)) {
           const messages = input.id === archive ? history : extra;
-          record({kind:'history', count:messages.length});
-          return {result:{messages:[...messages].reverse(), next:null}};
+          const start=Number(input.from || 0);
+          record({kind:'history', id:input.id, count:messages.length, offset:start});
+          const page=[...messages].reverse().slice(start,start+30).map(messageDocument);
+          if (input.id===photos && chat && !start)
+            page[0]={...page[0],text:'Synthetic preview',document:chatPage(0)};
+          else if (input.id===photos && markdown && !start)
+            page[0]={...page[0],text:'Heading one',document:reading(markdown)};
+          return {result:{messages:page,
+            next:start+30<messages.length ? String(start+30) : null}};
         }
         const response = await base.callModule(role, method, input);
         if (method === 'mess.history' && input.id === lineRoom && incoming)
-          response.result.messages.unshift(incoming);
+          response.result.messages.unshift(messageDocument(incoming));
         if (method === 'mess.history' && input.id === room && echo) {
-          response.result.messages.unshift(echo);
+          response.result.messages.unshift(messageDocument(echo));
           record({kind:'echo', id:echo.id});
         }
         if (method === 'mess.conversations') {
@@ -128,6 +165,10 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
         if (method === 'floor.submit' && response.result?.requestId)
           record({kind:method, goal:input.goal, root:input.root, priority:input.priority, timeBound:input.timeBound,
             thinkingLevels:input.thinkingLevels, operationId:input.operationId});
+        if (method==='floor.sessionOperation' && input.op==='detail' && markdown) {
+          for (const entry of response.result?.entries ?? [])
+            entry.body[0].document = reading(markdown);
+        }
         if (method === 'floor.sessionSnapshot') {
           const row = response.result.rows[0].session;
           row.managed = {isRoot:true, kind:'root', requestId:'request-sdl', runId:'run-sdl', agentId:'agent-001'};
@@ -149,12 +190,12 @@ export async function services({floor, scrollRows=0, sms, mailSync, mailReadOnly
     };
     async function online() {
       if (listeners) return;
-      listeners = await listenForWebListeners({port:0, localPort:port, hub, pats, helmDirectory:build});
+      listeners = await listenForWebListeners({port:0, localPort:port, hub, pats, helmDirectory});
       port = listeners.local.port;
       record({kind:'online'});
     }
     await online();
-    return { events, state:fixture.state, room, lineRoom, session, close, online,
+    return { events, state:fixture.state, room, lineRoom, session, archive, close, online,
       url:`http://127.0.0.1:${port}/`,
       receiveLine() { incoming = {id:'$later',timestamp:912,sender:'Fixture sender',text:'New incoming message',fromMe:false}; },
       async offline() {

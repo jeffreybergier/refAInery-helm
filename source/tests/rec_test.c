@@ -7,13 +7,14 @@
 #define ITEM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define REF "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 #define EPOCH "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:"
-#define ENTRY "{\"type\":\"item\",\"id\":\"" ITEM "\",\"source\":\"" SRC "\",\"ref\":\"" REF "\",\"title\":\"日本\",\"kind\":\"full\",\"received\":100,\"read\":false}"
+#define ENTRY "{\"type\":\"item\",\"id\":\"" ITEM "\",\"source\":\"" SRC "\",\"ref\":\"" REF "\",\"title\":\"日本\",\"kind\":\"full\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"bytes\":7,\"revision\":\"40a760a7f805ae55dcd81a13a75e0c46d01949cc83f92c3d11711031b69cbae1\",\"assets\":[]},\"received\":100,\"read\":false}"
 static const char *reply;
 static int posts;
 static char receipt[512];
 int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *r)
 {
   (void)n; assert(!body && !strncmp(path,"/api/rec/",9));
+  if (strstr(path,"bodies?")) assert(strstr(path,"format=doc-v1"));
   const char *result=strstr(path,"receipt?") ? receipt : reply;
   *r=(RFResponse){200,strdup(result),strlen(result)};
   return 1;
@@ -40,7 +41,7 @@ int main(void)
   reply="{\"snapshot\":true,\"reset\":false,\"more\":false,\"cursor\":\"" EPOCH "2\",\"rows\":[{\"type\":\"source\",\"id\":\"" SRC "\",\"active\":true,\"title\":\"News\",\"folders\":[]}," ENTRY "]}";
   assert(rf_rec_step(&n,&db,1,"")==1);
   assert(scalar(&db,"SELECT count(*) FROM rec_visible")==1);
-  reply="{\"bodies\":[{\"ref\":\"" REF "\",\"body\":\"# Story\"}]}";
+  reply="{\"bodies\":[{\"ref\":\"" REF "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"40a760a7f805ae55dcd81a13a75e0c46d01949cc83f92c3d11711031b69cbae1\",\"bytes\":7,\"offset\":0,\"nextOffset\":null,\"markdown\":\"# Story\",\"assets\":[]}}]}";
   assert(rf_rec_step(&n,&db,0,ITEM)==1 && scalar(&db,"SELECT count(*) FROM rec_bodies")==1);
   assert(rf_rec_queue(&db,ITEM,1,0));
   assert(scalar(&db,"SELECT seen FROM rec_visible")==1);

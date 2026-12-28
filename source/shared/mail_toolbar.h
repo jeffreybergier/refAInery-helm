@@ -18,9 +18,27 @@ static void mail_controls(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
   RFMailView *m=&p->mail;
-  if (!mail_writable(app,p) || m->status) return;
+  if (!app->networked || (m->status && !m->query.thread)) return;
   int busy=m->pending!=MAIL_IDLE;
   SDL_Rect row=toolbar_box(app);
+  if (!m->draft) {
+    int member=m->query.thread;
+    int span=member ? row.w/3 : row.w;
+    SDL_Rect box={row.x,footer_top(app)+4,span,40};
+    rf_control(pass,(RFControl){.id=ELEM_MAIL_THREAD,.title=member ? "Message" :
+      m->local ? "Thread" : "Thread unavailable · Read only",
+      .frame=box,.disabled=busy || m->loading || !m->local});
+    if (member) {
+      box.x+=span+3; box.w-=3;
+      rf_control(pass,(RFControl){.id=ELEM_MAIL_PREV,.title="Previous",.frame=box,
+        .disabled=m->loading || member<=1});
+      box.x+=span;
+      rf_control(pass,(RFControl){.id=ELEM_MAIL_NEXT,.title="Next",.frame=box,
+        .disabled=m->loading || member>=m->members});
+      return;
+    }
+  }
+  if (!mail_writable(app,p)) return;
   if (m->token[0]) return; /* Review controls belong to the modal reader. */
   if (m->draft) {
     const char *tabs[]={"To","Subject","Body","Cancel"};
@@ -46,7 +64,7 @@ static void mail_controls(App *app,RFControls *pass)
   const RFTheme *t=app->theme;
   for (int i=0;i<5;++i) {
     int left=(row.w+4)*i/5, right=(row.w+4)*(i+1)/5;
-    SDL_Rect box={row.x+left,footer_top(app)+4,right-left-4,49};
+    SDL_Rect box={row.x+left,footer_top(app)+48,right-left-4,49};
     int disabled=busy || (i==0 && !mail_destination(app,"trash")) || (i==1 && !mail_destination(app,"archive"));
     RFState state=rf_control(pass,(RFControl){.id=ELEM_MAIL_DELETE+i,.frame=box,.style=RF_CUSTOM,
       .title=titles[i],.disabled=disabled});

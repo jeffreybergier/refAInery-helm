@@ -43,6 +43,8 @@ static inline void rf_ink_bounds(SDL_Rect *bounds,const void *pixels,int pitch,i
 
 /* Shape UTF-8 with system fallback. Apply ink to ordinary glyphs, preserving
  * intrinsic emoji colors. Caller owns the texture. Render thread only. */
+/* face bits: bold 1, italic 2, fixed pitch 4. Logical pixels. */
+int rf_text_measure(const char *text,int size,int face);
 SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
                           int size, int width, int lines, int bold, SDL_Color ink, float scale, SDL_Rect *bounds);
 

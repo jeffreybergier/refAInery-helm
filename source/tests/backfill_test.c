@@ -22,11 +22,24 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   }
   if (noc->origin && !strncmp(noc->origin, "mail", 4)) {
     assert(!body && sqlite3_get_autocommit(db.db));
-    const char *reply = !strcmp(noc->origin,"mail-empty") ? "{\"revision\":\"" KEY "\",\"accounts\":[]}" :
-      !strcmp(noc->origin,"mail-bad") ? "{\"revision\":\"" KEY "\",\"accounts\":[{}]}" :
+    if (!strcmp(noc->origin,"mail-denied") && strstr(path,"/mail/content?")) {
+      r->status=403;
+      return 1;
+    }
+    const char *reply = !strcmp(noc->origin,"mail-empty") ? "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[]}" :
+      !strcmp(noc->origin,"mail-bad") ? "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{}]}" :
       strstr(path,"?page=") ? "{\"messages\":[{\"id\":\"1\",\"ref\":\"" KEY "\",\"subject\":\"Test\",\"hydrate\":true}]}" :
-      strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"text\":\"Letter\",\"html\":\"<img>\"}]}" :
-      "{\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
+      strstr(path,"&since=") && !strcmp(noc->origin,"mail-again") ?
+        "{\"unchanged\":true,\"revalidate\":[\"" KEY "\"]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-denied") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\","
+        "\"revision\":\"" KEY "\",\"bytes\":6,\"assets\":[]}}]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-pending") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"pending\"}}]}" :
+      strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-gone") ?
+        "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"unavailable\"}}]}" :
+      strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"8bfc494501373bbc80f8b8884d824b794413b43968aa349283c7e360c5d824b2\",\"bytes\":6,\"offset\":0,\"nextOffset\":null,\"markdown\":\"Letter\",\"assets\":[]}}]}" :
+      "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
     r->data=strdup(reply); r->length=strlen(reply); r->status=200; return 1;
   }
   if (noc->origin && !strcmp(noc->origin, "offline")) return 0;
@@ -90,34 +103,41 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
   } else {
     calls++;
     if (long_page) {
-      char expected[100] = "/api/mess/history?id=deep";
-      if (long_page > 1) snprintf(expected, sizeof expected, "/api/mess/history?id=deep&from=%d", long_page);
+      char expected[100] = "/api/mess/history?id=deep&format=doc-v1";
+      if (long_page > 1) snprintf(expected, sizeof expected, "/api/mess/history?id=deep&format=doc-v1&from=%d", long_page);
       assert(!strcmp(path, expected));
-      snprintf(response, sizeof response,
-        "{\"messages\":[{\"id\":\"$%d\",\"sender\":\"s\",\"text\":\"page\"}],\"next\":\"%d\"}",
-        long_page, long_page + 1);
-      json = long_page == 13 ? "{\"messages\":[],\"next\":null}" : response;
+      int first=(long_page-1)*30;
+      int end=first+30<4096 ? first+30 : 4096;
+      int used=snprintf(response,sizeof response,"{\"messages\":[");
+      for (int i=first;i<end;++i) {
+        used+=snprintf(response+used,sizeof response-used,
+          "%s{\"id\":\"$%d\",\"sender\":\"s\",\"text\":\"page\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"47d86dc89b69f54e5c6c63bd05af2c485035d6c9352e02ec8cc7ad89571e680a\",\"bytes\":4,\"offset\":0,\"nextOffset\":null,\"markdown\":\"page\",\"assets\":[]}}",i==first ? "" : ",",i);
+        assert((size_t)used<sizeof response);
+      }
+      if (end<4096) snprintf(response+used,sizeof response-used,"],\"next\":\"%d\"}",long_page+1);
+      else strcpy(response+used,"],\"next\":null}");
+      json=response;
       ++long_page;
-    } else if (!strcmp(path, "/api/mess/history?id=room"))
-      json = changed ? "{\"messages\":[{\"id\":\"$new\",\"sender\":\"S\",\"text\":\"new\"},{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\"}],\"next\":\"not-needed\"}" :
-        "{\"messages\":[{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\",\"media\":{\"kind\":\"sticker\",\"available\":true}}],\"next\":\"a+b\"}";
-    else if (!strcmp(path, "/api/mess/history?id=room&from=a%2Bb"))
+    } else if (!strcmp(path, "/api/mess/history?id=room&format=doc-v1"))
+      json = changed ? "{\"messages\":[{\"id\":\"$new\",\"sender\":\"S\",\"text\":\"new\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"c47b345a5e3a17520c7462c813aaf69ec81a079739731ea42cb5bc929d35bd2e\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"new\",\"assets\":[]}},{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"6a1575b525c6606a02c201a6d4cb643160618990799a158de125135080289268\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"one\",\"assets\":[]}}],\"next\":\"not-needed\"}" :
+        "{\"messages\":[{\"id\":\"$one\",\"sender\":\"S\",\"text\":\"one\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"6a1575b525c6606a02c201a6d4cb643160618990799a158de125135080289268\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"one\",\"assets\":[]},\"media\":{\"kind\":\"sticker\",\"available\":true}}],\"next\":\"a+b\"}";
+    else if (!strcmp(path, "/api/mess/history?id=room&format=doc-v1&from=a%2Bb"))
       json = fail ? "{\"messages\":[{\"id\":\"bad\"}]}" :
-        "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\"}]}";
+        "{\"messages\":[{\"id\":\"$two\",\"sender\":\"S\",\"text\":\"two\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"528b244c5d2865a829c125301e2e0f864842b2b1b1685b830e40a85893f594e8\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"two\",\"assets\":[]}}]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "/statistics")) {
       snprintf(response, sizeof response, "{\"spanMs\":123,\"usage\":{\"records\":42,\"metrics\":{\"input\":{\"recorded\":40,\"value\":210}}},"
         "\"activity\":{\"widthMs\":1000,\"buckets\":[{\"responses\":2,\"toolCalls\":4}]},"
         "\"rollup\":{\"usage\":{\"records\":55}},\"extra\":\"%070000d\"}", 1);
       json = response;
-    } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&offset=0"))
-      json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"kind\":\"thinking\",\"timestamp\":\"2026-01-01T00:00:00.123Z\",\"title\":\"Thought\",\"body\":[{\"text\":\"expanded\"}]}]}";
-    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=4&order=desc&after=thinking"))
+    } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=4&order=desc&offset=0"))
+      json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"kind\":\"thinking\",\"timestamp\":\"2026-01-01T00:00:00.123Z\",\"title\":\"Thought\",\"body\":[{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"72e0d382802f0b0b62aaf3bcdfa3c651bf44fd577e56c2b93c68987190cbe103\",\"bytes\":8,\"offset\":0,\"nextOffset\":null,\"markdown\":\"expanded\",\"assets\":[]}}]}]}";
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=4&order=desc&after=thinking"))
       json = "{\"cursor\":\"thinking\",\"entries\":[]}";
-    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=3&order=desc&offset=0"))
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=3&order=desc&offset=0"))
       json = "{}";
-    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=text&tier=2&order=desc&offset=0"))
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=2&order=desc&offset=0"))
     {
-      snprintf(response, sizeof response, "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"text\":\"%04000d\"},{\"text\":\"雪\"}]}]}", 1);
+      snprintf(response, sizeof response, "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"514bacd67800271f0197cb76f8300773b6af316952c6eeae4b85e9c7f3e9b89b\",\"bytes\":4000,\"offset\":0,\"nextOffset\":null,\"markdown\":\"%04000d\",\"assets\":[]}},{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"752091e73bf307482f0e24eb7fd9c8473d535616b1730d21d2d36323fc62a687\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"雪\",\"assets\":[]}}]}]}", 1);
       json = response;
     }
   }
@@ -176,9 +196,46 @@ int main(void)
   assert(rf_store_open(&db, file) == SQLITE_OK);
   RFNoc mail = {.origin="mail"};
   assert(rf_mail_step(&mail,&db,1)>0);
+  /* Seed an old envelope and the two permitted offline projections. */
+  assert(!sqlite3_exec(db.db,
+    "INSERT INTO mail_pages VALUES('old','a','f',0,0,1,1);"
+    "INSERT INTO mail_items VALUES('old','1','Test','','legacy',1,0);"
+    "INSERT INTO mail_items VALUES('old','2','HTML','','other',1,0);"
+    "INSERT INTO mail_bodies VALUES('legacy','*literal*','<img>',9);"
+    "INSERT INTO mail_bodies VALUES('other','','<p>unsafe</p>',13)",NULL,NULL,NULL));
+  RFMailQuery old={.kind=MAIL_READ,.account="a",.folder="f",.key="2"};
+  sqlite3_stmt *s=rf_mail_cached(&db,&old);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && !sqlite3_column_bytes(s,1) && sqlite3_column_int(s,3)==RF_DOC_RECONNECT);
+  sqlite3_finalize(s);
   assert(rf_mail_step(&mail,&db,0)>0);
+  old.key[0]='1';
+  s=rf_mail_cached(&db,&old);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_STALE &&
+         !strcmp((const char *)sqlite3_column_text(s,1),"*literal*"));
+  sqlite3_finalize(s);
   rf_store_close(&db);
   assert(rf_store_open(&db,file)==SQLITE_OK);
+  RFNoc again={.origin="mail-again"};
+  /* First a warm profile upgrade, then a ready document revalidation. */
+  for (int current=0;current<2;++current) {
+    if (current) assert(rf_mail_step(&again,&db,1)==0);
+    assert(rf_mail_step(&(RFNoc){.origin="mail-pending"},&db,0)>0);
+    rf_store_close(&db);
+    assert(rf_store_open(&db,file)==SQLITE_OK);
+    s=rf_mail_cached(&db,&old);
+    assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_STALE &&
+           !strcmp((const char *)sqlite3_column_text(s,1),current ? "Letter" : "*literal*"));
+    sqlite3_finalize(s);
+    assert(rf_mail_step(&mail,&db,0)==0);
+    assert(count("SELECT count(*) FROM mail_items WHERE retry>0")==1);
+    assert(!sqlite3_exec(db.db,"UPDATE mail_items SET retry=1",NULL,NULL,NULL));
+    assert(rf_mail_step(&mail,&db,0)>0);
+    assert(count("SELECT count(*) FROM documents WHERE state=1 AND markdown='Letter'")==1);
+  }
+  assert(rf_mail_step(&again,&db,1)==0);
+  assert(rf_mail_step(&(RFNoc){.origin="mail-gone"},&db,0)>0);
+  assert(!count("SELECT count(*) FROM documents WHERE markdown='Letter'"));
+  assert(rf_mail_step(&again,&db,1)==0);
   assert(rf_mail_step(&mail,&db,0)>0);
   assert(rf_mail_step(&mail,&db,0)==0);
   assert(rf_mail_step(&(RFNoc){.origin="mail-bad"},&db,1)<0);
@@ -191,7 +248,21 @@ int main(void)
   cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && strstr((const char *)sqlite3_column_text(cached,1),"Letter"));
   sqlite3_finalize(cached);
-  assert(count("SELECT count(*) FROM mail_bodies WHERE html='<img>'")==1);
+  assert(count("SELECT count(*) FROM documents WHERE markdown='Letter'")==1);
+  assert(!count("SELECT count(*) FROM mail_bodies"));
+  /* Denial of either the batch or the exact continuation invalidates
+   * this placement even if the last usable copy was already stale. */
+  for (int continuation=0;continuation<2;continuation++) {
+    assert(rf_mail_step(&again,&db,1)==0);
+    assert(rf_mail_step(&(RFNoc){.origin="mail-pending"},&db,0)>0);
+    assert(!sqlite3_exec(db.db,"UPDATE mail_items SET retry=1",NULL,NULL,NULL));
+    RFNoc denied={.origin=continuation ? "mail-denied" : "expired"};
+    assert(rf_mail_step(&denied,&db,0)<0);
+    cached=rf_mail_cached(&db,&query);
+    assert(cached && sqlite3_step(cached)==SQLITE_DONE);
+    sqlite3_finalize(cached);
+    assert(rf_mail_step(&mail,&db,0)>0);
+  }
   RFMailJob action={.target=query,.op=MAIL_SEEN,.seen=1};
   rf_noc_mail_action(&mail,&db,&action);
   assert(action.ok && action.queued);
@@ -232,6 +303,14 @@ int main(void)
   assert(rf_noc_outbox_init(&db));
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='' ") == 1);
   assert(sqlite3_exec(db.db, "DELETE FROM noc_history_jobs", NULL, NULL, NULL) == SQLITE_OK);
+  /* A warm V1 upgrade must schedule old unchanged histories without
+   * clearing the only usable offline cursor on an interrupted refresh. */
+  assert(!sqlite3_exec(db.db,"DELETE FROM noc_full_body_migration WHERE done=3;"
+    "INSERT INTO noc_history_jobs(module,id,stamp,due,head) VALUES(2,'old',1,-1,'preserve')",NULL,NULL,NULL));
+  assert(rf_noc_outbox_init(&db));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='preserve'")==1);
+  assert(count("SELECT older FROM noc_transcripts WHERE cursor='saved'")==12);
+  assert(!sqlite3_exec(db.db,"DELETE FROM noc_history_jobs",NULL,NULL,NULL));
   /* The random operation suffix must not order same-second submissions. */
   assert(sqlite3_exec(db.db,
     "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES"
@@ -330,8 +409,8 @@ int main(void)
   assert(rf_noc_backfill(&noc, &db, 101, &change));
   assert(change.module == RF_FLOOR && !strcmp(change.id, KEY));
   assert(count("SELECT count(*) FROM requests") == 1);
-  assert(count("SELECT length(body) FROM entries WHERE module=2 AND substr(body,-2)=char(10)||'雪'") == 4002);
-  assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0]);
+  assert(count("SELECT length(markdown) FROM documents WHERE module=2 AND slot=0") == 4000);
+  assert(rf_noc_backfill(&noc, &db, 101, &change) && !change.id[0] && !change.more);
   assert(!rf_noc_backfill(&noc, &db, 102, &change) && calls == 3);
   assert(count("SELECT count(*) FROM entries") == 2);
   fail = 0;
@@ -342,6 +421,7 @@ int main(void)
   assert(sqlite3_total_changes(db.db) == writes);
   changed = 1;
   assert(rf_noc_mess(&noc, &db) && rf_noc_backfill(&noc, &db, 202, &change));
+  assert(!change.more); /* The saved head wins over the peer’s next cursor. */
   assert(count("SELECT count(*) FROM entries WHERE module=1") == 3);
   int prior_calls = calls;
   char lines[14][128];
@@ -354,7 +434,7 @@ int main(void)
   assert(rf_noc_tier(&db, KEY) == 2);
   assert(rf_noc_change_tier(&noc, &db, KEY, 4));
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 1);
-  assert(count("SELECT count(*) FROM entries WHERE body='expanded' AND card='thinking' AND occurred_ms=1767225600123") == 1);
+  assert(count("SELECT count(*) FROM entries WHERE card='thinking' AND occurred_ms=1767225600123") == 1);
   assert(!rf_noc_change_tier(&noc, &db, KEY, 3));
   assert(rf_noc_tier(&db, KEY) == 4 && rf_noc_refresh_head(&noc, &db, RF_FLOOR, KEY));
   calls = prior_calls;
@@ -380,15 +460,17 @@ int main(void)
   assert(rf_noc_outbox_init(&db) && !rf_noc_backfill(&noc, &db, 205, &change));
   long_page = 1;
   assert(rf_noc_mess(&noc, &db));
-  for (int i = 1; i <= 13; ++i) {
+  for (int i = 1; i <= 137; ++i) {
     assert(rf_noc_backfill(&noc, &db, 206, &change) && long_page == i + 1);
-    if (i == 8) {
+    assert(change.more==(i<137) && !strcmp(change.id,"deep"));
+    if (i == 68) {
       rf_store_close(&db);
       assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
     }
   }
   assert(!rf_noc_backfill(&noc, &db, 207, &change));
-  assert(count("SELECT count(*) FROM entries WHERE thread='deep'") == 12);
+  assert(count("SELECT count(*) FROM entries WHERE thread='deep'") == 4096);
+  assert(count("SELECT count(*) FROM documents WHERE module=1 AND owner='deep' AND slot=-1 AND state=1")==4096);
   rf_store_close(&db); unlink(file);
   puts("backfill-test ok");
 }

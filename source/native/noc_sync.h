@@ -13,6 +13,10 @@ int rf_rec_step(const RFNoc *noc, RFStore *db, int catalog, const char *selected
 int rf_rec_queue(RFStore *db, const char *id, int read, const char *scope_cursor);
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
+/* Worker: hydrate thread members by their returned native mailbox/id pairs.
+ * RFMailQuery.thread selects a one-based position under (account,key);
+ * the member's mailbox/id, not the root key, resolves its body. */
+int rf_noc_mail_thread(const RFNoc *, RFStore *, const char *account,const char *id);
 void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);
 #include "statistics.h"
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
@@ -28,8 +32,9 @@ int rf_noc_floor(const RFNoc *noc, RFStore *db);
 int rf_noc_roots(const RFNoc *noc, RFStore *db);
 int rf_store_roots(RFStore *db, RFRoots *roots);
 int rf_noc_mess(const RFNoc *noc, RFStore *db);
+/* more means the page committed with a continuation in the fair queue. */
+typedef struct { RFModule module; char id[RF_ID_SIZE]; int more; } RFHistoryChange;
 /* Try one due history page. Returns nonzero if a request was attempted. */
-typedef struct { RFModule module; char id[RF_ID_SIZE]; } RFHistoryChange;
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change);
 int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const char *id);
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id);

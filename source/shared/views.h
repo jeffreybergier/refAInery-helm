@@ -88,6 +88,10 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     if (v->screen == LIST && v->module == RF_MESS) {
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
+      if (column->workspace==MAIL_READ && column->mail.query.thread)
+        heading=column->mail.members ? column->title : "Thread";
+      if (column->workspace==MAIL_READ && column->mail.cached_only && !column->mail.status &&
+          !column->mail.query.thread) heading="Cached message";
       if (column->workspace==MAIL_READ && column->mail.draft)
         heading=column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
@@ -132,6 +136,23 @@ static View live_view(App *app)
   v.rows = row_source(app);
   return v;
 }
+
+#ifdef RF_NOC_CLIENT
+static const char *history_hint(const App *app)
+{
+  const Pane *p=app->pane;
+  if (p->screen!=DETAIL || p->request_only || p->view_root[0] || p->count || p->pending_n) return NULL;
+  int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
+  int history=app->sync.history.state;
+  int chat=p->module==RF_MESS;
+  if (app->sync.stopped) return "Sync stopped";
+  if (history==RF_UNAUTHORIZED || health==RF_UNAUTHORIZED) return "Access denied";
+  if (history<0 || (history==RF_CONNECTING && health<0))
+    return chat ? "Messages unavailable · retrying" : "Transcript unavailable · retrying";
+  if (history==RF_CONNECTING) return chat ? "Loading messages…" : "Loading transcript…";
+  return chat ? "No messages yet" : "Empty transcript";
+}
+#endif
 
 static void draw_pane(App *app)
 {
@@ -181,17 +202,16 @@ static void draw_pane(App *app)
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
-    if (p->screen==DETAIL && !p->request_only && !p->view_root[0] && !p->count && !p->pending_n &&
-        health>0 && app->sync.history.state>0)
-      rf_label(&app->ui,p->module==RF_MESS ? "No messages yet" : "Empty transcript",
-               24,detail_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+    const char *history=history_hint(app);
+    if (history) rf_label(&app->ui,history,24,detail_top(app)+24,app->width-48,2,RF_NOTE_MUTED);
     if (p->screen==LIST && p->workspace==CHAT_LIST && !p->count && health>0)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
                24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
     if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
       hint=p->view_root[0] ? "Thread · read only" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
-    if (p->workspace==MAIL_READ && !mail_writable(app,p)) hint="Mail · read only";
+    if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
+      hint="Mail · read only";
 #ifdef RF_HELM_MEDIA
     if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC && p->media_route!=LINK_REC_NOW)
       hint=media_connection(app);
@@ -234,6 +254,11 @@ static void draw_pane(App *app)
     modal_controls(app,&pass);
     SDL_RenderSetViewport(app->renderer,&previous);
   } else draw_feedback(app);
+  if (p->copy_result) {
+    SDL_Rect box={app->width/2-82,app->height-95,164,35};
+    rf_plate(app->renderer,box,theme,RF_STATE_NORMAL);
+    rf_center_label(&app->ui,box,p->copy_result,15,theme->ink);
+  }
 }
 
 #endif

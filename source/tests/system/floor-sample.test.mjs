@@ -25,6 +25,13 @@ test('walkthrough separates active requests, grouped runs and standalone session
     assert.ok(chart.spanMs >= 0);
     for (const d of chart.activity.delegations) assert.ok(!d.endMs || d.startMs <= d.endMs);
     const input = {op:'detail', key:s.key, query:'format=text'};
+    const rich = sample('floor.sessionOperation', {...input,query:'format=doc-v1'}).result;
+    assert.match(rich.cursor,/^\d+\.\d+\.[\w-]{43}\.[\w-]{43}$/);
+    for (const row of rich.entries) for (const part of row.body) {
+      assert.equal(part.format,'document');
+      assert.equal(part.document.profile,'rf-md-1');
+      assert.equal(part.document.bytes,Buffer.byteLength(part.document.markdown));
+    }
     const {entries, cursor} = sample('floor.sessionOperation', input).result;
     assert.ok(entries.some(entry => entry.body.some(part => part.text.includes(s.title))));
     assert.deepEqual(sample('floor.sessionOperation', {...input,query:`format=text&after=${cursor}`}).result.entries, []);

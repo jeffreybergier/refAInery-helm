@@ -219,9 +219,11 @@ static int modal_controls(App *app, RFControls *pass)
     int review=!!p->mail.token[0],busy=review && p->mail.pending;
     int w=app->width,h=reader_height(app);
     if (pass->paint) {
-      const char *title=!review ? "Message" : p->mail.draft->forward ? "Review forward" : "Review reply";
+      const char *title=p->reply_open ? "Quote" :
+        *p->reader.selection && p->reader.state==RF_DOC_STALE && app->networked ? "Offline copy" :
+        !review ? "Message" : p->mail.draft->forward ? "Review forward" : "Review reply";
       rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
-      reader_draw(&p->reader,w,h,&app->ui);
+      reader_draw(app,&p->reader,w,h);
       rf_fill(app->renderer,(SDL_Rect){0,0,w,56},app->theme->plate);
       rf_center_label(&app->ui,(SDL_Rect){80,0,w-160,56},title,18,app->theme->ink);
       if (review) {
@@ -244,10 +246,12 @@ static int modal_controls(App *app, RFControls *pass)
       rf_label(&app->ui,p->reply_body,s.x+16,s.y+94,s.w-32,6,RF_NOTE);
     }
     long replies = reply_thread_count(app);
+    int span=replies>0 ? (s.w-36)/2 : s.w-32;
+    rf_button(pass,ELEM_QUOTE_TEXT,(SDL_Rect){s.x+16,s.y+s.h-54,span,44},"Read quote");
     if (replies > 0) {
       char title[32];
       (void)snprintf(title, sizeof title, "REPLIES %ld", replies);
-      rf_button(pass,ELEM_THREADOPEN,(SDL_Rect){s.x+16,s.y+s.h-54,s.w-32,44},title);
+      rf_button(pass,ELEM_THREADOPEN,(SDL_Rect){s.x+s.w-16-span,s.y+s.h-54,span,44},title);
     }
   } else if (p->picker_view) {
     pack_sheet(app,pass);

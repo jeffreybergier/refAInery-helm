@@ -2,9 +2,10 @@
 // call C actions, poke the application database or locate controls by private IDs.
 import assert from 'node:assert/strict';
 import { oneEffect } from './evidence.mjs';
+import { checkDocumentTheme, themeFixture } from './document-theme.mjs';
 
 export const scenarios = [];
-const add = (id,title,requirements,run) => scenarios.push({id,title,requirements,run});
+const add = (id,title,requirements,run,options) => scenarios.push({id,title,requirements,run,options});
 const mess = (n,...args) => add('HELM-MESS-'+String(n).padStart(3,'0'),...args);
 const text = ['RF-SYS-061','RF-SW-HELM-005'];
 const draft = ['RF-SYS-HELM-001','RF-SW-HELM-016'];
@@ -169,19 +170,22 @@ mess(21,'Retina density and full-color face pixels',text,async ({driver:d})=>{
   assert.ok(ink.yellow>100*s.ratio*s.ratio && ink.dark>5 && ink.top>0 && ink.bottom<ink.height-1,JSON.stringify(ink));
 });
 mess(22,'Received sticker occupies an aspect-fit image region',text,async ({driver:d})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
+  await d.open('Photos'); await d.label(/Read more/); await d.wheel(-4000); await d.label('A photo');
   // The photo is taller than half the compact pane. Bring the sticker
   // below it into view before applying the unchanged pixel threshold.
   await d.wheel(360); await painted(d,red,12000);
 });
-mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d})=>{
+mess(23,'Received inline assets keep their order and fallback',text,async ({driver:d,fixture:f})=>{
   await d.open(room); const s=await d.label('❤');
-  for (const [word,rgb] of [['check ',red],['cool ',blue]]) {
+  // Canonical text parts paint without the source's trailing separator space.
+  for (const [word,rgb] of [['check',red],['cool',blue]]) {
     const l=labels(s,word)[0]; assert.ok(l,word);
     await painted(d,rgb,210,{x:l.x-25,y:l.y,w:25,h:l.h});
   }
-  const before=labels(s,'break ')[0];
+  const before=labels(s,'break')[0]; assert.ok(before,'break');
   await painted(d,green,210,{x:before.x+before.w-6,y:before.y,w:32,h:before.h});
+  const parts = new Set(f.events.filter(e=>e.kind==='mess.media' && e.event==='$helm-multi').map(e=>Number(e.part)));
+  assert.deepEqual([...parts].sort((a,b)=>a-b),[1,3,7],'the fallback at part 5 must not request artwork');
 });
 // @relation(RF-SYST-HELM-004, RF-SWT-HELM-004, scope=range_end)
 
@@ -266,14 +270,27 @@ mess(35,'Quote, inspect both replies and restore parent position',['RF-SYS-059',
 // @relation(RF-SYST-HELM-008, scope=range_start, role=Test)
 mess(41,'Restore a message from browser history and open an uncached event',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d,fixture:f})=>{
   const chat='#/mess/chats/~IWhlbG06Zml4dHVyZS50ZXN0';
-  await d.open(room); await d.label('Refused attachment'); await d.wheel(-4000);
-  await d.click('MESS message'); await d.label('Done');
+  const clickAtTop = async text => {
+    const chatVisible = s=>s.title===room && s.leaf===3 && pane(s) && !has(s,'Done');
+    const before = await d.wait(chatVisible,'conversation ready to scroll');
+    if (pane(before).pos!==0) await d.wheel(-4000);
+    // The step acknowledges dispatch, not paint. If we moved, require a new
+    // presented frame at the top before reading the target's hit geometry.
+    const s = await d.wait(s=>chatVisible(s) && pane(s).pos===0 &&
+      (pane(before).pos===0 || s.frame>before.frame), 'presented conversation at top');
+    const hit = labels(s,text).find(l=>l.y+l.h/2>=pane(s).top &&
+      l.y+l.h/2<pane(s).top+pane(s).height);
+    assert.ok(hit,`${text} must be visible inside the conversation`);
+    await d.at(hit.x+hit.w/2,hit.y+hit.h/2);
+  };
+  await d.open(room); await d.label('Refused attachment');
+  await clickAtTop('MESS message'); await d.label('Done');
   assert.equal(await d.fragment(),chat+'/~JGhlbG0tdGVzdA');
   await d.read('(history.back(),true)');
   await d.wait(s=>s.title===room && !has(s,'Done'),'back to conversation');
   await d.read('(history.forward(),true)'); await d.label('Done');
   await d.click('Done'); await d.wait(s=>!has(s,'Done') && s.title===room,'close selected message');
-  await d.wheel(-4000); await d.click('The quoted root message'); await d.label('Done');
+  await clickAtTop('The quoted root message'); await d.label('Done');
   assert.equal(await d.fragment(),chat+'/~JGhlbG0tcm9vdA');
   await d.fresh(chat+'/~JG91dHNpZGU',async other=>{
     await other.label('Outside the history window'); await other.label('Done');
@@ -347,15 +364,16 @@ mess(36,'Aggregate reactions beside their message',['RF-SYS-062','RF-SW-HELM-012
   assert.ok(tag.y>labels(s,'MESS message')[0].y && tag.y<labels(s,'Refused attachment')[0].y);
 });
 mess(37,'Scroll through an oversized Unicode body',reading,async ({driver:d,capture})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.at(110,300);
+  await d.open('Photos'); await d.click(/Read more/);
   const first=await d.label('Done'); assert.ok(!control(first,'Next')); await capture('first-page');
   await d.wheel(40000);
-  await d.wait(s=>labels(s,/END$/).length>=2 && pane(s).pos===pane(first).pos,'end of reader without scrolling chat');
+  await d.wait(s=>labels(s,/END$/).length===1 && pane(s).pos===pane(first).pos,'end of reader without scrolling chat');
   await capture('last-page'); await d.click('Done'); await d.wait(s=>!control(s,'Done'),'reader dismissed');
 });
 mess(38,'Expand an image and dismiss it',text,async ({driver:d,capture})=>{
-  await d.open('Photos'); await d.label(/雪 END$/); await d.wheel(-4000); await d.label('A photo');
-  await painted(d,gold,12000); await d.click('A photo'); await d.wait(s=>s.photo,'expanded');
+  await d.open('Photos'); await d.label(/Read more/); await d.wheel(-4000);
+  const photo=labels(await d.label('A photo'),'A photo')[0];
+  await painted(d,gold,12000); await d.at(photo.x+15,photo.y-75); await d.wait(s=>s.photo,'expanded');
   await painted(d,gold,60000); await capture('fullscreen'); await d.at(185,285); await d.wait(s=>!s.photo && has(s,'A photo'),'dismissed');
 });
 mess(39,'Refused media retains message text',text,async ({driver:d,fixture:f})=>{
@@ -474,3 +492,8 @@ add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic sessi
   assert.equal(actions[0].key,f.session); assert.equal(actions[0].message,'Synthetic reply');
 });
 // @relation(RF-SYST-HELM-007, RF-SWT-HELM-007, scope=range_end)
+
+// @relation(RF-SYS-TEST-HELM-DOC-002, scope=range_start, role=Test)
+add('HELM-UI-001','Flow and paint mixed document styles in both themes at both widths',
+  ['RF-SYS-HELM-DOC-002','RF-SW-HELM-DOC-002'],checkDocumentTheme,themeFixture);
+// @relation(RF-SYS-TEST-HELM-DOC-002, scope=range_end)

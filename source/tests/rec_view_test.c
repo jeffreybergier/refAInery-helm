@@ -4,9 +4,19 @@
 #endif
 #include <SDL.h>
 #include <assert.h>
+/* Capture the shared UI's worker request without starting a network client. */
+#define rf_noc_worker_mail capture_mail
 #define main helm_main
 #include "../shared/main.c"
 #undef main
+#undef rf_noc_worker_mail
+static RFMailQuery enqueued;
+int capture_mail(RFNocWorker *worker,const RFMailQuery *query)
+{
+  (void)worker;
+  enqueued=*query;
+  return 1;
+}
 #define SRC "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define CHILD "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 #define ITEM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -54,6 +64,57 @@ static void check_collections(App *a)
   rf_ui_purge(&a->ui);
 }
 
+static void check_history_states(App *a)
+{
+  Pane *p=a->pane;
+  p->screen=DETAIL; p->module=RF_MESS;
+  a->sync.mess.state=RF_CURRENT;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Loading messages…"));
+  a->sync.history.state=RF_STALE;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Messages unavailable · retrying"));
+  p->count=1;
+  assert(!history_hint(a)); /* Keep the last committed window readable. */
+  p->count=0;
+  a->sync.history.state=RF_UNAUTHORIZED;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Access denied"));
+  a->sync.history.state=RF_CURRENT;
+  assert(history_hint(a) && !strcmp(history_hint(a),"No messages yet"));
+  p->module=RF_FLOOR;
+  a->sync.history.state=RF_OFFLINE;
+  assert(history_hint(a) && !strcmp(history_hint(a),"Transcript unavailable · retrying"));
+  p->screen=LIST;
+  assert(!history_hint(a));
+  /* 640x1136 at 2x, excluding the 20-point status bar. */
+  a->width=320; a->height=548;
+  assert(hit(a,38,505)==ELEM_NEW_GOAL);
+  assert(hit(a,47,520)==ELEM_SCOPE);
+  p->screen=HOME; p->module=0;
+  a->sync=(RFSyncStatus){0};
+}
+
+static void check_floor_preview(App *a)
+{
+  RFSession s={.key="session",.title="Test"};
+  RFSessionQuery q={.scope=RF_SCOPE_ALL};
+  RFSessionModel model={0};
+  assert(!rf_store_begin(&a->store));
+  assert(!rf_store_session(&a->store,&s));
+  assert(!rf_store_entry(&a->store,RF_MESS,s.key,"same",1,"S","other room"));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),"No messages yet"));
+  assert(!rf_store_entry(&a->store,RF_FLOOR,s.key,"card",1,"Agent",""));
+  assert(!sqlite3_exec(a->store.db,"INSERT INTO documents VALUES"
+    "(2,'session','card','',0,'rf-md-1','desc:1',1,'',7,'**Doc**','[]','','')",NULL,NULL,NULL));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),"Transcript available"));
+  strcpy(s.answer,"Plain preview");
+  assert(!rf_store_session(&a->store,&s));
+  assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
+  assert(!strcmp(session_subtitle(model.units),s.answer));
+  rf_session_clear(&model);
+  assert(!rf_store_rollback(&a->store));
+}
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
 {
@@ -63,7 +124,25 @@ int main(void)
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);
   a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
   a->theme=&rf_after_hours; layout(a,a->window);
+  /* First registered event is SDL_USEREVENT. A connected list-loader
+   * redraw must not swallow a targeted native keyboard layout event. */
+  RFListLoader loader={.wake=SDL_USEREVENT};
+  a->loader=&loader;
+  a->keyboard_fraction=0.25;
+  SDL_Event wake={.type=SDL_USEREVENT};
+  input(a,a->window,&wake);
+  assert(a->height==600);
+  wake.user.data1=a;
+  input(a,a->window,&wake);
+  assert(a->height==450);
+  a->keyboard_fraction=0;
+  input(a,a->window,&wake);
+  assert(a->height==600);
+  a->loader=NULL;
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  check_floor_preview(a);
+  check_history_states(a);
+  layout(a,a->window);
   assert(sqlite3_exec(a->store.db,"INSERT INTO rec_sources VALUES(0,'" SRC "','News',1,0,100);"
     "INSERT INTO rec_items VALUES(0,'" ITEM "','" SRC "',100,'Story','Author','','','full','ref',0);"
     "INSERT INTO rec_bodies VALUES('ref','# Hello',7);INSERT INTO rec_state VALUES(0,'configured',NULL)",NULL,NULL,NULL)==SQLITE_OK);
@@ -89,6 +168,21 @@ int main(void)
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_NONE);
   activate_control(a,ELEM_ROWS); prepare_rows(a);
   assert(a->pane->workspace==REC_READER && a->pane->rec.document.count);
+  // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_start, role=Test)
+  RFMarkdown *article=&a->pane->rec.document;
+  assert(!article->blocks[0].heading && !strcmp(rf_md_copy(article,0),"# Hello"));
+  assert(sqlite3_exec(a->store.db,"UPDATE rec_bodies SET body='# Hello\n\n![Tea](rec:" SRC ")';"
+    "INSERT INTO documents VALUES(3,'" ITEM "','ref','',-1,'rf-md-1','ref',1,'',0,'','[\"" SRC "\"]','','')",
+    NULL,NULL,NULL)==SQLITE_OK);
+  rec_reader(a,a->pane);
+  assert(article->blocks[0].heading==1 && article->runs[1].image);
+  assert(sqlite3_exec(a->store.db,"UPDATE documents SET assets='[]'",NULL,NULL,NULL)==SQLITE_OK);
+  /* Recycled textures must also be checked on outgoing frames. */
+  assert(!rf_media_key_of(a->media_key[0],MEDIA_KEY_SIZE,ITEM,"rec:ref:" SRC,-1));
+  a->media_tex[0]=SDL_CreateTexture(a->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,1,1);
+  assert(a->media_tex[0] && rec_cached_picture(a,a->pane,"rec:" SRC,0)<0);
+  SDL_DestroyTexture(a->media_tex[0]); a->media_tex[0]=NULL;
+  // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_end)
   char url[RF_URL_SIZE]; assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/items/" ITEM));
   int queued,unknown,failed;
   assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==1);
@@ -119,6 +213,71 @@ int main(void)
   assert(a->pane->lv.pos==4001*60);
   activate_control(a,ELEM_BACK);
   check_collections(a);
+  /* Offline thread navigation uses native membership, not subjects or the
+   * current mailbox. The original placement remains the only write target. */
+  a->pane=&a->panes[a->leaf=READER_DEPTH];
+  Pane *p=a->pane;
+  p->module=RF_MESS; p->screen=LIST; p->workspace=MAIL_READ;
+  p->mail.local=1;
+  p->mail.query=(RFMailQuery){.kind=MAIL_READ,.account="a",.folder="f",.key="id"};
+  assert(!sqlite3_exec(a->store.db,
+    "CREATE TABLE mail_pages(k,a,f,old);CREATE TABLE mail_items(page,id,title,subtitle,ref);"
+    "CREATE TABLE mail_bodies(ref,body,html);CREATE TABLE mail_thread_members(a,root,pos,f,id);"
+    "INSERT INTO mail_thread_members VALUES('a','id',1,'f','id'),('a','id',2,'g','id');"
+    "INSERT INTO documents VALUES(4,'a','id','f',-1,'rf-md-1','',1,'',0,'**One**','[]','Subject',''),"
+    "(4,'a','id','g',-1,'rf-md-1','',1,'',0,'**Two**','[]','Subject','')",NULL,NULL,NULL));
+  p->mail.local=0;
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(!p->mail.query.thread && !p->mail.loading);
+  p->mail.local=1;
+  assert(hit(a,30,footer_top(a)+15)==ELEM_MAIL_THREAD);
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(p->mail.loading && a->mail_pending==p && enqueued.kind==MAIL_READ && enqueued.thread==1);
+  assert(!strcmp(enqueued.account,"a") && !strcmp(enqueued.key,"id"));
+  strcpy(a->outcome_buf,"MAIL CACHED");
+  mail_complete(a,0);
+  assert(p->mail.query.thread==1 && !mail_writable(a,p) && !p->mail.status);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  activate_control(a,ELEM_MAIL_NEXT);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Two"));
+  assert(navigation_url(p,url) && !strcmp(url,"/mess/mail/a/g/id"));
+  activate_control(a,ELEM_MAIL_PREV);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM mail_thread_members",NULL,NULL,NULL));
+  p->mail.loading=1;
+  a->mail_pending=p;
+  strcpy(a->outcome_buf,"MAIL FAILED");
+  mail_complete(a,0);
+  assert(p->mail.status && !p->mail.document.doc && p->count==1);
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(!p->mail.query.thread && mail_writable(a,p) && !p->mail.status);
+  assert(p->mail.loading && a->mail_pending==p && !enqueued.thread);
+  mail_complete(a,0);
+  assert(p->mail.cached_only && !strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  assert(!sqlite3_exec(a->store.db,"UPDATE documents SET markdown='Revised' WHERE module=4 AND box='f'",NULL,NULL,NULL));
+  a->panes[READER_DEPTH-1].mail.revision=1;
+  mail_updates(a);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Revised"));
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM documents WHERE module=4",NULL,NULL,NULL));
+  a->panes[READER_DEPTH-1].mail.revision=2;
+  mail_updates(a);
+  assert(!p->mail.document.doc && p->mail.status);
+  /* Offline upgrade, then the metadata/body gap: HTML is never a fallback. */
+  assert(!sqlite3_exec(a->store.db,
+    "INSERT INTO mail_pages VALUES('page','a','f',0);"
+    "INSERT INTO mail_items VALUES('page','id','Title','','old');"
+    "INSERT INTO mail_bodies VALUES('old','','<p>unsafe</p>')",NULL,NULL,NULL));
+  for (int gap=0;gap<2;++gap) {
+    if (gap) assert(!sqlite3_exec(a->store.db,
+      "UPDATE mail_bodies SET body=NULL,html=''",NULL,NULL,NULL));
+    assert(mail_project(a,p,0));
+    RFMarkdown *doc=p->mail.document.doc;
+    assert(doc && !strcmp(doc->text,"Reconnect to download this message"));
+    assert(!rf_md_copy(doc,0));
+  }
+  mail_document_open(p,a->width,"Title","","",RF_DOC_UNAVAILABLE);
+  assert(!strcmp(p->mail.document.doc->text,"Body unavailable"));
+  mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a); SDL_Quit();
   puts("rec-view-test ok");

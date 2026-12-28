@@ -15,6 +15,7 @@ typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
   RFRecRow *menu;
   RFMarkdown document;
+  RFDocState doc_state;
   unsigned revision;
   int valid,first,n,automatic,seen,pending,loaded;
   char ref[65],url[2049],details[RF_TITLE_SIZE],status[128],scope_cursor[RF_CURSOR_SIZE];

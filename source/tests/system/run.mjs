@@ -40,7 +40,7 @@ for (const file of ['helm.js','helm.wasm','boot.js','helm.css','index.html','noc
 }
 await mkdir(dir,{recursive:true,mode:0o700});
 console.log(dir);
-const results = cases.map(({run,...item})=>({...item,status:'not-run',ms:0,files:[]}));
+const results = cases.map(({run,options,...item})=>({...item,status:'not-run',ms:0,files:[]}));
 await report(dir,results,environment);
 for (const [i,c] of cases.entries()) {
   const result = results[i], begin = Date.now(), folder = join(dir,c.id);
@@ -70,7 +70,7 @@ for (const [i,c] of cases.entries()) {
         await json(folder,'client-events.json',driver.log);
         await json(folder,'server-events.json',fixture.events);
       }
-    });
+    },c.options);
     result.status = 'passed';
   } catch (e) {
     result.status = 'failed'; result.error = e.stack;

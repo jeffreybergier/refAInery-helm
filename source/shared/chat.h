@@ -90,6 +90,8 @@ static int chat_image(App *app, const char *room, const char *event, int part, S
 #endif
 }
 
+#include "document_view.h"
+
 static int chat_pack(App *app, const char *room, const RFSendArt *art, SDL_Rect box)
 {
 #ifdef RF_NOC_CLIENT
@@ -167,7 +169,7 @@ static struct tm chat_time(int64_t stamp)
 static void chat_clear(Pane *p)
 {
   for (size_t i = 0; i < WIN_ROWS; ++i) {
-    sqlite3_free(p->full[i]); p->full[i] = NULL;
+    rf_markdown_clear(p->documents+i);
   }
 }
 
@@ -191,7 +193,18 @@ static void chat_measure(App *app, int area)
   int old_max = rf_list_y(v, total, 86) - area;
   long anchor = rf_list_index(v, (int)v->pos, 86);
   int old_y = rf_list_y(v, anchor, 86);
-  int pinned = !p->down && v->pos >= old_max - 2;
+  int pinned = !p->down && !p->reader.text && v->pos >= old_max - 2;
+  /* A background poll can rebuild the entire window during the double-tap
+   * interval. Hold at most the tapped preview until its replacement is known. */
+  RFMarkdown tapped={0};
+  if (p->tap.serial && *p->tap_event && p->module==RF_MESS &&
+      !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root)) {
+    for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==p->tap.serial) {
+      tapped=p->documents[i];
+      p->documents[i]=(RFMarkdown){0};
+      break;
+    }
+  }
   chat_clear(p);
   v->first = p->count - p->win_first - p->win_n;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
@@ -209,14 +222,32 @@ static void chat_measure(App *app, int area)
       if (!floor && !e->redacted && !p->view_root[0])
         (void)reactions_summary(&app->store, RF_MESS, p->thread, e->id, p->reactions[k], sizeof p->reactions[k]);
     }
-    if (!floor && e && !e->redacted && strlen(text) >= RF_TEXT_SIZE - 4) {
-      p->full[k] = rf_store_body(&app->store, RF_MESS, p->thread, p->view_root, e->id);
-      if (p->full[k]) text = p->full[k];
-    }
-    ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 0};
-    chat_flow(&f, e, send, text);
     int art = chat_art_height(e, send);
-    int w = f.widest > f.used ? f.widest : f.used;
+    RFMarkdown *doc=e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
+      (!art || (*text && strcmp(text,e->media_name))) ? p->documents+k : NULL;
+    ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 8};
+    if (doc) {
+      char *full=NULL;
+      if (strlen(text)>=RF_TEXT_SIZE-4 && !group_view(p))
+        full=rf_store_body(&app->store,p->module,p->thread,p->view_root,e->id);
+      if (!entry_document(app,doc,e,full ? full : text,limit+40,1))
+        p->notice="Document unavailable";
+      if (!full && strlen(text)>=RF_TEXT_SIZE-4) doc->incomplete=1;
+      sqlite3_free(full);
+      if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id) &&
+          rf_md_same_preview(&tapped,doc)) {
+        rf_markdown_clear(doc);
+        *doc=tapped;
+        doc->frame=0;
+        tapped=(RFMarkdown){0};
+      }
+    } else chat_flow(&f, e, send, text);
+    int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
+    if (doc && doc->rows==1 && doc->count && !doc->blocks[0].overflow &&
+        !doc->blocks[0].cols && !doc->blocks[0].rule && !doc->incomplete) {
+      const RFMarkdownRun *last=&doc->runs[doc->count-1];
+      w=SDL_min(limit,last->x+last->w+4);
+    }
     if (art > w) w = art;
     if (w < 110) w = 110;
     if (floor && w < 172) w = 172;
@@ -229,12 +260,14 @@ static void chat_measure(App *app, int area)
     v->day[i] = day;
     v->name[i] = e && !e->from_me && (!i || v->date[i] || p->win_entries[k+1].from_me ||
       strcmp(e->author, p->win_entries[k+1].author));
-    if (floor) v->name[i] = e && !compact_card(e) && (!floor_mine(e) || !strcmp(e->card, "steering"));
-    int lines = f.clipped ? 4 : f.line + (f.used || !art);
+    if (floor) v->name[i] = e && (!compact_card(e) || doc) && (!floor_mine(e) || !strcmp(e->card, "steering"));
+    int lines = f.clipped ? f.max_lines : f.line + (f.used || !art);
     int h = 35 + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
-    if (floor && compact_card(e)) h = 52 + v->date[i] * 25;
+    if (doc) h=35+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
+    if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
     v->offset[i+1] = v->offset[i] + h;
   }
+  rf_markdown_clear(&tapped);
   double prior = v->pos;
   if (pinned) v->pos = fmax(0, rf_list_y(v, total, 86) - area);
   else v->pos += rf_list_y(v, anchor, 86) - old_y;
@@ -263,7 +296,8 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     rf_label(&app->ui, label, dx + width/2 - 56, y + 4, 145, 1, RF_CAPTION);
     y += 25;
   }
-  if (floor && compact_card(e)) {
+  RFMarkdown *doc=e && !rc->outgoing && app->pane->documents[k].serial ? app->pane->documents+k : NULL;
+  if (floor && compact_card(e) && !doc) {
     int spawn = !strcmp(e->card, "spawn");
     int left = dx + (spawn ? 36 : 22), span = width - (spawn ? 72 : 44);
     rf_fill(app->renderer, (SDL_Rect){left, y+1, span, 45}, theme->dark);
@@ -271,7 +305,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     char caption[RF_TITLE_SIZE * 3];
     snprintf(caption, sizeof caption, "%s%s%s%s%s",e->speaker,*e->speaker ? " · " : "", e->author, *e->context ? " · " : "", e->context);
     rf_label(&app->ui, caption, left+11, y+5, span-34, 1, e->failed ? RF_ACCENT : RF_SIGNAL);
-    rf_label(&app->ui, *e->text ? e->text : "No additional details", left+11, y+24, span-34, 1, RF_CAPTION);
+    rf_label(&app->ui, *e->preview ? e->preview : "No additional details", left+11, y+24, span-34, 1, RF_CAPTION);
     rf_label(&app->ui, "›", left+span-18, y+12, 15, 1, RF_ACCENT);
     return;
   }
@@ -317,11 +351,20 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     y += art;
   }
   const char *text = e ? e->text : send->text;
-  if (e && !rc->outgoing && app->pane->full[k]) text = app->pane->full[k];
+  if (e && rc->outgoing) text=e->preview;
   ChatFlow flow = {.app=app, .room=view->thread, .event=e ? e->id : NULL, .x=x, .y=y, .limit=width*4/5-24};
   if (flow.limit < 24) flow.limit = 24;
-  if (floor) { flow.max_lines = 4; flow.muted = thinking; }
-  chat_flow(&flow, e, send, text);
+  flow.max_lines=floor ? 4 : 8;
+  flow.muted=thinking;
+  if (doc) {
+    int rows=SDL_min(doc->rows,floor ? 4 : 8);
+    for (int j=0;j<rows;j++)
+      document_row(app,doc,j,x,y+j*RF_MD_LINE,w-24,view->thread,e->id);
+    doc->box.h=rows*RF_MD_LINE;
+    flow.clipped=doc->rows>rows || doc->incomplete;
+  } else if (e && !e->redacted && e->doc_state!=RF_DOC_STALE && !rc->outgoing) {
+    if (!art) chat_text(&flow,"Document unavailable",20);
+  } else chat_flow(&flow, e, send, text);
   if (floor) {
     label[0] = 0;
     if (send) snprintf(label, sizeof label, "%s", send->status == RF_UNKNOWN ? "Unknown · check before retry" : outbox_label(send->status));
@@ -332,6 +375,9 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     }
   } else if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
+  if (doc && !floor && flow.clipped) strcpy(label,"Read more ›");
+  else if (doc && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped)
+    strcpy(label,"Offline copy · Not refreshed");
   if (e && !rc->outgoing && app->pane->reactions[k][0]) {
     size_t used = strlen(label);
     if (used + strlen(app->pane->reactions[k]) + 2 <= sizeof label)

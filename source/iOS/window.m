@@ -104,10 +104,16 @@ UIView *rf_ios_host_view(SDL_Window *window)
 }
 
 /* SDL 2.0.3 reports backing pixels, UIKit lays out the same view in points. */
-void rf_ios_view_points(SDL_Window *window, int *width, int *height)
+int rf_ios_view_points(SDL_Window *window, int *width, int *height)
 {
   UIView *host = rf_ios_host_view(window);
-  if (!host || CGRectIsEmpty([host bounds])) return;
+  if (!host || CGRectIsEmpty([host bounds])) return 0;
   *width = (int)CGRectGetWidth([host bounds]);
   *height = (int)CGRectGetHeight([host bounds]);
+  UIWindow *native = [host window];
+  if (!native || [[native rootViewController] isKindOfClass:[RFStatusController class]]) return 0;
+  CGRect bar = [[UIApplication sharedApplication] statusBarFrame];
+  CGRect local = [host convertRect:[native convertRect:bar fromWindow:nil] fromView:native];
+  CGRect overlap = CGRectIntersection([host bounds], local);
+  return CGRectIsEmpty(overlap) ? 0 : (int)CGRectGetHeight(overlap);
 }

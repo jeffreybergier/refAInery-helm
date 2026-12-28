@@ -34,11 +34,12 @@ for unit in SDL2_gfxPrimitives SDL2_rotozoom; do
   emcc -O2 -pthread -sUSE_SDL=2 -c "$gfx/$unit.c" -o "$src/$unit.o"
 done
 emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
-  -sPTHREAD_POOL_SIZE=3 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 \
+  -sPTHREAD_POOL_SIZE=3 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 -sABORTING_MALLOC=0 \
   -sWASM_BIGINT=1 -sEXPORTED_FUNCTIONS=_main,_malloc \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency,UTF8ToString \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   $flags -DRF_NOC_CLIENT -DRF_HELM_MEDIA -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
+  source/shared/markdown.c source/deps/md4c/md4c.c source/deps/md4c/entity.c \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \

@@ -111,7 +111,9 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     assert.ok(message.labels.some(l=>l.text==='Cached subject'));
     assert.ok(message.labels.some(l=>l.text.includes('test@example.org')));
     assert.ok(message.controls.some(c=>c.text==='< Back'));
-    assert(!f.events.some(e=>e.kind==='mess.mail' && e.action!=='sync'));
+    await d.wait(()=>f.events.some(e=>e.kind==='mess.mail' && e.action==='read' &&
+      e.q.id==='1' && e.q.format==='doc-v1'),'cached message revalidated by exact ID');
+    assert(!f.events.some(e=>e.kind==='mess.mail' && !['sync','read'].includes(e.action)));
   },{mailSync});
 });
 
@@ -216,12 +218,23 @@ test('Mail toolbar drafts replies and forwards; only reviewed mail may queue', {
   });
 });
 
-test('Mail blocks mutations for remote-only accounts', {timeout:30000}, async()=>{
-  await withBrowser(async ({driver:d})=>{
+test('Mail blocks mutations and native thread access for remote-only accounts', {timeout:30000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
     await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
-    const s=await d.label('Mail · read only');
+    const caption = 'Thread unavailable · Read only';
+    const s = await d.label(caption);
+    const thread = s.controls.find(c=>c.screen===s.leaf && c.text===caption);
+    assert.ok(thread?.disabled,'native thread must be disabled');
     assert(!s.controls.some(c=>['Read','Unread','Delete','Archive','Reply','Forward'].includes(c.text)));
+    const message = await d.fragment();
+    await d.at(thread.x+thread.w/2,thread.y+thread.h/2);
+    await d.label('Hello mail');
+    assert.equal(await d.fragment(),message);
+    await d.click('< Back');
+    await d.label('Test letter');
+    assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail' &&
+      !['sync','accounts','mailboxes','list','read'].includes(e.action)),[]);
   },{mailReadOnly:true});
 });
 

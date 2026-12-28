@@ -89,7 +89,27 @@ int rf_noc_outbox_init(RFStore *db)
     "AND id IN (SELECT id FROM noc_history_jobs WHERE module=2);"
     "UPDATE noc_history_jobs SET page='',head='',newest='',due=0,dirty=0 WHERE module=2 AND "
     "NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=2);"
-    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(2)", NULL, NULL, NULL) == SQLITE_OK;
+    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(2);"
+    /* A one-time document replay is separate from feed cursors and the
+     * existing job checkpoint. Retire its marker only on a committed head. */
+    "CREATE TABLE IF NOT EXISTS noc_doc_refresh(module INTEGER,id TEXT,PRIMARY KEY(module,id));"
+    "INSERT OR IGNORE INTO noc_doc_refresh SELECT module,id FROM noc_history_jobs "
+    "WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=3);"
+    "UPDATE noc_history_jobs SET due=0 WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=3);"
+    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(3);"
+    "CREATE TRIGGER IF NOT EXISTS doc_job_drop AFTER DELETE ON noc_history_jobs BEGIN "
+    "DELETE FROM noc_doc_refresh WHERE module=old.module AND id=old.id; END;"
+    "CREATE TRIGGER IF NOT EXISTS doc_owner_change AFTER UPDATE OF provider,account ON noc_targets "
+    "WHEN old.module=1 AND (old.account IS NOT new.account OR old.provider IS NOT new.provider) BEGIN "
+    "DELETE FROM documents WHERE module=1 AND owner=old.id;"
+    "DELETE FROM entries WHERE module=1 AND thread=old.id;"
+    "DELETE FROM entry_meta WHERE module=1 AND thread=old.id;"
+    "DELETE FROM thread_replies WHERE module=1 AND thread=old.id;"
+    "DELETE FROM reactions WHERE module=1 AND thread=old.id;"
+    "DELETE FROM noc_assets WHERE room=old.id;"
+    "DELETE FROM noc_packs WHERE room=old.id;"
+    "DELETE FROM noc_pack_assets WHERE room=old.id;"
+    "UPDATE noc_history_jobs SET due=0,page='',head='',newest='' WHERE module=1 AND id=old.id; END;", NULL, NULL, NULL) == SQLITE_OK;
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
   (void)rf_store_rollback(db);
   return 0;

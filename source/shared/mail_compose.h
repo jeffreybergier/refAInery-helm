@@ -101,6 +101,27 @@ static int mail_activate(App *app,int id)
   Pane *p=app->pane;
   RFMailView *m=&p->mail;
   if (m->pending) return 1;
+  // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
+  if (id==ELEM_MAIL_THREAD || (m->query.thread && id!=ELEM_BACK)) {
+    if (m->draft || m->confirming || !m->local || m->loading) return 1;
+    if (id==ELEM_MAIL_THREAD) {
+      char root[RF_ID_SIZE];
+      strcpy(root,m->query.key);
+      m->query.thread=!m->query.thread;
+      m->members=0;
+      mail_request(app,MAIL_READ,root);
+    } else {
+      int next=m->query.thread+(id==ELEM_MAIL_NEXT)-(id==ELEM_MAIL_PREV);
+      if (next!=m->query.thread && next>=1 && next<=m->members) {
+        m->query.thread=next;
+        rf_list_reset(&p->lv);
+        if (!mail_project(app,p,0)) mail_unavailable(p);
+        app->dirty=1;
+      }
+    }
+    return 1;
+  }
+  // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_end)
   if (id==ELEM_BACK && (m->draft || m->confirming)) id=ELEM_MAIL_CANCEL;
   if (id==ELEM_BACK) return 0;
   app->dirty=1;

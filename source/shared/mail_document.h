@@ -6,6 +6,8 @@
 static void mail_document_clear(RFMailDocument *d)
 {
   sqlite3_free(d->text);
+  if (d->doc) rf_markdown_clear(d->doc);
+  free(d->doc);
   free(d->lines);
   *d=(RFMailDocument){0};
 }
@@ -15,8 +17,12 @@ static void mail_reflow(Pane *p,int width)
   RFMailDocument *d=&p->mail.document;
   if (!d->text || d->width==width) return;
   int first=(int)(p->lv.pos/MAIL_LINE_HEIGHT);
-  unsigned anchor=first>0 && first<p->count && d->lines ? d->lines[first] : 0;
-  size_t len=strlen(d->text), offset=0, count=0;
+  int row=d->header_rows ? first-d->header_rows : -1;
+  unsigned anchor=first>0 && first<d->header_rows && d->lines ? d->lines[first] : 0;
+  size_t len=d->body,offset=0,count=0;
+  if (d->doc->width!=width && !rf_md_reflow(d->doc,width,&row)) {
+    p->mail.status="Document unavailable"; p->count=1; return;
+  }
   p->lv.pos=0;
   for (;;) {
     if (!d->lines || count>=d->capacity) {
@@ -41,12 +47,18 @@ static void mail_reflow(Pane *p,int width)
     if (d->text[offset]=='\n') ++offset;
   }
   d->width=width;
-  p->count=(long)count;
+  d->header_rows=(int)count;
+  if (row>=0) p->lv.pos=(double)(row+d->header_rows)*MAIL_LINE_HEIGHT;
+  p->count=(long)count+d->doc->rows;
 }
 
-static inline void mail_document_open(Pane *p,int width,const char *subject,const char *details,const char *body)
+static inline void mail_document_open(Pane *p,int width,const char *subject,const char *details,
+                                      const char *body,RFDocState state)
 {
   RFMailDocument *d=&p->mail.document;
+  /* A background revalidation of this placement must not jump to the
+   * subject. A different selection has already reset its list. */
+  double previous=d->doc ? p->lv.pos : 0;
   mail_document_clear(d);
   if (!subject || !*subject) subject="(No subject)";
   if (!details) details="";
@@ -54,22 +66,46 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
   while (*details==' ') ++details;
   d->meta=strlen(subject)+1;
   d->body=d->meta+strlen(details)+2;
-  d->text=sqlite3_mprintf("%s\n%s\n\n%s",subject,details,body ? body : "");
-  p->mail.status=d->text ? NULL : "Message unavailable";
+  d->state=state;
+  d->text=sqlite3_mprintf("%s\n%s\n\n",subject,details);
+  d->doc=calloc(1,sizeof *d->doc);
   p->count=1;
-  if (!d->text) return;
-  /* Normalize MIME line endings before wrapping, not after measuring the CR. */
-  char *out=d->text+d->body;
-  for (const char *c=out;*c;++c) {
-    if (*c=='\r' && c[1]=='\n') continue;
-    *out++=*c=='\r' ? '\n' : *c=='\t' ? ' ' : *c;
+  if (!body) body="";
+  // @relation(RF-SW-DOC-001, RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
+  int ready=state==RF_DOC_READY;
+  int ok=d->doc && d->text;
+  if (ok && ready && *body) ok=rf_markdown(d->doc,body,width);
+  else if (ok) {
+    char *plain=state==RF_DOC_STALE && *body ?
+      sqlite3_mprintf("%s\n%s",document_state(state),body) :
+      sqlite3_mprintf("%s",ready ? "Empty message" : document_state(state));
+    if (plain) {
+      char *out=plain;
+      for (const char *c=plain;*c;c++) {
+        if (*c=='\r' && c[1]=='\n') continue;
+        *out++=*c=='\r' ? '\n' : *c;
+      }
+      *out=0;
+    }
+    ok=plain && rf_md_literal(d->doc,plain,width);
+    sqlite3_free(plain);
+    if (ok) d->doc->incomplete=!ready;
+  // @relation(RF-SW-DOC-001, RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_end)
   }
-  *out=0;
+  if (!ok) {
+    mail_document_clear(d); p->mail.status="Message unavailable"; return;
+  }
+  p->mail.status=NULL;
   mail_reflow(p,width);
+  if (previous>0) p->lv.pos=fmin(previous,fmax(0,p->count-1)*MAIL_LINE_HEIGHT);
 }
 
 static void mail_document_draw(App *app,const RFMailDocument *d,int row,int x,int y,int width)
 {
+  if (row>=d->header_rows) {
+    document_row(app,d->doc,row-d->header_rows,x+20,y,width-40,NULL,NULL);
+    return;
+  }
   size_t start=d->lines[row], end=d->lines[row+1];
   if (start+1==d->body) {
     rf_fill(app->renderer,(SDL_Rect){x+20,y+11,width-40,1},app->theme->edge);

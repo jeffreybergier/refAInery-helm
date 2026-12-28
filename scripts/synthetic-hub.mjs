@@ -3,6 +3,38 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
+
+// The synthetic peer publishes complete pages, including the empty body.
+// It never contacts a provider or derives a token from application data.
+export function reading(markdown) {
+  const profile = 'rf-md-1', assets = [];
+  const revision = createHash('sha256').update(JSON.stringify([profile, markdown, assets])).digest('hex');
+  return {profile, state:'ready', assets, revision, bytes:Buffer.byteLength(markdown),
+    offset:0, nextOffset:null, markdown};
+}
+
+// Build scalar-aligned pages for the connected transfer fixtures. The
+// revision covers the complete body, not just the current page.
+export function pagedReading(markdown) {
+  const full = reading(markdown), data = Buffer.from(markdown,'utf8');
+  return {
+    revision:full.revision,
+    page(offset=0) {
+      if (full.bytes>2*1024*1024) return {profile:full.profile,state:'oversized'};
+      if (!Number.isInteger(offset) || offset<0 || offset>data.length ||
+          (offset===data.length && offset!==0) || (data[offset]&0xc0)===0x80) return null;
+      let end = Math.min(offset+64*1024,data.length);
+      while ((data[end]&0xc0)===0x80) end--;
+      return {...full,markdown:data.toString('utf8',offset,end),offset,nextOffset:end<data.length?end:null};
+    }
+  };
+}
+
+export function messageDocument(message) {
+  const parts = message.parts?.map(part => part.text === undefined ? part : {document:reading(part.text)});
+  return {...message, document:reading(message.text ?? ''), ...(parts && {parts})};
+}
 
 export const session = '1'.repeat(64), room = '!helm:fixture.test';
 // --- service-filter fixture: extra provider rooms (additive, distinct ids) ---
@@ -51,7 +83,7 @@ function pngChunk(type, data) {
   crc.writeUInt32BE(crc32(body));
   return Buffer.concat([len, body, crc]);
 }
-function solidPng([r, g, b], size = 8) {
+export function solidPng([r, g, b], size = 8) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(size, 0);
   header.writeUInt32BE(size, 4);
@@ -120,7 +152,7 @@ const threadPageTwo = 'thread-page-2';
 // --- END fixture thread replies ---
 
 let revision = 1;
-const transcriptCursor = `1.1.${'a'.repeat(64)}.${'b'.repeat(64)}`;
+const transcriptCursor = `1.1.${'a'.repeat(43)}.${'b'.repeat(43)}`;
 const state = { slowAck };
 const { openOutbox } = await import(pathToFileURL(resolve(noc, '../refAInery-mess/source/outbox.mjs')));
 // --- BEGIN send-status fixture (slice 8): a definitely-rejected send and
@@ -177,10 +209,12 @@ const hub = {
       return { result: { usage: { records: 42 }, spanMs: 5000, activity: { padding: 'x'.repeat(70000) } } };
     if (method === 'floor.sessionOperation' && input.op === 'detail' && input.key === session) {
       const query = new URLSearchParams(input.query);
-      if (query.get('format') !== 'text' || (query.has('after') && query.has('offset'))) return { status: 400 };
+      const documents = query.get('format') === 'doc-v1';
+      if ((!documents && query.get('format') !== 'text') || (query.has('after') && query.has('offset'))) return { status: 400 };
       const unchanged = query.get('after') === transcriptCursor;
       return { result: { entries: unchanged ? [] : [{ line: 1, title: 'Fixture operator', body: [
-        { format: 'plain', text: 'A cached FLOOR transcript' },
+        documents ? {format:'document', document:reading('A cached FLOOR transcript')} :
+          { format: 'plain', text: 'A cached FLOOR transcript' },
       ] }], nextOffset: null, cursor: transcriptCursor, canReply: true,
       ...(query.has('after') && { reset: !unchanged, deltaMore: false }) } };
     }
@@ -201,11 +235,23 @@ const hub = {
   },
   callModule: async (module, method, input) => {
     if (module !== 'mess') return { status: 404 };
+    if (input.format === 'doc-v1' && ['mess.history','mess.event','mess.relations'].includes(method)) {
+      const {format, ...params} = input;
+      const response = await hub.callModule(module,method,params);
+      if (!response.result || input.kind === 'reactions') return response;
+      if (method === 'mess.event') return {result:messageDocument(response.result)};
+      const key = method === 'mess.history' ? 'messages' : 'items';
+      return {result:{...response.result,[key]:response.result[key].map(messageDocument)}};
+    }
+    if (method === 'mess.mail' && input.action==='read' && input.input.account==='Cached mail' &&
+        input.input.mailbox==='f' && input.input.id==='1')
+      return {result:{id:'1',subject:'Cached subject',date:'2026-12-27',from:[{email:'test@example.org'}],
+        document:reading('Offline letter')}};
     if (method === 'mess.mail' && input.action==='sync') {
       const key='a'.repeat(64), ref='b'.repeat(64), q=input.input;
       if (q.page===key) return {result:{messages:[{id:'1',subject:'Cached subject',date:'2026-12-27',
         from:[{email:'test@example.org'}],hydrate:true,ref}]}};
-      if (q.bodies===ref) return {result:{bodies:[{ref,text:'Offline letter',html:'<script>ignored</script>'}]}};
+      if (q.bodies===ref) return {result:{bodies:[{ref,document:reading('Offline letter')}]}};
       if (q.since===key) return {result:{unchanged:true}};
       const folders=[
         {id:'year',name:'Archive - 2026'}, {id:'trash',name:'Deleted Messages',role:'trash'},
@@ -213,7 +259,7 @@ const hub = {
         {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
         {id:'f',name:'Local inbox',role:'inbox',pages:[{key,archive:false}]}
       ].map(folder=>({pages:[],...folder}));
-      return {result:{revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
+      return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
     }
     if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
         input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};

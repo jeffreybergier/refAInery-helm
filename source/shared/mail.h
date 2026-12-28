@@ -6,6 +6,7 @@ typedef enum { CHAT_LIST, MESS_MENU, MAIL_ACCOUNTS, MAIL_FOLDERS, MAIL_LIST, MAI
                REC_SOURCES, REC_ITEMS, REC_READER, REC_MEDIA } RFWorkspace;
 typedef struct {
   RFWorkspace kind;
+  int thread; /* One-based member, zero for the selected message. */
   int link_read; /* Require a fresh, scoped response for external navigation. */
   char account[RF_ID_SIZE], folder[RF_ID_SIZE], key[RF_ID_SIZE];
 } RFMailQuery;
@@ -18,7 +19,10 @@ typedef struct {
   char *text;
   unsigned *lines;
   size_t capacity, meta, body;
-  int width;
+  int width,header_rows;
+  RFDocState state;
+  char member_folder[RF_ID_SIZE], member_key[RF_ID_SIZE];
+  struct RFMarkdown *doc;
 } RFMailDocument;
 typedef enum { MAIL_IDLE, MAIL_SEEN, MAIL_TRASH, MAIL_ARCHIVE, MAIL_DRAFT, MAIL_REVIEW, MAIL_QUEUE } RFMailOp;
 enum { MAIL_TO, MAIL_SUBJECT, MAIL_BODY, MAIL_FIELDS };
@@ -38,12 +42,12 @@ typedef struct {
 typedef struct {
   RFMailDocument document;
   RFMailDraft *draft;
-  int field, confirming, local, unread;
+  int field, confirming, local, unread, members;
   RFMailOp pending;
   char token[128];
   RFMailQuery query;
   RFMailRow *rows;
-  int count, capacity, loading;
+  int count, capacity, loading, cached_only, follow_cache;
   unsigned revision;
   char next[RF_ID_SIZE], folder_name[RF_TITLE_SIZE];
   const char *status;

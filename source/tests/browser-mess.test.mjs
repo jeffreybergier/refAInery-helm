@@ -3,18 +3,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createPatStore } from '../../../refAInery-noc/source/pats.js';
-import { listenForWebListeners } from '../../../refAInery-noc/source/web.js';
+import { messageDocument, reading } from '../../scripts/synthetic-hub.mjs';
 
 const pw = async (...args) => JSON.parse((await promisify(execFile)(join(homedir(), '.local/bin/pw'), args,
   { timeout: 15_000 })).stdout);
-const pat = `rfn_${'1'.repeat(64)}`;
+const pat = `rfn_${randomBytes(32).toString('hex')}`;
+
+// Cookies are host-scoped, not port-scoped. Keep the protected test from
+// replacing a real localhost NOC login in pw's persistent browser profile.
+const webModule = new URL('../../../refAInery-noc/source/web.js',import.meta.url).href;
+const cookieName = 'rfntest_'+randomUUID().replaceAll('-','');
+const hook = registerHooks({load(url,context,next) {
+  const loaded = next(url,context);
+  if (url!==webModule) return loaded;
+  const source = Buffer.from(loaded.source).toString();
+  assert.equal(source.match(/\brfn_session\b/g)?.length,2,'review fixture cookie isolation after NOC changes');
+  return {...loaded,source:source.replaceAll('rfn_session',cookieName)};
+}});
+const {listenForWebListeners} = await import(webModule).finally(()=>hook.deregister());
 const room = '!helm-browser:fixture.test';
 const key = '2'.repeat(64);
 const artwork = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC';
@@ -47,7 +63,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
           const tier = query.get('tier');
           seen.tiers.push(tier);
           return { result: { cursor: `tier-${tier}`, entries: query.has('after') ? [] : [
-            { line: 1, title: 'User', body: [{ text: 'Hello' }] },
+            { line: 1, title: 'User', body: [{ format: 'document', document: reading('Hello') }] },
           ] } };
         }
       }
@@ -68,11 +84,11 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
       if (method === 'mess.history') {
         seen.history.push(params.id);
         if (cachedOnly) return {status: 503};
-        return { result: { messages: [{ id: '$welcome', sender: 'Fixture correspondent',
+        return { result: { messages: [messageDocument({ id: '$welcome', sender: 'Fixture correspondent',
           timestamp: 1_750_000_000_000, text: 'Shared MESS history',
           media: { kind: 'image', name: 'photo.png', available: true },
           parts: [{ text: 'Shared MESS ' }, { emoji: '🎉', available: true }, { text: 'history' }],
-        }], next: null } };
+        })], next: null } };
       }
       if (method === 'mess.send') {
         seen.sent.push(params);
@@ -91,8 +107,15 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
       return { status: 404 };
     },
   };
-  const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats,
-    helmDirectory: resolve(import.meta.dirname, '../../build/wasm-preview') });
+  // Exercise the non-instrumented preview, without requesting persistent
+  // storage for the temporary origin or editing the existing bundle.
+  const helmDirectory = await mkdtemp(join(tmpdir(),'helm-listener-'));
+  t.after(()=>rm(helmDirectory,{recursive:true,force:true}));
+  await cp(resolve(import.meta.dirname,'../../build/wasm-preview'),helmDirectory,{recursive:true});
+  const storage = join(helmDirectory,'noc-storage.mjs');
+  await writeFile(storage,(await readFile(storage,'utf8'))
+    .replace('navigator.storage?.persist?.().catch(() => {});',''));
+  const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats, helmDirectory });
   t.after(listeners.close);
   const origin = `http://localhost:${listeners.web.port}`;
   assert.equal((await fetch(`${origin}/api/context`)).status, 401);
@@ -104,8 +127,10 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
       headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ pat }) });
     assert.equal(login.status, 303);
+    const cookie = login.headers.get('set-cookie');
+    assert.ok(cookie?.startsWith(cookieName+'='),'refusing to set a non-isolated cookie in pw');
     const bootstrap = createServer((req, res) => {
-      res.writeHead(303, { Location: `${origin}/`, 'Set-Cookie': login.headers.get('set-cookie') }).end();
+      res.writeHead(303, { Location: `${origin}/`, 'Set-Cookie': cookie }).end();
     });
     bootstrap.listen(0, '127.0.0.1');
     await once(bootstrap, 'listening');

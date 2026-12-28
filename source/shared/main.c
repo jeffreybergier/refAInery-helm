@@ -1522,6 +1522,8 @@ static int hit(App *app, int x, int y)
     RFListModel model = make_model(&rc);
     int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,
                            list_height(app));
+    if (i>=0 && p->module==RF_MESS && row_source(app).kind==RF_ROWS_ENTRIES &&
+        !chat_bubble_hit(app,i,x,y)) return ELEM_NONE;
     if (i >= 0) return ELEM_ROWS + i;
   }
   return ELEM_NONE;

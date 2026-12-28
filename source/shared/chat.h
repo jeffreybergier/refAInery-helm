@@ -275,6 +275,27 @@ static void chat_measure(App *app, int area)
   v->drag_anchor += v->pos - prior;
 }
 
+static SDL_Rect chat_bubble(const RFListView *v,int i,int mine,int width,int y)
+{
+  int w=v->bubble[i],date=v->date[i] ? 25 : 0;
+  return (SDL_Rect){mine ? width-14-w : 14,y+date,w,v->offset[i+1]-v->offset[i]-4-date};
+}
+
+/* The row still accepts scroll gestures, but only its bubble activates. */
+static int chat_bubble_hit(App *app,int row,int x,int y)
+{
+  Pane *p=app->pane;
+  const RFListView *v=&p->lv;
+  int i=(int)(row-v->first);
+  if (i<0 || i>=v->measured) return 0;
+  int k=rf_rows_slot(row_source(app),p->count-1-row);
+  if (row<p->count && k<0) return 0;
+  int mine=row>=p->count || p->win_entries[k].from_me;
+  int top=list_top(app)+rf_list_y(v,row,row_height(app))-(int)v->pos;
+  SDL_Rect box=chat_bubble(v,i,mine,app->width,top);
+  return x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h;
+}
+
 static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFTheme *theme)
 {
   App *app = rc->app;
@@ -287,16 +308,16 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   const RFEntry *e = row < view->count ? &view->rows.entries[k] : NULL;
   const RFSend *send = e ? NULL : &view->rows.pending[view->pending_n - 1 - (row - view->count)];
   int floor = view->module == RF_FLOOR;
-  int mine = !e || (floor ? floor_mine(e) : e->from_me), w = v->bubble[i], art = chat_art_height(e, send);
-  int x = dx + (mine ? width - 14 - w : 14);
-  int bottom = y + v->offset[i+1] - v->offset[i] - 4;
+  int mine = !e || (floor ? floor_mine(e) : e->from_me), art = chat_art_height(e, send);
+  SDL_Rect bubble=chat_bubble(v,i,mine,width,y);
+  int x=dx+bubble.x,w=bubble.w,bottom=bubble.y+bubble.h;
   struct tm tm = chat_time(e ? (floor ? e->occurred_ms : e->key.time) : send->created);
   char label[128] = "";
   if (v->date[i]) {
     strftime(label, sizeof label, "%a, %b %d, %Y", &tm);
     rf_label(&app->ui, label, dx + width/2 - 56, y + 4, 145, 1, RF_CAPTION);
-    y += 25;
   }
+  y=bubble.y;
   RFMarkdown *doc=e && !rc->outgoing && app->pane->documents[k].serial ? app->pane->documents+k : NULL;
   if (floor && compact_card(e) && !doc) {
     int spawn = !strcmp(e->card, "spawn");

@@ -30,6 +30,30 @@ test('first click after Done opens the selected chat message without a second ta
   },{documentProbe:true});
 });
 
+test('MESS ignores clicks and double-clicks beside incoming and outgoing bubbles', {timeout:60000}, async()=>{
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.open('Fixture MESS');
+    await d.label('Refused attachment');
+    await d.wheel(-4000);
+    const s=await d.wait(s=>s.panes.at(-1)?.pos===0,'conversation at top');
+    const fragment=await d.fragment();
+    for (const [label,x] of [['The quoted root message',s.width-40],['MESS message',40]]) {
+      const l=match(s,label);
+      for (const double of [false,true]) {
+        await d.at(x,l.y+l.h/2,{double});
+        await delay(400);
+        assert.ok(!done(await d.state()),`reader opened beside ${label}`);
+        assert.equal(await d.fragment(),fragment);
+        assert.deepEqual(await d.documentCalls(),[]);
+      }
+    }
+    const root=match(s,'The quoted root message');
+    await d.drag(s.width-40,root.y+root.h/2,0,-40);
+    await d.wait(s=>!done(s) && s.panes.at(-1)?.pos>0,'scroll from the blank margin');
+    noMutation(f);
+  },{documentProbe:true});
+});
+
 test('MESS bubble padding copies on double-click and expands on single click', {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.open('Fixture MESS');

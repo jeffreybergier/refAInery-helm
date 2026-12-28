@@ -41,7 +41,12 @@ static int navigation_url(const Pane *p,char *url)
     r.kind=(RFDestination)(LINK_MAIL+p->workspace-MAIL_ACCOUNTS);
     strcpy(r.id[0],q->account);
     strcpy(r.id[1],q->folder);
-    if (r.kind==LINK_EMAIL) strcpy(r.id[2],q->key);
+    if (r.kind==LINK_EMAIL && q->thread) {
+      const RFMailDocument *d=&p->mail.document;
+      if (p->mail.status || !*d->member_key || !*d->member_folder) return 0;
+      strcpy(r.id[1],d->member_folder);
+      strcpy(r.id[2],d->member_key);
+    } else if (r.kind==LINK_EMAIL) strcpy(r.id[2],q->key);
   }
   return rf_route_format(&r,url);
 }

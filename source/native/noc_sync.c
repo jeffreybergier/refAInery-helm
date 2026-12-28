@@ -494,12 +494,14 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
       field = "messages";
       path = sqlite3_mprintf("/api/mess/mail/list?account=%s&mailbox=%s%s%s",account,folder,*key ? "&page=" : "",key); break;
     case MAIL_READ:
+      // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=line, role=Implementation)
+      if (q->thread) return rf_noc_mail_thread(noc,db,q->account,q->key) ? 2 : 0;
       field = NULL;
       path = sqlite3_mprintf("/api/mess/mail/read?account=%s&mailbox=%s&id=%s&format=doc-v1",account,folder,key); break;
     default: return 0;
   }
   if (!field) {
-    int ok=mail_read(noc,db,path,q,q->account);
+    int ok=mail_read(noc,db,path,q,q->account,NULL);
     sqlite3_free(path);
     return ok ? 2 : 0;
   }
@@ -687,7 +689,7 @@ static void release_replies(RFReplyPending *rows, size_t n)
  * Worker thread. */
 static int fetch_thread_replies(const RFNoc *noc, const char *thread,
                                 const char *root, RFReplyPending *pending,
-                                size_t *pending_n, size_t cap, size_t *remaining)
+                                size_t *pending_n, size_t cap, size_t *remaining,long *status)
 {
   char target[3 * RF_ID_SIZE], enc[3 * RF_ID_SIZE];
   char cursor[RF_CURSOR_SIZE] = "", encoded[3 * RF_CURSOR_SIZE];
@@ -715,7 +717,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
     cJSON_ArrayForEach(item, items) {
       if (added >= THREAD_ITEM_CAP || *pending_n >= cap) break;
       RFReplyPending *slot=&pending[*pending_n];
-      if (!str(item,"sender") || !history_documents(noc,RF_MESS,thread,item,0,0,remaining,NULL) ||
+      if (!str(item,"sender") || !history_documents(noc,RF_MESS,thread,item,0,0,remaining,status) ||
           !utf8_copy(slot->root,sizeof slot->root,root) || !(slot->item=cJSON_Duplicate(item,1))) {
         cJSON_Delete(value);
         return 0;
@@ -840,11 +842,19 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     for (size_t i = 0; i < root_n; ++i) {
       if (replies_n >= THREAD_CAP) break;
       size_t before=replies_n;
-      if (fetch_thread_replies(noc, thread, roots[i], replies, &replies_n,
-                               THREAD_CAP, &remaining) &&
-          fetched_roots_n < THREAD_MSG_CAP)
-        fetched_roots[fetched_roots_n++] = roots[i];
-      else while (replies_n>before) cJSON_Delete(replies[--replies_n].item);
+      size_t budget=remaining;
+      for (int attempt=0;attempt<2;++attempt) {
+        long reply_status=0;
+        if (fetch_thread_replies(noc,thread,roots[i],replies,&replies_n,
+                                 THREAD_CAP,&remaining,&reply_status)) {
+          fetched_roots[fetched_roots_n++]=roots[i];
+          break;
+        }
+        while (replies_n>before) cJSON_Delete(replies[--replies_n].item);
+        if (reply_status!=409) break;
+        /* A changed piece invalidates the root's entire staged sequence. */
+        remaining=budget;
+      }
     }
   }
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
@@ -900,21 +910,19 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
         /* Encode parts once here so the render loop never parses JSON. */
         char flat[RF_TEXT_SIZE];
         RFPartsOut parts_out;
-        rf_parts_init(&parts_out, flat, sizeof flat);
-        if (cJSON_IsArray(parts)) {
+        /* Keep artwork indices even when text exceeds the flat preview.
+         * Full text lives in documents; an empty text slot still counts. */
+        for (int compact=0;compact<=1;++compact) {
+          rf_parts_init(&parts_out,flat,sizeof flat);
           const cJSON *part;
-          cJSON_ArrayForEach(part, parts) {
-            const char *ptext = get(part,"document") ? str_or(get(part,"document"),"markdown") : NULL;
-            const char *emoji = str(part, "emoji");
-            int rc = ptext ? rf_parts_add_text(&parts_out, ptext) : emoji ?
-              rf_parts_add_emoji(&parts_out, emoji, cJSON_IsTrue(get(part, "available"))) : 0;
-            if (rc) {
-              /* Never paint a partial sequence with shifted artwork indices.
-               * The separately stored full message remains readable. */
-              flat[0] = 0;
-              break;
-            }
+          cJSON_ArrayForEach(part,parts) {
+            const char *emoji=str(part,"emoji");
+            int rc=emoji ? rf_parts_add_emoji(&parts_out,emoji,cJSON_IsTrue(get(part,"available"))) :
+              rf_parts_add_text(&parts_out,compact ? "" : str_or(get(part,"document"),"markdown"));
+            if (rc) break;
           }
+          if (!part) break;
+          flat[0]=0; /* Never paint a partial sequence. */
         }
         ok = rf_store_entry_meta(db, module, thread, id, edited, redacted,
                                  thread_root ? thread_root : "", kind, name,

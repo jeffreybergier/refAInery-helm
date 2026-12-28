@@ -17,6 +17,7 @@ static int mail_sql(RFStore *db, const char *fmt, ...)
 static int mail_schema(RFStore *db)
 {
   return sql(db,
+    "CREATE TABLE IF NOT EXISTS mail_thread_members(a TEXT,root TEXT,pos INTEGER,f TEXT,id TEXT,PRIMARY KEY(a,root,pos));"
     "CREATE TABLE IF NOT EXISTS mail_state(revision TEXT PRIMARY KEY);"
     "CREATE TABLE IF NOT EXISTS mail_catalog(a TEXT,f TEXT,title TEXT,role TEXT,PRIMARY KEY(a,f));"
     "DELETE FROM mail_state WHERE EXISTS(SELECT 1 FROM mail_catalog WHERE f='' AND role='Mailboxes');"
@@ -39,6 +40,7 @@ static int mail_prune(RFStore *db)
     "ORDER BY (SELECT max(rowid) FROM mail_items WHERE page=k) DESC LIMIT -1 OFFSET 500);"
     "DELETE FROM mail_items WHERE page NOT IN (SELECT k FROM mail_pages WHERE ready=1);"
     "DELETE FROM mail_bodies WHERE ref NOT IN (SELECT ref FROM mail_items);"
+    "DELETE FROM mail_thread_members WHERE a NOT IN (SELECT a FROM mail_catalog WHERE f='' AND role='local');"
     "DELETE FROM documents WHERE module=4 AND (owner NOT IN (SELECT a FROM mail_catalog) OR "
     "(ref!='' AND NOT EXISTS(SELECT 1 FROM mail_items i JOIN mail_pages p ON p.k=i.page "
     "WHERE i.ref=documents.ref AND p.a=owner AND p.f=box AND i.id=documents.id)));");
@@ -207,7 +209,7 @@ static int thread_member(RFMailQuery *target,const cJSON *row)
 }
 
 // @relation(RF-SW-MAIL-DOC-001, scope=line, role=Implementation)
-static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQuery *exact,const char *account)
+static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQuery *exact,const char *account,const char *root)
 {
   if (!path || !mail_schema(db)) return 0;
   for (int attempt=0;attempt<2;++attempt) {
@@ -220,7 +222,10 @@ static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQ
     RFMailQuery target={.kind=MAIL_READ};
     if (exact) target=*exact;
     else utf8_copy(target.account,sizeof target.account,account);
-    if (exact && (status==401 || status==403 || status==404)) mail_revoke(db,exact);
+    if (status==401 || status==403 || status==404) {
+      if (exact) mail_revoke(db,exact);
+      else mail_sql(db,"DELETE FROM mail_thread_members WHERE a=%Q AND root=%Q",account,root);
+    }
     size_t left=32u*1024u*1024u;
     for (const cJSON *row=first;ok && row;row=row->next) {
       cJSON *value=cJSON_GetObjectItemCaseSensitive(row,"document");
@@ -236,8 +241,14 @@ static int mail_read(const RFNoc *noc,RFStore *db,const char *path,const RFMailQ
       else if (status==401 || status==403 || status==404) mail_revoke(db,&target);
     }
     if (ok && rf_store_begin(db)==SQLITE_OK) {
-      for (const cJSON *row=first;ok && row;row=row->next)
-        if (exact || thread_member(&target,row)) ok=mail_exact(db,&target,row);
+      int pos=0;
+      if (!exact) ok=mail_sql(db,"DELETE FROM mail_thread_members WHERE a=%Q AND root=%Q",account,root);
+      for (const cJSON *row=first;ok && row;row=row->next) {
+        int placed=exact || thread_member(&target,row);
+        if (placed) ok=mail_exact(db,&target,row);
+        if (ok && !exact) ok=mail_sql(db,"INSERT INTO mail_thread_members VALUES(%Q,%Q,%d,%Q,%Q)",
+          account,root,++pos,placed ? target.folder : "",placed ? target.key : "");
+      }
       ok=finish(db,ok && mail_trim(db));
     } else ok=0;
     cJSON_Delete(doc);
@@ -252,7 +263,7 @@ int rf_noc_mail_thread(const RFNoc *noc,RFStore *db,const char *account,const ch
   if (!account || !*account || !id || !*id || strlen(account)>=RF_ID_SIZE || strlen(id)>=RF_ID_SIZE ||
       !encode(a,sizeof a,account) || !encode(key,sizeof key,id)) return 0;
   char *path=sqlite3_mprintf("/api/mess/mail/thread?account=%s&id=%s&format=doc-v1",a,key);
-  int ok=mail_read(noc,db,path,NULL,account);
+  int ok=mail_read(noc,db,path,NULL,account,id);
   sqlite3_free(path);
   return ok;
 }
@@ -316,11 +327,21 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
   if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,role FROM mail_catalog WHERE f='' ORDER BY rowid");
   if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf("SELECT f,title,role FROM mail_catalog WHERE a=%Q AND f!='' ORDER BY role='inbox' DESC,rowid",q->account);
   /* Subject, reading body, literal envelope, and explicit state. */
-  if (q->kind==MAIL_READ) query=sqlite3_mprintf(
+  /* Select a single member without materializing every body. A missing
+   * placement keeps its position but cannot resolve another box's body. */
+  if (q->kind==MAIL_READ && q->thread) query=sqlite3_mprintf(
+    "SELECT d.title,d.markdown,trim(t.f||'  '||coalesce(d.subtitle,'')),coalesce(d.state,%d),"
+    "(SELECT count(*) FROM mail_thread_members WHERE a=t.a AND root=t.root),t.f,t.id "
+    "FROM mail_thread_members t LEFT JOIN documents d ON d.module=4 AND d.owner=t.a "
+    "AND d.box=t.f AND d.id=t.id AND d.slot=-1 AND d.profile='rf-md-1' "
+    "AND d.ref=coalesce((SELECT i.ref FROM mail_pages p JOIN mail_items i ON i.page=p.k "
+    "WHERE p.a=t.a AND p.f=t.f AND i.id=t.id ORDER BY p.old LIMIT 1),'') "
+    "WHERE t.a=%Q AND t.root=%Q AND t.pos=%d",RF_DOC_UNAVAILABLE,q->account,q->key,q->thread);
+  else if (q->kind==MAIL_READ) query=sqlite3_mprintf(
     "WITH current AS (SELECT i.title,i.subtitle,i.ref FROM mail_pages p JOIN mail_items i ON i.page=p.k "
     "WHERE p.a=%Q AND p.f=%Q AND i.id=%Q ORDER BY p.old LIMIT 1) "
     "SELECT d.title,d.markdown,d.subtitle,d.state FROM documents d WHERE module=4 AND owner=%Q AND box=%Q "
-    "AND id=%Q AND profile='rf-md-1' AND (ref=(SELECT ref FROM current) OR (ref='' AND NOT EXISTS(SELECT 1 FROM current))) "
+    "AND id=%Q AND slot=-1 AND profile='rf-md-1' AND (ref=(SELECT ref FROM current) OR (ref='' AND NOT EXISTS(SELECT 1 FROM current))) "
     "UNION ALL SELECT i.title,coalesce(b.body,''),i.subtitle,CASE WHEN b.body IS NULL OR (b.body='' AND b.html!='') "
     "THEN %d ELSE 0 END FROM current i JOIN mail_bodies b USING(ref) LIMIT 1",
     q->account,q->folder,q->key,q->account,q->folder,q->key,RF_DOC_UNAVAILABLE);

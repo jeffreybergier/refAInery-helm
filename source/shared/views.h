@@ -88,6 +88,10 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     if (v->screen == LIST && v->module == RF_MESS) {
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
+      if (column->workspace==MAIL_READ && column->mail.query.thread)
+        heading=column->mail.members ? column->title : "Thread";
+      if (column->workspace==MAIL_READ && column->mail.cached_only && !column->mail.status &&
+          !column->mail.query.thread) heading="Cached message";
       if (column->workspace==MAIL_READ && column->mail.draft)
         heading=column->mail.draft->forward ? "Forward" : "Reply";
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
@@ -187,7 +191,8 @@ static void draw_pane(App *app)
     if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
       hint=p->view_root[0] ? "Thread · read only" : app->writable ?
         "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
-    if (p->workspace==MAIL_READ && !mail_writable(app,p)) hint="Mail · read only";
+    if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
+      hint="Mail · read only";
     if (p->module==RF_REC && p->screen==LIST) {
       if (!p->count) rf_label(&app->ui,"No articles here",24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
       hint=app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ? "Offline · Cached articles" :

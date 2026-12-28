@@ -112,6 +112,7 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   int pieces=0,ok=1;
   ArtSlots art={0};
   if (!floor && *e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
+  // @relation(RF-SW-DOC-001, scope=range_start, role=Implementation)
   if (e->doc_state!=RF_DOC_STALE) {
     for (;pieces<1024;pieces++) {
       char *value=NULL;
@@ -144,6 +145,8 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
     ok=(!floor || stale) && strlen(text)<=(size_t)limit &&
        rf_md_piece(d,text,e->doc_state==RF_DOC_READY,0);
   }
+  // @relation(RF-SW-DOC-001, scope=range_end)
+  d->has_pieces=pieces>0;
   if (ok && pieces<1024 && rf_md_reflow(d,width,NULL)) return 1;
   rf_markdown_clear(d);
   const char *fallback=compact ? (*e->preview ? e->preview : "Open full document") : "Document unavailable";
@@ -183,7 +186,8 @@ static void document_revalidate(App *a)
           valid=0;
       }
     }
-    if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] || p->module==RF_FLOOR)) {
+    if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] ||
+                  r->doc.has_pieces || p->module==RF_FLOOR)) {
       r->state=item.doc_state;
       rf_markdown_clear(&r->doc);
       valid=entry_document(a,&r->doc,&item,body,a->width,0);

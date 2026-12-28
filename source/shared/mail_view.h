@@ -92,6 +92,8 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   m->query.kind = kind;
   snprintf(m->query.key,sizeof m->query.key,"%s",key);
   m->loading = 0;
+  m->cached_only=m->follow_cache=0;
+  if (kind==MAIL_READ) mail_document_clear(&m->document);
   rf_list_reset(&p->lv);
   m->count = 0;
   m->next[0] = 0;
@@ -104,6 +106,7 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
     if (cached && kind!=MAIL_READ) { app->dirty=1; return; }
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
     if (m->loading) app->mail_pending=p;
+    m->cached_only=cached && !m->loading;
     if (!cached) m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
   }
 #endif
@@ -136,12 +139,25 @@ static int mail_project(App *app,Pane *p,int legacy)
   if (rc!=SQLITE_ROW && !(legacy && rc==SQLITE_DONE)) { sqlite3_finalize(s); return 0; }
   int ok=1;
   p->pressed=ELEM_NONE;
+  // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
   if (m->query.kind == MAIL_READ) {
-    if (rc==SQLITE_ROW)
+    if (rc==SQLITE_ROW) {
+      m->follow_cache=!legacy;
+      if (m->query.thread) {
+        m->members=sqlite3_column_int(s,4);
+        snprintf(p->title,sizeof p->title,"%s %d of %d",m->cached_only ? "Cached" : "Thread",
+                 m->query.thread,m->members);
+      }
       mail_document_open(p,app->width,(const char *)sqlite3_column_text(s,0),
         (const char *)sqlite3_column_text(s,2),(const char *)sqlite3_column_text(s,1),
         legacy ? RF_DOC_STALE : (RFDocState)sqlite3_column_int(s,3));
-    else m->status="Message unavailable";
+      if (m->query.thread && !m->status) {
+        RFMailDocument *d=&m->document;
+        sqlite3_snprintf(sizeof d->member_folder,d->member_folder,"%s",sqlite3_column_text(s,5));
+        sqlite3_snprintf(sizeof d->member_key,d->member_key,"%s",sqlite3_column_text(s,6));
+      }
+    } else m->status="Message unavailable";
+  // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_end)
   } else {
     m->count=0;
     m->next[0]=0;
@@ -194,6 +210,15 @@ static int mail_project(App *app,Pane *p,int legacy)
   return 1;
 }
 
+static void mail_unavailable(Pane *p)
+{
+  mail_document_clear(&p->mail.document);
+  rf_list_reset(&p->lv);
+  p->count=1;
+  p->mail.members=0;
+  p->mail.status=p->mail.query.thread ? "Thread unavailable" : "Message unavailable";
+}
+
 static void mail_complete(App *app,int legacy)
 {
   Pane *p=app->mail_pending;
@@ -201,13 +226,17 @@ static void mail_complete(App *app,int legacy)
   if (!p || !p->mail.loading) return;
   RFMailView *m=&p->mail;
   m->loading=0;
+  m->cached_only=!strcmp(app->outcome_buf,"MAIL FAILED");
   if (m->query.link_read) {
     /* A denied or missing target must not fall back to a stale body. */
     m->query.link_read=0;
     if (!strcmp(app->outcome_buf,"MAIL CACHED") && mail_project(app,p,0)) return;
     if (legacy && m->query.kind!=MAIL_READ && mail_project(app,p,1)) return;
   } else if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
-  m->status=m->query.kind==MAIL_READ ? "Message unavailable" : "Mail unavailable — retry";
+  if (m->query.kind==MAIL_READ) {
+    m->follow_cache=0;
+    mail_unavailable(p);
+  } else m->status="Mail unavailable — retry";
   app->dirty=1;
 }
 
@@ -233,8 +262,15 @@ static void mail_updates(App *app)
   if (app->leaf==READER_DEPTH) {
     RFMailView *reader=&app->panes[READER_DEPTH].mail;
     RFMailView *list=&app->panes[READER_DEPTH-1].mail;
-    if (reader->revision==list->revision) return;
+    if (reader->revision==list->revision || reader->loading || reader->draft || reader->pending) return;
     reader->revision=list->revision;
+    /* Follow replacements only after this exact selection was admitted.
+     * Never resurrect a denied external navigation from a later list poll. */
+    Pane *p=&app->panes[READER_DEPTH];
+    if (reader->follow_cache && !mail_project(app,p,0)) {
+      mail_unavailable(p);
+      app->dirty=1;
+    }
     for (int i=0;i<list->count;++i) if (!strcmp(list->rows[i].id,reader->query.key)) {
       if (reader->unread!=list->rows[i].unread) app->panes[READER_DEPTH].pressed=ELEM_NONE;
       reader->unread=list->rows[i].unread;

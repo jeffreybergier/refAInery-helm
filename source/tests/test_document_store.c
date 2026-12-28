@@ -1,4 +1,5 @@
 #include "noc_outbox.h"
+#include "parts.h"
 #include <assert.h>
 #include <cJSON.h>
 #include <stdio.h>
@@ -59,6 +60,8 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *
 {
   (void)n;
   assert(!body && sqlite3_get_autocommit(db.db) && strstr(path,"format=doc-v1"));
+  if (strstr(path,"/mail/thread"))
+    assert(!strcmp(path,"/api/mess/mail/thread?account=a&id=group&format=doc-v1"));
   if (denied) { r->status=403; return 1; }
   if (split) return transfer(path,r);
   if (large) {
@@ -81,6 +84,9 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *
     return 1;
   }
   const char *value=head;
+  if (strstr(path,"kind=thread"))
+    value="{\"items\":[{\"id\":\"e\",\"sender\":\"S\",\"text\":\"literal\",\"document\":" FIRST "}]}";
+  if (strstr(path,"kind=reactions")) value="{\"items\":[]}";
   if (strstr(path,"revision=")) {
     assert(strstr(path,"revision=" REV "&offset=3"));
     assert(strstr(path,"&line=23&card=1&piece=1") || strstr(path,"/event?id=t&event=e") || strstr(path,"/content?account=a&mailbox=f&id=e"));
@@ -143,6 +149,13 @@ int main(void)
   assert(!rf_noc_history(&n,&db,RF_MESS,"t"));
   expect(RF_DOC_READY,"**A reply**");
   tail=good;
+  head="{\"messages\":[{\"id\":\"$root\",\"sender\":\"S\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"pending\"}}]}";
+  conflict=1;
+  assert(rf_noc_history(&n,&db,RF_MESS,"t"));
+  char *reply=rf_store_body(&db,RF_MESS,"t","$root","e");
+  assert(reply && !strcmp(reply,"**A reply**"));
+  sqlite3_free(reply);
+  // @relation(RF-SW-TEST-MAIL-DOC-001, scope=range_start, role=Test)
   head="{\"id\":\"e\",\"subject\":\"Title\",\"document\":" FIRST "}";
   RFMailQuery q={.kind=MAIL_READ,.account="a",.folder="f",.key="e"};
   assert(rf_noc_mail(&n,&db,&q)==2);
@@ -164,7 +177,26 @@ int main(void)
 
   head="{\"messages\":[{\"mailbox\":\"f\",\"id\":\"e\",\"document\":" FIRST "},"
        "{\"mailbox\":\"other\",\"id\":\"e\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"attachment-only\"}}]}";
-  assert(rf_noc_mail_thread(&n,&db,"a","group"));
+  RFMailQuery thread={.kind=MAIL_READ,.account="a",.folder="f",.key="group",.thread=1};
+  assert(rf_noc_mail(&n,&db,&thread)==2);
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,4)==2);
+  assert(!strcmp((const char *)sqlite3_column_text(s,1),"**A reply**"));
+  sqlite3_finalize(s);
+  thread.thread=2;
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_ATTACHMENT_ONLY);
+  sqlite3_finalize(s);
+  thread.account[0]='b';
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_DONE);
+  sqlite3_finalize(s);
+  thread.account[0]='a';
+  head=NULL;
+  assert(!rf_noc_mail(&n,&db,&thread));
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_ROW);
+  sqlite3_finalize(s);
   s=rf_mail_cached(&db,&q);
   assert(s && sqlite3_step(s)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(s,1),"**A reply**"));
   sqlite3_finalize(s);
@@ -173,6 +205,20 @@ int main(void)
   assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_ATTACHMENT_ONLY);
   sqlite3_finalize(s);
 
+  /* A newly published ref must not expose the old body through a thread. */
+  assert(!sqlite3_exec(db.db,"INSERT INTO mail_pages VALUES('new','a','other',0,0,1,0);"
+    "INSERT INTO mail_items VALUES('new','e','','','changed',1,0)",NULL,NULL,NULL));
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,3)==RF_DOC_UNAVAILABLE);
+  sqlite3_finalize(s);
+  denied=1;
+  assert(!rf_noc_mail(&n,&db,&thread));
+  denied=0;
+  s=rf_mail_cached(&db,&thread);
+  assert(s && sqlite3_step(s)==SQLITE_DONE);
+  sqlite3_finalize(s);
+
+  // @relation(RF-SW-TEST-MAIL-DOC-001, scope=range_end)
   const char suffix[]="\n\n### Anchor\n\n| A | B |\n|---|---|\n| 茶 | 500 |\n\n```\n*literal*\n```\n\n[Link](https://example.invalid/continued)\n";
   split=malloc(65538+2300*(sizeof suffix-1));
   assert(split);
@@ -214,6 +260,25 @@ int main(void)
   assert(rf_doc_piece(&db,RF_MESS,"t","e",1,&state,&piece) && !piece);
   assert(rf_doc_piece(&db,RF_MESS,"t","e",2,&state,&piece) && state==RF_DOC_UNAVAILABLE);
   sqlite3_free(piece);
+  /* A long text slot must not erase or shift a later artwork slot. */
+  char long_part[4001],batch[5000],slots[32];
+  memset(long_part,'x',4000); long_part[4000]=0;
+  snprintf(batch,sizeof batch,"{\"messages\":[{\"id\":\"e\",\"sender\":\"S\",\"document\":" FIRST ","
+    "\"parts\":[{\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":"
+    "\"df91728af97d411760dc1c6b2d5df32e7d013c4bfbd9ec6da4b9e71098aee300\",\"bytes\":4000,"
+    "\"assets\":[],\"offset\":0,\"nextOffset\":null,\"markdown\":\"%s\"}},"
+    "{\"emoji\":\"tea\",\"available\":true}]}]}",long_part);
+  head=batch;
+  assert(rf_noc_history(&n,&db,RF_MESS,"t"));
+  RFEntry entry;
+  int found=0;
+  assert(!rf_store_entry_get(&db,RF_MESS,"t","e",&found,&entry) && found);
+  RFPartsOut out;
+  rf_parts_init(&out,slots,sizeof slots);
+  assert(!rf_parts_add_text(&out,"") && !rf_parts_add_emoji(&out,"tea",1));
+  assert(!strcmp(entry.parts,slots));
+  assert(rf_doc_piece(&db,RF_MESS,"t","e",0,&state,&piece) && !strcmp(piece,long_part));
+  sqlite3_free(piece);
   head="{\"messages\":[{\"id\":\"e\",\"sender\":\"S\",\"redacted\":true,\"text\":\"do not retain\"}]}";
   assert(rf_noc_history(&n,&db,RF_MESS,"t"));
   assert(!rf_store_body(&db,RF_MESS,"t","","e") && !rf_doc_piece(&db,RF_MESS,"t","e",0,&state,&piece));
@@ -233,6 +298,8 @@ int main(void)
   assert(!rf_rec_asset(&db,ITEM,REF,KEY));
   head="{\"snapshot\":false,\"reset\":false,\"more\":false,\"cursor\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:2\",\"rows\":[{\"type\":\"item\",\"id\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"ref\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"read\":true,\"title\":\"*Literal title*\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"oversized\"}}]}";
   assert(rf_rec_step(&n,&db,1,"")==1 && rf_rec_doc_state(&db,ITEM,KEY)==RF_DOC_OVERSIZED);
+  assert(!sqlite3_exec(db.db,"INSERT INTO rec_bodies VALUES('" KEY "','legacy',6)",NULL,NULL,NULL));
+  assert(rf_rec_doc_state(&db,ITEM,KEY)==RF_DOC_OVERSIZED);
   /* A superseded legacy ref must not poison a batch of current refs. */
   assert(!sqlite3_exec(db.db,
     "INSERT INTO rec_items VALUES(0,'" REF "','" KEY "',123,'Old','','','','full','" REF "',1);"

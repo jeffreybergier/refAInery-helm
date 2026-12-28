@@ -74,8 +74,7 @@ RFDocState rf_rec_doc_state(RFStore *db,const char *id,const char *ref)
    * readable as stale literal text, but never gains resource access. */
   sqlite3_stmt *q=NULL;
   if (sqlite3_prepare_v2(db->db,"SELECT r.state FROM rec_descriptors r JOIN rec_visible i "
-      "ON r.id=i.id AND r.ref=i.ref WHERE r.stage=0 AND r.id=?1 AND r.ref=?2 AND r.state>1 "
-      "AND NOT EXISTS(SELECT 1 FROM rec_bodies WHERE ref=r.ref)",-1,&q,NULL)==SQLITE_OK &&
+      "ON r.id=i.id AND r.ref=i.ref WHERE r.stage=0 AND r.id=?1 AND r.ref=?2 AND r.state>1",-1,&q,NULL)==SQLITE_OK &&
       sqlite3_bind_text(q,1,id,-1,SQLITE_STATIC)==SQLITE_OK &&
       sqlite3_bind_text(q,2,ref,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW)
     state=(RFDocState)sqlite3_column_int(q,0);

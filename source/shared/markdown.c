@@ -57,7 +57,7 @@ static int valid(const char *body)
 }
 // @relation(RF-SW-HELM-DOC-013, scope=range_end)
 
-// @relation(RF-SW-HELM-DOC-010, scope=range_start, role=Implementation)
+// @relation(RF-SW-HELM-DOC-010, RF-SW-DOC-005, scope=range_start, role=Implementation)
 int rf_external_link(const char *s)
 {
   if (!s || strlen(s)>2048 || strpbrk(s," \\\"<>")) return 0;
@@ -138,10 +138,10 @@ static int target(Parser *p,MD_ATTRIBUTE a,int image)
   }
   url[used]=0;
   if (image) {
-    // @relation(RF-SW-HELM-DOC-011, scope=range_start, role=Implementation)
+    // @relation(RF-SW-HELM-DOC-011, RF-SW-DOC-005, scope=range_start, role=Implementation)
     if (!p->allowed || used!=68 || strncmp(url,"rec:",4) ||
         strspn(url+4,"0123456789abcdef")!=64 || !p->allowed(p->owner,url+4)) return 0;
-    // @relation(RF-SW-HELM-DOC-011, scope=range_end)
+    // @relation(RF-SW-HELM-DOC-011, RF-SW-DOC-005, scope=range_end)
   } else if (!rf_external_link(url)) return 0;
   RFMarkdown *d=p->d;
   char *urls=reserve(d->urls,&d->url_cap,d->targets+used+1,RF_MD_BYTES,1);
@@ -152,7 +152,7 @@ static int target(Parser *p,MD_ATTRIBUTE a,int image)
   d->targets+=used+1;
   return 0;
 }
-// @relation(RF-SW-HELM-DOC-010, scope=range_end)
+// @relation(RF-SW-HELM-DOC-010, RF-SW-DOC-005, scope=range_end)
 
 static int begin(Parser *p)
 {
@@ -328,11 +328,13 @@ static int characters(MD_TEXTTYPE t,const char *s,MD_SIZE n,void *data)
 
 static int parse(Parser *p,const char *s,size_t len)
 {
+  // @relation(RF-SW-DOC-003, scope=range_start, role=Implementation)
   const MD_PARSER parser={.flags=MD_FLAG_NOHTML|MD_FLAG_TABLES|MD_FLAG_STRIKETHROUGH|
       MD_FLAG_TASKLISTS|MD_FLAG_PERMISSIVEURLAUTOLINKS,
     .enter_block=enter_block,.leave_block=leave_block,.enter_span=enter_span,
     .leave_span=leave_span,.text=characters};
   return md_parse(s,(MD_SIZE)len,&parser,p);
+  // @relation(RF-SW-DOC-003, scope=range_end)
 }
 // @relation(RF-SW-HELM-DOC-001, RF-SW-REC-010, scope=range_end)
 

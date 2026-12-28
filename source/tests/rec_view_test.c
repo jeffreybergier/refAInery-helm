@@ -4,9 +4,19 @@
 #endif
 #include <SDL.h>
 #include <assert.h>
+/* Capture the shared UI's worker request without starting a network client. */
+#define rf_noc_worker_mail capture_mail
 #define main helm_main
 #include "../shared/main.c"
 #undef main
+#undef rf_noc_worker_mail
+static RFMailQuery enqueued;
+int capture_mail(RFNocWorker *worker,const RFMailQuery *query)
+{
+  (void)worker;
+  enqueued=*query;
+  return 1;
+}
 #define SRC "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define CHILD "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 #define ITEM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -98,7 +108,11 @@ int main(void)
   rec_reader(a,a->pane);
   assert(article->blocks[0].heading==1 && article->runs[1].image);
   assert(sqlite3_exec(a->store.db,"UPDATE documents SET assets='[]'",NULL,NULL,NULL)==SQLITE_OK);
-  assert(rec_picture(a,a->pane,"rec:" SRC,0)<0);
+  /* Recycled textures must also be checked on outgoing frames. */
+  assert(!rf_media_key_of(a->media_key[0],MEDIA_KEY_SIZE,ITEM,"rec:ref:" SRC,-1));
+  a->media_tex[0]=SDL_CreateTexture(a->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,1,1);
+  assert(a->media_tex[0] && rec_cached_picture(a,a->pane,"rec:" SRC,0)<0);
+  SDL_DestroyTexture(a->media_tex[0]); a->media_tex[0]=NULL;
   // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_end)
   char url[RF_URL_SIZE]; assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/items/" ITEM));
   int queued,unknown,failed;
@@ -130,6 +144,56 @@ int main(void)
   assert(a->pane->lv.pos==4001*60);
   activate_control(a,ELEM_BACK);
   check_collections(a);
+  /* Offline thread navigation uses native membership, not subjects or the
+   * current mailbox. The original placement remains the only write target. */
+  a->pane=&a->panes[a->leaf=READER_DEPTH];
+  Pane *p=a->pane;
+  p->module=RF_MESS; p->screen=LIST; p->workspace=MAIL_READ;
+  p->mail.local=1;
+  p->mail.query=(RFMailQuery){.kind=MAIL_READ,.account="a",.folder="f",.key="id"};
+  assert(!sqlite3_exec(a->store.db,
+    "CREATE TABLE mail_pages(k,a,f,old);CREATE TABLE mail_items(page,id,title,subtitle,ref);"
+    "CREATE TABLE mail_bodies(ref,body,html);CREATE TABLE mail_thread_members(a,root,pos,f,id);"
+    "INSERT INTO mail_thread_members VALUES('a','id',1,'f','id'),('a','id',2,'g','id');"
+    "INSERT INTO documents VALUES(4,'a','id','f',-1,'rf-md-1','',1,'',0,'**One**','[]','Subject',''),"
+    "(4,'a','id','g',-1,'rf-md-1','',1,'',0,'**Two**','[]','Subject','')",NULL,NULL,NULL));
+  p->mail.local=0;
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(!p->mail.query.thread && !p->mail.loading);
+  p->mail.local=1;
+  assert(hit(a,30,footer_top(a)+15)==ELEM_MAIL_THREAD);
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(p->mail.loading && a->mail_pending==p && enqueued.kind==MAIL_READ && enqueued.thread==1);
+  assert(!strcmp(enqueued.account,"a") && !strcmp(enqueued.key,"id"));
+  strcpy(a->outcome_buf,"MAIL CACHED");
+  mail_complete(a,0);
+  assert(p->mail.query.thread==1 && !mail_writable(a,p) && !p->mail.status);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  activate_control(a,ELEM_MAIL_NEXT);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Two"));
+  assert(navigation_url(p,url) && !strcmp(url,"/mess/mail/a/g/id"));
+  activate_control(a,ELEM_MAIL_PREV);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM mail_thread_members",NULL,NULL,NULL));
+  p->mail.loading=1;
+  a->mail_pending=p;
+  strcpy(a->outcome_buf,"MAIL FAILED");
+  mail_complete(a,0);
+  assert(p->mail.status && !p->mail.document.doc && p->count==1);
+  activate_control(a,ELEM_MAIL_THREAD);
+  assert(!p->mail.query.thread && mail_writable(a,p) && !p->mail.status);
+  assert(p->mail.loading && a->mail_pending==p && !enqueued.thread);
+  mail_complete(a,0);
+  assert(p->mail.cached_only && !strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  assert(!sqlite3_exec(a->store.db,"UPDATE documents SET markdown='Revised' WHERE module=4 AND box='f'",NULL,NULL,NULL));
+  a->panes[READER_DEPTH-1].mail.revision=1;
+  mail_updates(a);
+  assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Revised"));
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM documents WHERE module=4",NULL,NULL,NULL));
+  a->panes[READER_DEPTH-1].mail.revision=2;
+  mail_updates(a);
+  assert(!p->mail.document.doc && p->mail.status);
+  mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a); SDL_Quit();
   puts("rec-view-test ok");

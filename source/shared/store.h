@@ -68,7 +68,8 @@ typedef struct {
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
   RFDocState doc_state;
-  char preview[RF_TITLE_SIZE]; /* Literal, never the serialized reading body. */
+  /* Literal preview: MESS sends up to 512 UTF-16 units, not 512 bytes. */
+  char preview[512*3+1];
   int edited;
   int redacted;
   char thread_root[RF_ID_SIZE];

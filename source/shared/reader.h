@@ -38,6 +38,7 @@ static void reader_scroll(RFReader *r,int width,int height,int delta)
   int row=r->scroll/RF_MD_LINE;
   if (!r->doc.serial) {
     /* Review, drafts and local notices are literal, never authored Markdown. */
+    // @relation(RF-SW-DOC-001, scope=line, role=Implementation)
     if (!rf_md_literal(&r->doc,r->text,width)) return;
   } else if (r->doc.width!=width) {
     if (!rf_md_reflow(&r->doc,width,&row)) return;

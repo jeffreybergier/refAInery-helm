@@ -24,7 +24,7 @@ typedef struct RFMarkdown {
   int block_cap,span_cap,text_cap,url_cap;
   unsigned serial,frame;
   SDL_Rect box;
-  int incomplete,compact;
+  int incomplete,compact,has_pieces;
 } RFMarkdown;
 
 typedef int (*RFDeclared)(void *owner,const char *id);

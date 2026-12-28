@@ -349,7 +349,7 @@ static int floor_list(const Pane *p)
 { return p->screen == LIST && p->module == RF_FLOOR; }
 
 static int mail_writable(const App *app,const Pane *p)
-{ return app->networked && app->writable && p->workspace==MAIL_READ && p->mail.local; }
+{ return app->networked && app->writable && p->workspace==MAIL_READ && p->mail.local && !p->mail.query.thread; }
 
 static int has_composer(const Pane *p)
 { return p->mail.draft || p->screen == DETAIL || p->goal_open; }
@@ -667,8 +667,8 @@ static int packs_toolbar(const App *app)
 static int toolbar_height(const App *app)
 {
   const RFMailView *m=&app->pane->mail;
-  if (mail_writable(app,app->pane) && !m->status)
-    return m->draft ? CTRL_H : 13;
+  if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
+    return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 13;
   return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
 }
 
@@ -835,6 +835,7 @@ typedef enum {
   ELEM_ORDER, ELEM_TIER, ELEM_TIER1 = 1049, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
   ELEM_GRAB, ELEM_KEEP, ELEM_CANCEL_GOAL, ELEM_PHOTO_DONE,
+  ELEM_QUOTE_TEXT, ELEM_MAIL_THREAD, ELEM_MAIL_PREV, ELEM_MAIL_NEXT,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
@@ -1681,6 +1682,8 @@ static int restore_anchor(App *app, const char *id, double pos)
   return row >= 0;
 }
 
+static void show_quote(App *app,const char *id);
+
 static void refresh_visible_detail(App *app)
 {
   Pane *p = app->pane;
@@ -1690,6 +1693,14 @@ static void refresh_visible_detail(App *app)
     p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
+  if (p->reply_open) {
+    char id[RF_ID_SIZE];
+    strcpy(id,p->reply_root);
+    p->reply_open=0;
+    show_quote(app,id);
+    if (!p->reply_open || (p->reader.text && strcmp(p->reader.text,p->reply_body)))
+      reader_close(&p->reader);
+  }
   document_revalidate(app);
   long index = p->count - 1 - rf_list_index(&p->lv, (int)p->lv.pos, 86) - p->win_first;
   char neighbor[RF_ID_SIZE] = "";
@@ -2113,6 +2124,10 @@ static void activate_control(App *app, int id)
     if (id == ELEM_REPLYCLOSE) {
       app->pane->reply_open = 0;
       app->dirty = 1;
+    } else if (id==ELEM_QUOTE_TEXT) {
+      /* Never feed a quoted preview back through the authored parser. */
+      reader->text=sqlite3_mprintf("%s",app->pane->reply_body);
+      app->dirty=1;
     } else if (id == ELEM_THREADOPEN) {
       open_thread(app);
     }

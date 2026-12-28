@@ -71,6 +71,7 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
   d->doc=calloc(1,sizeof *d->doc);
   p->count=1;
   if (!body) body="";
+  // @relation(RF-SW-DOC-001, RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
   int ready=state==RF_DOC_READY;
   int ok=d->doc && d->text;
   if (ok && ready && *body) ok=rf_markdown(d->doc,body,width);
@@ -89,6 +90,7 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
     ok=plain && rf_md_literal(d->doc,plain,width);
     sqlite3_free(plain);
     if (ok) d->doc->incomplete=!ready;
+  // @relation(RF-SW-DOC-001, RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_end)
   }
   if (!ok) {
     mail_document_clear(d); p->mail.status="Message unavailable"; return;

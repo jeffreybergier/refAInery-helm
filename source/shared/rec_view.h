@@ -72,18 +72,14 @@ static void rec_reader(App *app,Pane *p)
 }
 static int rec_cached_picture(App *app,const Pane *p,const char *url,int request)
 {
+  if (!url || strncmp(url,"rec:",4) || !rf_rec_asset(&app->store,p->thread,p->rec.ref,url+4))
+    return -1;
   char key[MEDIA_KEY_SIZE],event[136];
   snprintf(event,sizeof event,"rec:%s:%s",p->rec.ref,url+4);
   if (rf_media_key_of(key,sizeof key,p->thread,event,-1)) return -1;
   int slot=media_cache_find(app,key);
   if (slot<0 && request && !media_failed(app,key)) rf_noc_worker_media_request(app->noc,p->thread,event,-1);
   return slot;
-}
-static int rec_picture(App *app,const Pane *p,const char *url,int request)
-{
-  if (!url || strncmp(url,"rec:",4) || !rf_rec_asset(&app->store,p->thread,p->rec.ref,url+4))
-    return -1;
-  return rec_cached_picture(app,p,url,request);
 }
 static void rec_prepare(App *app)
 {
@@ -130,7 +126,7 @@ static void rec_prepare(App *app)
     RFMarkdown *d=&v->document;
     for (int i=rf_md_first(d,(int)visible.first-10);i<d->count && d->runs[i].row<(int)visible.end-4;i++)
       if (d->runs[i].image)
-        d->runs[i].texture=1+rec_picture(app,p,d->runs[i].url,1);
+        d->runs[i].texture=1+rec_cached_picture(app,p,d->runs[i].url,1);
   } else if (p->workspace==REC_ITEMS && prefetch_page(app,visible,1)) return;
   else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n) {
     int first=visible.first>WIN_OVER ? (int)visible.first-WIN_OVER : 0;

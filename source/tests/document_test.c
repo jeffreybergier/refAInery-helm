@@ -6,7 +6,7 @@
 #include "markdown.h"
 #include "text_cluster.h"
 
-// @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-002, RF-SW-TEST-HELM-DOC-003, RF-SW-TEST-HELM-DOC-004, scope=range_start, role=Test)
+// @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-DOC-003, RF-SW-TEST-HELM-DOC-002, RF-SW-TEST-HELM-DOC-003, RF-SW-TEST-HELM-DOC-004, scope=range_start, role=Test)
 static void reference(void)
 {
   FILE *f=fopen("../refAInery-spec/fixtures/document-read/common.json","rb");
@@ -49,7 +49,7 @@ static void reference(void)
   rf_markdown_clear(&d);
   cJSON_Delete(fixture);
 }
-// @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-002, RF-SW-TEST-HELM-DOC-003, RF-SW-TEST-HELM-DOC-004, scope=range_end)
+// @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-DOC-003, RF-SW-TEST-HELM-DOC-002, RF-SW-TEST-HELM-DOC-003, RF-SW-TEST-HELM-DOC-004, scope=range_end)
 
 // @relation(RF-SW-TEST-HELM-DOC-005, RF-SW-TEST-HELM-DOC-006, RF-SW-TEST-HELM-DOC-008, RF-SW-TEST-HELM-DOC-012, scope=range_start, role=Test)
 static void flow(void)
@@ -64,8 +64,10 @@ static void flow(void)
   assert(rf_md_pan(&d,1,1000) && !rf_md_pan(&d,2,1000));
   int row=d.blocks[3].row;
   assert(rf_md_reflow(&d,440,&row) && row==d.blocks[3].row);
+  // @relation(RF-SW-TEST-DOC-003, scope=range_start, role=Test)
   assert(rf_markdown(&d,"Soft\nbreak  \nline; \\*literal\\* &amp; &#x65;&#x301; <b>",150));
   assert(!strcmp(rf_md_copy(&d,0),"Soft break\nline; *literal* & é <b>"));
+  // @relation(RF-SW-TEST-DOC-003, scope=range_end)
   assert(rf_markdown(&d,"> ```\n> \tindented\n> ```",180));
   assert(!strcmp(rf_md_copy(&d,0),"\tindented"));
   assert(rf_markdown(&d,"- First paragraph\n\n  Second paragraph\n  - nested",240));
@@ -83,7 +85,7 @@ static void flow(void)
 }
 // @relation(RF-SW-TEST-HELM-DOC-005, RF-SW-TEST-HELM-DOC-006, RF-SW-TEST-HELM-DOC-008, RF-SW-TEST-HELM-DOC-012, scope=range_end)
 
-// @relation(RF-SW-TEST-HELM-DOC-010, RF-SW-TEST-HELM-DOC-011, RF-SW-TEST-HELM-DOC-013, scope=range_start, role=Test)
+// @relation(RF-SW-TEST-HELM-DOC-010, RF-SW-TEST-DOC-005, RF-SW-TEST-HELM-DOC-011, RF-SW-TEST-HELM-DOC-013, scope=range_start, role=Test)
 static void limits(void)
 {
   RFMarkdown d={0};
@@ -132,7 +134,7 @@ static void limits(void)
   assert(rf_markdown(&d,"Again",320));
   rf_markdown_clear(&d);
 }
-// @relation(RF-SW-TEST-HELM-DOC-010, RF-SW-TEST-HELM-DOC-011, RF-SW-TEST-HELM-DOC-013, scope=range_end)
+// @relation(RF-SW-TEST-HELM-DOC-010, RF-SW-TEST-DOC-005, RF-SW-TEST-HELM-DOC-011, RF-SW-TEST-HELM-DOC-013, scope=range_end)
 
 int main(void)
 {

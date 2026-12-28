@@ -14,7 +14,8 @@ int rf_rec_queue(RFStore *db, const char *id, int read, const char *scope_cursor
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 /* Worker: hydrate thread members by their returned native mailbox/id pairs.
- * Read back using RFMailQuery and rf_mail_cached, not the thread id. */
+ * RFMailQuery.thread selects a one-based position under (account,key);
+ * the member's mailbox/id, not the root key, resolves its body. */
 int rf_noc_mail_thread(const RFNoc *, RFStore *, const char *account,const char *id);
 void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);
 #include "statistics.h"

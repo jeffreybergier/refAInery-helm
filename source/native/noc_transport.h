@@ -19,8 +19,19 @@ int rf_noc_origin_valid(const char *origin);
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response);
 /* POST with an explicit X-RefAInery-Request kind: read, reply, submit,
- * wrap-up, cancel, steer or mess-send. */
+ * wrap-up, cancel, steer, mess-send or rec-control. */
 int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
                         const char *json, RFResponse *response);
 void rf_noc_response_free(RFResponse *response);
+
+typedef struct {
+  long status;
+  size_t length;
+  char content_range[96], etag[132], content_type[128], content_length[32];
+} RFNocMediaResponse;
+typedef int (*RFNocMediaCancelled)(void *);
+/* Worker only. Publishes body and response only on complete HTTP delivery. */
+int rf_noc_media_get(const RFNoc *, const char *path, const char *range,
+    const char *if_range, unsigned char *body, size_t cap,
+    RFNocMediaResponse *, RFNocMediaCancelled, void *);
 #endif

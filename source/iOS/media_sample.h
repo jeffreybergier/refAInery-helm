@@ -18,6 +18,14 @@ static inline int rf_ios_media_seek_reached(int64_t actual, int64_t target)
 }
 // @relation(RF-SW-MEDIA-HELM-016, scope=range_end)
 
+/* A start request benefits from a short chance to advance. Return -1
+ * when the regular watchdog is already due at or before the probe. */
+static inline double rf_ios_media_probe_delay(double watchdog_in, int needs_progress)
+{
+  double delay = needs_progress ? 0.025 : 0.;
+  return delay < watchdog_in ? delay : -1.;
+}
+
 // @relation(RF-SW-MEDIA-HELM-027, scope=line, role=Implementation)
 static inline int rf_ios_media_has_started(int64_t anchor, int64_t actual, double rate)
 {

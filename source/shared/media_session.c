@@ -13,6 +13,7 @@ struct RFMediaSession {
   RFMediaPlayer *player;
   RFMediaObserveFn observe;
   RFMediaLocalFailureFn local_failure;
+  void (*wake)(void *);
   void *context;
   /* One snapshot, stored either as playable copies or compact episode IDs. */
   RFMediaEntry *queue;
@@ -442,7 +443,10 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
 {
   RFMediaSession *s = context;
   if (!s->view.entry || e->load_id != s->id) return;
-  if (e->kind == RF_MEDIA_REMOTE) { rf_media_session_command(s, &e->command); return; }
+  if (e->kind == RF_MEDIA_REMOTE) {
+    rf_media_session_command(s, &e->command);
+    goto wake;
+  }
   if (!s->loaded) return;
   if (e->serial && e->serial != s->pending) {
     if (e->kind == RF_MEDIA_FAILED) {
@@ -453,7 +457,7 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
         s->presentation[i].serial = 0;
         s->view.error = e->error < 0 ? e->error : RF_MEDIA_IO;
         publish(s);
-        break;
+        goto wake;
       }
     }
     return;
@@ -538,7 +542,7 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
       else s->wants_play = 0;
       break;
     case RF_MEDIA_ENDED:
-      if (!s->started) { fail(s, RF_MEDIA_IO); return; }
+      if (!s->started) { fail(s, RF_MEDIA_IO); goto wake; }
       finish_entry(s);
       break;
     case RF_MEDIA_FAILED:
@@ -546,12 +550,14 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
       else {
         if (!s->ready && !e->serial) preparation_failed(s, e->error);
         else fail(s, e->error);
-        return;
+        goto wake;
       }
       break;
     default: return;
   }
   publish(s);
+wake:
+  if (s->wake) s->wake(s->context);
 }
 // @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, RF-SW-HELM-POD-003, scope=range_end)
 
@@ -573,6 +579,11 @@ RFMediaResult rf_media_session_open(RFMediaSession **out, RFMediaObserveFn obser
 void rf_media_session_local_failure(RFMediaSession *s, RFMediaLocalFailureFn fn)
 {
   if (s) s->local_failure = fn;
+}
+
+void rf_media_session_wake(RFMediaSession *s, void (*wake)(void *))
+{
+  if (s) s->wake = wake;
 }
 
 static RFMediaResult start_snapshot(RFMediaSession *s, const RFMediaEntry *entries,

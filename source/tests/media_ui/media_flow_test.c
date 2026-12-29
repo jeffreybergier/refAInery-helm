@@ -818,6 +818,31 @@ static void tap_player_control(App *app,int id)
   player_tap(app,hit.frame.x+hit.frame.w/2,hit.frame.y+hit.frame.h/2);
 }
 
+/* The fixture delivers a real adapter acknowledgement on demand. Keep the
+ * periodic maintenance deadline in the future: only SDL dispatch can make
+ * the settled UI pick up the new state on this turn. */
+static void player_acknowledgement(App *app,RFMediaPlayback state,double rate)
+{
+  int networked=app->networked;
+  app->networked=0; /* The player has no connected NOC in this fixture. */
+  Uint32 maintenance=SDL_GetTicks()+60000;
+  app->media_next_poll=maintenance;
+  app->dirty=0;
+  SDL_FlushEvents(SDL_FIRSTEVENT,SDL_LASTEVENT);
+  rf_media_host_pump(0);
+  if (state==RF_MEDIA_PLAYING) rf_media_host_pump(1); /* Coalesce STARTED and POSITION. */
+  SDL_Event event;
+  assert(SDL_WaitEventTimeout(&event,0)==1 && event.type==app->media_wake_event);
+  assert(!SDL_HasEvent(app->media_wake_event));
+  assert(input(app,app->window,&event));
+  assert(advance(app,0)==1);
+  assert(app->media_state==state && app->media_rate==rate);
+  assert(app->media_next_poll==maintenance);
+  assert(render_frame(app,NULL)==0);
+  assert(advance(app,0)==0);
+  app->networked=networked;
+}
+
 static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
 {
   RFMediaSession *session=app->media_session;
@@ -860,8 +885,12 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   SDL_DestroyTexture(rgba);
   app->animate_feedback=0;
 
-  player_tap(app,app->viewport_w-24,app->height-24);
-  rf_media_host_pump(0);
+  tap_player_control(app,ELEM_PLAYER_TOGGLE);
+  player_acknowledgement(app,RF_MEDIA_SESSION_PAUSED,1.);
+  tap_player_control(app,ELEM_PLAYER_TOGGLE);
+  player_acknowledgement(app,RF_MEDIA_PLAYING,1.);
+  tap_player_control(app,ELEM_PLAYER_TOGGLE);
+  player_acknowledgement(app,RF_MEDIA_SESSION_PAUSED,1.);
   player_tap(app,app->viewport_w-24,22);
   assert(!app_layer(app));
   app->media_next_poll=SDL_GetTicks();
@@ -907,14 +936,10 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
     assert(app->player.rate_open);
     tap_player_control(app,ELEM_PLAYER_RATE_OPTION+(int)(steps[i]*4)-2);
     assert(!app->player.rate_open);
-    app->dirty=0; /* The tap has already been painted before acknowledgement. */
-    rf_media_host_pump(0);
+    player_acknowledgement(app,RF_MEDIA_SESSION_PAUSED,steps[i]);
     rf_media_session_view(session,&view);
     assert(view.rate==steps[i]);
     assert(view.state==RF_MEDIA_SESSION_PAUSED && view.position_ms==paused_at);
-    app->media_next_poll=SDL_GetTicks();
-    media_update(app);
-    assert(app->dirty); /* A rate-only acknowledgement must repaint the label. */
   }
   reject_fast_rate=RF_MEDIA_DENIED;
   tap_player_control(app,ELEM_PLAYER_RATE);
@@ -1211,7 +1236,7 @@ int main(int argc,char **argv)
   assert(rf_media_store_open(&app->media_store,&app->store,NULL)==RF_MEDIA_OK);
   assert(rf_media_host_mount("ui-fixture")==RF_MEDIA_OK);
   app->media_mounted=1;
-  assert(rf_media_session_open(&app->media_session,media_observe,app)==RF_MEDIA_OK);
+  assert(media_session_open(app,media_observe)==RF_MEDIA_OK);
   rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
   occurrence_round_trip(app,disk);

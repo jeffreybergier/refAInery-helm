@@ -40,6 +40,9 @@ static int write_clipboard(const char *s)
 {
   return deny_copy ? -1 : SDL_SetClipboardText(s);
 }
+static Uint32 replay_clock;
+static Uint32 app_ticks(void) { return replay_clock ? replay_clock : SDL_GetTicks(); }
+#define SDL_GetTicks app_ticks
 #define SDL_OpenURL record_url
 #define SDL_SetClipboardText write_clipboard
 #define SDL_RenderPresent count_present
@@ -49,6 +52,7 @@ static int write_clipboard(const char *s)
 #undef SDL_RenderPresent
 #undef SDL_OpenURL
 #undef SDL_SetClipboardText
+#undef SDL_GetTicks
 
 static App *active_app;
 static void count_present(SDL_Renderer *renderer)
@@ -265,6 +269,7 @@ static void check_podcast_routes(void)
 #include "reader_layout_test.h"
 #include "reader_modal_test.h"
 #include "floor_load_test.h"
+#include "floor_anchor_test.h"
 #include "mess_load_test.h"
 
 int main(int argc, char **argv)
@@ -275,7 +280,12 @@ int main(int argc, char **argv)
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
   int reader_bench=argc==2 && !strcmp(argv[1],"--reader-benchmark");
   int modal_profile=argc==2 && !strcmp(argv[1],"--reader-modal-profile");
-  if (!reader_only && !reader_bench && !modal_profile) check_floor_load(profile);
+  int anchor_only=argc==2 && !strcmp(argv[1],"--floor-anchor-only");
+  if (anchor_only) { check_floor_anchor_replay(); return 0; }
+  if (!reader_only && !reader_bench && !modal_profile) {
+    if (!profile) check_floor_anchor_replay();
+    check_floor_load(profile);
+  }
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_legacy_wait();
   check_native_cadence();

@@ -1213,6 +1213,7 @@ refill:
 static void prepare_rows(App *app)
 {
   prepare_window(app);
+  app->pane->lv.continuous=0;
 #ifdef RF_NOC_CLIENT
   if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
     prefetch_entries(app, rf_list_range(&app->pane->lv, area_height(app), 86, total_rows(app)));
@@ -2031,6 +2032,7 @@ static int restore_reading(App *app, const RFReading *reading)
   Pane *p = app->pane;
   long row = reading->id[0] ? reading_position(app, reading->id) : -1;
   if (row < 0) return 0;
+  p->lv.continuous = 0;
   p->lv.pos = rf_list_y(&p->lv, row, 86);
   prepare_rows(app);
   int top = rf_list_y(&p->lv, row, 86);
@@ -3055,6 +3057,7 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
+  target->lv.continuous=1;
   /* Wheel and trackpad events have no press/release. Each pulse restarts
    * the same indicator that fades after a touch scroll. */
   rf_list_bar_tick(&target->lv, 1, SDL_GetTicks());

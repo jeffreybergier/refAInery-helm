@@ -83,6 +83,7 @@ void rf_list_scroll_to(RFListView *view, const RFListModel *model, int area,
   if (y < 0) y = 0;
   view->velocity = 0;
   view->fling = 0;
+  view->continuous = 0;
   view->pos = fmin(y, list_max(view, model, area));
 }
 
@@ -98,6 +99,7 @@ void rf_list_press(RFListView *view, double pos, unsigned now)
 void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
                   unsigned now)
 {
+  view->continuous = 1;
   view->drag_total += dy;
   view->pos = rubber(view->drag_anchor + view->drag_total,
                      list_max(view, model, area));
@@ -121,6 +123,7 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
                     double dt)
 {
   if (!view->fling) return 0;
+  view->continuous = 1;
   double max = list_max(view, model, area);
   double pos = view->pos;
   double v = view->velocity;

@@ -24,6 +24,7 @@ int rf_list_drop(int t);
 typedef struct {
   double pos, velocity;
   int fling, bar, bar_active;
+  int continuous; /* Relative input or physics since the last chat preparation. */
   unsigned bar_released;
   double drag_anchor, drag_total;
   unsigned last_move;

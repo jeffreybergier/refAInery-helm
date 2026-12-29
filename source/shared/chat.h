@@ -240,9 +240,23 @@ static void chat_measure(App *app, int area, int kept)
   RFListView *v = &p->lv;
   long total = p->count + (long)p->pending_n;
   int old_max = rf_list_y(v, total, CHAT_ESTIMATE) - area;
+  long first = p->count - p->win_first - p->win_n;
   long anchor = rf_list_index(v, (int)v->pos, CHAT_ESTIMATE);
-  int old_y = rf_list_y(v, anchor, CHAT_ESTIMATE);
   int floor = p->module == RF_FLOOR;
+  /* A drag or fling can enter estimated older rows while measured bubbles
+   * are still on screen. Preserve the first visible bubble in the overlap,
+   * not the inset into an estimate. Jumps and changed projections still
+   * resolve the requested top row below. */
+  int overlap = 0;
+  if (floor && kept && v->continuous && v->pos > 0 && anchor < v->first) {
+    long shared = SDL_max(first, v->first);
+    if (shared < SDL_min(first+p->win_n, v->first+v->measured) &&
+        rf_list_y(v, shared, CHAT_ESTIMATE) < v->pos + area) {
+      anchor = shared;
+      overlap = 1;
+    }
+  }
+  int old_y = rf_list_y(v, anchor, CHAT_ESTIMATE);
   int pinned = !p->down && !p->reader.text && (!floor || !v->fling) && v->pos >= old_max - 2;
   /* A background poll can rebuild the entire window during the double-tap
    * interval. Hold at most the tapped preview until its replacement is known. */
@@ -257,7 +271,7 @@ static void chat_measure(App *app, int area, int kept)
     }
   }
   if (!kept) chat_clear(p);
-  v->first = p->count - p->win_first - p->win_n;
+  v->first = first;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
   p->chat_width = app->width;
   FloorDocument pieces[WIN_ROWS]={0};
@@ -327,13 +341,15 @@ static void chat_measure(App *app, int area, int kept)
   else {
     int top=rf_list_y(v,anchor,CHAT_ESTIMATE);
     double inset=prior-old_y;
-    /* An estimated row can shrink under a drag. Don't let its old inset
-     * cross into a different message, or move the finger's scroll origin. */
+    /* A jumped-to estimate can shrink. Keep its inset inside that row;
+     * a negative inset to a measured bubble is a screen offset instead. */
     if (anchor<total) {
       int height=rf_list_y(v,anchor+1,CHAT_ESTIMATE)-top;
       if (height>0 && inset>=height) inset=height-1;
     }
     v->pos=top+inset;
+    /* A shrinking estimate at the top must not create a new overscroll. */
+    if (overlap && v->pos < 0) v->pos = 0;
   }
   v->drag_anchor += v->pos - prior;
 }

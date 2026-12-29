@@ -26,7 +26,8 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   SDL_RenderGetClipRect(a->renderer,&old);
   int clipped=old.w>0 && old.h>0;
   if (clipped && !SDL_IntersectRect(&band,&old,&clip)) return;
-  SDL_RenderSetClipRect(a->renderer,clipped ? &clip : &band);
+  const SDL_Rect *paint=clipped ? &clip : &band;
+  SDL_RenderSetClipRect(a->renderer,paint);
   const RFBlock *b=d->blocks+index;
   const RFTheme *t=a->theme;
   int left=x-b->pan;
@@ -45,6 +46,9 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
     int space=d->runs[first].x-3;
     rf_right_label(&a->ui,(SDL_Rect){x,y,space,RF_MD_LINE},b->marker,14,t->brass);
   }
+  /* Unaligned rasters start at at; don't spend the bake budget on text
+   * to the right of a sliding pane's clip. Keep left-side overhang. */
+  int right=d->reading ? paint->x+paint->w : x+width;
   for (int i=first;i<d->count && d->runs[i].row==row;i++) {
     RFMarkdownRun *r=d->runs+i;
     if (r->grid) {
@@ -52,7 +56,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
       continue;
     }
     int at=left+r->x;
-    if (at>=x+width || at+r->w<=x) continue;
+    if (at>=right || at+r->w<=x) continue;
     if (r->art && room && event) {
       SDL_Rect box={at,y,21,21};
       if (chat_image(a,room,event,r->art-1,box)<=0 && r->n>0 && r->n<RF_MD_RUN) {

@@ -11,6 +11,15 @@
 #include "../shared/main.c"
 #undef main
 #undef rf_noc_worker_mail
+/* Count shaping work, not elapsed time; still use the real Pango backend. */
+static unsigned measures;
+int __real_rf_text_measure(const char *text,int size,int face);
+int __wrap_rf_text_measure(const char *text,int size,int face)
+{
+  ++measures;
+  return __real_rf_text_measure(text,size,face);
+}
+
 static RFMailQuery enqueued;
 int capture_mail(RFNocWorker *worker,const RFMailQuery *query)
 {
@@ -376,6 +385,123 @@ static void check_rec_prefetch_after_commit(void)
   free(a);
 }
 
+static void same_geometry(const RFMarkdown *d,const RFMarkdown *ref)
+{
+  assert(d->rows==ref->rows && d->nblocks==ref->nblocks && d->count==ref->count);
+  for (int i=0;i<d->nblocks;i++) {
+    assert(d->blocks[i].row==ref->blocks[i].row && d->blocks[i].bottom==ref->blocks[i].bottom);
+    assert(d->blocks[i].overflow==ref->blocks[i].overflow);
+  }
+  for (int i=0;i<d->count;i++) {
+    const RFMarkdownRun *a=d->runs+i,*b=ref->runs+i;
+    assert(a->row==b->row && a->x==b->x && a->w==b->w && a->n==b->n && a->image==b->image);
+    assert(!a->n || !memcmp(a->text,b->text,(size_t)a->n));
+    assert(a->url ? b->url && !strcmp(a->url,b->url) : !b->url);
+    if (a->url && a->w) assert(rf_md_hit(d,a->row,a->x)==rf_md_hit(ref,b->row,b->x));
+  }
+}
+
+static void check_reading_layout(App *a)
+{
+  char body[8192],*at=body;
+  for (int i=1;i<=48;i++)
+    at+=sprintf(at,"**Observation %03d:** Basalt samples at point %03d were logged with the evening readings.\n\n",i*3,i*7);
+  strcpy(at,"[Office filing](https://example.invalid/guide) [bad](javascript:alert)\n\n"
+    "日本語。、 *e*&#x301;lan 👩‍💻 العربية\n\n| office | filing |\n|---|---|\n| AV | To |\n\n"
+    "```\n\tlong line abcdefghijklmnopqrstuvwxyz01234567890123456789\n```\n\nTail sentinel");
+  Pane *p=a->pane;
+  RFMarkdown ref={0};
+  measures=0;
+  assert(rf_markdown(&ref,body,320));
+  unsigned eager=measures;
+  measures=0;
+  mail_document_open(p,320,"Title","Sender",body,RF_DOC_READY);
+  RFMailDocument *mail=&p->mail.document;
+  assert(!p->mail.status && measures*4<eager*3); /* At least 25% fewer exact shapes. */
+  same_geometry(mail->doc,&ref);
+  assert(p->count==mail->header_rows+ref.rows);
+
+  /* Jump straight to the exact bottom, without visiting the middle. */
+  RowCtx rc={.app=a};
+  RFListModel model=make_model(&rc);
+  int area=list_height(a);
+  rf_list_scroll_to(&p->lv,&model,area,INT_MAX);
+  assert(p->lv.pos==p->count*RF_MD_LINE-area);
+  RFRange visible=rf_list_range(&p->lv,area,RF_MD_LINE,(size_t)p->count);
+  assert(visible.first<visible.end && visible.end==(size_t)p->count);
+
+  /* Mail resize snaps to the row containing the old body byte anchor. */
+  int old=ref.blocks[45].row,anchor=old;
+  p->lv.pos=(mail->header_rows+old)*RF_MD_LINE+7;
+  assert(rf_md_reflow(&ref,440,&anchor));
+  mail_reflow(p,440);
+  assert(p->lv.pos==(mail->header_rows+anchor)*RF_MD_LINE);
+  same_geometry(mail->doc,&ref);
+  assert(p->count==mail->header_rows+ref.rows && !strcmp(rf_md_copy(mail->doc,ref.nblocks-1),"Tail sentinel"));
+  mail_document_clear(mail);
+  rf_markdown_clear(&ref);
+
+  const char *mixed="AV office  filing WWW tiny fit test   trailing words AV fi fl To Wa.\n\n"
+    "https://example.invalid/abcdefghijklm0123456789\n\n"
+    "Repeat 日本語の句読点、そして 👩‍💻 が *e*&#x301;lan العربية ومنه 日本語の句読点。\n\n"
+    "> Narrow *office* **AV** ~~To~~ [guide](https://example.invalid/guide)\n\n"
+    "[bad](jav&#x61;script:test) ![spy](https://example.invalid/pixel)";
+  for (int w=70;w<=510;w+=11) {
+    assert(rf_markdown(&ref,mixed,w));
+    mail_document_open(p,w,"Subject","Sender",mixed,RF_DOC_READY);
+    assert(!p->mail.status && mail->doc->targets>0);
+    same_geometry(mail->doc,&ref);
+    for (int i=0;i<mail->doc->count;i++) {
+      const RFMarkdownRun *r=mail->doc->runs+i;
+      assert(!r->image && (!r->url || rf_external_link(r->url)));
+    }
+    mail_document_clear(mail);
+  }
+  rf_markdown_clear(&ref);
+}
+
+static int count_art_sql(unsigned type,void *context,void *stmt,void *sql)
+{
+  (void)type; (void)stmt;
+  if (strstr(sql,"instr(d.assets")) ++*(int *)context;
+  return 0;
+}
+
+static void paint_art(App *a,RFMarkdown *article,int visible)
+{
+  SDL_Rect area={0,0,320,6*RF_MD_LINE};
+  rf_fill(a->renderer,area,(SDL_Color){0,0,0,255});
+  rf_ui_begin(&a->ui,a->renderer,a->theme,++a->frame,8);
+  int row=rec_header(a->pane)+article->runs[1].row;
+  for (int i=0;i<6;i++) rec_draw(a,a->pane,row+i,0,i*RF_MD_LINE,320,RF_STATE_NORMAL);
+  SDL_Rect sample={160,RF_MD_LINE+4,1,1};
+  Uint32 pixel=0;
+  assert(!SDL_RenderReadPixels(a->renderer,&sample,SDL_PIXELFORMAT_ARGB8888,&pixel,sizeof pixel));
+  assert((pixel&0xffffff)==(visible ? 0xff0000u : 0));
+}
+
+static void check_reader_clip(App *a)
+{
+  Pane *p=a->pane;
+  const char *body="One [visible link](https://example.invalid/guide)*italic tail*";
+  mail_document_open(p,320,"Title","Sender",body,RF_DOC_READY);
+  RFMarkdown *doc=p->mail.document.doc;
+  assert(doc && doc->runs[1].x>1);
+  SDL_Rect clip={20,80,doc->runs[1].x,24},restored;
+  assert(!SDL_RenderSetClipRect(a->renderer,&clip));
+  rf_ui_begin(&a->ui,a->renderer,a->theme,++a->frame,8);
+  document_row(a,doc,0,20,80,280,NULL,NULL);
+  assert(a->ui.misses==1 && doc->frame==a->frame && doc->box.x==20);
+  SDL_RenderGetClipRect(a->renderer,&restored);
+  assert(SDL_RectEquals(&restored,&clip));
+  assert(!SDL_RenderSetClipRect(a->renderer,NULL));
+  rf_ui_begin(&a->ui,a->renderer,a->theme,++a->frame,8);
+  document_row(a,doc,0,20,80,280,NULL,NULL);
+  assert(a->ui.misses==2 && rf_md_hit(doc,0,doc->runs[1].x)==1);
+  rf_ui_purge(&a->ui);
+  mail_document_clear(&p->mail.document);
+}
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
 {
@@ -444,11 +570,24 @@ int main(void)
     NULL,NULL,NULL)==SQLITE_OK);
   rec_reader(a,a->pane);
   assert(article->blocks[0].heading==1 && article->runs[1].image);
-  assert(sqlite3_exec(a->store.db,"UPDATE documents SET assets='[]'",NULL,NULL,NULL)==SQLITE_OK);
-  /* Recycled textures must also be checked on outgoing frames. */
   assert(!rf_media_key_of(a->media_key[0],MEDIA_KEY_SIZE,ITEM,"rec:ref:" SRC,-1));
   a->media_tex[0]=SDL_CreateTexture(a->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,1,1);
-  assert(a->media_tex[0] && rec_cached_picture(a,a->pane,"rec:" SRC,0)<0);
+  Uint32 red=0xff0000ff;
+  assert(a->media_tex[0] && !SDL_UpdateTexture(a->media_tex[0],NULL,&red,sizeof red));
+  a->media_w[0]=a->media_h[0]=1;
+  article->runs[1].texture=1;
+  int art_sql=0;
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_STMT,count_art_sql,&art_sql));
+  paint_art(a,article,1);
+  assert(art_sql==1); /* Six slices, one paint-time authority check. */
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  /* The prepared slot is only a hint: re-check recycled and revoked art
+   * even on an outgoing frame that does not prepare the old pane again. */
+  a->media_key[0][0]=0;
+  paint_art(a,article,0);
+  assert(!rf_media_key_of(a->media_key[0],MEDIA_KEY_SIZE,ITEM,"rec:ref:" SRC,-1));
+  assert(sqlite3_exec(a->store.db,"UPDATE documents SET assets='[]'",NULL,NULL,NULL)==SQLITE_OK);
+  paint_art(a,article,0);
   SDL_DestroyTexture(a->media_tex[0]); a->media_tex[0]=NULL;
   // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_end)
   char url[RF_URL_SIZE]; assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/items/" ITEM));
@@ -547,6 +686,8 @@ int main(void)
   }
   mail_document_open(p,a->width,"Title","","",RF_DOC_UNAVAILABLE);
   assert(!strcmp(p->mail.document.doc->text,"Body unavailable"));
+  check_reading_layout(a);
+  check_reader_clip(a);
   mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a);

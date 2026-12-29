@@ -26,7 +26,7 @@ typedef struct RFMarkdown {
   int block_cap,span_cap,text_cap,url_cap;
   unsigned serial,frame;
   SDL_Rect box,bubble; /* Text layout and optional MESS gesture bounds. */
-  int incomplete,compact,has_pieces,layout_failed;
+  int incomplete,compact,has_pieces,layout_failed,reading;
 } RFMarkdown;
 
 typedef int (*RFDeclared)(void *owner,const char *id);
@@ -35,6 +35,8 @@ int rf_md_same_preview(const RFMarkdown *a,const RFMarkdown *b);
 int rf_markdown(RFMarkdown *d,const char *body,int width);
 int rf_md_article(RFMarkdown *d,const char *body,int width,RFDeclared allowed,void *owner);
 int rf_md_literal(RFMarkdown *d,const char *body,int width);
+/* REC and Mail use exact extent for the list scrollbar and direct jumps. */
+int rf_md_reading(RFMarkdown *d,const char *body,int width,int authored,RFDeclared allowed,void *owner);
 /* Append an independent projected piece before reflow. art=part index+1
  * only for a structured Matrix slot. No Markdown can set it. */
 int rf_md_piece(RFMarkdown *d,const char *s,int authored,int art);

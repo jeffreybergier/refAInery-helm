@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, watch } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { card, series, event, fixture, fingerprint, schema } from '../../refAInery-noc/tests/bunk-provider-fixture.mjs';
@@ -140,8 +141,12 @@ async function start(t, store, pats) {
   noc = await listenForWebListeners({ hub: {}, pats, port: 0, localPort: 0, publicOrigin: origin,
     tls: { cert: readFileSync(ca), key: readFileSync(key) }, bunk: { store } });
   t.after(noc.close);
-  const url = `http://127.0.0.1:${noc.local.port}/api/bunk/sync?from=2027-02-28&until=2030-03-01&zone=America%2FNew_York`;
-  return { origin, ca, url, setOnline(value) { online = value; } };
+  const roots = getCACertificates('default');
+  setDefaultCACertificates([readFileSync(ca, 'utf8')]);
+  t.after(() => setDefaultCACertificates(roots));
+  const route = '/api/bunk/sync?from=2027-02-28&until=2030-03-01&zone=America%2FNew_York';
+  const local = `http://127.0.0.1:${noc.local.port}${route}`;
+  return { origin, ca, url: origin + route, local, setOnline(value) { online = value; } };
 }
 
 test('real BUNK provider → PAT-protected NOC → native HELM SQLite', async t => {
@@ -178,6 +183,7 @@ test('real BUNK provider → PAT-protected NOC → native HELM SQLite', async t 
   const session = (cursor = '') => fetch(server.url + (cursor ? `&cursor=${cursor}` : ''), { headers: { cookie } });
   assert.equal((await fetch(server.url)).status, 401);
   const unchanged = guard(t, source.store);
+  const local = await readPages(cursor => fetch(server.local + (cursor ? `&cursor=${cursor}` : '')), '');
   // First load from scratch; no reader has yet selected any detail.
   assert.ok(await sync([1]) > 1);
   server.setOnline(false);
@@ -188,6 +194,7 @@ test('real BUNK provider → PAT-protected NOC → native HELM SQLite', async t 
   server.setOnline(true);
   const full = await readPages(session, '');
   assert.equal(full.length, 2 + 112 + 2 + 1098);
+  assert.deepEqual(local, full);
   unchanged();
   change(source);
   const unchangedAfterEdit = guard(t, source.store);

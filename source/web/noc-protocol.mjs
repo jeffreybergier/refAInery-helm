@@ -4,7 +4,7 @@
 export async function readNoc(path, limit, copy, context, json, intent) {
   if (!context?.cacheScope || (json != null && !intent)) return { ok: false };
   if (!path.startsWith('/api/') || /[\r\n #\\]/u.test(path)) return { ok: false };
-  // A legacy or trusted-local cache has no private grant. Never probe with its cookie.
+  // Both listeners advertise BUNK explicitly. Never probe when the grant is absent.
   if (path.startsWith('/api/bunk/') && context.bunk !== true) return { ok: false };
   const stream = /^\/api\/sync(?:\?|$)/u.test(path);
   const controller = new AbortController();

@@ -90,6 +90,9 @@ typedef struct {
 #define FRAME_WAIT_MS 16
 #define WIN_ROWS RF_PAGE_MAX
 #define WIN_OVER 24
+/* FLOOR document bubbles can be empty, leaving just their chrome. */
+#define CHAT_MIN_HEIGHT 35
+#define CHAT_ESTIMATE 86
 #define OUTBOX_MAX RF_PENDING_ROWS
 #define CTRL_H 34
 
@@ -170,6 +173,7 @@ typedef struct {
   int open_body;
   char reactions[WIN_ROWS][128];
   int chat_width;
+  RFStoreVersion chat_version;
   RFReading reading;
   RFSend win_pending[OUTBOX_MAX];
   char thread[RF_ID_SIZE], read_target[RF_ID_SIZE];
@@ -202,6 +206,9 @@ typedef struct {
   size_t emoji_n;
   RFSessionQuery q;
   RFSessionModel smodel;
+  RFStoreVersion session_version;
+  RFSessionQuery built_query;
+  char built_search[RF_SMALL_SIZE];
   char group[RF_OPERATION_SIZE], participant[RF_SMALL_SIZE];
   int agents_open, more_open, agent_first, agent_root, agent_begin, agent_count;
   int search_on, list_menu;
@@ -731,7 +738,7 @@ static int pane_row_height(const Pane *p)
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA && p->media_route==LINK_REC_PLAYLIST) return 86;
 #endif
-  return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? RF_CELL_HEIGHT : 86;
+  return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? RF_CELL_HEIGHT : CHAT_ESTIMATE;
 }
 static int row_height(const App *app) { return pane_row_height(app->pane); }
 static int tools_visible(const App *app)
@@ -1009,7 +1016,8 @@ static long reading_position(App *app, const char *id)
     rf_store_position(&app->store,p->module,p->thread,p->view_root,id,p->newest);
 }
 
-static void chat_measure(App *app, int area);
+static void chat_measure(App *app, int area, int kept);
+static int chat_keep_overlap(Pane *p, int first, int n);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
 static void bunk_prepare(App *app);
@@ -1027,7 +1035,9 @@ static void prepare_window(App *app)
   RFRowSource source = row_source(app);
   if (source.kind != RF_ROWS_THREADS && source.kind != RF_ROWS_ENTRIES) return;
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
-  int chat = source.kind == RF_ROWS_ENTRIES && (app->pane->module == RF_MESS || app->pane->session_detail);
+  Pane *p=app->pane;
+  int chat = source.kind == RF_ROWS_ENTRIES && (p->module == RF_MESS || p->session_detail);
+  int floor=chat && p->module==RF_FLOOR;
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
 #ifdef RF_NOC_CLIENT
@@ -1036,18 +1046,23 @@ static void prepare_window(App *app)
   if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
   if (span.first >= span.end || (rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) {
-    if (chat && (app->pane->chat_width != app->width || (!app->pane->win_n &&
-        app->pane->lv.measured != (int)app->pane->pending_n))) chat_measure(app, area);
+    if (chat && (p->chat_width != app->width || (!p->win_n && p->lv.measured != (int)p->pending_n))) {
+      p->chat_version=(RFStoreVersion){0};
+      chat_measure(app, area, 0);
+    }
     return;
   }
-  /* Keep visible rows in the page; trim overscan first on tall displays. */
+  /* Keep enough FLOOR overscan for an estimated viewport to resolve to
+   * short cards, but don't eagerly shape two dozen extra cards per edge. */
+  int extra=area/CHAT_MIN_HEIGHT-area/CHAT_ESTIMATE+3;
+  int max_over=floor ? SDL_min(WIN_OVER,SDL_max(6,extra)) : WIN_OVER;
   int visible_rows = (int)(span.end - span.first);
-  int over = visible_rows >= WIN_ROWS ? 0 : (WIN_ROWS - visible_rows) / 2;
-  if (over > WIN_OVER) over = WIN_OVER;
+  int over = visible_rows >= WIN_ROWS ? 0 : SDL_min(max_over,(WIN_ROWS-visible_rows)/2);
   long want = span.first > (size_t)over ? (long)span.first - over : 0;
   int need = visible_rows + 2 * over;
   if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
   size_t got = 0;
+  RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
 #ifdef RF_BENCHMARK
   Uint64 began = SDL_GetPerformanceCounter();
 #endif
@@ -1071,11 +1086,19 @@ static void prepare_window(App *app)
   ++app->bench.fetches;
 #endif
   if (rc2 == SQLITE_OK) {
-    app->pane->win_first = (int)want;
-    app->pane->win_n = (int)got;
-    if (chat) chat_measure(app, area);
+    /* A worker can commit while the page is being fetched. Check the
+     * connection on both sides before carrying old layouts to new slots. */
+    int kept=floor && p->win_n && p->chat_width==app->width &&
+      rf_store_same_version(p->chat_version,version) &&
+      rf_store_same_version(version,rf_store_version(&app->store)) &&
+      chat_keep_overlap(p,(int)want,(int)got);
+    p->win_first=(int)want;
+    p->win_n=(int)got;
+    p->chat_version=version;
+    if (chat) chat_measure(app, area, kept);
   } else {
-    app->pane->notice = "Local database error";
+    p->chat_version=(RFStoreVersion){0};
+    p->notice = "Local database error";
   }
 }
 
@@ -1698,7 +1721,17 @@ static void sessions_rebuild(App *app)
   if (p->goal_open && !p->roots.count) (void)rf_store_roots(&app->store,&p->roots);
 #endif
   p->q.search = p->search;
-  int rc = rf_session_refresh(&app->store, &p->q, &p->smodel);
+  RFStoreVersion version=rf_store_version(&app->store);
+  /* Search events and navigation can request the same committed model.
+   * Cache only exact query matches; writes on either connection invalidate. */
+  int same=rf_store_same_version(p->session_version,version) &&
+    p->built_query.scope==p->q.scope && p->built_query.sort==p->q.sort &&
+    p->built_query.unread==p->q.unread && !strcmp(p->built_search,p->search);
+  int rc=same ? SQLITE_OK : rf_session_refresh(&app->store,&p->q,&p->smodel);
+  p->session_version=rc==SQLITE_OK ? version : (RFStoreVersion){0};
+  p->built_query=p->q;
+  p->built_query.search=p->built_search;
+  strcpy(p->built_search,p->search);
   p->count = rc == SQLITE_OK ? (long)p->smodel.count : 0;
   p->notice = rc == SQLITE_OK ? NULL : "Could not load sessions";
   app->pane->win_first = -1;

@@ -39,6 +39,10 @@ typedef struct {
 typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3, RF_BUNK = 4 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
+/* A conservative cache stamp, comparable only on the same open connection. */
+typedef struct { sqlite3_int64 external; int local, valid; } RFStoreVersion;
+RFStoreVersion rf_store_version(RFStore *store);
+int rf_store_same_version(RFStoreVersion a, RFStoreVersion b);
 /* RECONNECT is a local mail projection, never a persisted wire state. */
 typedef enum { RF_DOC_RECONNECT=-1, RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING, RF_DOC_UNAVAILABLE,
                RF_DOC_OVERSIZED, RF_DOC_ATTACHMENT_ONLY } RFDocState;
@@ -46,6 +50,11 @@ typedef enum { RF_DOC_RECONNECT=-1, RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING
  * structured art, not a loadable URL. Zero return ends the sequence. */
 int rf_doc_piece(RFStore *, RFModule, const char *thread, const char *id,
                  int index, RFDocState *, char **text);
+/* Visit the same contiguous, tier-authorized FLOOR pieces in one read.
+ * Text is borrowed during the callback; NULL is a structured slot. */
+typedef int (*RFFloorPiece)(void *context, RFDocState state, const char *text);
+int rf_doc_floor_pieces(RFStore *, const char *thread, const char *id,
+                        RFFloorPiece piece, void *context, int *count);
 RFDocState rf_rec_doc_state(RFStore *,const char *id,const char *ref);
 int rf_rec_asset(RFStore *,const char *id,const char *ref,const char *asset);
 typedef struct { int64_t time; char id[RF_ID_SIZE]; } RFKey;

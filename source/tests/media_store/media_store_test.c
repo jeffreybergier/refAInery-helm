@@ -489,12 +489,46 @@ static void legacy_catalog_reads_during_writer_lock(RFMediaDisk *disk)
 
 #include "media_open_bench.h"
 
+static void large_legacy_catalog_skips_optional_indexes(RFMediaDisk *disk)
+{
+  enum { MEMBERS=17000 };
+  char path[]="/tmp/helm-media-large-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && close(fd)==0);
+  RFStore db, peer, ui;
+  RFMediaStore *writer=NULL, *reader=NULL;
+  RFMediaKey playlist={"rec","large-legacy"};
+  assert(rf_store_open(&db,path)==SQLITE_OK);
+  assert(rf_media_store_open(&writer,&db,disk)==RF_MEDIA_OK);
+  bench_catalog_seed(writer,playlist,MEMBERS);
+  assert(rf_store_connect(&peer,path)==SQLITE_OK);
+  assert(rf_store_begin(&peer)==SQLITE_OK);
+  assert(sqlite3_exec(peer.db,"CREATE TABLE startup_barrier(x)",NULL,NULL,NULL)==SQLITE_OK);
+  /* The large-catalog decision should not even need the writer slot. */
+  assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
+  assert(rf_store_connect(&ui,path)==SQLITE_OK);
+  assert(rf_media_store_open(&reader,&ui,NULL)==RF_MEDIA_OK);
+  assert(sqlite3_busy_timeout(ui.db,0)==SQLITE_OK);
+  bench_catalog_read(reader,playlist,MEMBERS,"large legacy under schema lock");
+  assert(rf_store_rollback(&peer)==SQLITE_OK);
+  assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
+  sqlite3_stmt *q=NULL;
+  assert(sqlite3_prepare_v2(peer.db,"SELECT count(*) FROM sqlite_master WHERE name IN "
+    "('media_video_seek_v1','media_video_item_v1','media_playable_v1')",-1,&q,NULL)==SQLITE_OK);
+  assert(sqlite3_step(q)==SQLITE_ROW && sqlite3_column_int(q,0)==0);
+  sqlite3_finalize(q);
+  rf_media_store_close(reader); rf_media_store_close(writer);
+  rf_store_close(&ui); rf_store_close(&peer); rf_store_close(&db);
+  assert(unlink(path)==0);
+}
+
 int main(int argc,char **argv)
 {
   if (argc==2 && !strcmp(argv[1],"--bench-open")) { bench_media_open(); return 0; }
   assert(argc==1);
   RFMediaDisk disk = {0};
   legacy_catalog_reads_during_writer_lock(&disk);
+  large_legacy_catalog_skips_optional_indexes(&disk);
   char path[] = "/tmp/helm-media-store-XXXXXX";
   int fd = mkstemp(path);
   assert(fd >= 0 && close(fd) == 0);

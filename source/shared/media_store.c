@@ -431,17 +431,32 @@ RFMediaResult rf_media_store_open(RFMediaStore **out, RFStore *db, RFMediaDisk *
   return db_result(rc);
 }
 
+static int catalog_index_count(RFMediaStore *s,int *count)
+{
+  return read_int(s,"SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='" ROWS
+    "' AND name IN ('" VIDEO_SEEK "','" VIDEO_ITEM "','" PLAYABLE "')",count);
+}
+
 RFMediaResult rf_media_store_upgrade_indexes(RFMediaStore *s)
 {
   if (!s || !s->disk) return RF_MEDIA_DENIED;
   if (!sqlite3_get_autocommit(s->db)) return RF_MEDIA_BUSY;
-  /* Independent commits keep the writer lock to one build at a time.
-   * IF NOT EXISTS also makes a partially built set safe to resume. */
-  int rc=sql(s,"CREATE INDEX IF NOT EXISTS " VIDEO_SEEK " ON " ROWS "(parent_scope,parent_id,seek,item_id)"
-               " WHERE kind=1 AND item_id<>'';"
-               "CREATE INDEX IF NOT EXISTS " VIDEO_ITEM " ON " ROWS "(parent_scope,parent_id,item_scope,item_id)"
-               " WHERE kind=1 AND item_id<>'';"
-               "CREATE INDEX IF NOT EXISTS " PLAYABLE " ON " ROWS "(scope,id) WHERE kind=6 AND playable=1;");
+  int rc=sql(s,"BEGIN");
+  if (rc!=SQLITE_OK) return db_result(rc);
+  int indexes=0, large=0;
+  rc=catalog_index_count(s,&indexes);
+  /* Check for a 16,385th row without taking the writer slot. Build from
+   * that same snapshot or return BUSY if another writer beat us to it. */
+  if (rc==SQLITE_OK && indexes!=3)
+    rc=read_int(s,"SELECT EXISTS(SELECT 1 FROM " ROWS " LIMIT 1 OFFSET 16384)",&large);
+  if (rc==SQLITE_OK && indexes!=3 && !large)
+    rc=sql(s,"CREATE INDEX IF NOT EXISTS " VIDEO_SEEK " ON " ROWS "(parent_scope,parent_id,seek,item_id)"
+             " WHERE kind=1 AND item_id<>'';"
+             "CREATE INDEX IF NOT EXISTS " VIDEO_ITEM " ON " ROWS "(parent_scope,parent_id,item_scope,item_id)"
+             " WHERE kind=1 AND item_id<>'';"
+             "CREATE INDEX IF NOT EXISTS " PLAYABLE " ON " ROWS "(scope,id) WHERE kind=6 AND playable=1;");
+  if (rc==SQLITE_OK) rc=sql(s,"COMMIT");
+  if (rc!=SQLITE_OK && !sqlite3_get_autocommit(s->db)) (void)sql(s,"ROLLBACK");
   return rc==SQLITE_INTERRUPT ? RF_MEDIA_BUSY : db_result(rc);
 }
 
@@ -459,17 +474,16 @@ void rf_media_store_close(RFMediaStore *s)
   free(s);
 }
 
-/* A legacy reader can outlive all three independent index commits. Use the
- * cheaper query shapes once the supporting indexes are available. None of
- * the SQL requires an index by name. */
+/* An open reader can outlive a schema upgrade. Use the cheaper query
+ * shapes once all supporting indexes are available. None of the read SQL
+ * requires an index by name. */
 static int catalog_plan(RFMediaStore *s)
 {
   int version=0;
   int rc=read_int(s,"PRAGMA schema_version",&version);
   if (rc!=SQLITE_OK || (s->schema_known && version==s->schema_version)) return rc;
   int indexes=0;
-  rc=read_int(s,"SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='" ROWS
-    "' AND name IN ('" VIDEO_SEEK "','" VIDEO_ITEM "','" PLAYABLE "')",&indexes);
+  rc=catalog_index_count(s,&indexes);
   if (rc!=SQLITE_OK) return rc;
   int indexed=indexes==3;
   if (s->indexed!=indexed) {

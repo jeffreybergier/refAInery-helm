@@ -198,6 +198,9 @@ typedef struct {
 /* Optional stage tracer for boot diagnostics; NULL in normal runs. */
 extern void (*rf_store_trace)(const char *stage);
 int rf_store_open(RFStore *store, const char *path);
+/* Do not wait for locks during schema setup. A successfully opened
+ * connection has the usual busy timeout for subsequent operations. */
+int rf_store_open_nowait(RFStore *store, const char *path);
 /* Open a secondary connection after the owner initialized the core schema.
  * Uses the existing journal mode and never runs schema setup or migrations. */
 int rf_store_connect(RFStore *store,const char *path);

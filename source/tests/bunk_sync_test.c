@@ -1,5 +1,6 @@
 #include "noc_worker.h"
 #include "noc_platform.h"
+#include "noc_outbox.h"
 #include "bunk_auth.inc"
 #include <SDL.h>
 #include <assert.h>
@@ -34,7 +35,7 @@ static RFStore *revoke_store;
 static const char *from="2027-02-28";
 /* Exercise the real scheduler and two SQLite owners without opening a
  * socket or reading a configured profile. Hold the continuation in flight. */
-static SDL_sem *waiting,*resume,*catalog;
+static SDL_sem *waiting,*resume,*catalog,*opened;
 enum { OTHER_FORBIDDEN=1, OTHER_UNAUTHORIZED, BUNK_FORBIDDEN, BUNK_REMOVED };
 enum { NATIVE_PAT, LOCAL_WEB, PROTECTED_WEB };
 static SDL_atomic_t denied;
@@ -91,6 +92,12 @@ static int worker_request(const char *path,RFResponse *r)
 }
 int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *r)
 {
+  if (opened && body && !strcmp(path,"/api/requests")) {
+    assert(strstr(body,"\"goal\":\"Queued before startup\""));
+    const char ack[]="{\"status\":\"queued\"}";
+    *r=(RFResponse){202,strdup(ack),sizeof ack-1};
+    return 1;
+  }
   if (waiting) return worker_request(path,r);
   assert(n==&noc && !body && !strcmp(path,expected));
   ++calls;
@@ -227,6 +234,78 @@ static void worker_test(const char *file)
   SDL_DestroySemaphore(resume); SDL_DestroySemaphore(waiting);
   SDL_Quit();
 }
+static void open_attempt(const char *stage)
+{
+  if (!strcmp(stage,"migrated")) SDL_SemPost(opened);
+}
+
+typedef struct { RFNocWorker *worker; SDL_sem *done; } CloseNoc;
+
+static int close_noc(void *context)
+{
+  CloseNoc *close=context;
+  rf_noc_worker_close(close->worker);
+  return SDL_SemPost(close->done);
+}
+
+static void noc_startup_under_schema_lock(const char *file)
+{
+  assert(SDL_Init(SDL_INIT_EVENTS)==0);
+  assert(rf_noc_outbox_init(&store));
+  assert(rf_noc_queue(&store,RF_FLOOR,"","Queued before startup",NULL));
+  assert(rf_store_draft_set(&store,RF_FLOOR,"","Unsent draft")==SQLITE_OK);
+  RFStore peer={0};
+  assert(rf_store_connect(&peer,file)==SQLITE_OK);
+  assert(sqlite3_busy_timeout(store.db,0)==SQLITE_OK);
+  scope=LOCAL_WEB;
+  opened=SDL_CreateSemaphore(0); catalog=SDL_CreateSemaphore(0);
+  waiting=SDL_CreateSemaphore(0); /* Offline fixture transport. */
+  assert(opened && catalog && waiting);
+  rf_store_trace=open_attempt;
+  for (int stop=0;stop<=1;++stop) {
+    RFNocWorker *worker=NULL;
+    char path[128], draft[64];
+    assert(rf_noc_worker_config(&worker,file,path,sizeof path)==1);
+    /* Commit/release only after the real worker has tried opening under WAL DDL. */
+    assert(rf_store_begin(&peer)==SQLITE_OK);
+    assert(sqlite3_exec(peer.db,stop ? "DROP TABLE startup_barrier" : "CREATE TABLE startup_barrier(x)",
+                        NULL,NULL,NULL)==SQLITE_OK);
+    assert(rf_noc_worker_start(worker));
+    assert(SDL_SemWaitTimeout(opened,2000)==0);
+    assert(SDL_SemWaitTimeout(opened,2000)==0); /* The first BUSY must not stop startup. */
+    assert(!rf_noc_status(worker).stopped);
+    assert(SDL_SemTryWait(catalog)==SDL_MUTEX_TIMEDOUT);
+    assert(rf_store_draft_get(&store,RF_FLOOR,"",draft,sizeof draft)==SQLITE_OK &&
+           !strcmp(draft,"Unsent draft"));
+    if (stop) {
+      /* Join without giving the worker the writer slot. */
+      CloseNoc close={worker,SDL_CreateSemaphore(0)};
+      assert(close.done);
+      SDL_Thread *closing=SDL_CreateThread(close_noc,"close NOC",&close);
+      assert(closing && SDL_SemWaitTimeout(close.done,2000)==0);
+      SDL_WaitThread(closing,NULL);
+      SDL_DestroySemaphore(close.done);
+      assert(rf_store_rollback(&peer)==SQLITE_OK);
+      assert(rf_store_draft_set(&store,RF_FLOOR,"","Draft after release")==SQLITE_OK);
+    } else {
+      assert(!rf_noc_queue(&store,RF_FLOOR,"",draft,NULL));
+      assert(check("SELECT count(*)=1 FROM outbox WHERE state=0 AND body='Queued before startup'"));
+      assert(rf_store_commit(&peer)==SQLITE_OK);
+      assert(SDL_SemWaitTimeout(catalog,5000)==0);
+      assert(check("SELECT count(*)=1 FROM outbox WHERE state=3 AND body='Queued before startup'"));
+      rf_noc_worker_close(worker);
+    }
+    while (SDL_SemTryWait(opened)==0) {} /* Discard attempts before the next worker. */
+    while (SDL_SemTryWait(catalog)==0) {}
+  }
+  rf_store_trace=NULL;
+  SDL_DestroySemaphore(opened); opened=NULL;
+  SDL_DestroySemaphore(catalog); catalog=NULL;
+  SDL_DestroySemaphore(waiting); waiting=NULL;
+  rf_store_close(&peer);
+  SDL_Quit();
+}
+
 int main(void)
 {
   char file[]="/tmp/helm-bunk-XXXXXX";
@@ -385,6 +464,7 @@ int main(void)
   assert(check("SELECT count(*)=100 FROM bunk_books"));
   assert(rf_bunk_invalidate(&store));
   worker_test(file);
+  noc_startup_under_schema_lock(file);
   rf_store_close(&store); unlink(file);
   puts("bunk-sync-test ok");
 }

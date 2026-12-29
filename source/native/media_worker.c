@@ -698,22 +698,25 @@ static void remote_step(Engine *e,int skip_idle)
 static RFMediaResult open_projection(Engine *e,char cached[8])
 {
   RFMediaLane *lane=&e->lane;
-  int rc=lane->db.db ? SQLITE_OK : rf_store_connect(&lane->db,e->owner->profile.db);
-  if ((rc&255)==SQLITE_BUSY || (rc&255)==SQLITE_LOCKED) return RF_MEDIA_BUSY;
-  if (rc!=SQLITE_OK) return RF_MEDIA_IO;
+  if (!lane->disk) {
+    RFMediaResult r=rf_media_disk_open(&lane->disk,e->owner->ns);
+    if (r!=RF_MEDIA_OK) return r;
+  }
+  if (!lane->db.db) {
+    int rc=rf_store_connect(&lane->db,e->owner->profile.db);
+    if ((rc&255)==SQLITE_BUSY || (rc&255)==SQLITE_LOCKED) return RF_MEDIA_BUSY;
+    if (rc!=SQLITE_OK || sqlite3_busy_timeout(lane->db.db,0)!=SQLITE_OK) return RF_MEDIA_IO;
+  }
   if (!lane->store) {
     RFMediaResult r=rf_media_store_open(&lane->store,&lane->db,lane->disk);
     if (r!=RF_MEDIA_OK) return r;
   }
-  rc=rf_store_pref_get(&lane->db,AUTH_PREF,cached,8);
+  int rc=rf_store_pref_get(&lane->db,AUTH_PREF,cached,8);
   if ((rc&255)==SQLITE_BUSY || (rc&255)==SQLITE_LOCKED) return RF_MEDIA_BUSY;
   /* An absent or malformed marker has never granted control access. An
    * unread marker, however, must not expose a potentially rejected catalog. */
   if (rc!=SQLITE_OK && rc!=SQLITE_RANGE) return RF_MEDIA_IO;
   if (rc==SQLITE_RANGE) cached[0]=0;
-  if (!strcmp(cached,"ok") || !strcmp(cached,"read") || !strcmp(cached,"write"))
-    lane->access=RF_ACCESS_CONFIRMED;
-  else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
   return RF_MEDIA_OK;
 }
 
@@ -721,12 +724,14 @@ static RFMediaResult start_projection(Engine *e)
 {
   RFMediaWorker *w=e->owner;
   RFMediaLane *lane=&e->lane;
-  RFMediaResult r=rf_media_disk_open(&lane->disk,w->ns);
-  if (r!=RF_MEDIA_OK) return r;
+  RFMediaResult r;
   char cached[8]={0};
   do {
     if (SDL_AtomicGet(&w->stopping)) return RF_MEDIA_BUSY;
     r=open_projection(e,cached);
+    /* Enumeration stages the entire journal before loading any records;
+     * a BUSY result can be retried without duplicating a partial replay. */
+    if (r==RF_MEDIA_OK) r=rf_media_store_intents(lane->store,load_record,lane);
     if (r==RF_MEDIA_BUSY) {
       SDL_LockMutex(w->mutex);
       if (w->status.error!=r) { w->status.error=r; ++w->status.revision; }
@@ -735,14 +740,16 @@ static RFMediaResult start_projection(Engine *e)
     }
   } while (r==RF_MEDIA_BUSY);
   if (r!=RF_MEDIA_OK) return r;
-  r=rf_media_store_intents(lane->store,load_record,lane);
-  if (r==RF_MEDIA_OK) {
-    e->reconcile_at=e->index_at=SDL_GetTicks();
-    status(e,RF_MEDIA_OK); /* Publish cached access and readiness together. */
-    if (!strcmp(cached,"read") || !strcmp(cached,"write"))
-      (void)rf_store_pref_set(&lane->db,AUTH_PREF,"ok");
-  }
-  return r;
+  if (SDL_AtomicGet(&w->stopping)) return RF_MEDIA_BUSY;
+  if (sqlite3_busy_timeout(lane->db.db,RF_STORE_BUSY_MS)!=SQLITE_OK) return RF_MEDIA_IO;
+  if (!strcmp(cached,"ok") || !strcmp(cached,"read") || !strcmp(cached,"write"))
+    lane->access=RF_ACCESS_CONFIRMED;
+  else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
+  e->reconcile_at=e->index_at=SDL_GetTicks();
+  status(e,RF_MEDIA_OK); /* Publish cached access and readiness together. */
+  if (!strcmp(cached,"read") || !strcmp(cached,"write"))
+    (void)rf_store_pref_set(&lane->db,AUTH_PREF,"ok");
+  return RF_MEDIA_OK;
 }
 
 static int thread_main(void *context)

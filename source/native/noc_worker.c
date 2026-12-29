@@ -20,6 +20,7 @@ struct RFNocWorker {
   int link_pending, link_result;
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
+  SDL_sem *startup_wake;
   SDL_Thread *thread;
   SDL_atomic_t stop, revision, photo_revision, refresh, bunk_revoked;
   RFSyncStatus sync;
@@ -52,12 +53,13 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
   if (status > 0) {
     size_t length = strlen(profile.db) + 1;
     RFNocWorker *w = length <= size ? calloc(1, sizeof *w) : NULL;
-    if (w && (w->lock = SDL_CreateMutex())) {
+    if (w && (w->lock = SDL_CreateMutex()) && (w->startup_wake = SDL_CreateSemaphore(0))) {
       w->profile = profile;
       if (rf_noc_bunk_eligible(w)) w->profile.session_watch=(RFNocAuthWatch){session_lost,w};
       memcpy(db, profile.db, length);
       *out = w;
     } else {
+      if (w && w->lock) SDL_DestroyMutex(w->lock);
       free(w);
       status = -1;
     }
@@ -332,8 +334,20 @@ static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistor
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
-  RFStore db;
-  if (rf_store_open(&db, w->profile.db) != SQLITE_OK) {
+  RFStore db={0};
+  int rc=SQLITE_BUSY;
+  while (!SDL_AtomicGet(&w->stop)) {
+    rc=rf_store_open_nowait(&db,w->profile.db);
+    if ((rc&255)!=SQLITE_BUSY && (rc&255)!=SQLITE_LOCKED) break;
+    /* Let the other writer finish; don't sit inside SQLite's busy handler
+     * while the UI may be trying to join this thread. */
+    (void)SDL_SemWaitTimeout(w->startup_wake,100);
+  }
+  if (SDL_AtomicGet(&w->stop)) {
+    rf_store_close(&db);
+    return 0;
+  }
+  if (rc!=SQLITE_OK) {
     SDL_LockMutex(w->lock);
     w->sync.stopped=1;
     w->sync.floor.state=w->sync.mess.state=RF_STALE;
@@ -845,10 +859,12 @@ void rf_noc_worker_close(RFNocWorker *w)
   if (!w) return;
   if (w->thread) {
     SDL_AtomicSet(&w->stop, 1);
+    SDL_SemPost(w->startup_wake);
     SDL_WaitThread(w->thread, NULL);
     rf_noc_platform_shutdown();
   }
   for (int i = 0; i < w->m_ready_n; ++i) free(w->m_ready[i].rgba);
+  SDL_DestroySemaphore(w->startup_wake);
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);
   free(w->mail_job);

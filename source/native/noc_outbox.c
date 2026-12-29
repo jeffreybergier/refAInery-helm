@@ -271,15 +271,24 @@ int rf_rec_queue(RFStore *db,const char *id,int read,const char *scope_cursor)
 }
 
 // @relation(RF-SW-REC-POD-004, scope=line, role=Implementation)
+int rf_podcast_checkpoint(RFStore *db,const char *id,int64_t position_ms,int64_t duration_ms)
+{
+  if (!rec_key(id) || position_ms<0 || position_ms>=INT64_C(9000000000000000) ||
+      duration_ms>=INT64_C(9000000000000000) || (duration_ms>0 && position_ms>duration_ms)) return 0;
+  PodcastIntent intent={.action=POD_CHECKPOINT,.position=position_ms,
+    .duration=duration_ms>0 ? duration_ms : 0,.before=""};
+  return queue(db,RF_REC,id,"checkpoint",NULL,NULL,NULL,NULL,NULL,&intent);
+}
+
 int rf_podcast_queue(RFStore *db,const char *id,const char *action,int64_t position_ms,
                      int64_t queue_version,const char *before_id)
 {
   PodcastAction kind=podcast_action(action);
+  if (kind==POD_CHECKPOINT) return rf_podcast_checkpoint(db,id,position_ms,0);
   if (!kind || !rec_key(id) ||
-      (kind==POD_CHECKPOINT && (position_ms<0 || position_ms>=INT64_C(9000000000000000))) ||
       (kind>=POD_ENQUEUE && (queue_version<0 || queue_version>=INT64_C(9000000000000000))) ||
       (kind==POD_MOVE && (!before_id || (*before_id && (!rec_key(before_id) || !strcmp(id,before_id)))))) return 0;
-  PodcastIntent intent={kind,position_ms,queue_version,kind==POD_MOVE ? before_id : ""};
+  PodcastIntent intent={.action=kind,.version=queue_version,.before=kind==POD_MOVE ? before_id : ""};
   return queue(db,RF_REC,id,action,NULL,NULL,NULL,NULL,NULL,&intent);
 }
 

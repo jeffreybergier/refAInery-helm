@@ -54,14 +54,17 @@ static void projection_and_order(RFStore *db)
 
 static void offline_intents_survive_reopen(RFStore *db, const char *file)
 {
-  RFMediaObservation o = {.kind = RF_MEDIA_OBS_PAUSE, .item = {"podcast", A}, .position_ms = 899};
+  RFMediaObservation o = {.kind = RF_MEDIA_OBS_PAUSE, .item = {"podcast", A}, .position_ms = 899,
+      .duration_ms = 900, .bookmark = RF_MEDIA_BOOKMARK_CLEAR};
   sql(db, "CREATE TEMP TRIGGER unavailable BEFORE INSERT ON noc_intents BEGIN SELECT raise(ABORT,'offline write error'); END");
   assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_BUSY);
   assert(scalar(db, "SELECT count(*) FROM outbox") == 0);
   sql(db, "DROP TRIGGER unavailable");
   assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_OK);
   o.kind = RF_MEDIA_OBS_SEEK;
-  o.position_ms = 5;
+  o.position_ms = 123000;
+  o.duration_ms = 600000;
+  o.bookmark = RF_MEDIA_BOOKMARK_SET;
   assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_OK);
   assert(scalar(db, "SELECT seen FROM rec_visible WHERE id='" A "'") == 0);
   o.kind = RF_MEDIA_OBS_COMPLETE;
@@ -69,7 +72,8 @@ static void offline_intents_survive_reopen(RFStore *db, const char *file)
   rf_store_close(db);
   assert(rf_store_open(db, file) == SQLITE_OK && rf_noc_outbox_init(db));
   assert(scalar(db, "SELECT count(*) FROM outbox WHERE body='checkpoint'") == 2);
-  assert(scalar(db, "SELECT count(*) FROM noc_intents WHERE instr(payload, '\"positionMs\":5}')>0") == 1);
+  assert(scalar(db, "SELECT count(*) FROM noc_intents WHERE json_extract(payload,'$.positionMs')=0 AND json_extract(payload,'$.durationMs')=900") == 1);
+  assert(scalar(db, "SELECT count(*) FROM noc_intents WHERE json_extract(payload,'$.positionMs')=123000 AND json_extract(payload,'$.durationMs')=600000") == 1);
   assert(scalar(db, "SELECT count(*) FROM outbox WHERE body='complete'") == 1);
   assert(scalar(db, "SELECT seen FROM rec_visible WHERE id='" A "'") == 1);
   assert(scalar(db, "SELECT ordinal FROM rec_podcasts WHERE id='" A "'") == 0);

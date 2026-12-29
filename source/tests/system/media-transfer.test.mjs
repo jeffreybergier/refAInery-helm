@@ -51,15 +51,15 @@ test('playlist downloads only the selected video after explicit confirmation', {
   }, {rec});
 });
 
-// @relation(RF-SWT-MEDIA-HELM-019, RF-SWT-MEDIA-HELM-020, scope=line, role=Test)
-test('paused video reopens from the navigation bar at the same speed and position', { timeout: 60000 }, async () => {
+// @relation(RF-SWT-MEDIA-HELM-016, RF-SWT-MEDIA-HELM-017, RF-SWT-MEDIA-HELM-019, RF-SWT-MEDIA-HELM-020, scope=line, role=Test)
+for (const seconds of [480,481]) test(`paused video: ${seconds}s toolbar, speed menu and same-session return`, { timeout: 60000 }, async () => {
   const bytes = execFileSync('ffmpeg', ['-nostdin','-v','error','-f','lavfi','-i','color=blue:s=160x90:r=8',
-    '-t','60','-c:v','libx264','-profile:v','baseline','-movflags','frag_keyframe+empty_moov','-f','mp4','-']);
+    '-t',String(seconds),'-c:v','libx264','-profile:v','baseline','-movflags','frag_keyframe+empty_moov','-f','mp4','-']);
   const file = {id:'rcf_blue', revision:'rv_blue', total:bytes.length, mime:'video/mp4'};
   const rows = [
     {type:'status', kind:'sync', state:'current', lastAttemptAt:null, lastSuccessAt:null, nextEligibleAt:null,
       failure:null, historyEpoch:0, completeBytes:bytes.length, incompleteBytes:0},
-    {type:'video', id:'ytv_blue', title:'Blue fixture', channel:null, durationMs:60000, publishedAt:null,
+    {type:'video', id:'ytv_blue', title:'Blue fixture', channel:null, durationMs:seconds*1000, publishedAt:null,
       artworkId:null, availability:'available', file, view:{version:0, viewed:false, completed:false, positionMs:null}},
   ];
   const rec = {async callModule(role, method, input) {
@@ -75,8 +75,25 @@ test('paused video reopens from the navigation bar at the same speed and positio
     assert.ok(!match(before,'Now Playing','controls'));
     await d.click('Play from start');
     await d.click('Pause');
+    const pausedScreen = await d.wait(s => match(s,'Play','controls') && match(s,'1×','controls'), 'paused toolbar');
+    const [back,next] = seconds > 480 ? ['Back 30 seconds','Forward 60 seconds'] : ['Previous item','Next item'];
+    const controls = [back,'Playback position',next,'1×','Play'].map(t => match(pausedScreen,t,'controls'));
+    assert.ok(!match(pausedScreen,seconds > 480 ? /^(Previous|Next) item$/ : /seconds$/,'controls'));
+    if (seconds > 480) {
+      await d.click(next);
+      await d.wait(async () => await d.read('document.querySelector("video[src]").currentTime >= 60'), 'seek forward 60s');
+      await d.click(back);
+      await d.wait(async () => await d.read('document.querySelector("video[src]").currentTime < 35'), 'seek back 30s');
+    }
+    assert.ok(controls.every(c => c && c.y === controls[0].y));
+    assert.ok(controls.slice(1).every((c,i) => controls[i].x + controls[i].w <= c.x));
+    assert.ok(!match(pausedScreen,/^\d+:\d\d$|^\d+ \/ \d+$/));
     await d.click('1×');
-    await d.label('1.25×');
+    const menu = await d.label('1.25×');
+    assert.ok(match(menu,'1×','controls').selected && match(menu,'3×','controls'));
+    if (process.env.HELM_CAPTURE_TOOLBAR) await (await import('node:fs/promises')).writeFile(`build/player-menu-${seconds}.png`,(await d.capture()).png);
+    await d.click('1.25×');
+    await d.wait(s => !match(s,'3×','controls') && match(s,'1.25×','controls'), 'speed applied and menu dismissed');
     const transport = () => d.read('(() => {const v=document.querySelector("video[src]");return [v.paused,v.currentTime,v.playbackRate]})()');
     // The stage must be transparent for the live video below the SDL canvas.
     assert.equal(await d.read('(() => {const c=document.querySelector("#helm-frame");return c.getContext("2d").getImageData(c.width/2,c.height/2,1,1).data[3]})()'), 0);

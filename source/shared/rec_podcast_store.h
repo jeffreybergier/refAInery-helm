@@ -17,11 +17,14 @@ static inline const char *rec_podcast_title(const char *scope)
   return NULL;
 }
 
+/* Match rf_media_bookmark_eligible for offline projections from older REC. */
+#define REC_POD_RESUMABLE "(p.duration>480000 AND p.position>p.duration/10 AND p.position<p.duration-p.duration/10)"
+#define REC_POD_POSITION "CASE WHEN " REC_POD_RESUMABLE " THEN p.position ELSE 0 END"
+
 static const char *rec_podcast_filter(const char *scope)
 {
-  if (!strcmp(scope,"up-next")) return "p.ordinal>0";
-  if (!strcmp(scope,"in-progress")) return "p.position>0";
-  if (!strcmp(scope,"unplayed")) return "h.active=1 AND i.seen=0";
+  if (!strcmp(scope,"up-next") || !strcmp(scope,"unplayed")) return "h.active=1 AND i.seen=0";
+  if (!strcmp(scope,"in-progress")) return REC_POD_RESUMABLE;
   if (!strcmp(scope,"downloaded")) return "f.state='ready'";
   /* Keep removed shows accessible even if they were never listened to.
    * A read flag alone is not listening history: it belongs in Played. */
@@ -34,7 +37,7 @@ static const char *rec_podcast_filter(const char *scope)
 
 #define REC_POD_ITEMS " FROM rec_visible i JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.known=1 " \
   "LEFT JOIN rec_podcasts p ON p.stage=0 AND p.id=i.id "
-#define REC_POD_FIELDS "coalesce(p.ref,''),p.artwork,p.duration,p.position,p.listened,p.ordinal,f.state,f.error," \
+#define REC_POD_FIELDS "coalesce(p.ref,''),p.artwork,p.duration," REC_POD_POSITION ",p.listened,f.state,f.error," \
   "h.active=1 AND ((i.read=0 AND p.eligible=1) OR p.expires>(julianday('now')-2440587.5)*86400000)"
 
 static const char *rec_podcast_files(RFStore *db)
@@ -47,10 +50,9 @@ static const char *rec_podcast_files(RFStore *db)
 
 static void rec_podcast_episode(sqlite3_stmt *s,int col,RFPodEpisode *p)
 {
-  const char *state=rec_column(s,col+6);
+  const char *state=rec_column(s,col+5);
   *p=(RFPodEpisode){.duration=sqlite3_column_int64(s,col+2),.position=sqlite3_column_int64(s,col+3),
-    .listened=sqlite3_column_int64(s,col+4),.ordinal=sqlite3_column_int64(s,col+5),
-    .retained=sqlite3_column_int(s,col+8),
+    .listened=sqlite3_column_int64(s,col+4),.retained=sqlite3_column_int(s,col+7),
     .file=!*rec_column(s,col) ? POD_NO_AUDIO : !strcmp(state,"ready") ? POD_READY :
     !strcmp(state,"pending") ? POD_PENDING : !strcmp(state,"failed") ? POD_FAILED :
     !strcmp(state,"stream") || !strcmp(state,"temporary") ? POD_STREAM : POD_NOT_SAVED};
@@ -70,10 +72,11 @@ static inline int rec_collection_count(RFStore *db,const char *scope,int podcast
 }
 
 /* One total order per scope. Only history ranks actual listening above
- * publication date. The queue's first ordinal sorts first. */
+ * publication date. Up Next reverses the primary key for oldest first;
+ * ID breaks equal dates consistently in paging, anchoring and playback. */
 static const char *rec_podcast_order(const char *scope)
 {
-  if (!strcmp(scope,"up-next")) return "-coalesce(p.ordinal,0)";
+  if (!strcmp(scope,"up-next")) return "-i.stamp";
   if (!strcmp(scope,"history")) return "max(coalesce(p.listened,0),coalesce(p.completed,0))";
   return "i.stamp";
 }
@@ -194,24 +197,13 @@ static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,cons
 static void rec_podcast_selected(RFStore *db,RFRecView *v,const char *id)
 {
   char sql[2048];
-  /* Stable neighbors from the same SQLite snapshot as the ordinal and
-   * version. Down means insert before the entry after the next one. */
-  sqlite3_snprintf(sizeof sql,sql,"SELECT " REC_POD_FIELDS ","
-    "(SELECT version FROM rec_pod_state WHERE stage=0),"
-    "(SELECT id FROM rec_podcasts a WHERE a.stage=0 AND a.ordinal>0 AND a.ordinal<p.ordinal ORDER BY a.ordinal DESC LIMIT 1),"
-    "(SELECT id FROM rec_podcasts a WHERE a.stage=0 AND a.ordinal>p.ordinal AND p.ordinal>0 ORDER BY a.ordinal LIMIT 1),"
-    "(SELECT id FROM rec_podcasts a WHERE a.stage=0 AND a.ordinal>p.ordinal AND p.ordinal>0 ORDER BY a.ordinal LIMIT 1 OFFSET 1)"
-    REC_POD_ITEMS "%s WHERE i.id=?1",rec_podcast_files(db));
+  sqlite3_snprintf(sizeof sql,sql,"SELECT " REC_POD_FIELDS REC_POD_ITEMS "%s WHERE i.id=?1",rec_podcast_files(db));
   sqlite3_stmt *s=rec_query(db,sql,id);
-  v->episode=(RFPodEpisode){0}; v->queue_version=-1;
-  v->previous[0]=v->next[0]=v->after_next[0]=v->file_error[0]=0;
+  v->episode=(RFPodEpisode){0};
+  v->file_error[0]=0;
   if (s && sqlite3_step(s)==SQLITE_ROW) {
     rec_podcast_episode(s,0,&v->episode);
-    if (sqlite3_column_type(s,9)!=SQLITE_NULL) v->queue_version=sqlite3_column_int64(s,9);
-    sqlite3_snprintf(sizeof v->file_error,v->file_error,"%!.120s",rec_column(s,7));
-    sqlite3_snprintf(sizeof v->previous,v->previous,"%s",rec_column(s,10));
-    sqlite3_snprintf(sizeof v->next,v->next,"%s",rec_column(s,11));
-    sqlite3_snprintf(sizeof v->after_next,v->after_next,"%s",rec_column(s,12));
+    sqlite3_snprintf(sizeof v->file_error,v->file_error,"%!.120s",rec_column(s,6));
   }
   sqlite3_finalize(s);
 }

@@ -151,6 +151,21 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 
 #include "presentation_controls.h"
 
+#ifdef RF_HELM_MEDIA
+static void player_rate_menu(App *app,RFControls *pass,double rate)
+{
+  char labels[PLAYER_RATES][16];
+  RFMenuItem items[PLAYER_RATES];
+  for (int i=0;i<PLAYER_RATES;++i) {
+    double value=(i+2)*.25;
+    snprintf(labels[i],sizeof labels[i],"%g×",value);
+    items[i]=(RFMenuItem){.id=ELEM_PLAYER_RATE_OPTION+i,.title=labels[i],.checked=rate==value};
+  }
+  RFMenu menu={.items=items,.count=PLAYER_RATES,.focus=app->player.rate_focus,.mode=MENU_SINGLE,.fullscreen=1};
+  choice_menu(app,pass,player_rate_box(app),&menu,144);
+}
+#endif
+
 static int agent_capacity(const App *app)
 { return (int)fmax(1,(sheet_bounds(app).h-78)/RF_CELL_HEIGHT); }
 

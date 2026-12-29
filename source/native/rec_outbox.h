@@ -44,7 +44,7 @@ static PodcastAction podcast_action(const char *action)
 
 typedef struct {
   PodcastAction action;
-  int64_t position,version;
+  int64_t position,version,duration;
   const char *before;
 } PodcastIntent;
 
@@ -66,6 +66,7 @@ static int podcast_overlay(RFStore *db,const RFSend *send,const PodcastIntent *i
   char *wire=json && cJSON_AddStringToObject(json,"operationId",send->operation) &&
     cJSON_AddStringToObject(json,"id",send->thread) && cJSON_AddStringToObject(json,"action",send->text) &&
     (intent->action!=POD_CHECKPOINT || cJSON_AddNumberToObject(json,"positionMs",(double)intent->position)) &&
+    (!intent->duration || cJSON_AddNumberToObject(json,"durationMs",(double)intent->duration)) &&
     (!versioned || cJSON_AddNumberToObject(json,"queueVersion",(double)intent->version)) &&
     (!move || cJSON_AddStringToObject(json,"beforeId",intent->before)) ? cJSON_PrintUnformatted(json) : NULL;
   s=NULL;

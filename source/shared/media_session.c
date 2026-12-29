@@ -58,13 +58,6 @@ static int valid(const RFMediaEntry *e)
          e->duration_ms >= -1 && e->bookmark_ms >= -1;
 }
 
-static int eligible(int64_t position, int64_t duration)
-{
-  if (duration <= RF_MEDIA_SHORT_MS || position <= duration / 10) return 0;
-  /* ceil(0.9 * duration), without overflow or floating-point rounding. */
-  return position < duration - duration / 10;
-}
-
 // @relation(RF-SW-REC-POD-004, scope=range_start, role=Implementation)
 static int flush_checkpoint(RFMediaSession *s)
 {
@@ -100,14 +93,15 @@ static void observe(RFMediaSession *s, RFMediaObservationKind kind)
   memcpy(o.basis, v->entry->viewing_basis, sizeof o.basis);
   if (kind == RF_MEDIA_OBS_COMPLETE) o.bookmark = RF_MEDIA_BOOKMARK_CLEAR;
   else if (v->position_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
-  else if (v->podcast) o.bookmark = RF_MEDIA_BOOKMARK_SET;
-  else if (v->duration_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
-  else o.bookmark = eligible(v->position_ms, v->duration_ms) ?
+  else if (v->duration_ms <= 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
+  else o.bookmark = rf_media_bookmark_eligible(v->position_ms, v->duration_ms) ?
       RF_MEDIA_BOOKMARK_SET : RF_MEDIA_BOOKMARK_CLEAR;
   if (v->podcast) {
-    int64_t bookmark = kind == RF_MEDIA_OBS_COMPLETE ? 0 : o.position_ms;
-    if (s->episodes) s->episodes[v->index].bookmark_ms = bookmark;
-    else s->queue[v->index].bookmark_ms = bookmark;
+    if (o.bookmark != RF_MEDIA_BOOKMARK_KEEP) {
+      int64_t bookmark = o.bookmark == RF_MEDIA_BOOKMARK_SET ? o.position_ms : 0;
+      if (s->episodes) s->episodes[v->index].bookmark_ms = bookmark;
+      else s->queue[v->index].bookmark_ms = bookmark;
+    }
     /* An unsaved position can be replaced by a newer actual position or
      * completion. Once admitted, only the durable outbox may retry it. */
     s->checkpoint = o;
@@ -144,13 +138,13 @@ static void publish(RFMediaSession *s)
     rf_media_player_now(s->player, NULL);
     return;
   }
-  int long_item = v->duration_ms > RF_MEDIA_SHORT_MS;
+  int long_item = rf_media_long(v->duration_ms);
   int position_known = v->position_ms >= 0;
   v->can_seek = s->ready && !s->interrupted && v->duration_ms > 0 && position_known;
   int navigable = !s->interrupted;
-  v->can_prev = navigable && (v->podcast || long_item ? v->can_seek && v->position_ms > 0 :
+  v->can_prev = navigable && (long_item ? v->can_seek && v->position_ms > 0 :
       v->index > 0 || (v->duration_ms >= 0 && v->can_seek && v->position_ms > RF_MEDIA_RESTART_MS));
-  v->can_next = navigable && (v->podcast || long_item ? v->can_seek && v->position_ms < v->duration_ms :
+  v->can_next = navigable && (long_item ? v->can_seek && v->position_ms < v->duration_ms :
       v->index + 1 < v->count);
   RFMediaNow n = {.load_id = s->id, .label = v->entry->label, .position_ms = v->position_ms,
       .duration_ms = v->duration_ms, .rate = v->rate, .playing = v->state == RF_MEDIA_PLAYING,
@@ -227,8 +221,7 @@ static RFMediaResult prepare_podcast(RFMediaSession *s, int request)
   if (r != RF_MEDIA_OK) return fail(s, r);
   e->copy = copy;
   if (!valid(e) || strncmp(copy.mime, "audio/", 6)) return fail(s, RF_MEDIA_CORRUPT);
-  int64_t start = e->bookmark_ms > 0 ? e->bookmark_ms : 0;
-  if (e->duration_ms > 0 && start > e->duration_ms) start = e->duration_ms;
+  int64_t start = rf_media_bookmark_eligible(e->bookmark_ms, e->duration_ms) ? e->bookmark_ms : 0;
   r = rf_media_player_load(s->player, s->id, &copy, start);
   if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return preparation_failed(s, r);
   s->loaded = 1;
@@ -268,7 +261,7 @@ static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, i
   }
   int64_t bookmark = v->entry->bookmark_ms;
   RFMediaResult r = rf_media_player_load(s->player, s->id, &v->entry->copy,
-      resume && eligible(bookmark, v->entry->duration_ms) ? bookmark : 0);
+      resume && rf_media_bookmark_eligible(bookmark, v->entry->duration_ms) ? bookmark : 0);
   if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return preparation_failed(s, r);
   s->loaded = 1;
   publish(s);
@@ -361,33 +354,18 @@ static void stop(RFMediaSession *s)
 }
 
 // @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
-RFMediaResult rf_media_session_step(RFMediaSession *s, int direction)
-{
-  if (!s || (direction != -1 && direction != 1)) return RF_MEDIA_INVALID;
-  RFMediaSessionView *v = &s->view;
-  if (!v->entry || (direction < 0 ? !v->index : v->index + 1 >= v->count)) return RF_MEDIA_EMPTY;
-  if (s->interrupted || s->advance) return RF_MEDIA_BUSY;
-  return select_entry(s, direction < 0 ? v->index - 1 : v->index + 1, 1, s->wants_play);
-}
-
-int64_t rf_media_skip_target(const RFMediaSessionView *v, int forward)
-{
-  if (!v || !v->can_seek) return -1;
-  int64_t p = v->position_ms, seconds = v->podcast ? 15 : 30;
-  int64_t delta = seconds * (forward ? 2000 : 1000);
-  if (forward) return v->duration_ms - p < delta ? v->duration_ms : p + delta;
-  return p > delta ? p - delta : 0;
-}
-
 static RFMediaResult previous_next(RFMediaSession *s, int next)
 {
   RFMediaSessionView *v = &s->view;
   if (!(next ? v->can_next : v->can_prev)) return RF_MEDIA_EMPTY;
   int64_t target = 0;
-  if (v->podcast || v->duration_ms > RF_MEDIA_SHORT_MS) {
-    target = rf_media_skip_target(v, next);
-  } else if (next || v->duration_ms < 0 || !v->can_seek || v->position_ms <= RF_MEDIA_RESTART_MS) {
-    return rf_media_session_step(s, next ? 1 : -1);
+  if (s->advance) return RF_MEDIA_BUSY;
+  if (rf_media_long(v->duration_ms)) {
+    int64_t p = v->position_ms;
+    target = next ? (v->duration_ms - p < 60000 ? v->duration_ms : p + 60000) :
+        (p > 30000 ? p - 30000 : 0);
+  } else if (next || !v->can_seek || v->position_ms <= RF_MEDIA_RESTART_MS) {
+    return select_entry(s, next ? v->index + 1 : v->index - 1, 1, s->wants_play);
   }
   return control(s, &(RFMediaCommand){.kind = RF_MEDIA_SEEK, .position_ms = target});
 }
@@ -440,7 +418,7 @@ static void sample(RFMediaSessionView *v, const RFMediaPlayerEvent *e)
   if (e->position_ms >= 0) v->position_ms = e->position_ms;
   if (v->duration_ms >= 0 && v->position_ms > v->duration_ms)
     v->position_ms = v->duration_ms;
-  if (isfinite(e->rate) && e->rate > 0 && (!v->podcast || (e->rate >= .5 && e->rate <= 3.)))
+  if (isfinite(e->rate) && e->rate >= .5 && e->rate <= 3.)
     v->rate = e->rate;
 }
 

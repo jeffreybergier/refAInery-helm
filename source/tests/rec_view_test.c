@@ -135,6 +135,12 @@ static void check_podcasts(App *a)
   assert(rec_count(&a->store,"history")==0); /* No Podcast-only entry in News. */
   assert(rec_collection_count(&a->store,"unplayed",1)==5002);
   assert(rec_collection_count(&a->store,"pod-parent",1)==5002); /* Distinct across placements. */
+  /* A cached projection predating the bookmark policy is safe even offline. */
+  assert(rec_collection_count(&a->store,"in-progress",1)==0);
+  RFRecRow stale;
+  assert(rec_collection_fetch(&a->store,&stale,1,"up-next",5000,(RFRecSeek){0},1)==1);
+  assert(!strcmp(stale.id,ITEM) && stale.episode.position==0 && stale.episode.listened==200);
+  assert(!sqlite3_exec(a->store.db,"UPDATE rec_podcasts SET duration=600000,position=150000 WHERE id='" ITEM "'",NULL,NULL,NULL));
   assert(rec_collection_count(&a->store,"in-progress",1)==1);
   assert(rec_collection_count(&a->store,"downloaded",1)==0); /* Worker tables need not exist yet. */
   assert(!sqlite3_exec(a->store.db,
@@ -154,12 +160,15 @@ static void check_podcasts(App *a)
   assert(!strcmp(path,"/api/rec/media?id=" ITEM "&asset=" AUDIO));
   assert(!rf_media_request_path(path,sizeof path,ITEM,"podart:https://example.invalid/a",-1));
   assert(!rf_media_request_path(path,sizeof path,ITEM,"podart:" AUDIO,0));
-  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2);
-  assert(!strcmp(rows[0].id,EP2) && !strcmp(rows[1].id,ITEM));
-  assert(rows[0].episode.file==POD_NO_AUDIO && rows[1].episode.position==15000 && rows[1].episode.file==POD_READY);
-  RFRecSeek seek={.direction=-1,.stamp=rows[1].order,.tie=rows[1].tie};
-  strcpy(seek.id,rows[1].id);
-  assert(rec_collection_fetch(&a->store,rows,2,"up-next",0,seek,1)==2 && !strcmp(rows[0].id,EP2));
+  assert(rec_collection_count(&a->store,"up-next",1)==5002); /* Ignore legacy manual ordinals. */
+  assert(rec_collection_position(&a->store,"up-next",EP2,1)==5001);
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",4999,(RFRecSeek){0},1)==3);
+  assert(!strcmp(rows[1].id,ITEM) && !strcmp(rows[2].id,EP2));
+  assert(rows[2].episode.file==POD_NO_AUDIO && rows[1].episode.file==POD_READY);
+  RFRecSeek seek={.direction=-1,.stamp=rows[2].order,.tie=rows[2].tie};
+  strcpy(seek.id,rows[2].id);
+  assert(rec_collection_fetch(&a->store,rows,2,"up-next",0,seek,1)==2);
+  assert(!strcmp(rows[0].id,ITEM) && !strcmp(rows[1].id,EP2)); /* Seeks include the anchor. */
   assert(rec_collection_fetch(&a->store,rows,3,"all",0,(RFRecSeek){0},1)==3);
   assert(!strcmp(rows[0].id,EP2));
   assert(!sqlite3_exec(a->store.db,"UPDATE rec_items SET read=1 WHERE id='" EP2 "'",NULL,NULL,NULL));
@@ -191,31 +200,18 @@ static void check_podcasts(App *a)
   assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
   a->sync.rec.state=RF_UNAUTHORIZED;
   activate_control(a,ELEM_REC_READ);
-  activate_control(a,ELEM_POD_QUEUE);
   assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
   a->sync.rec.state=RF_OFFLINE;
-  assert(!sqlite3_exec(a->store.db,"UPDATE rec_pod_state SET version=8",NULL,NULL,NULL));
-  activate_control(a,ELEM_POD_UP); /* Reject a move from the stale version-7 pane. */
-  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,EP2));
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
-  prepare_rows(a);
-  activate_control(a,ELEM_POD_UP);
-  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,ITEM));
-  prepare_rows(a);
-  activate_control(a,ELEM_POD_DOWN);
-  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,EP2));
-  prepare_rows(a);
-  activate_control(a,ELEM_POD_QUEUE);
-  assert(rec_collection_count(&a->store,"up-next",1)==1);
-  prepare_rows(a);
-  activate_control(a,ELEM_POD_QUEUE);
-  assert(rec_collection_count(&a->store,"up-next",1)==2);
+  assert(rec_collection_position(&a->store,"up-next",EP2,1)==-1);
+  assert(rec_collection_count(&a->store,"up-next",1)==5001);
   prepare_rows(a);
   activate_control(a,ELEM_REC_READ);
   assert(rec_collection_count(&a->store,"unplayed",1)==5000);
+  assert(rec_collection_count(&a->store,"up-next",1)==5000);
   assert(a->pane->workspace==REC_READER && !strcmp(a->pane->thread,ITEM));
   prepare_rows(a);
   activate_control(a,ELEM_REC_READ);
+  assert(rec_collection_count(&a->store,"up-next",1)==5001);
   assert(rec_collection_count(&a->store,"unplayed",1)==5001);
   assert(go(a,HOME)); select_screen(a);
   assert(rf_route_parse("/rec/podcasts/settings",&route));

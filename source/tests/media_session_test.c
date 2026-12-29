@@ -280,7 +280,7 @@ static RFMediaResult podcast_prepare(void *ctx, const RFMediaEntry *e, RFMediaCo
 static RFMediaResult podcast_lookup(void *ctx, const char *id, RFMediaEntry *out)
 {
   assert(ctx == &fake && *id);
-  *out = episode(id, !strcmp(id, "first") ? 90000 : 9000, 0);
+  *out = episode(id, !strcmp(id, "first") ? 600000 : 9000, 0);
   if (!strcmp(id, "next")) ++podcast.selected;
   return RF_MEDIA_OK;
 }
@@ -301,6 +301,28 @@ static RFMediaSession *open_podcast(void)
   return s;
 }
 
+static void duration_policy_for_all_media(void)
+{
+  for (int pod=0; pod<2; ++pod) {
+    for (int length=479999; length<=480001; ++length) {
+      RFMediaSession *s=open_podcast();
+      RFMediaEntry e=pod ? episode("boundary",length,100000) : entry("boundary","",length,100000);
+      assert((pod ? rf_media_session_podcast_start(s,&e) : rf_media_session_start(s,&e,1,0,1))==RF_MEDIA_OK);
+      int long_item=length>480000;
+      assert(fake.start==(long_item ? 100000 : 0));
+      ready(fake.start,length); started(fake.start,length);
+      assert(view(s).can_next==long_item && view(s).can_prev==long_item);
+      assert(observations[0].bookmark==(long_item ? RF_MEDIA_BOOKMARK_SET : RF_MEDIA_BOOKMARK_CLEAR));
+      if (long_item) {
+        assert(command(s,RF_MEDIA_PREV)==RF_MEDIA_OK && fake.cmd.position_ms==70000);
+        event(RF_MEDIA_POSITION,fake.id,fake.serial,70000,length,0);
+        assert(command(s,RF_MEDIA_NEXT)==RF_MEDIA_OK && fake.cmd.position_ms==130000);
+      } else assert(command(s,RF_MEDIA_NEXT)==RF_MEDIA_EMPTY);
+      rf_media_session_close(s);
+    }
+  }
+}
+
 static void podcast_checkpoints_short_items_and_clamps_controls(void)
 {
   RFMediaSession *s = open_podcast();
@@ -312,11 +334,11 @@ static void podcast_checkpoints_short_items_and_clamps_controls(void)
   assert(!fake.loads && podcast.requests == 1);
   podcast.copy_result = RF_MEDIA_OK;
   rf_media_session_update(s);
-  assert(fake.start == 3000 && fake.loads == 1);
-  ready(3000, 12000);
+  assert(fake.start == 0 && fake.loads == 1);
+  ready(0, 12000);
   assert(!observed);
-  started(3000, 12000);
-  assert(observations[0].kind == RF_MEDIA_OBS_PLAYED && observations[0].bookmark == RF_MEDIA_BOOKMARK_SET);
+  started(0, 12000);
+  assert(observations[0].kind == RF_MEDIA_OBS_PLAYED && observations[0].bookmark == RF_MEDIA_BOOKMARK_CLEAR);
   event(RF_MEDIA_POSITION, fake.id, 0, 8500, 12000, 0);
   assert(observations[1].kind == RF_MEDIA_OBS_TICK && observations[1].position_ms == 8500);
   fake.fn(fake.ctx, &(RFMediaPlayerEvent){.kind = RF_MEDIA_REMOTE, .load_id = fake.id,
@@ -324,7 +346,8 @@ static void podcast_checkpoints_short_items_and_clamps_controls(void)
   assert(fake.cmd.kind == RF_MEDIA_SEEK && fake.cmd.position_ms == 0);
   event(RF_MEDIA_POSITION, fake.id, fake.serial, 0, 12000, 0);
   assert(observations[2].kind == RF_MEDIA_OBS_SEEK && observations[2].position_ms == 0);
-  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_OK && fake.cmd.position_ms == 12000);
+  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_EMPTY);
+  assert(rf_media_session_command(s,&(RFMediaCommand){.kind=RF_MEDIA_SEEK,.position_ms=12000})==RF_MEDIA_OK);
   event(RF_MEDIA_POSITION, fake.id, fake.serial, 11999, 12000, 0); /* Engine rounding. */
   event(RF_MEDIA_ENDED, fake.id, 0, 12000, 12000, 0); /* Scrub/skip, not a natural end. */
   assert(view(s).state != RF_MEDIA_SESSION_COMPLETE && !podcast.selected);
@@ -442,7 +465,7 @@ static void podcast_waits_for_the_seek_ack_before_saving_the_target(void)
   assert(rf_media_session_podcast_start(s, &e) == RF_MEDIA_OK);
   ready(12000, 90000);
   started(12000, 90000);
-  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_OK && fake.cmd.position_ms == 42000);
+  assert(rf_media_session_command(s,&(RFMediaCommand){.kind=RF_MEDIA_SEEK,.position_ms=42000})==RF_MEDIA_OK);
   event(RF_MEDIA_POSITION, fake.id, 0, 42000, 90000, 0);
   rf_media_session_foreground(s, 0);
   assert(observed == 1);
@@ -518,9 +541,9 @@ static void podcast_waits_for_durable_completion_before_advancing(void)
   event(RF_MEDIA_ENDED, old, 0, 7000, 7000, 0); /* Late/repeated notification. */
   assert(observed == accepted);
   podcast.copy_result = RF_MEDIA_OK;
-  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.loads == 2 && fake.start == 2000);
-  ready(2000, 9000);
-  started(2000, 9000);
+  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.loads == 2 && fake.start == 0);
+  ready(0, 9000);
+  started(0, 9000);
   event(RF_MEDIA_ENDED, fake.id, 0, 9000, 9000, 0);
   rf_media_session_update(s);
   assert(view(s).state == RF_MEDIA_SESSION_COMPLETE && !*podcast.pin && fake.loads == 2);
@@ -535,36 +558,36 @@ static void local_queue_navigation(void)
   assert(command(s, RF_MEDIA_PAUSE) == RF_MEDIA_OK);
   event(RF_MEDIA_PAUSED, fake.id, fake.serial, 456, 9000, 0);
   RFMediaSessionView paused = view(s);
-  assert(rf_media_skip_target(&paused, 0) == 0 && rf_media_skip_target(&paused, 1) == 9000);
-  assert(rf_media_session_step(s, -1) == RF_MEDIA_OK && fake.start == 123);
-  ready(123, 9000);
+  assert(paused.can_prev && paused.can_next);
+  assert(command(s, RF_MEDIA_PREV) == RF_MEDIA_OK && fake.start == 0);
+  ready(0, 9000);
   assert(view(s).index == 0 && view(s).state == RF_MEDIA_SESSION_PAUSED);
-  assert(rf_media_session_step(s, -1) == RF_MEDIA_EMPTY);
-  assert(rf_media_session_step(s, 1) == RF_MEDIA_OK && fake.start == 456);
+  assert(command(s, RF_MEDIA_PREV) == RF_MEDIA_EMPTY);
+  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_OK && fake.start == 0);
   assert(view(s).index == 1 && !podcast.selected);
   rf_media_session_close(s);
 }
 static void podcast_failure_does_not_complete_or_advance(void)
 {
   RFMediaSession *s = open_podcast();
-  RFPodcastSlot list[] = {{"first", 45000}, {"next", 2000}};
+  RFPodcastSlot list[] = {{"first", 145000}, {"next", 2000}};
   assert(rf_media_session_podcast_list(s, list, 2, 0) == RF_MEDIA_OK);
-  ready(45000, 90000);
-  event(RF_MEDIA_FAILED, fake.id, fake.serial, 90000, 90000, 0);
+  ready(145000, 600000);
+  event(RF_MEDIA_FAILED, fake.id, fake.serial, 600000, 600000, 0);
   rf_media_session_update(s);
   assert(!observed && !podcast.selected && !*podcast.pin);
-  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.start == 45000);
-  ready(45000, 90000);
-  started(45000, 90000);
-  assert(command(s, RF_MEDIA_PREV) == RF_MEDIA_OK && fake.cmd.position_ms == 30000);
-  event(RF_MEDIA_POSITION, fake.id, fake.serial, 30000, 90000, 0);
-  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_OK && fake.cmd.position_ms == 60000);
-  event(RF_MEDIA_POSITION, fake.id, fake.serial, 60000, 90000, 0);
-  event(RF_MEDIA_POSITION, fake.id, 0, 61000, 90000, 0);
-  event(RF_MEDIA_FAILED, fake.id, 0, 90000, 90000, 0);
+  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.start == 145000);
+  ready(145000, 600000);
+  started(145000, 600000);
+  assert(command(s, RF_MEDIA_PREV) == RF_MEDIA_OK && fake.cmd.position_ms == 115000);
+  event(RF_MEDIA_POSITION, fake.id, fake.serial, 115000, 600000, 0);
+  assert(command(s, RF_MEDIA_NEXT) == RF_MEDIA_OK && fake.cmd.position_ms == 175000);
+  event(RF_MEDIA_POSITION, fake.id, fake.serial, 175000, 600000, 0);
+  event(RF_MEDIA_POSITION, fake.id, 0, 176000, 600000, 0);
+  event(RF_MEDIA_FAILED, fake.id, 0, 600000, 600000, 0);
   assert(view(s).state == RF_MEDIA_SESSION_FAILED && !podcast.selected);
-  assert(observations[observed-1].kind == RF_MEDIA_OBS_LEAVE && observations[observed-1].position_ms == 61000);
-  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.start == 61000);
+  assert(observations[observed-1].kind == RF_MEDIA_OBS_LEAVE && observations[observed-1].position_ms == 176000);
+  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.start == 176000);
   rf_media_session_close(s);
 }
 
@@ -588,7 +611,7 @@ static void podcast_retry_rechecks_a_missing_local_copy(void)
   assert(fake.loads == 1); /* The retry waits for new bytes, not the missing copy. */
   podcast.copy_result = RF_MEDIA_OK;
   rf_media_session_update(s);
-  assert(fake.loads == 2 && fake.start == 400);
+  assert(fake.loads == 2 && fake.start == 0);
   rf_media_session_close(s);
 }
 
@@ -606,16 +629,13 @@ static void podcast_natural_end_without_a_progress_sample(void)
   assert(view(s).state == RF_MEDIA_SESSION_COMPLETE && fake.loads == 1);
   rf_media_session_close(s);
 }
-static void podcast_restores_a_saved_seek_to_end_without_completing(void)
+static void podcast_ignores_stale_end_bookmark(void)
 {
   RFMediaSession *s = open_podcast();
   RFMediaEntry e = episode("end-seek", 1000, 1000);
-  assert(rf_media_session_podcast_start(s, &e) == RF_MEDIA_OK && fake.start == 1000);
-  ready(1000, 1000);
-  assert(view(s).state == RF_MEDIA_SESSION_PAUSED && !observed);
-  event(RF_MEDIA_ENDED, fake.id, 0, 1000, 1000, 0);
-  assert(view(s).state == RF_MEDIA_SESSION_PAUSED && !observed);
-  assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.loads == 2 && fake.start == 0);
+  assert(rf_media_session_podcast_start(s, &e) == RF_MEDIA_OK && fake.start == 0);
+  ready(0, 1000);
+  assert(fake.cmd.kind == RF_MEDIA_PLAY && !observed);
   rf_media_session_close(s);
 }
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
@@ -635,7 +655,8 @@ int main(void)
   podcast_failure_does_not_complete_or_advance();
   podcast_retry_rechecks_a_missing_local_copy();
   podcast_natural_end_without_a_progress_sample();
-  podcast_restores_a_saved_seek_to_end_without_completing();
+  podcast_ignores_stale_end_bookmark();
+  duration_policy_for_all_media();
   projected_duration_is_not_an_engine_confirmation();
   denied_play_can_retry_without_repreparing();
   immutable_queue_advances_only_on_end();

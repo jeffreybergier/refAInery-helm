@@ -716,11 +716,6 @@ static void media_command(App *app,RFMediaCommand command)
 {
   if (!app->media_session) return;
   RFMediaResult result=rf_media_session_command(app->media_session,&command);
-  if (result==RF_MEDIA_UNSUPPORTED && command.kind==RF_MEDIA_RATE && command.rate>2.) {
-    /* Some engines top out at 2×. Only wrap on a capability rejection. */
-    command.rate=.5;
-    result=rf_media_session_command(app->media_session,&command);
-  }
   media_invalidate(app);
   if (result!=RF_MEDIA_OK && result!=RF_MEDIA_PENDING) media_notice(app,media_error(result));
 }
@@ -732,7 +727,7 @@ static RFMediaResult podcast_snapshot(RFStore *db,const char *scope,const char *
                                       RFPodcastSlot **slots,size_t *count,size_t *start)
 {
   char sql[2048];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT i.id,p.position" REC_POD_ITEMS
+  sqlite3_snprintf(sizeof sql,sql,"SELECT i.id," REC_POD_POSITION REC_POD_ITEMS
     "%s WHERE (%s) ORDER BY %s DESC,i.stamp DESC,i.id",
     !strcmp(scope,"downloaded") ? rec_podcast_files(db) : "",rec_podcast_filter(scope),rec_podcast_order(scope));
   sqlite3_stmt *s=rec_query(db,sql,scope);

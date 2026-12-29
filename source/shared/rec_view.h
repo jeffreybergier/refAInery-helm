@@ -300,7 +300,7 @@ static void rec_controls(App *a,RFControls *pass)
 #ifdef RF_HELM_MEDIA
     if (p->rec.podcast) {
       podcast_notes_controls(a,pass,box);
-      box.y-=36*(p->rec.episode.ordinal>0 ? 2 : 1);
+      box.y-=36;
     }
 #endif
     box.w=(box.w-8)/2;
@@ -336,7 +336,7 @@ static void rec_activate(App *a,int id)
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_activate(a,id); return; }
   if (p->workspace==REC_POD_SETTINGS) { podcast_settings_action(a,p,id-ELEM_ROWS); return; }
-  if (p->rec.podcast && p->workspace==REC_READER && id>=ELEM_POD_PLAY && id<=ELEM_POD_DOWN) {
+  if (p->rec.podcast && p->workspace==REC_READER && id>=ELEM_POD_PLAY && id<=ELEM_POD_DOWNLOAD) {
     podcast_notes_action(a,p,id); return;
   }
 #endif

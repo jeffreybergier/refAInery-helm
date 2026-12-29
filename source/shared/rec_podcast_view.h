@@ -79,25 +79,12 @@ static void podcast_button(RFControls *pass,SDL_Rect bar,int columns,int slot,in
     .frame={bar.x+left,bar.y,right-left-8,bar.h}});
 }
 
-static int podcast_can_queue(const App *a,const RFRecView *v)
-{
-  return v->valid && a->networked && !a->sync.rec_absent && !podcast_rejected(a) &&
-    v->queue_version>=0 && (v->episode.ordinal>0 || v->episode.file!=POD_NO_AUDIO);
-}
-
 static void podcast_notes_controls(App *a,RFControls *pass,SDL_Rect bar)
 {
   RFRecView *v=&a->pane->rec;
-  int queue=podcast_can_queue(a,v);
-  if (v->episode.ordinal>0) {
-    podcast_button(pass,bar,2,0,ELEM_POD_UP,"Move up",!queue || !*v->previous);
-    podcast_button(pass,bar,2,1,ELEM_POD_DOWN,"Move down",!queue || !*v->next);
-    bar.y-=36;
-  }
-  const char *play=v->episode.position>0 ? "Resume" : "Play";
-  podcast_button(pass,bar,3,0,ELEM_POD_PLAY,play,!podcast_can_play(a,&v->episode));
-  podcast_button(pass,bar,3,1,ELEM_POD_DOWNLOAD,"Download",!podcast_can_download(a,&v->episode));
-  podcast_button(pass,bar,3,2,ELEM_POD_QUEUE,v->episode.ordinal>0 ? "Remove" : "Add to Up Next",!queue);
+  const char *play=rf_media_bookmark_eligible(v->episode.position,v->episode.duration) ? "Resume" : "Play";
+  podcast_button(pass,bar,2,0,ELEM_POD_PLAY,play,!podcast_can_play(a,&v->episode));
+  podcast_button(pass,bar,2,1,ELEM_POD_DOWNLOAD,"Download",!podcast_can_download(a,&v->episode));
 }
 
 static void podcast_notes_action(App *a,Pane *p,int id)
@@ -120,15 +107,6 @@ static void podcast_notes_action(App *a,Pane *p,int id)
   if (id==ELEM_POD_DOWNLOAD) {
     if (!podcast_can_download(a,&v->episode)) return;
     p->notice=rf_podcast_request(&a->store,p->thread,0) ? "Download requested" : "Could not request download";
-  } else {
-    if (!podcast_can_queue(a,v)) return;
-    const char *before="",*action=NULL;
-    if (id==ELEM_POD_QUEUE) action=v->episode.ordinal ? "remove" : "enqueue";
-    if (id==ELEM_POD_UP && *v->previous) { action="move"; before=v->previous; }
-    if (id==ELEM_POD_DOWN && *v->next) { action="move"; before=v->after_next; }
-    if (!action) return;
-    p->notice=rf_podcast_queue(&a->store,p->thread,action,0,v->queue_version,before) ?
-      "Up Next change pending" : "Up Next changed or unavailable · Check it and retry";
   }
   rec_invalidate(a);
 }

@@ -255,7 +255,7 @@ typedef struct {
   Uint32 podcast_poll;
   int podcast_data_version;
   struct {
-    int open, hidden, pressed;
+    int open, hidden, pressed, rate_open, rate_focus;
     Uint32 hide_at, last_tap, fade_tick;
     int fade_ms;
     int tap_x, tap_y;
@@ -787,7 +787,7 @@ static int footer_top(const App *app)
     int extra=0;
 #ifdef RF_HELM_MEDIA
     if (app->pane->workspace==REC_READER && app->pane->rec.podcast)
-      extra=36*(app->pane->rec.episode.ordinal>0 ? 2 : 1);
+      extra=36;
 #endif
     return app->height-(actions ? 62+extra : 24);
   }
@@ -931,11 +931,11 @@ typedef enum {
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
-  ELEM_POD_PLAY, ELEM_POD_DOWNLOAD, ELEM_POD_QUEUE, ELEM_POD_UP, ELEM_POD_DOWN,
+  ELEM_POD_PLAY, ELEM_POD_DOWNLOAD,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
-  ELEM_PLAYER_RATE, ELEM_PLAYER_BACKWARD, ELEM_PLAYER_FORWARD,
-  ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
+  ELEM_PLAYER_RATE, ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
+  ELEM_PLAYER_RATE_OPTION = 1700,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 

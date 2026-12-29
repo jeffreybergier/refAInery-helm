@@ -48,8 +48,10 @@ static inline RFMediaResult rf_podcast_player_intent(RFStore *db, const RFMediaO
 {
   int complete = o->kind == RF_MEDIA_OBS_COMPLETE;
   if (!complete && o->position_ms < 0) return RF_MEDIA_OK;
-  return rf_podcast_queue(db, o->item.id, complete ? "complete" : "checkpoint", complete ? 0 : o->position_ms, 0, NULL)
-    ? RF_MEDIA_OK : RF_MEDIA_BUSY;
+  /* A short listen still records history; it must not publish its playhead. */
+  int accepted = complete ? rf_podcast_queue(db, o->item.id, "complete", 0, 0, NULL) :
+    rf_podcast_checkpoint(db, o->item.id, o->bookmark == RF_MEDIA_BOOKMARK_CLEAR ? 0 : o->position_ms, o->duration_ms);
+  return accepted ? RF_MEDIA_OK : RF_MEDIA_BUSY;
 }
 // @relation(RF-SW-HELM-POD-003, RF-SW-REC-POD-004, scope=range_end)
 #endif

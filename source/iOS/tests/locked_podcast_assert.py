@@ -18,25 +18,27 @@ def episodes(path, first, second):
 
 
 def completed(ep):
-    return ep['read'] and ep['completedAt'] > 0 and ep['positionMs'] == ep['queueIndex'] == 0
+    return ep['read'] and ep['completedAt'] > 0 and ep['positionMs'] == 0
 
 
 # @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
 def check(directory, first, second):
     before = episodes(directory / '03-rec-queued.json', first, second)
-    for index, ep in enumerate(before, 1):
-        assert ep['queueIndex'] == index and not ep['read'] and ep['positionMs'] == 0
+    assert before[0]['published'] < before[1]['published']
+    for ep in before:
+        assert not ep['read'] and ep['positionMs'] == ep['listenedAt'] == ep['completedAt'] == 0
     locked = [episodes(p, first, second) for p in sorted(directory.glob('locked-*.json'))]
     before_handoff = [(left, right) for left, right in locked if not completed(left)]
-    assert any(left['positionMs'] > 0 and not left['read'] and left['queueIndex'] == 1
-               for left, _ in before_handoff), 'first episode did not advance while locked'
-    assert all(right['positionMs'] == 0 and not right['read'] and right['queueIndex'] == 2
-               and right['completedAt'] == 0 for _, right in before_handoff
+    # The two short fixture episodes report listens, never resume positions.
+    assert all(ep['positionMs'] == 0 for pair in locked for ep in pair)
+    assert any(left['listenedAt'] > 0 and not left['read']
+               for left, _ in before_handoff), 'first episode did not start while locked'
+    assert all(not right['read'] and right['listenedAt'] == right['completedAt'] == 0
+               for _, right in before_handoff
                ), 'successor started before the first episode completed'
-    successor_positions = {right['positionMs'] for left, right in locked if completed(left)
-                           and not right['read'] and right['queueIndex'] == 1
-                           and right['positionMs'] > 0}
-    assert len(successor_positions) >= 2, 'next episode did not advance while locked'
+    successor_listens = {right['listenedAt'] for left, right in locked if completed(left)
+                         and not right['read'] and right['listenedAt'] >= left['completedAt']}
+    assert len(successor_listens) >= 2, 'next episode did not advance while locked'
     final = episodes(directory / '13-rec-completed.json', first, second)
     assert all(map(completed, final)), 'both natural ends must reach REC before unlock'
     assert final[0]['completedAt'] < final[1]['completedAt'], 'queue order changed'
@@ -46,8 +48,8 @@ def check(directory, first, second):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--first', default='Bridge Report')
-    parser.add_argument('--second', default='Dawn Dispatch')
+    parser.add_argument('--first', default='Dawn Dispatch')
+    parser.add_argument('--second', default='Bridge Report')
     args = parser.parse_args()
     check(args.directory, args.first, args.second)
     print(f'PASS: {args.first} -> {args.second} progressed and completed in order')

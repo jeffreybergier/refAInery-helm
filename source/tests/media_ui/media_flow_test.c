@@ -95,6 +95,8 @@ static void check_player_alpha(App *app)
   SDL_DestroyTexture(rgba);
 }
 
+static void tap_player_control(App *app,int id);
+
 static void close_player(App *app)
 {
   RFMediaSessionView v;
@@ -472,7 +474,10 @@ static void navigate_and_play(App *app)
   activate_control(app,ELEM_MEDIA_NOW);
   player_controls(app,&rate);
   assert(rate.result==ELEM_PLAYER_RATE);
+  assert(rate.frame.y==player_track(app).y && rate.frame.x+rate.frame.w==app->viewport_w-PLAYER_BAR);
   player_tap(app,rate.frame.x+20,rate.frame.y+20);
+  assert(app->player.rate_open && player_view(app).rate==1.);
+  tap_player_control(app,ELEM_PLAYER_RATE_OPTION+3);
   rf_media_host_pump(0);
   RFMediaSessionView after=player_view(app);
   assert(after.rate==1.25 && after.state==RF_MEDIA_SESSION_PAUSED && after.recent_until==current.recent_until);
@@ -817,9 +822,18 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   app->media_next_poll=SDL_GetTicks();
   media_update(app);
   const int64_t paused_at=view.position_ms;
-  const double steps[]={1.25,1.5,1.75,2.,2.25,2.5,2.75,3.,.5,.75,1.,1.25,1.5,1.75,2.};
+  tap_player_control(app,ELEM_PLAYER_RATE);
+  player_key(app,SDLK_ESCAPE);
+  assert(!app->player.rate_open && app->player.open && player_view(app).rate==1.);
+  tap_player_control(app,ELEM_PLAYER_RATE);
+  player_tap(app,1,1);
+  assert(!app->player.rate_open && app->player.open && player_view(app).rate==1.);
+  const double steps[]={2.5,.5,1.,1.25,3.,.75,1.5,1.75,2.};
   for (size_t i=0;i<SDL_arraysize(steps);++i) {
     tap_player_control(app,ELEM_PLAYER_RATE);
+    assert(app->player.rate_open);
+    tap_player_control(app,ELEM_PLAYER_RATE_OPTION+(int)(steps[i]*4)-2);
+    assert(!app->player.rate_open);
     app->dirty=0; /* The tap has already been painted before acknowledgement. */
     rf_media_host_pump(0);
     rf_media_session_view(session,&view);
@@ -831,20 +845,15 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   }
   reject_fast_rate=RF_MEDIA_DENIED;
   tap_player_control(app,ELEM_PLAYER_RATE);
+  tap_player_control(app,ELEM_PLAYER_RATE_OPTION+10);
   rf_media_host_pump(0);
   rf_media_session_view(session,&view);
   assert(view.rate==2.); /* Denial must not issue a different rate. */
   reject_fast_rate=RF_MEDIA_UNSUPPORTED;
   tap_player_control(app,ELEM_PLAYER_RATE);
-  rf_media_session_view(session,&view);
-  assert(view.rate==2.); /* Wait for the player's acknowledgement. */
+  tap_player_control(app,ELEM_PLAYER_RATE_OPTION+10);
   rf_media_host_pump(0);
-  rf_media_session_view(session,&view);
-  assert(view.rate==.5);
-  tap_player_control(app,ELEM_PLAYER_RATE);
-  rf_media_host_pump(0);
-  rf_media_session_view(session,&view);
-  assert(view.rate==.75);
+  assert(player_view(app).rate==2.); /* Never substitute another rate. */
   reject_fast_rate=RF_MEDIA_OK;
   tap_player_control(app,ELEM_PLAYER_DONE);
   assert(!app_layer(app) && player_view(app).entry);
@@ -853,7 +862,7 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   assert(!view.entry);
   assert(rf_media_disk_remove(disk,&entry.copy)==RF_MEDIA_OK);
   app->sync.rec_absent=rec_absent;
-  puts("PASS: podcast speed wraps on unsupported rates, not denial, and waits for acknowledgement");
+  puts("PASS: shared speed menu applies only explicitly chosen, supported rates");
 }
 
 static void podcast_play_and_rejection(App *app)
@@ -886,14 +895,14 @@ static void podcast_play_and_rejection(App *app)
   sqlite3_free(seed);
   app->sync.rec.state=RF_CURRENT;
   const char *other="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-  seed=sqlite3_mprintf("UPDATE rec_podcasts SET ordinal=2 WHERE id=%Q;"
-    "INSERT INTO rec_items(stage,id,source,title,read) VALUES(0,%Q,'audio','Earlier',0);"
-    "INSERT INTO rec_podcasts(stage,id,ref,eligible,ordinal,position) VALUES(0,%Q,%Q,1,1,222)",id,other,other,other);
+  seed=sqlite3_mprintf("UPDATE rec_items SET stamp=100 WHERE id=%Q;"
+    "INSERT INTO rec_items(stage,id,source,title,stamp,read) VALUES(0,%Q,'audio','Earlier',50,0);"
+    "INSERT INTO rec_podcasts(stage,id,ref,eligible,ordinal,position,duration) VALUES(0,%Q,%Q,1,0,222000,600000)",id,other,other,other);
   assert(seed && sqlite3_exec(app->store.db,seed,NULL,NULL,NULL)==SQLITE_OK);
   sqlite3_free(seed);
   RFPodcastSlot *slots=NULL; size_t count=0,start=0;
   assert(podcast_snapshot(&app->store,"up-next",id,&slots,&count,&start)==RF_MEDIA_OK);
-  assert(count==2 && start==1 && !strcmp(slots[0].id,other) && slots[0].bookmark_ms==222);
+  assert(count==2 && start==1 && !strcmp(slots[0].id,other) && slots[0].bookmark_ms==222000);
   free(slots);
   assert(podcast_snapshot(&app->store,"audio",id,&slots,&count,&start)==RF_MEDIA_OK);
   assert(count==2 && start==0 && !strcmp(slots[1].id,other));

@@ -7,6 +7,13 @@
 #define RF_MEDIA_SHORT_MS INT64_C(480000)
 #define RF_MEDIA_RESTART_MS INT64_C(5000)
 
+static inline int rf_media_long(int64_t duration) { return duration > RF_MEDIA_SHORT_MS; }
+static inline int rf_media_bookmark_eligible(int64_t position, int64_t duration)
+{
+  /* Strictly inside (10%, 90%), with no floating-point rounding or overflow. */
+  return rf_media_long(duration) && position > duration / 10 && position < duration - duration / 10;
+}
+
 /* Owned by the UI thread. View entries are borrowed until the next call or
  * player event. Observe must copy/enqueue synchronously and never reenter.
  * View.error also surfaces observation admission failures without stopping play. */
@@ -33,8 +40,6 @@ typedef struct {
   RFMediaResult error;
   const RFMediaEntry *entry;
 } RFMediaSessionView;
-/* Time skips share the same clamping policy on screen and on remote controls. */
-int64_t rf_media_skip_target(const RFMediaSessionView *, int forward);
 typedef enum {
   RF_MEDIA_OBS_PLAYED, RF_MEDIA_OBS_TICK, RF_MEDIA_OBS_PAUSE,
   RF_MEDIA_OBS_SEEK, RF_MEDIA_OBS_INTERRUPT, RF_MEDIA_OBS_STOP,
@@ -68,8 +73,6 @@ typedef struct {
 void rf_media_session_podcast(RFMediaSession *, const RFMediaPodcastOps *);
 RFMediaResult rf_media_session_podcast_start(RFMediaSession *, const RFMediaEntry *);
 RFMediaResult rf_media_session_podcast_list(RFMediaSession *, const RFPodcastSlot *, size_t count, size_t start);
-/* Step within the local snapshot independently of duration-based remote skips. */
-RFMediaResult rf_media_session_step(RFMediaSession *, int direction);
 void rf_media_session_update(RFMediaSession *);
 RFMediaResult rf_media_session_start(RFMediaSession *, const RFMediaEntry *,
     size_t count, size_t start, int resume);

@@ -6,12 +6,17 @@ static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->goal
 
 /* Register the backdrop first; actionable rows take precedence. Blank space
  * inside a sheet consumes the tap without dismissing it. */
-static void backdrop(App *app,RFControls *pass,SDL_Rect body,int cancel)
+static void backdrop_width(App *app,RFControls *pass,SDL_Rect body,int cancel,int width)
 {
   if (pass->paint || pass->find_id) return;
-  if (pass->x<0 || pass->x>=app->width || pass->y<0 || pass->y>=app->height) return;
+  if (pass->x<0 || pass->x>=width || pass->y<0 || pass->y>=app->height) return;
   if (pass->x<body.x || pass->x>=body.x+body.w || pass->y<body.y || pass->y>=body.y+body.h)
     pass->result=cancel;
+}
+
+static void backdrop(App *app,RFControls *pass,SDL_Rect body,int cancel)
+{
+  backdrop_width(app,pass,body,cancel,app->width);
 }
 
 typedef struct {
@@ -21,7 +26,7 @@ typedef struct {
 } RFMenuItem;
 typedef struct {
   RFMenuItem *items;
-  int count,focus,dismiss;
+  int count,focus,dismiss,fullscreen;
   enum { MENU_SINGLE, MENU_MULTIPLE, MENU_COMMAND } mode;
 } RFMenu;
 
@@ -41,20 +46,30 @@ static int menu_choose(RFMenu *m,int index)
 
 static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
 {
-  int width=(int)fmin(app->width-16,preferred);
   if (!menu->count) return;
-  int stride=SDL_min(RF_CELL_HEIGHT,SDL_max(44,(app->height-24)/menu->count));
-  int count=(int)fmin(menu->count,fmax(1,(app->height-24)/stride));
-  int first=(int)fmax(0,menu->focus-count+1);
-  int height=count*stride+8;
-  int x=(int)fmax(8,fmin(anchor.x,app->width-width-8));
+  int extent=menu->fullscreen ? app->viewport_w : app->width;
+  int space=menu->fullscreen ? anchor.y-24 : app->height-24;
+  /* A full-screen toolbar menu must expose every choice by touch, including
+   * on short landscape displays where a single column cannot fit. */
+  int columns=1,rows=menu->count;
+  while (menu->fullscreen && rows>1 && rows*44>space) {
+    ++columns;
+    rows=(menu->count+columns-1)/columns;
+  }
+  int width=SDL_min(extent-16,preferred*columns);
+  int stride=SDL_min(RF_CELL_HEIGHT,SDL_max(44,space/rows));
+  int count=menu->fullscreen ? menu->count : SDL_min(menu->count,SDL_max(1,space/stride));
+  int first=SDL_max(0,menu->focus-count+1);
+  int height=SDL_min(rows,count)*stride+8;
+  int x=SDL_max(8,SDL_min(anchor.x,extent-width-8));
   int y=anchor.y-height-6;
   if (y<8) y=(int)fmax(0,fmin(anchor.y+anchor.h+6,app->height-height));
   SDL_Rect body={x,y,width,height};
-  backdrop(app,pass,body,ELEM_LIST_DISMISS);
+  backdrop_width(app,pass,body,ELEM_LIST_DISMISS,extent);
   if (pass->paint) surface(app,body,4,0);
+  int cell_width=(width-8)/columns;
   for (int i=0;i<count;++i) {
-    SDL_Rect b={x+4,y+4+i*stride,width-8,stride};
+    SDL_Rect b={x+4+i/rows*cell_width,y+4+i%rows*stride,cell_width,stride};
     const RFMenuItem *item=&menu->items[first+i];
     RFState state=rf_control(pass,(RFControl){.id=item->id,.title=item->title,.frame=b,.style=RF_CUSTOM,
       .disabled=item->disabled || item->heading,.selected=item->checked});

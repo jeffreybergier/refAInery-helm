@@ -8,7 +8,7 @@ typedef enum { REC_ALL, REC_UNREAD, REC_HISTORY, REC_FOLDER, REC_FEED,
                REC_UP_NEXT, REC_PROGRESS, REC_DOWNLOADED, REC_PLAYED, REC_SETTINGS } RFRecRole;
 typedef enum { POD_NO_AUDIO, POD_NOT_SAVED, POD_PENDING, POD_READY, POD_CHECKING, POD_FAILED, POD_STREAM } RFPodFile;
 typedef struct {
-  int64_t duration,position,listened,ordinal;
+  int64_t duration,position,listened;
   char artwork[65];
   RFPodFile file;
   int retained;
@@ -29,8 +29,7 @@ typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
   RFPodEpisode episode;
   RFPodSettings settings;
-  int64_t queue_version;
-  char previous[65],next[65],after_next[65],file_error[128];
+  char file_error[128];
   RFMarkdown document;
   RFDocState doc_state;
   unsigned revision;

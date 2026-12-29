@@ -214,6 +214,94 @@ static void queue_joins_local_revision_and_projected_view(RFMediaStore *writer, 
 }
 // @relation(RF-SWT-MEDIA-HELM-004, RF-SWT-MEDIA-HELM-012, RF-SWT-MEDIA-HELM-021, RF-SWT-MEDIA-HELM-028, scope=range_end)
 
+static int count_step(void *context)
+{
+  ++*(int *)context;
+  return 0;
+}
+
+static void large_playlist_reads_stay_indexed(RFMediaStore *writer, RFMediaStore *reader, sqlite3 *db)
+{
+  enum { MEMBERS=4000 };
+  RFMediaRow playlist={.key={"rec","scale"},.device_count=999};
+  RFMediaRow item={.key={"rec","scale-video"},.entry.label.title="Canonical title"};
+  RFMediaRow copy={.key=item.key,.device_playable=1,.entry.copy={.item=item.key,
+    .representation={"rec","scale-file"},.revision="v2",.mime="video/mp4",.bytes=4}};
+  RFMediaRow old_job={.key={"rec","zzz-old"},.activity_ms=7,.state=RF_MEDIA_JOB_PROCESSING,
+    .entry.label.item=item.key};
+  RFMediaRow tie={.key={"rec","zzz-tie"},.activity_ms=8,.state=RF_MEDIA_JOB_COMPLETE,
+    .entry.label.item=item.key};
+  RFMediaRow latest={.key={"rec","aaa-latest"},.activity_ms=8,.state=RF_MEDIA_JOB_FAILED,
+    .job_failure=RF_MEDIA_JOB_PROVIDER_FAILED,.error=RF_MEDIA_OFFLINE,.entry.label.item=item.key};
+  RFMediaRow device={.key={"device","job"},.activity_ms=3,.state=RF_MEDIA_JOB_FAILED,
+    .job_failure=RF_MEDIA_JOB_NO_SPACE,.error=RF_MEDIA_SPACE,.entry.label.item=item.key};
+  RFMediaChange initial[]={put(RF_MEDIA_PLAYLISTS,&playlist),put(RF_MEDIA_ITEMS,&item),
+    put(RF_MEDIA_REC_JOBS,&old_job),put(RF_MEDIA_REC_JOBS,&tie),put(RF_MEDIA_REC_JOBS,&latest),
+    put(RF_MEDIA_DEVICE_JOBS,&device)};
+  assert(rf_media_store_apply(writer,initial,sizeof initial/sizeof *initial,NULL)==RF_MEDIA_OK);
+  RFMediaRow *members=calloc(MEMBERS,sizeof *members);
+  RFMediaChange *changes=calloc(MEMBERS,sizeof *changes);
+  assert(members && changes);
+  for (int i=0;i<MEMBERS;++i) {
+    RFMediaRow *m=&members[i];
+    m->key=key(i%2 ? "rec" : "other","entry");
+    snprintf(m->key.id,sizeof m->key.id,"scale-%04d",i);
+    m->playlist=playlist.key;
+    m->ordinal=(uint64_t)i/2;
+    if (i%20==1) m->entry.label.item=item.key; /* repeat downloaded video */
+    else if (i%20!=0) m->entry.label.item=key("other",item.key.id); /* same ID in a different scope */
+    changes[i]=put(RF_MEDIA_OCCURRENCES,m);
+  }
+  assert(rf_media_store_apply(writer,changes,MEMBERS,NULL)==RF_MEDIA_OK);
+  free(changes); free(members);
+
+  int work=0, count=0;
+  RFMediaRow projected;
+  sqlite3_progress_handler(db,1,count_step,&work);
+  assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK && !projected.device_count);
+  assert(work<250); /* No local copies: don't touch the membership range. */
+  RFMediaChange local=put(RF_MEDIA_DEVICE_COPIES,&copy);
+  assert(rf_media_store_apply(writer,&local,1,NULL)==RF_MEDIA_OK);
+  work=0;
+  RFMediaQuery q={.table=RF_MEDIA_PLAYLISTS};
+  RFMediaCursor after={.key={"rec","replacement"}}, next;
+  size_t rows=0;
+  assert(rf_media_store_page(reader,&q,&after,&projected,1,&rows,&next)==RF_MEDIA_OK && rows==1);
+  assert(!strcmp(projected.key.id,"scale") && projected.device_count==MEMBERS/20);
+  assert(work<1500); /* Sparse local copies: seek matching occurrences, including duplicates. */
+  assert(rf_media_store_video_count(reader,&playlist.key,&count)==RF_MEDIA_OK && count==MEMBERS-MEMBERS/20);
+  RFMediaVideo video;
+  int loaded=0;
+  work=0;
+  assert(rf_media_store_video_window(reader,&playlist.key,NULL,count-19,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+  assert(work<5*count); /* Skip through the video index, leaving payload joins to the selected row. */
+  assert(!strcmp(video.occurrence.id,"scale-3981") && !strcmp(video.label.title,"Canonical title") && video.playable);
+  assert(!strcmp(video.rec.key.id,latest.key.id) && video.rec.updated==8 && video.rec.failure==RF_MEDIA_JOB_PROVIDER_FAILED);
+  assert(!strcmp(video.device.key.id,device.key.id) && video.device.error==RF_MEDIA_SPACE);
+  sqlite3_progress_handler(db,0,NULL,NULL);
+
+  assert(rf_media_store_item_job(reader,RF_MEDIA_REC_JOBS,&item.key,1,&projected)==RF_MEDIA_OK);
+  assert(!strcmp(projected.key.id,old_job.key.id));
+  assert(rf_media_store_item_job(reader,RF_MEDIA_REC_JOBS,&item.key,0,&projected)==RF_MEDIA_OK);
+  assert(!strcmp(projected.key.id,latest.key.id));
+
+  /* Exercise the larger local-library path with out-of-playlist copies. */
+  RFMediaRow extras[140];
+  RFMediaChange more[140];
+  for (size_t i=0;i<sizeof extras/sizeof *extras;i++) {
+    extras[i]=copy;
+    snprintf(extras[i].key.id,sizeof extras[i].key.id,"scale-copy-%zu",i);
+    extras[i].entry.copy.item=extras[i].key;
+    more[i]=put(RF_MEDIA_DEVICE_COPIES,&extras[i]);
+  }
+  assert(rf_media_store_apply(writer,more,sizeof more/sizeof *more,NULL)==RF_MEDIA_OK);
+  assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK);
+  assert(projected.device_count==MEMBERS/20);
+  copy.device_playable=0;
+  assert(rf_media_store_apply(writer,&local,1,NULL)==RF_MEDIA_OK);
+  assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK && !projected.device_count);
+}
+
 typedef struct { RFMediaIntent intents[3]; size_t count; RFMediaResult stop; } Replay;
 static RFMediaResult collect(void *context, const RFMediaIntent *intent)
 {
@@ -330,6 +418,7 @@ int main(void)
   snapshots_are_atomic_and_leave_device_state(writer, reader, &disk);
   keyset_uses_complete_key_for_ties(writer);
   queue_joins_local_revision_and_projected_view(writer, reader);
+  large_playlist_reads_stay_indexed(writer, reader, reader_db.db);
   rf_media_store_close(reader);
   rf_media_store_close(writer);
   rf_store_close(&reader_db);

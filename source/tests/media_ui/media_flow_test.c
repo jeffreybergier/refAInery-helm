@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "media_session.h"
+#include "../../shared/text.h"
 
 static RFMediaResult reject_fast_rate;
 static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaCommand *command)
@@ -12,12 +13,22 @@ static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaComman
   if (reject_fast_rate && command->kind==RF_MEDIA_RATE && command->rate>2.) return reject_fast_rate;
   return rf_media_session_command(session,command);
 }
+static int video_measures;
+static int measure_video_text(const char *,int,int);
+#define rf_text_measure measure_video_text
 #define rf_media_session_command fixture_command
 #define main helm_main
 #include "../../native/media_storage.h"
 #include "../../shared/main.c"
 #undef main
 #undef rf_media_session_command
+#undef rf_text_measure
+
+static int measure_video_text(const char *text,int size,int face)
+{
+  ++video_measures;
+  return rf_text_measure(text,size,face);
+}
 
 static void choose(App *app,RFMediaLineKind kind,int value)
 {
@@ -238,6 +249,23 @@ static void playlist_window(App *app,RFMediaDisk *disk)
   prepare_rows(app);
   draw(app);
   assert(app->ui.icons[RF_ICON_CLOUD_ARROW_DOWN]);
+  SDL_Rect row_box={0,0,320,pane_row_height(p)};
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  ++app->media_status.revision;
+  prepare_rows(app);
+  video_measures=0;
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(!video_measures); /* A job/progress refresh doesn't change title layout. */
+  strcpy(item.entry.label.title,"A changed title with more words");
+  assert(rf_media_store_apply(writer,catalog+1,1,NULL)==RF_MEDIA_OK);
+  ++app->media_status.revision;
+  prepare_rows(app);
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(video_measures && !strcmp(p->media->videos[119-p->media->first].label.title,item.entry.label.title));
+  video_measures=0;
+  ++row_box.w;
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(video_measures);
   int depth=app->leaf;
   activate_control(app,ELEM_ROWS+119);
   assert(app->leaf==depth && pane_layer(p)==PRESENT_VIDEO && !app->media_ticket);
@@ -270,6 +298,32 @@ static void playlist_window(App *app,RFMediaDisk *disk)
   activate_control(app,ELEM_ROWS+119);
   assert(rf_video_state(&p->media->target)==VIDEO_MISSING);
   assert(rf_media_store_get(writer,RF_MEDIA_REC_JOBS,&job.key,&job)==RF_MEDIA_OK && job.state==RF_MEDIA_JOB_FAILED);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_MISSING); /* Same acknowledged job. */
+  layer_key(app,SDLK_ESCAPE);
+  ++job.activity_ms;
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  media_invalidate(app);
+  prepare_rows(app);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_FAILED);
+  activate_control(app,ELEM_ROWS+119);
+  ++job.activity_ms;
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  activate_control(app,ELEM_VIDEO_DELETE); /* May not dismiss a failure newer than the dialog. */
+  assert(p->notice && strstr(p->notice,"changed"));
+  prepare_rows(app);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_FAILED);
+  activate_control(app,ELEM_ROWS+119);
+  assert(pane_layer(p)==PRESENT_VIDEO);
+  RFMediaChange move={RF_MEDIA_OCCURRENCES,member.key,0,&member};
+  member.ordinal=0;
+  assert(rf_media_store_apply(writer,&move,1,NULL)==RF_MEDIA_OK);
+  activate_control(app,ELEM_VIDEO_DELETE); /* The same item and job at a new rank aren't the same occurrence. */
+  assert(p->notice && strstr(p->notice,"Playlist or download changed"));
+  member.ordinal=119;
+  assert(rf_media_store_apply(writer,&move,1,NULL)==RF_MEDIA_OK);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS+119);
+  assert(pane_layer(p)==PRESENT_VIDEO && rf_video_state(&p->media->target)==VIDEO_FAILED);
   RFMediaChange drop={RF_MEDIA_OCCURRENCES,member.key,1,NULL};
   assert(rf_media_store_apply(writer,&drop,1,NULL)==RF_MEDIA_OK);
   activate_control(app,ELEM_VIDEO_CONFIRM);

@@ -293,7 +293,8 @@ typedef struct {
   uint64_t media_link_generation, media_ticket, youtube_ticket, video_ticket;
   const char *youtube_notice;
   MediaSyncInfo youtube_sync;
-  Uint32 media_next_poll, media_last_pump;
+  Uint32 media_next_poll, media_last_pump, media_wake_event;
+  int media_player_pending;
   int video_spinner;
   struct {
     RFMediaKey key;
@@ -4328,6 +4329,8 @@ start_session: ;
       if (tap_wait>=0 && (wait<0 || tap_wait<wait)) wait=tap_wait;
     }
 #ifdef RF_HELM_MEDIA
+    /* A playback event may arrive after advance, while presenting. */
+    if (app->media_player_pending) wait=0;
     if ((app->media_worker || app->media_count) && (wait<0 || wait>100)) wait=100;
 #endif
     if (snapshot && (wait < 0 || (Uint32)wait > deadline - now))

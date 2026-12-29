@@ -245,7 +245,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   NSTimer *timer_;
   RFLoadPhase phase_;
   RFPendingControl pending_;
-  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_, reservation_;
+  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_, reservation_, probePending_;
   int64_t initial_, seekTarget_, anchor_, endAnchor_;
   int64_t lastPosition_, lastDuration_;
   float selectedRate_;
@@ -336,8 +336,16 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   [self emit:value];
 }
 
+- (void)cancelProbe
+{
+  if (!probePending_) return;
+  [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sample:) object:nil];
+  probePending_ = NO;
+}
+
 - (void)stopTimer
 {
+  [self cancelProbe];
   [timer_ invalidate];
   [timer_ release];
   timer_ = nil;
@@ -385,6 +393,20 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
                                   interval:0.1 target:self selector:@selector(sample:)
                                   userInfo:nil repeats:YES];
   [[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];
+}
+
+- (void)probeSoonAllowingProgress:(BOOL)needsProgress
+{
+  [self cancelProbe];
+  if (!timer_) return;
+  NSTimeInterval delay = rf_ios_media_probe_delay([[timer_ fireDate] timeIntervalSinceNow],
+                                                  needsProgress);
+  if (delay < 0.) return;
+  /* Defer until the session has recorded the accepted serial. Keep the
+   * regular timer's fire date in case the engine hasn't settled yet. */
+  probePending_ = YES;
+  [self performSelector:@selector(sample:) withObject:nil afterDelay:delay
+                inModes:@[NSRunLoopCommonModes]];
 }
 
 - (void)prepareOnQueue:(NSOperationQueue *)queue
@@ -461,6 +483,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   phase_ = Preparing;
   [self observeAudioInterruptions];
   [self startSampling];
+  [self probeSoonAllowingProgress:NO];
 }
 
 - (void)resolved:(RFLocalResolution *)local
@@ -545,6 +568,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   [self observeAudioInterruptions];
   phase_ = Preparing;
   deadline_ = CACurrentMediaTime() + 20;
+  [self probeSoonAllowingProgress:NO];
 }
 // @relation(RF-SW-MEDIA-HELM-014, scope=range_end)
 // @relation(RF-SW-MEDIA-HELM-022, scope=range_end)
@@ -642,7 +666,8 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 
 - (void)sample:(NSTimer *)timer
 {
-  (void)timer;
+  if (timer) [self cancelProbe]; /* The watchdog won the race. */
+  else probePending_ = NO;
   if (!event_ || phase_ == Terminal) return;
   if ([self failed]) {
     [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
@@ -795,6 +820,7 @@ waiting:
   }
   serial_ = serial;
   deadline_ = CACurrentMediaTime() + 10;
+  [self probeSoonAllowingProgress:pending_ == Playing];
   return RF_MEDIA_OK;
 }
 
@@ -826,6 +852,7 @@ waiting:
                                   serial:0];
   interrupted_ = began;
   if (began) {
+    [self cancelProbe];
     wantsPlay_ = NO;
     if (pending_ == Seeking) [item_ cancelPendingSeeks];
     pending_ = NoCommand;

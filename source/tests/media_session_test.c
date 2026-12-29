@@ -11,7 +11,7 @@ struct RFMediaPlayer {
   RFMediaCommand cmd;
   RFMediaNow now;
   int64_t start;
-  int loads, foreground, visible;
+  int loads, foreground, visible, wakes;
 };
 static RFMediaPlayer fake;
 static RFMediaObservation observations[64];
@@ -46,6 +46,12 @@ void rf_media_player_now(RFMediaPlayer *p, const RFMediaNow *n) { p->now = n ? *
 void rf_media_player_foreground(RFMediaPlayer *p, int fg) { p->foreground = fg; }
 void rf_media_player_unload(RFMediaPlayer *p, uint64_t id) { assert(p->id == id); p->id = 0; }
 void rf_media_player_close(RFMediaPlayer *p) { assert(!p->id); p->fn = NULL; }
+
+static void note_player_wake(void *ctx)
+{
+  assert(ctx == &fake);
+  ++fake.wakes;
+}
 
 static RFMediaResult observe(void *ctx, const RFMediaObservation *o)
 {
@@ -152,6 +158,7 @@ static void confirmed_transport_and_interruptions(void)
   observed = 0;
   RFMediaEntry q = entry("video", "", 480000, 60000);
   assert(rf_media_session_open(&s, observe, &fake) == RF_MEDIA_OK);
+  rf_media_session_wake(s, note_player_wake);
   assert(rf_media_session_start(s, &q, 1, 0, 1) == RF_MEDIA_OK && fake.start == 0);
   ready(0, 480000);
   started(5000, 480000);
@@ -160,13 +167,16 @@ static void confirmed_transport_and_interruptions(void)
   assert(command(s, RF_MEDIA_PREV) == RF_MEDIA_OK && fake.cmd.position_ms == 0);
   uint64_t seek = fake.serial;
   assert(view(s).position_ms == 5001);
+  int wakes = fake.wakes;
   assert(command(s, RF_MEDIA_PAUSE) == RF_MEDIA_OK);
+  assert(view(s).state == RF_MEDIA_PLAYING && fake.wakes == wakes);
   event(RF_MEDIA_POSITION, fake.id, seek, 0, 480000, 0);
-  assert(view(s).position_ms == 5001);
+  assert(view(s).position_ms == 5001 && fake.wakes == wakes);
   event(RF_MEDIA_PAUSED, fake.id, fake.serial, 5001, 480000, 0);
   assert(view(s).state == RF_MEDIA_SESSION_PAUSED && !fake.now.playing);
+  assert(fake.wakes == wakes + 1);
   event(RF_MEDIA_REMOTE, fake.id + 1, 0, 0, 0, 0);
-  assert(view(s).state == RF_MEDIA_SESSION_PAUSED);
+  assert(view(s).state == RF_MEDIA_SESSION_PAUSED && fake.wakes == wakes + 1);
   assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK);
   started(5001, 480000);
   event(RF_MEDIA_INTERRUPTED, fake.id, 0, 6000, 480000, 0);

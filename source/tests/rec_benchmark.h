@@ -134,13 +134,21 @@ static void bench_flush(App *app)
   }
 }
 
+static void bench_complete(void)
+{
+  rec_bench.state=FINISHED;
+#ifdef __IPHONEOS__
+  (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"0");
+#endif
+}
+
 static void bench_error(App *app, const char *reason)
 {
   if (rec_bench.n) bench_flush(app);
   const Pane *p=app->pane;
   boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d rows=%ld)\n",
        rec_bench.action,journey[rec_bench.action].name,reason,p->screen,p->module,p->workspace,pane_layer(p),p->count);
-  rec_bench.state=FINISHED;
+  bench_complete();
 }
 
 static int bench_position(const App *app, const BenchStep *s)
@@ -171,9 +179,12 @@ static int bench_press_point(App *app, const BenchStep *s)
 static void bench_tick(App *app, Uint32 now)
 {
   if (rec_bench.state==FINISHED) return;
-  if (app->background || app->multi || app->width>=app->height) {
-    bench_error(app,"not foreground portrait"); return;
-  }
+  /* UIKit may briefly resign active or relayout while launching from
+   * SpringBoard. Let the initial warm-up pump those events. Never do
+   * this after starting any gesture. */
+  if (!rec_bench.action && rec_bench.state==PAUSE && !SDL_TICKS_PASSED(now,rec_bench.due)) return;
+  if (app->background) { bench_error(app,"not foreground"); return; }
+  if (app->multi || app->width>=app->height) { bench_error(app,"not portrait"); return; }
   rec_bench.tick=SDL_GetPerformanceCounter();
   const BenchStep *s=journey+rec_bench.action;
   int drag=s->kind==BENCH_DRAG;
@@ -243,9 +254,9 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (!settled) return;
   if (s->kind==BENCH_DRAG && abs(pos-rec_bench.origin)<24) { bench_error(app,"drag did not advance content"); return; }
   if (++rec_bench.action==SDL_arraysize(journey)) {
-    rec_bench.state=FINISHED;
     bench_flush(app);
     boot("perf: end %u %u\n",rec_bench.action,rec_bench.n);
+    bench_complete();
   } else {
     rec_bench.state=PAUSE;
     rec_bench.due=SDL_GetTicks()+700;

@@ -3863,6 +3863,9 @@ int main(int argc, char **argv)
   const char *home = getenv("HOME");
   if (!home || snprintf(logpath, sizeof logpath, "%s/Documents/helm-bench.log", home) >= (int)sizeof logpath ||
       !(boot_log = fopen(logpath, "w"))) return 1;
+  /* Scripted input doesn't reset UIKit's idle timer. This is HELMbench
+   * only; re-enable normal auto-lock once the journey has finished. */
+  (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"1");
 #elif defined(__APPLE__)
   char exe[1024];
   uint32_t size = sizeof exe;

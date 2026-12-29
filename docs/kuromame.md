@@ -1,6 +1,6 @@
 # HELM native interaction benchmark
 
-Use **kuromame** (physical iPhone 5, iPhone5,2, iOS 8.4.1) for phone timing. Never substitute gomadango. Leave the phone in portrait and don't touch it during the run. The runner uses its configured SSH alias, checks the host key, hostname and model, and uses `appinst`, Activator and `uiopen`. It can dismiss the ordinary lock screen; if a passcode is needed, unlock it yourself.
+Use **kuromame** (physical iPhone 5, iPhone5,2, iOS 8.4.1) for phone timing. Never substitute gomadango. Leave the phone in portrait and don't touch it during the run. The runner uses its configured SSH alias, checks the host key, hostname and model, and uses `appinst`, Activator and `uiopen`. It can dismiss the ordinary lock screen; if a passcode is needed, unlock it yourself. HELMbench keeps the screen awake during its journey without changing the system auto-lock setting. It allows startup lifecycle events to settle before the first tap, but invalidates a run that loses foreground after the journey starts.
 
 From `refAInery-helm` with the normal iOS build prerequisites and submodules:
 

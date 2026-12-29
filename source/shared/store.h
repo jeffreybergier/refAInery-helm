@@ -190,6 +190,8 @@ int rf_store_thread(RFStore *store, RFModule module, const char *id,
 /* Full body on explicit open only. Caller owns the sqlite3_free allocation. */
 char *rf_store_body(RFStore *store, RFModule module, const char *thread,
                     const char *root, const char *id);
+/* Like rf_store_body, with an empty token for an authorized leading FLOOR image. */
+char *rf_store_reader_body(RFStore *, RFModule, const char *thread, const char *root, const char *id);
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
                        const char *root, const char *id, int newest);
 int64_t rf_iso_ms(const char *text);

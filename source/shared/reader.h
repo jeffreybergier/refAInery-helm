@@ -47,15 +47,16 @@ static void reader_scroll(RFReader *r,int width,int height,int delta)
     }
     if (!rf_md_start(&r->doc,width)) return;
   } else if (r->doc.width!=width) {
-    if (!rf_md_reflow(&r->doc,width,&row)) { r->pending_scroll=0; return; }
+    if (!rf_md_reflow_reader(&r->doc,width,&row)) { r->scroll=r->pending_scroll=0; return; }
     r->scroll=row*RF_MD_LINE+r->scroll%RF_MD_LINE;
   }
   long long wanted=SDL_max(0,SDL_min(INT_MAX,(long long)r->scroll+r->pending_scroll+delta));
   int visible=SDL_max(1,height-READER_TOP);
   int bottom=(int)((wanted+visible+RF_MD_LINE-1)/RF_MD_LINE);
-  /* Don't synchronously chase a large wheel jump. First cover the current
-   * viewport, then advance the exact frontier in small slices as needed. */
-  int base=SDL_max(r->doc.rows,(r->scroll+visible+RF_MD_LINE-1)/RF_MD_LINE);
+  /* A wheel jump or a sync replacement can point beyond the measured
+   * prefix. Cover the laid-out viewport, then advance in small slices. */
+  int current=SDL_min(r->scroll,r->doc.rows*RF_MD_LINE);
+  int base=SDL_max(r->doc.rows,(current+visible+RF_MD_LINE-1)/RF_MD_LINE);
   if (!rf_md_extend(&r->doc,SDL_min(bottom,base+READER_SCROLL_SLICE))) {
     r->scroll=r->pending_scroll=0;
     return;

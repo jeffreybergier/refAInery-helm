@@ -5,7 +5,7 @@
 enum { RF_MD_LINE=24, RF_MD_BYTES=2097152, RF_MD_RUN=512 };
 typedef struct {
   int start,end,first,limit,row,bottom,quote,level,heading,task,code,rule,cols;
-  int pan,overflow,cell;
+  int pan,overflow,cell,partial;
   char marker[16];
 } RFBlock;
 typedef struct {
@@ -46,6 +46,7 @@ int rf_md_extend(RFMarkdown *d,int rows);
 int rf_md_preview(RFMarkdown *d,int width,int rows);
 int rf_md_same_source(const RFMarkdown *a,const RFMarkdown *b);
 int rf_md_reflow(RFMarkdown *d,int width,int *anchor);
+int rf_md_reflow_reader(RFMarkdown *d,int width,int *anchor);
 int rf_md_pan(RFMarkdown *d,int block,int delta);
 int rf_md_first(const RFMarkdown *d,int row);
 int rf_md_hit(const RFMarkdown *d,int row,int x);

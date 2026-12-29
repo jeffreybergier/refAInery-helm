@@ -147,6 +147,27 @@ static void floor_overlap(App *app, sqlite3 *writer)
   }
 }
 
+static int floor_deny_entries(void *unused,int action,const char *table,const char *column,
+                              const char *db,const char *trigger)
+{
+  (void)unused; (void)column; (void)db; (void)trigger;
+  return action==SQLITE_READ && table && !strcmp(table,"entries") ? SQLITE_DENY : SQLITE_OK;
+}
+
+static void floor_failed_refill(App *app)
+{
+  Pane *p=app->pane;
+  CHECK(p->win_n>0);
+  p->lv.pos=rf_list_y(&p->lv,p->count/2,CHAT_ESTIMATE);
+  CHECK(sqlite3_set_authorizer(app->store.db,floor_deny_entries,NULL)==SQLITE_OK);
+  prepare_rows(app);
+  CHECK(p->notice && !strcmp(p->notice,"Local database error"));
+  CHECK(!p->win_n && !p->documents[0].serial);
+  CHECK(sqlite3_set_authorizer(app->store.db,NULL,NULL)==SQLITE_OK);
+  prepare_rows(app);
+  CHECK(p->win_n>0 && p->documents[0].serial);
+}
+
 static void check_floor_load(int profile)
 {
   App *app=calloc(1,sizeof *app);
@@ -257,7 +278,63 @@ static void check_floor_load(int profile)
   before=work;
   floor_scroll_profile(app,profile,"Grouped scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
-  else CHECK(work.documents-before.documents<140);
+  else {
+    CHECK(work.documents-before.documents<140);
+    RFReading grouped_root={.id="003599"};
+    CHECK(restore_reading(app,&grouped_root));
+    long root=reading_position(app,grouped_root.id);
+    CHECK(root>=0);
+    activate_control(app,ELEM_ROWS+(int)root);
+    CHECK(pane->reader.text && !strcmp(pane->reader.source,"root-0001"));
+    refresh_visible_detail(app);
+    CHECK(pane->reader.text);
+    reader_close(&pane->reader);
+    RFReading last_child={.id="child-0001/003600"};
+    CHECK(restore_reading(app,&last_child));
+    long child=reading_position(app,last_child.id);
+    CHECK(child>=0);
+    activate_control(app,ELEM_ROWS+(int)child);
+    CHECK(pane->reader.text && !strcmp(pane->reader.source,"child-0001"));
+    reader_scroll(&pane->reader,app->width,app->height,0);
+    unsigned serial=pane->reader.doc.serial;
+    refresh_visible_detail(app);
+    CHECK(pane->reader.text && pane->reader.doc.serial!=serial);
+    const char *refreshed=rf_md_copy(&pane->reader.doc,0);
+    CHECK(pane->reader.doc.rows && refreshed && strstr(refreshed,"Card 003600"));
+    CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown='Edited child only' WHERE owner='child-0001' "
+                               "AND id='003600' AND slot=1",NULL,NULL,NULL));
+    refresh_visible_detail(app);
+    const char *edited=rf_md_copy(&pane->reader.doc,1);
+    CHECK(edited && !strcmp(edited,"Edited child only"));
+    pane->tier=2;
+    refresh_visible_detail(app);
+    CHECK(!pane->reader.text);
+    pane->tier=3;
+    refresh_visible_detail(app);
+    CHECK(restore_reading(app,&last_child));
+    activate_control(app,ELEM_ROWS+(int)child);
+    CHECK(pane->reader.text && !strcmp(pane->reader.source,"child-0001"));
+    RFStore external={writer};
+    CHECK(rf_store_entry_meta(&external,RF_FLOOR,"child-0001","003600",0,1,"","","",0,"","")==SQLITE_OK);
+    refresh_visible_detail(app);
+    CHECK(!pane->reader.text);
+    CHECK(restore_reading(app,&last_child));
+    k=floor_doc_slot(pane,last_child.id);
+    CHECK(k>=0 && pane->win_entries[k].redacted && !pane->documents[k].serial);
+    CHECK(!strcmp(pane->win_entries[k].text,"[Message redacted]"));
+    activate_control(app,ELEM_ROWS+(int)child);
+    CHECK(!pane->reader.text);
+    /* A redaction committed just before input can beat the next UI refresh.
+     * The cached window still looks ready, but an old tap must not re-open it. */
+    CHECK(rf_store_entry_meta(&external,RF_FLOOR,"child-0001","003600",0,0,"","","",0,"","")==SQLITE_OK);
+    refresh_visible_detail(app);
+    CHECK(restore_reading(app,&last_child));
+    k=floor_doc_slot(pane,last_child.id);
+    CHECK(k>=0 && pane->documents[k].serial);
+    CHECK(rf_store_entry_meta(&external,RF_FLOOR,"child-0001","003600",0,1,"","","",0,"","")==SQLITE_OK);
+    activate_control(app,ELEM_ROWS+(int)child);
+    CHECK(!pane->reader.text);
+  }
   activate_control(app,ELEM_BACK);
   CHECK(app->leaf==LIST && app->pane->lv.pos==list_pos);
   app->pane->q.scope=RF_SCOPE_ALL;
@@ -277,6 +354,7 @@ static void check_floor_load(int profile)
   activate_control(app,ELEM_ROWS+719);
   CHECK(pane->reader.text && strlen(pane->reader.text)==5600);
   reader_close(&pane->reader);
+  if (!profile) floor_failed_refill(app);
   chat_clear(pane);
   rf_session_clear(&app->panes[LIST].smodel);
   CHECK(sqlite3_close(writer)==SQLITE_OK);

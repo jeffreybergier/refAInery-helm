@@ -71,7 +71,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
     if (r->strike) rf_fill(a->renderer,(SDL_Rect){at,y+11,r->w,1},ink);
     if (r->url) rf_fill(a->renderer,(SDL_Rect){at,y+20,r->w,1},ink);
   }
-  if (b->overflow && row==b->bottom-1) {
+  if (b->overflow && !b->partial && row==b->bottom-1) {
     int thumb=width*width/(width+b->overflow);
     int offset=(int)((double)b->pan*(width-thumb)/b->overflow);
     rf_fill(a->renderer,(SDL_Rect){x+offset,y+22,thumb,2},t->signal);
@@ -113,13 +113,11 @@ static int floor_document_piece(void *context,RFDocState state,const char *value
 
 /* Use only the authorized piece sequence, or the total body if there are
  * no pieces. Never concatenate Markdown across independent parser contexts. */
-static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
-                           int width,int compact)
+static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                             const char *thread,const char *id,int width,int compact)
 {
   Pane *p=a->pane;
   int floor=p->module==RF_FLOOR;
-  const char *slash=floor && *e->origin ? strchr(e->id,'/') : NULL;
-  const char *thread=slash ? e->origin : p->thread,*id=slash ? slash+1 : e->id;
   int limit=compact ? 8192 : RF_MD_BYTES;
   d->compact=compact;
   int pieces=0,ok=1;
@@ -172,6 +170,14 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   d->incomplete=1;
   return 1;
 }
+static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                          int width,int compact)
+{
+  Pane *p=a->pane;
+  const char *slash=p->module==RF_FLOOR && *e->origin ? strchr(e->id,'/') : NULL;
+  return entry_document_at(a,d,e,body,slash ? e->origin : p->thread,slash ? slash+1 : e->id,width,compact);
+}
+
 /* The modal owns its layout but not its authority. An edit, redaction or
  * tier change can invalidate it even when the row is no longer visible. */
 static void document_revalidate(App *a)
@@ -181,7 +187,7 @@ static void document_revalidate(App *a)
   if (!r->text || !*r->selection) return;
   RFEntry item={0};
   int found=0;
-  char *body=rf_store_body(&a->store,p->module,r->source,p->view_root,r->selection);
+  char *body=rf_store_reader_body(&a->store,p->module,r->source,p->view_root,r->selection);
   int valid=body!=NULL;
   if (*p->view_root) {
     /* Thread replies live outside the main entries table. */
@@ -189,25 +195,22 @@ static void document_revalidate(App *a)
   } else {
     valid=rf_store_entry_get(&a->store,p->module,r->source,r->selection,&found,&item)==SQLITE_OK &&
       found && !item.redacted && !(r->state!=RF_DOC_STALE && item.doc_state==RF_DOC_STALE);
-    /* A leading FLOOR image deliberately has no textual snapshot. */
-    if (valid && !body && p->module==RF_FLOOR && item.doc_state==RF_DOC_READY)
-      body=sqlite3_mprintf("%s","");
     valid=valid && body!=NULL;
     if (valid && p->module==RF_FLOOR) {
 #ifdef RF_NOC_CLIENT
       if (a->networked && rf_noc_tier(&a->store,r->source)!=r->source_tier) valid=0;
 #endif
-      if (group_view(p)) {
+      if (valid && strcmp(p->thread,r->source)) {
         char key[RF_ID_SIZE];
         int n=snprintf(key,sizeof key,"%s/%s",r->source,r->selection);
-        if (n<0 || n>=(int)sizeof key || rf_group_position(&a->store,p->thread,p->tier,key,p->newest)<0)
-          valid=0;
+        valid=group_view(p) && n>=0 && n<(int)sizeof key &&
+          rf_group_position(&a->store,p->thread,p->tier,key,p->newest)>=0;
       }
     }
     if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] ||
                   r->doc.has_pieces || p->module==RF_FLOOR)) {
       RFMarkdown updated={0};
-      valid=entry_document(a,&updated,&item,body,a->width,0);
+      valid=entry_document_at(a,&updated,&item,body,r->source,r->selection,a->width,0);
       if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
         /* The same authorized projection can keep its exact scroll frontier.
          * Never keep a gesture issued before revalidation. */

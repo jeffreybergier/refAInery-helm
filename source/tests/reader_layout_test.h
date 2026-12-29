@@ -81,6 +81,96 @@ static void check_reader_layout(App *app)
   free(body);
 }
 
+static void check_reader_large_blocks(void)
+{
+  char code[8192]="```\n",table[8192]="|head|link|\n|---|---|\n";
+  for (int i=0;i<1500;i++) strcat(code,"x\n");
+  strcat(code,"final long code line ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\n```");
+  for (int i=0;i<180;i++) strcat(table,"|wrap this cell in a narrow column|x|\n");
+  strcat(table,"|tail|done|");
+  const char *bodies[]={code,table};
+  for (int i=0;i<2;i++) {
+    RFMarkdown preview={.compact=1},eager={0};
+    RFReader r={0};
+    const int width=240;
+    CHECK(rf_md_piece(&preview,bodies[i],1,0) && rf_md_preview(&preview,width,5));
+    CHECK(preview.rows>=5 && preview.rows<=8 && preview.count<40);
+    const char *copy=rf_md_copy(&preview,0);
+    CHECK(copy && strstr(copy,i ? "tail" : "final long code line"));
+    CHECK(rf_markdown(&eager,bodies[i],width));
+    reader_match_rows(&preview,&eager,0,5);
+    CHECK(rf_md_piece(&r.doc,bodies[i],1,0) && rf_md_start(&r.doc,width));
+    reader_scroll(&r,width,568,0);
+    CHECK(r.doc.rows<40 && r.doc.flow && r.doc.count<160);
+    reader_match_rows(&r.doc,&eager,0,21);
+    for (int frame=0;frame<300 && (frame==0 || r.pending_scroll);frame++)
+      reader_scroll(&r,width,568,frame ? 0 : INT_MAX);
+    CHECK(!r.pending_scroll && !r.doc.flow && r.doc.rows==eager.rows);
+    reader_match_rows(&r.doc,&eager,0,eager.rows);
+    CHECK(r.doc.blocks[0].overflow==eager.blocks[0].overflow);
+    CHECK(rf_md_pan(&r.doc,0,INT_MAX) && r.doc.blocks[0].pan==eager.blocks[0].overflow);
+    CHECK(rf_md_pan(&r.doc,0,INT_MIN) && !r.doc.blocks[0].pan);
+    reader_scroll(&r,width,568,INT_MIN);
+    CHECK(!r.scroll && !r.pending_scroll);
+    reader_close(&r);
+    rf_markdown_clear(&preview);
+    rf_markdown_clear(&eager);
+  }
+}
+
+static void check_reader_resize_frontier(void)
+{
+  char *body=reader_fixture();
+  RFReader r={0};
+  CHECK(rf_md_piece(&r.doc,body,1,0) && rf_md_start(&r.doc,320));
+  reader_scroll(&r,320,568,130);
+  reader_scroll(&r,460,568,0);
+  CHECK(r.doc.flow && r.doc.rows<60);
+  reader_close(&r);
+
+  /* A sync edit preserves the requested position but replaces its geometry.
+   * Do not treat the old offset as an already measured prefix. */
+  CHECK(rf_md_piece(&r.doc,body,1,0) && rf_md_start(&r.doc,320));
+  r.scroll=4000;
+  reader_scroll(&r,320,568,0);
+  CHECK(r.doc.rows<40 && r.pending_scroll && r.scroll+r.pending_scroll==4000);
+  for (int i=0;i<30 && r.pending_scroll;i++) reader_scroll(&r,320,568,0);
+  CHECK(!r.pending_scroll && r.scroll==4000);
+  reader_close(&r);
+  free(body);
+}
+
+static void check_reader_scrolled_tap(App *app)
+{
+  Pane *p=app->pane;
+  RFReader *r=&p->reader;
+  int width=app->width,height=app->height;
+  unsigned frame=app->frame;
+  app->width=320; app->height=568;
+  char body[1300]="[old link](https://example.invalid/guide)\n\n";
+  for (int i=0;i<60;i++) strcat(body,"Next paragraph\n\n");
+  r->text=sqlite3_mprintf("%s",body);
+  CHECK(r->text && rf_md_piece(&r->doc,body,1,0) && rf_md_start(&r->doc,320));
+  rf_ui_begin(&app->ui,app->renderer,app->theme,++app->frame,8);
+  reader_draw(app,r,320,568);
+  int x=22,y=READER_TOP+5;
+  int id=hit(app,x,y);
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id) && p->tap.serial && p->tap.run>=0);
+  CHECK(r->doc.runs[p->tap.run].url);
+  reader_scroll(r,320,568,2*RF_MD_LINE);
+  rf_ui_begin(&app->ui,app->renderer,app->theme,++app->frame,8);
+  reader_draw(app,r,320,568);
+  CHECK(document_target(app,x,y,id).block!=p->tap.block);
+  int before=opened;
+  document_tick(app,SDL_GetTicks()+500);
+  CHECK(opened==before && !p->tap.serial);
+  reader_close(r);
+  p->press=(RFDocTap){0};
+  app->width=width; app->height=height; app->frame=frame;
+  rf_ui_purge(&app->ui);
+}
+
 static void check_reader_jump_and_failure(App *app)
 {
   /* A long single block, with tab stops, a style boundary inside a

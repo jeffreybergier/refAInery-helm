@@ -448,7 +448,7 @@ typedef struct RFDocFlow {
   RFMarkdown *d;
   Measure *cache;
   int block,row,x,left,right,high,col,cell_row;
-  int first,span,at,end,carry,indent;
+  int first,table_first,span,at,end,carry,indent;
 } Flow;
 
 static int measure(Flow *f,const char *s,int n,int size,int face)
@@ -555,8 +555,8 @@ static void start_block(Flow *f,RFBlock *b)
   if (b->marker[0]) indent=SDL_max(indent,measure(f,b->marker,(int)strlen(b->marker),14,BOLD)+4);
   b->row=f->row=f->high=f->cell_row=d->rows;
   f->indent=f->left=f->x=indent; f->right=width; f->col=0;
-  f->first=d->count; f->span=b->first; f->at=-1; f->carry=0;
-  b->overflow=0;
+  f->first=f->table_first=d->count; f->span=b->first; f->at=-1; f->carry=0;
+  b->overflow=b->partial=0;
   if (b->cols) {
     b->cell=SDL_max(112,(width-indent)/b->cols);
     b->overflow=SDL_max(0,indent+b->cell*b->cols-width);
@@ -572,9 +572,9 @@ static int layout_block(Flow *f,int rows)
     start_block(f,b);
     d->laid++;
   }
-  /* A code block's pan range depends on its widest line, and a table
-   * produces cells out of row order. Finish these before publishing rows. */
-  if (b->code || b->cols) rows=INT_MAX;
+  /* Code discovers wider lines as they are laid out without moving the
+   * current pan. Tables publish only complete logical rows: the cells
+   * within one row can wrap independently and produce out-of-order runs. */
   for (;f->span<b->limit;f->span++,f->at=-1) {
     RFDocSpan *s=d->spans+f->span;
     int flags=s->flags;
@@ -583,10 +583,17 @@ static int layout_block(Flow *f,int rows)
       if (++f->col==b->cols) {
         f->row=f->high;
         if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
+        qsort(d->runs+f->table_first,(size_t)(d->count-f->table_first),sizeof *d->runs,compare_run);
+        f->table_first=d->count;
         f->col=0; f->cell_row=f->high+1;
       }
       f->row=f->cell_row;
       f->left=f->x=f->indent+5+f->col*b->cell; f->right=f->left+b->cell-10;
+      if (!f->col && f->row>=rows) {
+        ++f->span;
+        f->at=-1;
+        goto frontier;
+      }
       continue;
     }
     RFMarkdownRun r={.face=(flags&7)|(b->heading ? BOLD : 0)|(b->code ? MONO : 0),
@@ -617,10 +624,7 @@ static int layout_block(Flow *f,int rows)
       }
     }
     while (f->at<f->end) {
-      if (f->row>=rows) {
-        d->rows=b->bottom=f->row;
-        return 1;
-      }
+      if (!b->cols && f->row>=rows) goto frontier;
       r.text=d->text+f->at; r.n=f->end-f->at;
       if (*r.text=='\n') { newline(f); f->at++; continue; }
       if (*r.text=='\t') {
@@ -641,13 +645,21 @@ static int layout_block(Flow *f,int rows)
   if (b->cols) {
     f->row=SDL_max(f->high,f->row);
     if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
-    qsort(d->runs+f->first,(size_t)(d->count-f->first),sizeof *d->runs,compare_run);
+    qsort(d->runs+f->table_first,(size_t)(d->count-f->table_first),sizeof *d->runs,compare_run);
   }
   b->bottom=SDL_max(f->high,f->row)+1;
+  b->partial=0;
   b->pan=SDL_min(b->pan,b->overflow);
   d->rows=b->bottom;
   if (!b->level && f->block+1<d->nblocks) d->rows++;
   f->block++;
+  return 1;
+
+frontier:
+  b->partial=1;
+  d->rows=b->bottom=f->row;
+  /* Clamp a retained pan after reflow before painting the new prefix. */
+  b->pan=SDL_min(b->pan,b->overflow);
   return 1;
 }
 
@@ -729,7 +741,7 @@ int rf_md_preview(RFMarkdown *d,int width,int rows)
 }
 
 // @relation(RF-SW-HELM-DOC-012, scope=range_start, role=Implementation)
-int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
+static int reflow(RFMarkdown *d,int width,int *anchor,int eager)
 {
   int block=-1,offset=-1;
   if (anchor && *anchor>=0 && d->count) {
@@ -737,16 +749,38 @@ int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
     block=d->runs[i].block;
     if (d->runs[i].text) offset=(int)(d->runs[i].text-d->text);
   }
-  if (!rf_md_start(d,width) || !rf_md_extend(d,INT_MAX)) return 0;
-  if (block>=0) {
-    *anchor=d->blocks[block].row;
-    for (int i=rf_md_first(d,*anchor);i<d->count && d->runs[i].block==block;i++) {
-      RFMarkdownRun *r=d->runs+i;
-      if (r->text && r->text-d->text<=offset && offset<r->text-d->text+r->n) {
-        *anchor=r->row; break;
+  if (!rf_md_start(d,width) || (eager && !rf_md_extend(d,INT_MAX))) return 0;
+  if (block<0) return 1;
+  /* An unmeasured tail cannot contain an anchor from the old viewport.
+   * Rebuild only through the anchor in a lazy reader, not to the end. */
+  int first=0;
+  do {
+    if (d->laid>block) {
+      *anchor=d->blocks[block].row;
+      if (offset<0) return 1;
+      first=SDL_max(first,rf_md_first(d,*anchor));
+      /* Skip any runs whose rows have not yet been published. */
+      for (;first<d->count && d->runs[first].row<d->rows && d->runs[first].block==block;first++) {
+        RFMarkdownRun *r=d->runs+first;
+        if (r->text && r->text-d->text<=offset && offset<r->text-d->text+r->n) {
+          *anchor=r->row;
+          return 1;
+        }
       }
     }
-  }
+    if (!d->flow || d->flow->block>block) break;
+    if (!rf_md_extend(d,d->rows+32)) return 0;
+  } while (1);
   return 1;
+}
+
+int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
+{
+  return reflow(d,width,anchor,1);
+}
+
+int rf_md_reflow_reader(RFMarkdown *d,int width,int *anchor)
+{
+  return reflow(d,width,anchor,0);
 }
 // @relation(RF-SW-HELM-DOC-012, scope=range_end)

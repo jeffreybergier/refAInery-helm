@@ -381,17 +381,30 @@ static sqlite3_stmt *entry_lookup(RFStore *store, RFModule module, const char *t
   return q;
 }
 
-char *rf_store_body(RFStore *store, RFModule module, const char *thread,
-                    const char *root, const char *id)
+static char *store_body(RFStore *store,RFModule module,const char *thread,
+                        const char *root,const char *id,int reader)
 {
   sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 0);
   if (!q) return NULL;
   sqlite3_stmt *doc=doc_lookup(store,module,thread,id,module==RF_FLOOR ? 0 : -1,0);
-  const unsigned char *body = doc ? sqlite3_column_text(doc,1) : sqlite3_column_text(q,0);
-  char *copy = body ? sqlite3_mprintf("%s", body) : NULL;
+  /* An authorized structured FLOOR slot has no text. Distinguish it
+   * from a missing or redacted entry before handing a modal its token. */
+  int image=reader && module==RF_FLOOR && doc && sqlite3_column_type(doc,1)==SQLITE_NULL;
+  const unsigned char *body=doc ? sqlite3_column_text(doc,1) : sqlite3_column_text(q,0);
+  char *copy=image ? sqlite3_mprintf("%s","") : body ? sqlite3_mprintf("%s",body) : NULL;
   sqlite3_finalize(doc);
   sqlite3_finalize(q);
   return copy;
+}
+
+char *rf_store_body(RFStore *store,RFModule module,const char *thread,const char *root,const char *id)
+{
+  return store_body(store,module,thread,root,id,0);
+}
+
+char *rf_store_reader_body(RFStore *store,RFModule module,const char *thread,const char *root,const char *id)
+{
+  return store_body(store,module,thread,root,id,1);
 }
 
 long rf_store_position(RFStore *store, RFModule module, const char *thread,

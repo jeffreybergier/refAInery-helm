@@ -1016,6 +1016,7 @@ static long reading_position(App *app, const char *id)
     rf_store_position(&app->store,p->module,p->thread,p->view_root,id,p->newest);
 }
 
+static void chat_clear(Pane *p);
 static void chat_measure(App *app, int area, int kept);
 static int chat_keep_overlap(Pane *p, int first, int n);
 #ifdef RF_NOC_CLIENT
@@ -1085,7 +1086,9 @@ static void prepare_window(App *app)
   app->bench.sql += SDL_GetPerformanceCounter() - began;
   ++app->bench.fetches;
 #endif
+  static const char window_error[]="Local database error";
   if (rc2 == SQLITE_OK) {
+    if (p->notice==window_error) p->notice=NULL;
     /* A worker can commit while the page is being fetched. Check the
      * connection on both sides before carrying old layouts to new slots. */
     int kept=floor && p->win_n && p->chat_width==app->width &&
@@ -1098,7 +1101,13 @@ static void prepare_window(App *app)
     if (chat) chat_measure(app, area, kept);
   } else {
     p->chat_version=(RFStoreVersion){0};
-    p->notice = "Local database error";
+    if (floor) {
+      /* Fetch writes in place, even when a later row fails. Don't keep
+       * old hit targets or expose a partially updated page. */
+      p->win_n=0;
+      chat_clear(p);
+    }
+    p->notice=window_error;
   }
 }
 
@@ -2609,10 +2618,8 @@ static void activate_control(App *app, int id)
         return;
       }
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
-      reader->text = rf_store_body(&app->store,p->module,split ? item->origin : p->thread,
-                                   p->view_root,split ? split+1 : item->id);
-      if (!reader->text && item->doc_state!=RF_DOC_STALE && p->module==RF_FLOOR)
-        reader->text=sqlite3_mprintf("%s","");
+      reader->text=rf_store_reader_body(&app->store,p->module,split ? item->origin : p->thread,
+                                        p->view_root,split ? split+1 : item->id);
       if (reader->text && !*reader->text && p->module == RF_FLOOR && item->doc_state==RF_DOC_STALE) {
         sqlite3_free(reader->text);
         reader->text = sqlite3_mprintf("%s\n%s",item->author,item->context);

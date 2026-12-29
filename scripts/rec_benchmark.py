@@ -14,13 +14,52 @@ def stats(values):
             for key, p in [('p50', .50), ('p95', .95), ('p99', .99), ('max', 1)]}
 
 
-def action(name, phases, stall, kind, frames, hz):
-    v2 = kind is not None
-    kind = kind if v2 else 'slide' if phases else 'drag'
+DEEP_HEAD = 4
+DEEP_ENDPOINTS = DEEP_HEAD | 8
+DEEP_MARKS = DEEP_ENDPOINTS | 3
+DEEP_MIN_ROWS = 12
+
+
+def deep_scroll(name, spec, frames):
+    aim, minimum, required = spec
+    if not aim or minimum < 0 or not 0 <= required <= DEEP_MARKS:
+        raise ValueError(f'{name}: invalid deep-scroll target')
+    direction = 1 if aim > 0 else -1
+    origin = frames[0][9]
+    changes = refills = missing = streak = peak = marks = 0
+    previous_window = frames[0][11]
+    for _, _, _, _, _, _, _, _, state, first, end, window, absent, markers in frames:
+        if not (0 <= first <= end and (absent or first < end) and absent == (state == 0)
+                and 0 <= markers <= DEEP_MARKS and (not absent or not markers)):
+            raise ValueError(f'{name}: invalid viewport sample')
+        changes += window != previous_window
+        refills += direction * (window - previous_window) > 0
+        previous_window = window
+        missing += absent
+        streak = streak + 1 if absent else 0
+        peak = max(peak, streak)
+        marks |= markers
+    endpoints = required & DEEP_ENDPOINTS
+    if (direction * (first - (abs(aim) - 1)) < 0 or direction * (first - origin) < DEEP_MIN_ROWS or
+            refills < minimum or (marks & required) != required or (markers & endpoints) != endpoints or
+            (endpoints & DEEP_HEAD and frames[-1][5] != 0)):
+        raise ValueError(f'{name}: insufficient deep-scroll travel, refills or Markdown coverage')
+    return dict(viewport_rows=[min(f[9] for f in frames), max(f[10] for f in frames)],
+                start_row=origin, settled_row=first, window_changes=changes,
+                directional_window_changes=refills, markdown_markers=marks,
+                missing_content_frames=missing, longest_missing_streak=peak)
+
+
+def action(name, phases, stall, kind, spec, frames, hz):
+    has_state = kind is not None
+    kind = kind if has_state else 'slide' if phases else 'drag'
     if (not frames or phases < 0 or stall < 0 or (kind == 'slide') != bool(phases) or
-            kind not in ('tap', 'slide', 'drag') or (kind == 'tap' and stall)):
+            kind not in ('tap', 'slide', 'drag', 'deep') or (kind in ('tap', 'deep') and stall)):
         raise ValueError(f'{name}: invalid action')
-    elapsed, update, draw, present, slide, pos, sql, bakes, *states = zip(*frames, strict=True)
+    expected_fields = 14 if kind == 'deep' else 9 if has_state else 8
+    if any(len(f) != expected_fields for f in frames):
+        raise ValueError(f'{name}: unexpected frame fields')
+    elapsed, update, draw, present, slide, pos, sql, bakes, *states = zip(*(f[:9] for f in frames), strict=True)
     intervals = [(b - a) * 1000 / hz for a, b in zip(elapsed, elapsed[1:])]
     if (elapsed[0] <= 0 or any(t <= 0 for t in intervals) or slide[-1] or
             min(update + draw + present + slide + sql + bakes) < 0 or max(slide) > phases):
@@ -29,7 +68,7 @@ def action(name, phases, stall, kind, frames, hz):
                   first_ms=round(elapsed[0]*1000/hz, 3), finish_ms=round(elapsed[-1]*1000/hz, 3),
                   sql=sum(sql), bakes=sum(bakes))
     result['all_interval_ms'] = stats(intervals)
-    if v2:
+    if has_state:
         state, = states
         if state[-1] != 2 or any(s not in (0, 1) for s in state[:-1]):
             raise ValueError(f'{name}: missing or premature settle')
@@ -53,12 +92,14 @@ def action(name, phases, stall, kind, frames, hz):
                       first_motion_ms=round(moved*1000/hz, 3))
         if stall and (moved*1000/hz < stall-1 or interior):
             raise ValueError(f'{name}: injected stall not detected')
-    elif kind == 'drag':
+    elif kind in ('drag', 'deep'):
         result['distance'] = max(pos) - min(pos)
         if not result['distance']:
             raise ValueError(f'{name}: scroll did not move')
         if stall and (not intervals or max(intervals) < stall-1):
             raise ValueError(f'{name}: injected scroll stall not detected')
+        if kind == 'deep':
+            result.update(deep_scroll(name, spec, frames))
     return result
 
 
@@ -71,8 +112,9 @@ def summarize(log):
         raise ValueError('incomplete benchmark')
     _, hz, renderer, vsync, width, height, size, timer_ns, *version = lines[0]
     fixture = {}
+    deep = bool(version and version[0] == 'v3')
     if version:
-        if version[0] != 'v2':
+        if version[0] not in ('v2', 'v3'):
             raise ValueError('unknown trace version')
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
         fixture = dict(zip(dimensions, map(int, version[1:]), strict=True))
@@ -94,10 +136,11 @@ def summarize(log):
             break
         if tag != 'action':
             raise ValueError('unexpected trace record')
-        if len(values) != (4 if version else 3):
+        stress = deep and values[3:4] == ['deep']
+        if len(values) != (7 if stress else 4 if version else 3) or (not deep and values[3:4] == ['deep']):
             raise ValueError('unexpected action fields')
-        name, phases, stall, *kind = values
-        current = name, int(phases), int(stall), kind[0] if kind else None
+        name, phases, stall, *fields = values
+        current = name, int(phases), int(stall), fields[0] if fields else None, tuple(map(int, fields[1:]))
     controls = {a['name']: (a['kind'], a['control_ms']) for a in actions if a['control_ms']}
     names = {a['name'] for a in actions}
     if (lines[-1] != ['end', str(len(actions)), str(sum(a['frames'] for a in actions))] or
@@ -109,6 +152,11 @@ def summarize(log):
                   episodes=int(size), timer_ns=int(timer_ns), actions=actions)
     if version:
         result['fixture'] = fixture
+    if deep:
+        legs = [a for a in actions if a['kind'] == 'deep']
+        if not legs:
+            raise ValueError('missing deep-scroll actions')
+        result.update(variant='deep', missing_content_frames=sum(a['missing_content_frames'] for a in legs))
     return result
 
 
@@ -117,6 +165,8 @@ def report(path, data):
           f"episodes={data['episodes']} clock={data['timer_ns']}ns/call")
     if 'fixture' in data:
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
+    if data.get('variant') == 'deep':
+        print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
     for a in data['actions']:
         gap = a['interval_ms']
@@ -125,6 +175,12 @@ def report(path, data):
         motion = '-'
         if a['kind'] == 'drag':
             motion = f"{a['distance']}px"
+        elif a['kind'] == 'deep':
+            lo, hi = a['viewport_rows']
+            motion = (f"{a['distance']}px rows=[{lo},{hi}) {a['start_row']}->{a['settled_row']} "
+                      f"window-changes={a['window_changes']} ({a['directional_window_changes']} with travel) "
+                      f"missing={a['missing_content_frames']} max-streak={a['longest_missing_streak']} "
+                      f"md=0x{a['markdown_markers']:x}")
         elif a['kind'] == 'slide':
             motion = (f"{a['interior']}/{a['possible']} first motion {a['first_motion_ms']:.1f}ms" +
                       (' SKIPPED' if a['skipped'] else ''))

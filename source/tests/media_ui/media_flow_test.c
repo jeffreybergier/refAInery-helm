@@ -4,10 +4,20 @@
 #include <assert.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include "media_session.h"
+
+static RFMediaResult reject_fast_rate;
+static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaCommand *command)
+{
+  if (reject_fast_rate && command->kind==RF_MEDIA_RATE && command->rate>2.) return reject_fast_rate;
+  return rf_media_session_command(session,command);
+}
+#define rf_media_session_command fixture_command
 #define main helm_main
 #include "../../native/media_storage.h"
 #include "../../shared/main.c"
 #undef main
+#undef rf_media_session_command
 
 static void choose(App *app,RFMediaLineKind kind,int value)
 {
@@ -434,6 +444,59 @@ static void reusable_player(App *app,RFMediaDisk *disk,const char *audio,const c
 }
 // @relation(RF-SWT-MEDIA-HELM-015, scope=range_end)
 
+static RFMediaResult speed_fixture_prepare(void *context,const RFMediaEntry *entry,RFMediaCopy *copy,int request)
+{
+  (void)context; (void)request;
+  *copy=entry->copy;
+  return RF_MEDIA_OK;
+}
+
+static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
+{
+  RFMediaSession *session=app->media_session;
+  RFMediaEntry entry={.label.item={"podcast","speed"},.copy={.item={"podcast","speed"},
+    .representation={"podcast-file","speed"},.revision="rv_speed",.mime="audio/wav"},.duration_ms=500};
+  publish_fixture(disk,&entry.copy,audio);
+  int networked=app->networked;
+  app->networked=0; /* This fixture tests transport, not outbox admission. */
+  rf_media_session_podcast(session,&(RFMediaPodcastOps){.prepare=speed_fixture_prepare,
+    .next=media_podcast_next,.pin=media_podcast_pin});
+  assert(rf_media_session_podcast_start(session,&entry)==RF_MEDIA_OK);
+  rf_media_host_pump(0);
+  rf_media_host_pump(0);
+  assert(go(app,HOME));
+  assert(media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL));
+  RFMediaSessionView view;
+  const double steps[]={1.25,1.5,1.75,2.,2.25,2.5,2.75,3.,.5,.75,1.,1.25,1.5,1.75,2.};
+  for (size_t i=0;i<SDL_arraysize(steps);++i) {
+    choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+    rf_media_host_pump(0);
+    rf_media_session_view(session,&view);
+    assert(view.rate==steps[i]);
+  }
+  reject_fast_rate=RF_MEDIA_DENIED;
+  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  rf_media_host_pump(0);
+  rf_media_session_view(session,&view);
+  assert(view.rate==2.); /* Denial must not issue a different rate. */
+  reject_fast_rate=RF_MEDIA_UNSUPPORTED;
+  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  rf_media_session_view(session,&view);
+  assert(view.rate==2.); /* Wait for the player's acknowledgement. */
+  rf_media_host_pump(0);
+  rf_media_session_view(session,&view);
+  assert(view.rate==.5);
+  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  rf_media_host_pump(0);
+  rf_media_session_view(session,&view);
+  assert(view.rate==.75);
+  reject_fast_rate=RF_MEDIA_OK;
+  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  assert(rf_media_disk_remove(disk,&entry.copy)==RF_MEDIA_OK);
+  app->networked=networked;
+  puts("PASS: podcast speed wraps on unsupported rates, not denial, and waits for acknowledgement");
+}
+
 static void podcast_play_and_rejection(App *app)
 {
   /* Stop the fixture worker before selecting the episode so the request
@@ -540,6 +603,7 @@ int main(int argc,char **argv)
   navigate_and_play(app);
   occurrence_round_trip(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
+  podcast_speed_button(app,disk,argv[1]);
   lost_copy_in_foreground(app,disk,dbpath);
   podcast_play_and_rejection(app);
   media_stop(app);

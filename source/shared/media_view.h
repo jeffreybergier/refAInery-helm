@@ -768,6 +768,16 @@ static void media_command(App *app,RFMediaCommand command)
 {
   if (!app->media_session) return;
   RFMediaResult result=rf_media_session_command(app->media_session,&command);
+  if (result==RF_MEDIA_UNSUPPORTED && command.kind==RF_MEDIA_RATE && command.rate>2.) {
+    RFMediaSessionView current;
+    rf_media_session_view(app->media_session,&current);
+    if (current.podcast) {
+      /* Some engines top out at 2×. Wrap only on an explicit capability
+       * rejection, and let the player acknowledge the new selection. */
+      command.rate=.5;
+      result=rf_media_session_command(app->media_session,&command);
+    }
+  }
   media_invalidate(app);
   if (result!=RF_MEDIA_OK && result!=RF_MEDIA_PENDING) media_notice(app,media_error(result));
 }

@@ -950,6 +950,13 @@ static int wait_podcast_snapshot(RFListLoader *loader)
   return 0;
 }
 
+static int deny_playlist_read(void *context,int action,const char *table,const char *column,
+                              const char *database,const char *trigger)
+{
+  (void)context; (void)column; (void)database; (void)trigger;
+  return action==SQLITE_READ && !strcmp(table,"rec_list_keys") ? SQLITE_DENY : SQLITE_OK;
+}
+
 static void podcast_play_and_rejection(App *app,const char *dbpath)
 {
   /* Stop the fixture worker before selecting the episode so the request
@@ -1013,8 +1020,18 @@ static void podcast_play_and_rejection(App *app,const char *dbpath)
     .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});
   app->loader=loader_open(dbpath);
   assert(app->loader);
+  /* A failed worker statement must leave neither a half-staged playlist nor
+   * an open read transaction. Exercise recovery on the same connection. */
+  assert(!sqlite3_set_authorizer(app->loader->store.db,deny_playlist_read,NULL));
   podcast_notes_action(app,notes,ELEM_POD_PLAY);
+  assert(wait_podcast_snapshot(app->loader));
+  podcast_publish_load(app);
   RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  assert(notes->notice && !v.entry && !app->podcast_loading);
+  assert(sqlite3_get_autocommit(app->loader->store.db));
+  assert(!sqlite3_set_authorizer(app->loader->store.db,NULL,NULL));
+  podcast_notes_action(app,notes,ELEM_POD_PLAY);
   rf_media_session_view(app->media_session,&v);
   assert(!v.entry); /* Play must hand off the archive query before touching the session. */
   assert(wait_podcast_snapshot(app->loader));
@@ -1032,12 +1049,20 @@ static void podcast_play_and_rejection(App *app,const char *dbpath)
   podcast_publish_load(app);
   rf_media_session_view(app->media_session,&v);
   assert(!v.entry && app->podcast_loading); /* Retry instead of staging an obsolete playlist. */
+  assert(wait_podcast_snapshot(app->loader));
   assert(!sqlite3_exec(writer.db,"DELETE FROM rec_pending WHERE op='newer'",NULL,NULL,NULL));
+  podcast_publish_load(app);
+  assert(app->podcast_loading); /* Rejection also changes Up Next membership. */
+  assert(wait_podcast_snapshot(app->loader));
+  assert(rf_store_cursor_set(&writer,RF_REC,"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:2")==SQLITE_OK);
+  podcast_publish_load(app);
+  assert(app->podcast_loading); /* A new REC publication invalidates the snapshot. */
+  assert(wait_podcast_snapshot(app->loader));
+  /* Unrelated commits on both connections must not keep Play in Preparing. */
+  assert(!sqlite3_exec(writer.db,"CREATE TABLE unrelated_write(n);INSERT INTO unrelated_write VALUES(1)",NULL,NULL,NULL));
   rf_store_close(&writer);
-  for (int i=0;i<4 && app->podcast_loading;++i) {
-    assert(wait_podcast_snapshot(app->loader));
-    podcast_publish_load(app);
-  }
+  assert(!sqlite3_exec(app->store.db,"INSERT INTO unrelated_write VALUES(2)",NULL,NULL,NULL));
+  podcast_publish_load(app);
   assert(!app->podcast_loading);
   rf_media_session_update(app->media_session);
   rf_media_session_view(app->media_session,&v);

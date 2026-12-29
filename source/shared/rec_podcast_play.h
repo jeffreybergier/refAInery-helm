@@ -30,8 +30,6 @@ static void podcast_start(App *a,const RFPodLoadResult *load)
 static void podcast_request_load(App *a,RFPodLoadRequest request)
 {
   RFListLoader *l=a->loader;
-  request.version=rec_scalar(&a->store,"PRAGMA data_version","");
-  request.changes=sqlite3_total_changes(a->store.db);
   SDL_LockMutex(l->lock);
   pod_load_reset(&l->podcast);
   l->podcast.value.request=request;
@@ -72,10 +70,22 @@ static void podcast_publish_load(App *a)
   SDL_UnlockMutex(l->lock);
   a->podcast_loading=0;
   a->dirty=1;
-  if (ready.request.version!=rec_scalar(&a->store,"PRAGMA data_version","") ||
-      ready.request.changes!=sqlite3_total_changes(a->store.db)) {
-    podcast_request_load(a,ready.request);
-  } else podcast_start(a,&ready);
+  int changed=0;
+  if (ready.status==RF_MEDIA_OK || ready.status==RF_MEDIA_EMPTY) {
+    RFPodPlaylistVersion current;
+    if (sqlite3_exec(a->store.db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) ready.status=RF_MEDIA_IO;
+    else {
+      if (!podcast_read_version(&a->store,ready.request.scope,&current)) ready.status=RF_MEDIA_IO;
+      else changed=strcmp(current.cursor,ready.version.cursor) || current.local!=ready.version.local;
+      if (rf_store_commit(&a->store)!=SQLITE_OK) {
+        rf_store_rollback(&a->store);
+        ready.status=RF_MEDIA_IO;
+        changed=0;
+      }
+    }
+  }
+  if (changed) podcast_request_load(a,ready.request);
+  else podcast_start(a,&ready);
   free(ready.slots);
 }
 

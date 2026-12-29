@@ -345,7 +345,7 @@ static void check_rec_prefetch_after_commit(void)
   strcpy(p->rec.rows[0].id,"old-window");
   ready.state=PAGE_READY;
   assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending VALUES('test','newer',1,NULL)",NULL,NULL,NULL));
-  prefetch_page(a,(RFRange){64,70},2);
+  assert(prefetch_page(a,(RFRange){64,70},2)==-1);
   assert(p->rec.first==0 && !strcmp(p->rec.rows[0].id,"old-window"));
   SDL_DestroyMutex(ready.lock);
   /* Exercise the real readonly worker, including a reversal in equal-date

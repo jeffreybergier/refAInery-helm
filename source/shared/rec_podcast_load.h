@@ -42,12 +42,41 @@ static RFMediaResult podcast_snapshot(RFStore *db,const char *scope,const char *
   return RF_MEDIA_OK;
 }
 
+typedef struct { char id[65],scope[65]; } RFPodLoadRequest;
 typedef struct {
-  char id[65],scope[65];
-  int version,changes;
-} RFPodLoadRequest;
+  char cursor[RF_CURSOR_SIZE];
+  sqlite3_int64 local;
+} RFPodPlaylistVersion;
+
+static int podcast_read_version(RFStore *db,const char *scope,RFPodPlaylistVersion *version)
+{
+  /* The published REC cursor covers the replicated catalog and bookmarks.
+   * Local overlays affect only seen-filtered lists, and cache membership
+   * affects only Downloaded. None depends on unrelated WAL commits. */
+  *version=(RFPodPlaylistVersion){0};
+  if (rf_store_cursor_get(db,RF_REC,version->cursor)!=SQLITE_OK) return 0;
+  const char *query=NULL;
+  if (!strcmp(scope,"up-next") || !strcmp(scope,"unplayed") || !strcmp(scope,"played"))
+    query="SELECT version FROM rec_list_pending_version";
+  else if (!strcmp(scope,"downloaded")) {
+    query="SELECT version FROM podcast_ready_version";
+    /* The media lane may not have opened device storage yet. */
+    sqlite3_stmt *s=rec_query(db,"SELECT 1 FROM sqlite_master WHERE name='podcast_ready_version' AND type='table'","");
+    int rc=s ? sqlite3_step(s) : SQLITE_ERROR;
+    sqlite3_finalize(s);
+    if (rc!=SQLITE_ROW) return rc==SQLITE_DONE;
+  }
+  if (!query) return 1;
+  sqlite3_stmt *s=rec_query(db,query,"");
+  int ok=s && sqlite3_step(s)==SQLITE_ROW;
+  if (ok) version->local=sqlite3_column_int64(s,0);
+  sqlite3_finalize(s);
+  return ok;
+}
+
 typedef struct {
   RFPodLoadRequest request;
+  RFPodPlaylistVersion version;
   RFPodcastSlot *slots;
   size_t count,start;
   RFMediaResult status;
@@ -74,7 +103,16 @@ static void pod_load_read(RFPodLoader *l,RFStore *db,SDL_mutex *lock)
   unsigned serial=l->serial;
   l->state=POD_LOAD_READING;
   SDL_UnlockMutex(lock);
-  value.status=podcast_snapshot(db,value.request.scope,value.request.id,&value.slots,&value.count,&value.start);
+  value.status=RF_MEDIA_IO;
+  if (sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK) {
+    /* Capture the token in the same snapshot as folder lookup and rows. */
+    if (podcast_read_version(db,value.request.scope,&value.version))
+      value.status=podcast_snapshot(db,value.request.scope,value.request.id,&value.slots,&value.count,&value.start);
+    if (rf_store_commit(db)!=SQLITE_OK) {
+      rf_store_rollback(db);
+      value.status=RF_MEDIA_IO;
+    }
+  }
   SDL_LockMutex(lock);
   if (l->state==POD_LOAD_READING && l->serial==serial) {
     l->value=value;

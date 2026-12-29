@@ -138,10 +138,20 @@ static void podcast_rejection(void)
   rf_store_close(&db);
 }
 
+static int deny_backfill(void *context,int action,const char *table,const char *column,
+                         const char *database,const char *trigger)
+{
+  (void)context; (void)column; (void)database; (void)trigger;
+  return action==SQLITE_INSERT && !strcmp(table,"rec_list_keys") ? SQLITE_DENY : SQLITE_OK;
+}
+
 static void podcast_projection(void)
 {
   RFStore db; RFNoc n={0}; char cursor[RF_CURSOR_SIZE];
-  assert(rf_store_open(&db,":memory:")==SQLITE_OK);
+  char file[]=".rec-migration-test-XXXXXX";
+  int fd=mkstemp(file);
+  assert(fd>=0 && !close(fd));
+  assert(rf_store_open(&db,file)==SQLITE_OK);
   assert(rf_store_cursor_set(&db,RF_REC,EPOCH "2")==SQLITE_OK);
   exec(&db,"CREATE TABLE rec_state(stage INTEGER PRIMARY KEY,status TEXT,next TEXT);"
     "CREATE TABLE rec_sources(stage INTEGER,id TEXT,title TEXT,active INTEGER,failed INTEGER,success INTEGER,PRIMARY KEY(stage,id));"
@@ -153,7 +163,20 @@ static void podcast_projection(void)
     "(1,'" ITEM2 "','" SRC "',100,'Staged title','','','','full','ref',0);"
     "CREATE TABLE rec_pending(id TEXT,op TEXT,desired INTEGER,until TEXT,PRIMARY KEY(id,op));"
     "INSERT INTO rec_pending VALUES('" ITEM "','older',0,NULL),('" ITEM "','newer',1,NULL)");
+  rf_store_close(&db);
+  assert(rf_store_open(&db,file)==SQLITE_OK);
+  assert(!sqlite3_set_authorizer(db.db,deny_backfill,NULL));
+  assert(!rf_rec_init(&db) && sqlite3_get_autocommit(db.db));
+  assert(!sqlite3_set_authorizer(db.db,NULL,NULL));
+  rf_store_close(&db);
+  assert(rf_store_open(&db,file)==SQLITE_OK);
+  assert(!scalar(&db,"SELECT count(*) FROM sqlite_master WHERE name LIKE 'rec_list_%'"));
+  assert(scalar(&db,"SELECT count(*) FROM rec_items")==2);
+  assert(scalar(&db,"SELECT count(*) FROM rec_pending")==2);
+  assert(rf_store_cursor_get(&db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,EPOCH "2"));
   assert(rf_rec_init(&db));
+  rf_store_close(&db);
+  assert(rf_store_open(&db,file)==SQLITE_OK && rf_rec_init(&db));
   assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==1);
   assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==1);
@@ -189,6 +212,42 @@ static void podcast_projection(void)
   assert(rf_rec_step(&n,&db,1,"")==0);
   sync_path=NULL;
   rf_store_close(&db);
+  assert(!unlink(file));
+}
+
+static void replace_keeps_projection_and_buckets_in_sync(void)
+{
+  for (int recursive=0;recursive<=1;++recursive) {
+    RFStore db; RFNoc n={0};
+    assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_noc_outbox_init(&db));
+    exec(&db,recursive ? "PRAGMA recursive_triggers=ON" : "PRAGMA recursive_triggers=OFF");
+    reply=PAGE("6","true","false",CONFIG("7") "," POD_SOURCE "," POD_ITEM(ITEM,"0","1","false","0")
+      "," POD_ITEM(ITEM2,"0","0","false","0"));
+    assert(rf_rec_step(&n,&db,1,"")==1);
+    if (!recursive) {
+      int before=sqlite3_total_changes(db.db);
+      exec(&db,"INSERT OR REPLACE INTO rec_items SELECT stage,id,source,stamp,'New title',author,"
+        "url,summary,kind,ref,read FROM rec_items WHERE id='" ITEM "'");
+      /* A payload-only sync replacement must not rewrite list keys or buckets. */
+      assert(sqlite3_total_changes(db.db)==before+1);
+    }
+    exec(&db,"INSERT INTO rec_pending VALUES('" ITEM "','first',0,NULL),('" ITEM "','second',1,NULL);"
+      "INSERT OR REPLACE INTO rec_pending VALUES('" ITEM "','first',0,NULL)");
+    assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==0);
+    exec(&db,"INSERT OR REPLACE INTO rec_pending VALUES('" ITEM "','first',1,NULL);"
+      "INSERT OR REPLACE INTO rec_podcasts SELECT stage,id,ref,mime,bytes,900000,artwork,season,"
+      "episode,read_at,expires,eligible,120000,listened,completed,ordinal FROM rec_podcasts WHERE id='" ITEM "'");
+    assert(scalar(&db,"SELECT n FROM rec_list_totals WHERE seen=1 AND progress=1")==1);
+    exec(&db,"DELETE FROM rec_podcasts WHERE id='" ITEM2 "';"
+      "UPDATE rec_podcasts SET id='" ITEM2 "' WHERE id='" ITEM "'");
+    assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==2);
+    assert(scalar(&db,"SELECT seen=1 AND progress=0 AND history=0 FROM rec_list_keys WHERE id='" ITEM "'")==1);
+    exec(&db,"DELETE FROM rec_pending WHERE id='" ITEM "'");
+    assert(scalar(&db,"SELECT seen=0 AND progress=0 AND history=0 FROM rec_list_keys WHERE id='" ITEM "'")==1);
+    assert(scalar(&db,"SELECT n FROM rec_list_totals WHERE seen=0 AND progress=1")==1);
+    assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals")==2);
+    rf_store_close(&db);
+  }
 }
 
 static int ordinal(RFStore *db,const char *id)
@@ -314,7 +373,7 @@ static void podcast_queue_and_epoch(void)
 
 int main(void)
 {
-  news(); podcast_projection();
+  news(); podcast_projection(); replace_keeps_projection_and_buckets_in_sync();
   podcast_outbox(); podcast_queue_and_epoch(); podcast_rejection();
   puts("rec-test ok");
 }

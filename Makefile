@@ -183,7 +183,7 @@ build/media-fixture.mp4: Makefile | build
 
 test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/photo-refresh-test build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
-	@set -eu; for case in opening open dismiss held-done loading closed coalesced foreground released evicted; do \
+	@set -eu; for case in opening open dismiss held-done loading closed coalesced foreground released evicted backfill-denied backfill-pending; do \
 	  SDL_VIDEODRIVER=dummy build/photo-refresh-test "$$case"; done
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
@@ -248,7 +248,8 @@ build/bench-photo-test: $(MEDIA_UI)/bench_photo_test.c source/tests/bench_photo.
 build/photo-refresh-test: $(MEDIA_UI)/photo_refresh_test.c $(MEDIA_APP) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c source/native/noc_worker.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) \
-	  $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+	  $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) \
+	  -Wl,--wrap=rf_noc_request -pthread -lm -o $@
 
 build/rec-benchmark-extras: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS
 build/rec-benchmark-extras-player: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS -DRF_BENCH_PLAYERS -Ibuild/helmbench-player

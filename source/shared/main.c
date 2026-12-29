@@ -3644,9 +3644,10 @@ static int advance(App *app, int snapshot_chat)
   }
   if (app->networked && !scrolling) mail_updates(app);
   unsigned revision = rf_noc_worker_revision(app->noc);
-  if (app->photo_check || revision != app->photo_revision) {
+  unsigned photo_revision = rf_noc_worker_photo_revision(app->noc);
+  if (app->photo_check || photo_revision != app->photo_revision) {
     app->photo_check = 0;
-    app->photo_revision = revision;
+    app->photo_revision = photo_revision;
     photo_refresh(app);
   }
   if (!scrolling && revision != app->noc_revision) {

@@ -13,6 +13,14 @@ static const char image[]="P6\n1 1\n255\n\326\135\071";
 static const char replacement[]="P6\n1 1\n255\n\103\171\337";
 enum { OLD_PIXEL=0xd65d39, NEW_PIXEL=0x4379df };
 
+int __wrap_rf_noc_request(const RFNoc *noc,const char *path,const char *body,RFResponse *response)
+{
+  assert(!strcmp(noc->origin,"photo-denied-fixture") && !body);
+  assert(!strncmp(path,"/api/mess/history?",sizeof "/api/mess/history?"-1));
+  *response=(RFResponse){.status=403};
+  return 1;
+}
+
 static void tap(App *a, SDL_Rect b)
 {
   int x=b.x+b.w/2,y=b.y+b.h/2;
@@ -84,8 +92,9 @@ int main(int argc,char **argv)
   int dismiss=!strcmp(scenario,"dismiss"), foreground=!strcmp(scenario,"foreground");
   int opening=!strcmp(scenario,"opening"), coalesced=!strcmp(scenario,"coalesced");
   int released=!strcmp(scenario,"released"), evicted=!strcmp(scenario,"evicted");
-  int loading=!strcmp(scenario,"loading"), closed=!strcmp(scenario,"closed");
-  int held=!strcmp(scenario,"held-done");
+  int backfill_pending=!strcmp(scenario,"backfill-pending");
+  int loading=!strcmp(scenario,"loading") || backfill_pending, closed=!strcmp(scenario,"closed");
+  int held=!strcmp(scenario,"held-done"), backfill_denied=!strcmp(scenario,"backfill-denied") || backfill_pending;
   assert(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER));
   SDL_Window *window=SDL_CreateWindow("Photo refresh fixture",0,0,320,548,SDL_WINDOW_HIDDEN);
   assert(window);
@@ -107,8 +116,14 @@ int main(int argc,char **argv)
   RFAsset asset={.part=-1,.kind=RF_ORIGINAL};
   strcpy(asset.room,room);
   strcpy(asset.event,event);
-  int64_t source=rf_asset_photo_acquire(&a->store,&asset);
-  assert(source>0 && rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,1,RF_ORIGINAL_BYTES,source));
+  int64_t source=0;
+  if (backfill_pending) {
+    /* The user opens a photo before the worker starts its queued decode. */
+    assert(rf_asset_schedule(&a->store,room,event,-1,RF_VISUAL));
+  } else {
+    source=rf_asset_photo_acquire(&a->store,&asset);
+    assert(source>0 && rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,1,RF_ORIGINAL_BYTES,source));
+  }
   char key[MEDIA_KEY_SIZE];
   assert(!rf_media_key_of(key,sizeof key,room,event,-1));
   if (!loading) ready_photo(a,source,image,sizeof image-1);
@@ -184,8 +199,18 @@ int main(int argc,char **argv)
   }
   /* Restore compressed bytes, then revoke the source. In coalesced mode
    * there is no UI notification until a fresh source already exists. */
-  assert(rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,4,RF_ORIGINAL_BYTES,source));
-  image_metadata(a,!dismiss && !coalesced,0);
+  if (source) assert(rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,4,RF_ORIGINAL_BYTES,source));
+  if (backfill_denied) {
+    assert(sqlite3_exec(a->store.db,"INSERT INTO noc_history_jobs(module,id,stamp) "
+        "SELECT module,id,time FROM threads WHERE module=1",NULL,NULL,NULL)==SQLITE_OK);
+    rf_noc_worker_select(a->noc,RF_MESS,"!elsewhere:fixture.test");
+    assert(advance(a,0)>=0);
+    unsigned revision=rf_noc_worker_revision(a->noc);
+    RFHistoryChange change;
+    RFNoc denied={.origin="photo-denied-fixture"};
+    assert(backfill_turn(a->noc,&denied,&a->store,&change) && !change.id[0] && !change.more);
+    assert(rf_noc_worker_revision(a->noc)==revision); /* No unrelated projection redraw. */
+  } else image_metadata(a,!dismiss && !coalesced,0);
   size_t size;
   assert(!rf_asset_read(&a->store,&asset,5,&size) && !size);
   assert(!rf_asset_photo_acquire(&a->store,&asset));
@@ -193,11 +218,15 @@ int main(int argc,char **argv)
   int64_t fresh=rf_asset_photo_acquire(&a->store,&asset);
   assert(!rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,6,RF_ORIGINAL_BYTES,source));
   assert(!rf_asset_read(&a->store,&asset,6,&size) && !size);
-  ready_photo(a,source,image,sizeof image-1);
+  if (source) ready_photo(a,source,image,sizeof image-1);
   if (foreground || released) {
     SDL_Event resumed={.type=SDL_APP_DIDENTERFOREGROUND};
     assert(SDL_PushEvent(&resumed)==1);
-  } else publish_revision(a->noc);
+  } else if (!backfill_denied) publish_revision(a->noc);
+  if (backfill_denied) {
+    SDL_Event wake;
+    assert(SDL_PeepEvents(&wake,1,SDL_PEEKEVENT,a->noc->wake_event,a->noc->wake_event)==1);
+  }
   assert(advance(a,0)==1);
   draw(a);
   assert(pane_layer(a->pane)!=PRESENT_PHOTO && !layer->dismiss && !layer->moving);

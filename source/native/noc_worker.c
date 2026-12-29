@@ -21,7 +21,7 @@ struct RFNocWorker {
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision, refresh, bunk_revoked;
+  SDL_atomic_t stop, revision, photo_revision, refresh, bunk_revoked;
   RFSyncStatus sync;
   Uint32 wake_event;
   RFModule module;
@@ -79,6 +79,7 @@ static void wake_ui(RFNocWorker *w)
 static void publish_revision(void *context)
 {
   RFNocWorker *w = context;
+  SDL_AtomicIncRef(&w->photo_revision);
   SDL_AtomicIncRef(&w->revision);
   wake_ui(w);
 }
@@ -290,6 +291,43 @@ static void bunk_tick(BunkWorker *b,const RFNoc *noc,int poll,int manual)
   if (result==1 || result<0) publish_revision(b->worker);
 }
 // @relation(RF-SW-BUNK-SYNC, scope=range_end)
+
+static void backfill_asset_change(void *context, int op, const char *schema,
+                                  const char *table, sqlite3_int64 id)
+{
+  (void)id;
+  if (op == SQLITE_DELETE && !strcmp(schema,"main") && !strcmp(table,"noc_assets"))
+    *(int *)context = 1;
+}
+
+static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistoryChange *change)
+{
+  /* A page can revoke an off-screen photo, and a denied page can purge it
+   * without reporting a history change. Watch asset deletions (including
+   * photos not yet decoded) on this worker-owned connection. Notify only
+   * after the page returns; rollback may cause harmless revalidation. */
+  int retired = 0;
+  sqlite3_update_hook(db->db, backfill_asset_change, &retired);
+  int backlog = rf_noc_backfill(noc, db, (int64_t)time(NULL), change);
+  sqlite3_update_hook(db->db, NULL, NULL);
+  /* Recheck selection after I/O. Only a committed page starts the public
+   * backfill indicator, and an empty work queue clears it. */
+  SDL_LockMutex(w->lock);
+  int backfilling=backlog && (*change->id || w->sync.backfilling);
+  int activity_changed=w->sync.backfilling!=backfilling;
+  w->sync.backfilling=backfilling;
+  int relevant = *change->id && change->module == w->module && *w->selected;
+  char current[RF_ID_SIZE];
+  snprintf(current,sizeof current,"%s",w->selected);
+  SDL_UnlockMutex(w->lock);
+  if (relevant && (!strcmp(change->id,current) || (change->module == RF_FLOOR &&
+      rf_noc_tier(db,current) >= 3 && rf_group_contains(db,current,change->id)))) publish_revision(w);
+  else {
+    if (retired) SDL_AtomicIncRef(&w->photo_revision);
+    if (activity_changed || retired) wake_ui(w);
+  }
+  return backlog;
+}
 
 static int work(void *opaque)
 {
@@ -601,21 +639,7 @@ static int work(void *opaque)
       assets = enrich(&noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
-      backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
-      /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
-      SDL_LockMutex(w->lock);
-      /* backlog is speculative on each list poll. Only committed history
-       * starts the indicator, and an empty work queue clears it. */
-      int backfilling=backlog && (*change.id || w->sync.backfilling);
-      int activity_changed=w->sync.backfilling!=backfilling;
-      w->sync.backfilling=backfilling;
-      int relevant = *change.id && change.module == w->module && *w->selected;
-      char current[RF_ID_SIZE];
-      snprintf(current,sizeof current,"%s",w->selected);
-      SDL_UnlockMutex(w->lock);
-      if (activity_changed) wake_ui(w);
-      if (relevant && (!strcmp(change.id,current) || (change.module == RF_FLOOR &&
-          rf_noc_tier(&db,current) >= 3 && rf_group_contains(&db,current,change.id)))) publish_revision(w);
+      backlog = backfill_turn(w, &noc, &db, &change);
       /* Skip only the idle delay. Recheck stop, foreground requests, poll
        * deadlines and the durable fair queue before fetching another page. */
       if (change.more) continue;
@@ -753,6 +777,11 @@ int rf_noc_link_result(RFNocWorker *w)
 unsigned rf_noc_worker_revision(RFNocWorker *w)
 {
   return w ? (unsigned)SDL_AtomicGet(&w->revision) : 0;
+}
+
+unsigned rf_noc_worker_photo_revision(RFNocWorker *w)
+{
+  return w ? (unsigned)SDL_AtomicGet(&w->photo_revision) : 0;
 }
 
 int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,

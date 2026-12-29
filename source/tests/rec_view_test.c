@@ -93,6 +93,12 @@ static void check_history_states(App *a)
   a->width=320; a->height=548;
   assert(hit(a,38,505)==ELEM_NEW_GOAL);
   assert(hit(a,47,520)==ELEM_SCOPE);
+  /* A focus left over from a larger menu must not slide past the last choice. */
+  RFMenuItem items[]={{.id=ELEM_SCOPE_OPTION},{.id=ELEM_SCOPE_OPTION+1},{.id=ELEM_SCOPE_OPTION+2}};
+  RFMenu menu={.items=items,.count=2,.focus=2,.fullscreen=1};
+  RFControls first={.find_id=ELEM_SCOPE_OPTION};
+  choice_menu(a,&first,(SDL_Rect){8,520,100,28},&menu,174);
+  assert(first.result==ELEM_SCOPE_OPTION);
   p->screen=HOME; p->module=0;
   a->sync=(RFSyncStatus){0};
 }

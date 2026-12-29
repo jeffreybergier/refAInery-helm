@@ -26,8 +26,12 @@ NAME = 'refAInery'
 BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
 DEEP_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1'
+EXTRAS_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_EXTRAS') == '1'
+if DEEP_BENCH and EXTRAS_BENCH:
+    raise SystemExit('Select only one HELMbench variant')
 if REC_BENCH:
-    OUT = ROOT / ('build/ios-bench-deep' if DEEP_BENCH else 'build/ios-bench')
+    suffix = '-deep' if DEEP_BENCH else '-extras' if EXTRAS_BENCH else ''
+    OUT = ROOT / f'build/ios-bench{suffix}'
     NAME = 'HELMbench'
     BUNDLE_ID = 'test.refainery.helmbench'
 # arm64 first exists in iOS 7.0; the ARMv7 slice keeps the iOS 5.0 floor.
@@ -53,9 +57,11 @@ def prepare_sdl():
     cached = ROOT / 'build/ios-preview' / archive.name
     if REC_BENCH and cached.is_file():
         archive = cached
-    elif DEEP_BENCH and (ROOT / 'build/ios-bench' / archive.name).is_file():
+    elif (DEEP_BENCH or EXTRAS_BENCH) and (ROOT / 'build/ios-bench' / archive.name).is_file():
         archive = ROOT / 'build/ios-bench' / archive.name
     if not archive.is_file():
+        if EXTRAS_BENCH:
+            raise SystemExit(f'Populate {archive} from a local SDL archive before building extras')
         temporary = archive.with_suffix('.download')
         run('curl', '--fail', '--silent', '--show-error', '--location',
             f'https://www.libsdl.org/release/{archive.name}', '-o', temporary)
@@ -306,6 +312,8 @@ def build():
             flags.append('-DRF_REC_BENCHMARK')
         if DEEP_BENCH:
             flags.append('-DRF_BENCH_DEEP')
+        if EXTRAS_BENCH:
+            flags.append('-DRF_BENCH_EXTRAS')
         app = []
         for source in sources:
             unit_flags = [*flags, '-fno-objc-arc'] if source.suffix == '.m' else flags
@@ -375,6 +383,7 @@ def build():
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
         **({'UIBackgroundModes': ['audio']} if media else {}),
         **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
+        **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],

@@ -284,20 +284,22 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;
     int w=app->width,h=reader_height(app);
+    int exposed=layer_exposed_height(app,&p->presentation);
     if (pass->paint) {
+      if (!exposed) return 1;
       const char *title=p->reply_open ? "Quote" :
         *p->reader.selection && p->reader.state==RF_DOC_STALE && app->networked ? "Offline copy" :
         !review ? "Message" : p->mail.draft->forward ? "Review forward" : "Review reply";
       rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
-      reader_draw(app,&p->reader,w,h);
+      reader_draw(app,&p->reader,w,h,exposed);
       rf_fill(app->renderer,(SDL_Rect){0,0,w,56},app->theme->plate);
       rf_center_label(&app->ui,(SDL_Rect){80,0,w-160,56},title,18,app->theme->ink);
-      if (review) {
+      if (review && h<exposed) {
         rf_fill(app->renderer,(SDL_Rect){0,h,w,64},app->theme->plate);
         rf_label(&app->ui,p->notice ? p->notice : "Done returns to your draft",16,h+22,w-126,1,RF_DETAIL);
       }
     }
-    if (review) rf_header_action(pass,ELEM_MAIL_CONFIRM,(SDL_Rect){w-104,h+10,96,44},"Queue",busy || !mail_writable(app,p));
+    if (review && (!pass->paint || h<exposed)) rf_header_action(pass,ELEM_MAIL_CONFIRM,(SDL_Rect){w-104,h+10,96,44},"Queue",busy || !mail_writable(app,p));
     if (p->reader.quote[0]) rf_header_action(pass,ELEM_QUOTE,(SDL_Rect){8,6,76,44},"Quote",0);
     rf_header_action(pass,review ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT,stats_close_box(app),"Done",busy);
   } else if (p->stats_open) {

@@ -230,13 +230,16 @@ static void check_podcast_routes(void)
 
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
+#include "reader_modal_test.h"
 #include "floor_load_test.h"
 
 int main(int argc, char **argv)
 {
   int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
-  if (!reader_only && !(argc==2 && !strcmp(argv[1],"--reader-benchmark"))) check_floor_load(profile);
+  int reader_bench=argc==2 && !strcmp(argv[1],"--reader-benchmark");
+  int modal_profile=argc==2 && !strcmp(argv[1],"--reader-modal-profile");
+  if (!reader_only && !reader_bench && !modal_profile) check_floor_load(profile);
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_legacy_wait();
   check_native_cadence();
@@ -273,8 +276,9 @@ int main(int argc, char **argv)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_after_hours;
-  if (argc==2 && !strcmp(argv[1],"--reader-benchmark")) {
-    reader_benchmark(app);
+  if (reader_bench || modal_profile) {
+    if (modal_profile) reader_modal_profile(app);
+    else reader_benchmark(app);
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);
     free(app);
@@ -287,6 +291,10 @@ int main(int argc, char **argv)
   if (!probe || !strcmp(probe,"tap")) check_reader_scrolled_tap(app);
   if (!probe || !strcmp(probe,"resize")) check_reader_resize_frontier();
   if (!probe || !strcmp(probe,"blocks")) check_reader_large_blocks();
+  if (!probe || !strcmp(probe,"modal")) {
+    check_reader_modal_frames(app);
+    check_reader_modal_scroll(app);
+  }
   if (reader_only) {
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);
@@ -754,12 +762,16 @@ int main(int argc, char **argv)
    * start the slide before the reader is painted, not on the next input. */
   app->animate_feedback=1;
   pointer(app,0,pad_x,pad_y,1); pointer(app,2,pad_x,pad_y,1);
-  CHECK(!app->pane->reader.text);
-  app->pane->tap.when=SDL_GetTicks()-DOCUMENT_DOUBLE_MS-1;
+  CHECK(!app->pane->reader.text && app->pane->tap.serial);
+  document_tick(app,app->pane->tap.when+320);
+  CHECK(!app->pane->reader.text && app->pane->tap.serial);
+  app->pane->tap.when=SDL_GetTicks()-320-1;
   CHECK(advance(app,0)==1 && app->pane->reader.text);
   RFPresentation *slide=&app->pane->presentation;
   CHECK(slide->kind==PRESENT_TEXT && slide->moving && slide->offset==app->height);
-  advance_effects(app,slide->start+RF_PRESENT_MS);
+  advance_effects(app,slide->start+339);
+  CHECK(slide->moving);
+  advance_effects(app,slide->start+340);
   CHECK(!slide->moving && !slide->offset);
   CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame));
   int done_x=frame.x+frame.w/2,done_y=frame.y+frame.h/2;

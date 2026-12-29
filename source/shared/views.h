@@ -8,7 +8,7 @@ static void wake_factory(App *app)
   app->factory_moving = app->animate_feedback;
 }
 
-static void room_view(App *app, int i, double zoom)
+static void room_view(App *app, int i, double zoom, int snapshot)
 {
   SDL_Rect box = card_box(app,i);
   if (box.h < 1) return;
@@ -30,8 +30,9 @@ static void room_view(App *app, int i, double zoom)
   int h = w*23/36;
   x += (int)((app->width/2-x)*zoom);
   y += (int)((app->height/2-y)*zoom);
-  rf_factory_draw(&app->factory,app->renderer,app->theme,i,
-                  (SDL_Rect){x-w/2,y-h/2,w,h},app->factory_phase);
+  SDL_Rect dest = {x-w/2,y-h/2,w,h};
+  if (snapshot) rf_factory_snapshot(&app->factory,app->renderer,app->theme,i,dest,app->factory_phase);
+  else rf_factory_draw(&app->factory,app->renderer,app->theme,i,dest,app->factory_phase);
   if (zoom > 0) return;
   int baseline = side ? y-20 : box.y+box.h-32;
   rf_label(&app->ui,title[i],22,baseline,86,1,
@@ -46,7 +47,7 @@ static void home(App *app)
   int compact = app->height < 560;
   rf_label(&app->ui,"HELM",22,compact ? 6 : 18,160,1,RF_ACCENT);
   rf_wordmark(&app->ui,21,compact ? 26 : 42);
-  for (int i=0;i<room_count(app);i++) room_view(app,i,0);
+  for (int i=0;i<room_count(app);i++) room_view(app,i,0,0);
 }
 
 static void draw_feedback(App *app)
@@ -185,7 +186,7 @@ static void draw_pane(App *app)
     const View *list = push ? &live : &app->ghost.view;
     double t = (double)app->enter_t / RF_ROOM_PHASES;
     double z = push ? t : 1-t;
-    if (z < .5) room_view(app,module_room(list->module),2*z);
+    if (z < .5) room_view(app,module_room(list->module),2*z,1);
     else draw_screen(app,list,0,push ? row_phase : -1,-1, push);
     SDL_Color veil = theme->soot;
     veil.a = (Uint8)rf_motion_room_veil(z);

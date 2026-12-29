@@ -271,7 +271,10 @@ int main(void)
   assert(hit(a,rec.x+20,rec.y+10)==ELEM_REC);
   for (int dark=0;dark<2;++dark) {
     const RFTheme *theme=dark ? &rf_after_hours : &rf_cleanroom;
-    rf_factory_draw(&a->factory,a->renderer,theme,2,rec,24);
+    /* Atlas slots are populated on demand, including on a theme change. */
+    rf_factory_draw(&a->factory,a->renderer,theme,RF_ROOM_MESS,mess,24);
+    rf_factory_draw(&a->factory,a->renderer,theme,RF_ROOM_FLOOR,floor,24);
+    rf_factory_draw(&a->factory,a->renderer,theme,RF_ROOM_REC,rec,24);
     SDL_Surface *atlas=a->factory.surface;
     assert(atlas && atlas->h==RF_ROOM_COUNT*460);
     size_t bytes=(size_t)atlas->pitch*460;

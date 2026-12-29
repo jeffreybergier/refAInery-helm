@@ -277,6 +277,7 @@ int main(void)
   CHECK(SDL_PushEvent(&low) == 1);
   (void)advance(app, 0);
   CHECK(!app->ui.ink_bytes);
+  CHECK(!app->factory.ready && !app->factory.texture && !app->factory.shell);
 
   app->media_tex[0] = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STATIC, 32, 32);
   app->picker_tex[0] = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STATIC, 32, 32);
@@ -292,6 +293,8 @@ int main(void)
   lifecycle.type = SDL_APP_DIDENTERFOREGROUND;
   CHECK(SDL_PushEvent(&lifecycle) == 1);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
+  CHECK(app->factory.ready == ((1u << RF_ROOM_MESS) | (1u << RF_ROOM_FLOOR)));
+  CHECK(app->factory.texture && app->factory.shell);
   SDL_Rect restored;
   SDL_RenderGetViewport(app->renderer, &restored);
   CHECK(!restored.x && !restored.y && restored.w == WIDTH && restored.h == HEIGHT);

@@ -152,7 +152,7 @@ static void check_reader_scrolled_tap(App *app)
   r->text=sqlite3_mprintf("%s",body);
   CHECK(r->text && rf_md_piece(&r->doc,body,1,0) && rf_md_start(&r->doc,320));
   rf_ui_begin(&app->ui,app->renderer,app->theme,++app->frame,8);
-  reader_draw(app,r,320,568);
+  reader_draw(app,r,320,568,568);
   int x=22,y=READER_TOP+5;
   int id=hit(app,x,y);
   document_press(app,x,y,id);
@@ -160,7 +160,7 @@ static void check_reader_scrolled_tap(App *app)
   CHECK(r->doc.runs[p->tap.run].url);
   reader_scroll(r,320,568,2*RF_MD_LINE);
   rf_ui_begin(&app->ui,app->renderer,app->theme,++app->frame,8);
-  reader_draw(app,r,320,568);
+  reader_draw(app,r,320,568,568);
   CHECK(document_target(app,x,y,id).block!=p->tap.block);
   int before=opened;
   document_tick(app,SDL_GetTicks()+500);
@@ -188,7 +188,7 @@ static void check_reader_jump_and_failure(App *app)
   for (int i=0;r.pending_scroll && i<100;i++) {
     rf_ui_begin(&app->ui,app->renderer,app->theme,(unsigned)i+1,8);
     int prior=r.scroll;
-    reader_draw(app,&r,320,568);
+    reader_draw(app,&r,320,568,568);
     CHECK(r.scroll>prior && (!r.pending_scroll || app->ui.next_frame));
     int end=SDL_min(eager.rows,(r.scroll+568-READER_TOP+RF_MD_LINE-1)/RF_MD_LINE);
     reader_match_rows(&r.doc,&eager,r.scroll/RF_MD_LINE,end);

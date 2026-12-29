@@ -259,7 +259,8 @@ typedef struct {
   int podcast_data_version;
   struct {
     int open, hidden, pressed;
-    Uint32 hide_at, last_tap;
+    Uint32 hide_at, last_tap, fade_tick;
+    int fade_ms;
     int tap_x, tap_y;
     size_t index;
     RFMediaKey item, occurrence;
@@ -3222,6 +3223,9 @@ static void advance_effects(App *app, Uint32 now)
   }
   app->pane=&app->panes[app->leaf];
   tick_presentation(app,&app->overlay,app_layer(app),now);
+#ifdef RF_HELM_MEDIA
+  if (player_fading(app)) player_advance_fade(app,now);
+#endif
   Pane *editor=app->resume_editor;
   if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
     app->resume_editor=NULL;
@@ -3244,6 +3248,9 @@ static int list_dragging(const Pane *pane)
 
 static int animating(const App *app)
 {
+#ifdef RF_HELM_MEDIA
+  if (player_fading(app)) return 1;
+#endif
   if (app->entering || app->fade || app->factory_moving || app->overlay.moving) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];

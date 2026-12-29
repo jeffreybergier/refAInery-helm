@@ -1,6 +1,6 @@
 /* The session outlives the presentation. No pane, list or platform player UI. */
 // @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
-enum { PLAYER_BAR=48, PLAYER_HIDE_MS=5000 };
+enum { PLAYER_BAR=48, PLAYER_HIDE_MS=5000, PLAYER_FADE_MS=200 };
 static void dismiss_presentation(App *app,int id,Uint32 now);
 
 static void player_present(App *app)
@@ -33,14 +33,41 @@ static void player_done(App *app)
   app->dirty=1;
 }
 
+/* Drive the fade at display cadence, independently of media polling. Keep
+ * the same position on reversal so a tap never snaps the controls. */
+static int player_fading(const App *app)
+{
+  return app->player.open && app->player.fade_ms!=(app->player.hidden ? PLAYER_FADE_MS : 0);
+}
+
+static void player_hide_controls(App *app,int hidden,Uint32 now)
+{
+  if (app->player.hidden==hidden) return;
+  app->player.hidden=hidden;
+  app->player.fade_tick=now;
+  if (!app->animate_feedback) app->player.fade_ms=hidden ? PLAYER_FADE_MS : 0;
+  app->dirty=1;
+}
+
+static void player_advance_fade(App *app,Uint32 now)
+{
+  if (!SDL_TICKS_PASSED(now,app->player.fade_tick)) return;
+  int elapsed=(int)SDL_min(now-app->player.fade_tick,(Uint32)PLAYER_FADE_MS);
+  app->player.fade_tick=now;
+  app->player.fade_ms=app->player.hidden ? SDL_min(PLAYER_FADE_MS,app->player.fade_ms+elapsed) :
+    SDL_max(0,app->player.fade_ms-elapsed);
+  app->dirty=1;
+}
+
 static void player_tick(App *app,const RFMediaSessionView *v,Uint32 now)
 {
   if (!player_video(v) || v->state!=RF_MEDIA_PLAYING || app->background ||
       app->media_state!=v->state || app->media_index!=v->index) {
     app->player.hide_at=now+PLAYER_HIDE_MS;
-    app->player.hidden=0;
+    player_hide_controls(app,0,now);
   } else if (!app->player.pressed && !app->player.hidden && SDL_TICKS_PASSED(now,app->player.hide_at)) {
-    app->player.hidden=app->dirty=1;
+    app->player.last_tap=0;
+    player_hide_controls(app,1,now);
   }
 }
 
@@ -79,6 +106,13 @@ static SDL_Rect player_track(const App *app)
   return (SDL_Rect){PLAYER_BAR+inset,app->height-PLAYER_BAR,app->viewport_w-3*PLAYER_BAR-2*inset,PLAYER_BAR};
 }
 
+/* Flat colors go straight into the premultiplied video overlay. */
+static SDL_Color player_ink(const RFUIContext *ui,SDL_Color c)
+{
+  int a=255-ui->texture_fade;
+  return (SDL_Color){c.r*a/255,c.g*a/255,c.b*a/255,c.a*a/255};
+}
+
 static void player_timeline(App *app,RFControls *pass,const RFMediaSessionView *v)
 {
   SDL_Rect r=player_track(app);
@@ -89,8 +123,8 @@ static void player_timeline(App *app,RFControls *pass,const RFMediaSessionView *
   int progress=v->duration_ms>0 ? (int)(r.w*fmin(1.,fmax(0.,(double)pos/v->duration_ms))) : 0;
   int mid=r.y+r.h/2;
   const RFTheme *t=pass->paint->theme;
-  rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,r.w,4},(SDL_Color){112,112,112,255});
-  if (progress) rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,progress,4},t->brass);
+  rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,r.w,4},player_ink(pass->paint,(SDL_Color){112,112,112,255}));
+  if (progress) rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,progress,4},player_ink(pass->paint,t->brass));
   if (v->can_seek) rf_icon(&app->ui,RF_ICON_DOT,r.x+progress,mid,t->brass);
   if (app->viewport_w>=500 || v->podcast) {
     char elapsed[32],remaining[32];
@@ -132,7 +166,8 @@ static void player_episode(App *app,SDL_Rect stage,const RFMediaSessionView *v)
 static void player_controls(App *app,RFControls *pass)
 {
   RFMediaSessionView v=player_view(app);
-  int w=app->viewport_w,h=app->height,bar=app->player.hidden ? 0 : PLAYER_BAR;
+  int hidden=!v.podcast && (pass->paint ? app->player.fade_ms==PLAYER_FADE_MS : app->player.hidden);
+  int w=app->viewport_w,h=app->height,bar=hidden ? 0 : PLAYER_BAR;
   int video=player_video(&v), playing=v.state==RF_MEDIA_PLAYING;
   SDL_Rect stage={0,bar,w,h-2*bar};
   if (pass->paint) {
@@ -144,8 +179,13 @@ static void player_controls(App *app,RFControls *pass)
     const RFTheme *t=pass->paint->theme;
     rf_fill(app->renderer,stage,v.podcast ? t->soot : (SDL_Color){0,0,0,video ? 0 : 255});
     if (bar) {
-      SDL_Color chrome=v.podcast ? t->plate : (SDL_Color){0,0,0,178};
-      SDL_Color edge=v.podcast ? t->edge : (SDL_Color){66,66,66,205};
+      SDL_Color chrome=t->plate, edge=t->edge;
+      if (!v.podcast) {
+        double fade=(double)app->player.fade_ms/PLAYER_FADE_MS;
+        pass->paint->texture_fade=(Uint8)round(255*fade*fade*(3-2*fade));
+        chrome=player_ink(pass->paint,(SDL_Color){0,0,0,178});
+        edge=player_ink(pass->paint,(SDL_Color){66,66,66,205});
+      }
       rf_fill(app->renderer,(SDL_Rect){0,0,w,bar},chrome);
       rf_fill(app->renderer,(SDL_Rect){0,h-bar,w,bar},chrome);
       rf_fill(app->renderer,(SDL_Rect){0,bar-1,w,1},edge);
@@ -202,6 +242,7 @@ static void player_controls(App *app,RFControls *pass)
   player_button(pass,ELEM_PLAYER_TOGGLE,w-bar,h-bar,pause ? RF_ICON_PAUSE : RF_ICON_PLAY,
     playing ? "Pause" : pause ? "Stay paused" : v.state==RF_MEDIA_SESSION_FAILED ? "Retry playback" :
     v.state==RF_MEDIA_SESSION_COMPLETE ? "Replay" : v.podcast && v.position_ms>0 ? "Resume" : "Play",available,0);
+  if (pass->paint) pass->paint->texture_fade=0;
 }
 
 static void player_activate(App *app,int id)
@@ -262,7 +303,7 @@ static void player_pointer(App *app,int event,int x,int y)
     if (id==ELEM_PLAYER_VIDEO) {
       Uint32 now=SDL_GetTicks();
       /* Two taps restore the original chrome and switch aspect fit/fill. */
-      app->player.hidden=!app->player.hidden;
+      player_hide_controls(app,!app->player.hidden,now);
       if (app->player.last_tap && now-app->player.last_tap<300 &&
           abs(x-app->player.tap_x)<24 && abs(y-app->player.tap_y)<24) {
         app->player.last_tap=0;
@@ -282,7 +323,7 @@ static void player_pointer(App *app,int event,int x,int y)
 static void player_key(App *app,SDL_Keycode key)
 {
   if (key==SDLK_ESCAPE) { player_activate(app,ELEM_PLAYER_DONE); return; }
-  app->player.hidden=0;
+  player_hide_controls(app,0,SDL_GetTicks());
   app->player.hide_at=SDL_GetTicks()+PLAYER_HIDE_MS;
   app->dirty=1;
   RFControls hit={.find_id=key==SDLK_SPACE ? ELEM_PLAYER_TOGGLE :

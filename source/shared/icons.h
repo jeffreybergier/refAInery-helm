@@ -123,9 +123,11 @@ static void draw_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink,
   }
   SDL_Rect dst = {x - side/2, y - side/2, side, side};
   SDL_SetTextureColorMod(cache[icon], ink.r, ink.g, ink.b);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255-ui->texture_fade);
   if (icon == RF_ICON_BACK)
     SDL_RenderCopyEx(ui->renderer, cache[icon], NULL, &dst, 0, NULL, SDL_FLIP_HORIZONTAL);
   else SDL_RenderCopy(ui->renderer, cache[icon], NULL, &dst);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255);
 }
 
 void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink)

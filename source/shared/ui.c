@@ -165,7 +165,10 @@ static void paint_text(RFUIContext *ui, SDL_Texture *texture, int x, int y,
   } else y-=RF_TEXT_PAD;
   SDL_Rect where = { x, y, (int)(tw / ui->scale + 0.5f),
                      (int)(th / ui->scale + 0.5f) };
-  if (SDL_RenderCopy(ui->renderer, texture, NULL, &where) != 0) return;
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(texture,255-ui->texture_fade);
+  int result=SDL_RenderCopy(ui->renderer,texture,NULL,&where);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(texture,255);
+  if (result!=0) return;
 #ifdef RF_SYSTEM_TEST
   rf_observe_text(text, where, size, rf_text_px(size, ui->scale));
 #else

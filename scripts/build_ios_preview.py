@@ -25,8 +25,9 @@ NAME = 'refAInery'
 # Keep the installed identity and Keychain group stable across upgrades.
 BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
+DEEP_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1'
 if REC_BENCH:
-    OUT = ROOT / 'build/ios-bench'
+    OUT = ROOT / ('build/ios-bench-deep' if DEEP_BENCH else 'build/ios-bench')
     NAME = 'HELMbench'
     BUNDLE_ID = 'test.refainery.helmbench'
 # arm64 first exists in iOS 7.0; the ARMv7 slice keeps the iOS 5.0 floor.
@@ -52,6 +53,8 @@ def prepare_sdl():
     cached = ROOT / 'build/ios-preview' / archive.name
     if REC_BENCH and cached.is_file():
         archive = cached
+    elif DEEP_BENCH and (ROOT / 'build/ios-bench' / archive.name).is_file():
+        archive = ROOT / 'build/ios-bench' / archive.name
     if not archive.is_file():
         temporary = archive.with_suffix('.download')
         run('curl', '--fail', '--silent', '--show-error', '--location',
@@ -301,6 +304,8 @@ def build():
             flags.append('-DRF_BENCHMARK')
         if REC_BENCH:
             flags.append('-DRF_REC_BENCHMARK')
+        if DEEP_BENCH:
+            flags.append('-DRF_BENCH_DEEP')
         app = []
         for source in sources:
             unit_flags = [*flags, '-fno-objc-arc'] if source.suffix == '.m' else flags
@@ -369,6 +374,7 @@ def build():
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
         **({'UIBackgroundModes': ['audio']} if media else {}),
+        **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],

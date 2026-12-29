@@ -45,7 +45,15 @@ static int bench_document_content(const App *app,const RFMarkdown *doc,const cha
 #include "bench_mess.h"
 #include "bench_bunk.h"
 
-enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG };
+enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
+#ifdef RF_BENCH_DEEP
+#include "bench_deep.h"
+#define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
+#define BENCH_TRACE_VERSION "v3"
+#else
+#define STRESS(name, leg, layer)
+#define BENCH_TRACE_VERSION "v2"
+#endif
 enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1 };
 enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
 typedef struct {
@@ -76,6 +84,8 @@ static const BenchStep journey[] = {
   {"back-to-episodes", BENCH_SLIDE, ELEM_BACK, bench_episodes, 0, 0},
   {"scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_episodes, 0, 0},
   {"control-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_episodes, 0, 100},
+  STRESS("episodes-out", DEEP_POD_OUT, 0)
+  STRESS("episodes-back", DEEP_POD_BACK, 0)
   {"back-to-podcasts", BENCH_SLIDE, ELEM_BACK, bench_podcasts, 0, 0},
   {"back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
   {"podcasts-warm", BENCH_SLIDE, ELEM_ROWS+1, bench_podcasts, 0, 0},
@@ -84,6 +94,8 @@ static const BenchStep journey[] = {
   {"youtube", BENCH_SLIDE, ELEM_ROWS+2, bench_youtube, 0, 0},
   {"youtube-playlist", BENCH_SLIDE, ELEM_ROWS, bench_playlist, 0, 0},
   {"youtube-playlist-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_playlist, 0, 0},
+  STRESS("playlist-out", DEEP_VIDEO_OUT, 0)
+  STRESS("playlist-back", DEEP_VIDEO_BACK, 0)
   {"back-to-youtube", BENCH_SLIDE, ELEM_BACK, bench_youtube, 0, 0},
   {"youtube-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_youtube, 0, 0},
   {"youtube-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
@@ -92,20 +104,38 @@ static const BenchStep journey[] = {
   {"floor-goal", BENCH_SLIDE, ELEM_ROWS, bench_chat, 0, 0},
   {"floor-markdown", BENCH_TAP, BENCH_DOCUMENT, bench_markdown_top, PRESENT_TEXT, 0},
   {"floor-markdown-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_markdown, PRESENT_TEXT, 0},
+  STRESS("markdown-out", DEEP_MD_OUT, PRESENT_TEXT)
+  STRESS("markdown-mid", DEEP_MD_MID, PRESENT_TEXT)
+  STRESS("markdown-far", DEEP_MD_FAR, PRESENT_TEXT)
+  STRESS("markdown-end", DEEP_MD_END, PRESENT_TEXT)
+  STRESS("markdown-return-far", DEEP_MD_RETURN_FAR, PRESENT_TEXT)
+  STRESS("markdown-return-mid", DEEP_MD_RETURN_MID, PRESENT_TEXT)
+  STRESS("markdown-return-near", DEEP_MD_RETURN_NEAR, PRESENT_TEXT)
+  STRESS("markdown-top", DEEP_MD_TOP, PRESENT_TEXT)
   {"floor-markdown-done", BENCH_TAP, ELEM_CLOSE_TEXT, bench_chat, 0, 0},
   {"floor-markdown-warm", BENCH_TAP, BENCH_DOCUMENT, bench_markdown_top, PRESENT_TEXT, 0},
   {"floor-markdown-warm-done", BENCH_TAP, ELEM_CLOSE_TEXT, bench_chat, 0, 0},
   {"floor-chat-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_chat, 0, 0},
+  STRESS("chat-older", DEEP_CHAT_OLDER, 0)
+  STRESS("chat-newer", DEEP_CHAT_NEWER, 0)
+  STRESS("chat-reverse", DEEP_CHAT_REVERSE, 0)
   {"floor-agents", BENCH_TAP, ELEM_AGENTS, bench_agents, PRESENT_AGENTS, 0},
   {"floor-agents-done", BENCH_TAP, ELEM_MENU_CLOSE, bench_chat, 0, 0},
   {"floor-back-to-goals", BENCH_SLIDE, ELEM_BACK, bench_goals, 0, 0},
   {"floor-goals-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_goals, 0, 0},
+  STRESS("goals-out", DEEP_GOALS_OUT, 0)
+  STRESS("goals-back", DEEP_GOALS_BACK, 0)
   {"floor-scope", BENCH_TAP, ELEM_SCOPE, bench_scope, PRESENT_MENU, 0},
   {"floor-pi-sessions", BENCH_TAP, ELEM_SCOPE_OPTION+RF_SCOPE_PI, bench_sessions, 0, 0},
   {"floor-pi-session", BENCH_SLIDE, ELEM_ROWS, bench_pi, 0, 0},
   {"floor-back-to-sessions", BENCH_SLIDE, ELEM_BACK, bench_sessions, 0, 0},
   {"floor-sessions-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_sessions, 0, 0},
-  {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0},
+  {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0}
+};
+
+/* Keep the deep run focused on the five stressed surfaces and both controls.
+ * The rest of the default sweep would contend for the same bounded budget. */
+static const BenchStep journey_tail[] = {
   {"mess", BENCH_ROOM, ELEM_MESS, bench_mess_menu, 0, 0},
   {"mess-chats", BENCH_SLIDE, ELEM_ROWS, bench_mess_list, 0, 0},
   {"mess-chat", BENCH_SLIDE, ELEM_ROWS, bench_mess_chat, 0, 0},
@@ -186,11 +216,28 @@ static const BenchStep journey[] = {
   {"sync-done", BENCH_TAP, ELEM_SYNC_CLOSE, bench_home, 0, 0}
 };
 
+static unsigned bench_action_count(void)
+{
+#ifdef RF_BENCH_DEEP
+  return SDL_arraysize(journey);
+#else
+  return SDL_arraysize(journey)+SDL_arraysize(journey_tail);
+#endif
+}
+
+static const BenchStep *bench_step(unsigned i)
+{
+  return i<SDL_arraysize(journey) ? journey+i : journey_tail+(i-SDL_arraysize(journey));
+}
+
 /* State 0: not ready, 1: intended content shown, 2: shown and settled. */
 typedef struct {
   Uint64 elapsed, update, draw, present;
   int slide, pos, state;
   unsigned sql, bakes, action;
+#ifdef RF_BENCH_DEEP
+  BenchViewport viewport;
+#endif
 } BenchFrame;
 
 static struct {
@@ -199,6 +246,12 @@ static struct {
   Uint64 started, tick, hz, clock_ns;
   unsigned action, n;
   int x, y, travel, origin, delayed;
+#ifdef RF_BENCH_DEEP
+  struct {
+    Uint32 down;
+    int strokes, sampled, origin, first, window, refills, missing, marks, reached;
+  } deep;
+#endif
   BenchFrame frames[BENCH_FRAMES];
 } rec_bench;
 
@@ -226,15 +279,28 @@ static void bench_flush(App *app)
 {
   SDL_RendererInfo info={0};
   SDL_GetRendererInfo(app->renderer,&info);
-  boot("perf: begin %llu %s %d %d %d %d %llu v2 %d %d %d %d %d\n", (unsigned long long)rec_bench.hz,
+  boot("perf: begin %llu %s %d %d %d %d %llu " BENCH_TRACE_VERSION " %d %d %d %d %d\n", (unsigned long long)rec_bench.hz,
        info.name,!!(info.flags & SDL_RENDERER_PRESENTVSYNC),app->width,app->height,
        BENCH_EPISODES,(unsigned long long)rec_bench.clock_ns,BENCH_GOALS,
        BENCH_GOALS+BENCH_PI_SESSIONS+1,BENCH_MESSAGES,BENCH_PLAYLISTS,BENCH_VIDEOS);
   for (unsigned i=0; i<rec_bench.n; ++i) {
     const BenchFrame *f=&rec_bench.frames[i];
     unsigned j=f->action;
+    const BenchStep *s=bench_step(j);
+#ifdef RF_BENCH_DEEP
+    if (s->kind==BENCH_DEEP_DRAG) {
+      const BenchDeepLeg *leg=deep_legs+s->target;
+      if (!i || rec_bench.frames[i-1].action!=j)
+        boot("perf: action %s 0 0 deep %d %d %d\n",s->name,leg->aim,leg->min_refills,leg->required_marks);
+      const BenchViewport *v=&f->viewport;
+      boot("perf: frame %llu %llu %llu %llu %d %d %u %u %d %d %d %d %d %d\n",
+           (unsigned long long)f->elapsed,(unsigned long long)f->update,
+           (unsigned long long)f->draw,(unsigned long long)f->present,
+           f->slide,f->pos,f->sql,f->bakes,f->state,v->first,v->end,v->window,v->missing,v->marks);
+      continue;
+    }
+#endif
     if (!i || rec_bench.frames[i-1].action!=j) {
-      const BenchStep *s=journey+j;
       const char *kind=s->kind==BENCH_TAP ? "tap" : s->kind==BENCH_DRAG ? "drag" : "slide";
       boot("perf: action %s %d %d %s\n",s->name,bench_phases(s),s->delay_ms,kind);
     }
@@ -257,9 +323,17 @@ static void bench_error(App *app, const char *reason)
 {
   if (rec_bench.n) bench_flush(app);
   const Pane *p=app->pane;
-  boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d overlay=%d rows=%ld)\n",
-       rec_bench.action,journey[rec_bench.action].name,reason,p->screen,p->module,p->workspace,
-       pane_layer(p),app_layer(app),p->count);
+  const BenchStep *s=bench_step(rec_bench.action);
+  char progress[144]="";
+#ifdef RF_BENCH_DEEP
+  if (s->kind==BENCH_DEEP_DRAG)
+    snprintf(progress,sizeof progress," deep rows=%d->%d refills=%d missing=%d marks=%d strokes=%d",
+             rec_bench.deep.origin,rec_bench.deep.first,rec_bench.deep.refills,
+             rec_bench.deep.missing,rec_bench.deep.marks,rec_bench.deep.strokes);
+#endif
+  boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d overlay=%d rows=%ld)%s\n",
+       rec_bench.action,s->name,reason,p->screen,p->module,p->workspace,
+       pane_layer(p),app_layer(app),p->count,progress);
   bench_complete();
 }
 
@@ -269,14 +343,18 @@ static int bench_position(const App *app, const BenchStep *s)
 static int bench_press_point(App *app, const BenchStep *s)
 {
   SDL_Rect box;
-  if (s->kind==BENCH_DRAG) {
+  if (s->kind==BENCH_DRAG || s->kind==BENCH_DEEP_DRAG) {
     if (pane_layer(app->pane)!=s->layer) return 0;
+    int direction=s->target;
+#ifdef RF_BENCH_DEEP
+    if (s->kind==BENCH_DEEP_DRAG) direction=deep_direction(deep_legs+s->target);
+#endif
     int top=s->layer==PRESENT_TEXT ? READER_TOP : list_top(app);
     int bottom=s->layer==PRESENT_TEXT ? reader_height(app) : footer_top(app);
     int inset=SDL_min(30,(bottom-top)/5); /* Calendar can leave only one agenda row. */
     rec_bench.x=app->width/2;
-    rec_bench.y=s->target==BENCH_SWIPE_UP ? bottom-inset : top+inset;
-    rec_bench.travel=s->target*(bottom-top-2*inset);
+    rec_bench.y=direction==BENCH_SWIPE_UP ? bottom-inset : top+inset;
+    rec_bench.travel=direction*(bottom-top-2*inset);
     return bottom-top>60;
   }
   if (s->target==BENCH_DOCUMENT) {
@@ -313,8 +391,8 @@ static void bench_tick(App *app, Uint32 now)
   if (app->background) { bench_error(app,"not foreground"); return; }
   if (app->multi || app->width>=app->height) { bench_error(app,"not portrait"); return; }
   rec_bench.tick=SDL_GetPerformanceCounter();
-  const BenchStep *s=journey+rec_bench.action;
-  int drag=s->kind==BENCH_DRAG;
+  const BenchStep *s=bench_step(rec_bench.action);
+  int deep=s->kind==BENCH_DEEP_DRAG, drag=deep || s->kind==BENCH_DRAG;
   if (now-rec_bench.sweep_ms>=BENCH_SWEEP_MS) { bench_error(app,"sweep exceeded deadline"); return; }
   if (rec_bench.state==ACTIVE && now-rec_bench.start_ms>BENCH_ACTION_MS) {
     bench_error(app,"timed out before expected content was presented and settled"); return;
@@ -336,21 +414,51 @@ static void bench_tick(App *app, Uint32 now)
     rec_bench.delayed=0;
     rec_bench.origin=bench_position(app,s);
     ui_sql=0;
+#ifdef RF_BENCH_DEEP
+    if (deep) {
+      memset(&rec_bench.deep,0,sizeof rec_bench.deep);
+      rec_bench.deep.down=now;
+      rec_bench.deep.strokes=1;
+    }
+#endif
     route_pointer(app,drag ? 0 : 2,rec_bench.x,rec_bench.y,0);
     if (s->delay_ms && !drag) SDL_Delay(s->delay_ms);
-  } else if (drag && app->captured) {
-    unsigned ms=SDL_min(now-rec_bench.start_ms,400u);
+#ifdef RF_BENCH_DEEP
+  } else if (deep && !app->captured && !rec_bench.deep.reached) {
+    if (rec_bench.deep.strokes>=DEEP_MAX_STROKES) { bench_error(app,"stroke limit before deep target"); return; }
+    if (!bench_press_point(app,s)) { bench_error(app,"deep drag surface disappeared"); return; }
+    rec_bench.deep.down=now;
+    ++rec_bench.deep.strokes;
+    route_pointer(app,0,rec_bench.x,rec_bench.y,0);
+#endif
+  }
+  Uint32 down=rec_bench.start_ms;
+  unsigned duration=400;
+#ifdef RF_BENCH_DEEP
+  if (deep) { down=rec_bench.deep.down; duration=DEEP_STROKE_MS; }
+#endif
+  if (drag && app->captured && now!=down) {
+    unsigned ms=SDL_min(now-down,duration);
     if (s->delay_ms && !rec_bench.delayed && ms>=100) {
       rec_bench.delayed=1;
       SDL_Delay(s->delay_ms);
     }
-    int y=rec_bench.y-(int)ms*rec_bench.travel/400;
+    int y=rec_bench.y-(int)ms*rec_bench.travel/(int)duration;
     route_pointer(app,1,rec_bench.x,y,0);
-    if (ms==400) route_pointer(app,2,rec_bench.x,y,0);
+    if (ms==duration) route_pointer(app,2,rec_bench.x,y,0);
   }
   if (drag && app->captured) {
-    unsigned motion=(now-rec_bench.start_ms)*60/1000+1;
-    rec_bench.due=rec_bench.start_ms+(motion*1000+59)/60;
+    unsigned motion=(now-down)*60/1000+1;
+    rec_bench.due=down+(motion*1000+59)/60;
+#ifdef RF_BENCH_DEEP
+  } else if (deep && !rec_bench.deep.reached) {
+    /* Let list momentum run between strokes. The reader has no fling:
+     * re-press on the next iteration (after observing the released frame)
+     * so the next motion can land one beat later, without an idle beat. */
+    rec_bench.due=now+(s->layer==PRESENT_TEXT ? 0 : 140);
+    Uint32 deadline=rec_bench.start_ms+BENCH_ACTION_MS+1;
+    if (SDL_TICKS_PASSED(rec_bench.due,deadline)) rec_bench.due=deadline;
+#endif
   } else {
     /* Only wake the scheduler to check the deadline; never force a present.
      * A delayed tap or loader event still follows the normal app path. */
@@ -383,17 +491,46 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (now-rec_bench.sweep_ms>=BENCH_SWEEP_MS) { bench_error(app,"sweep exceeded deadline"); return; }
   if (now-rec_bench.start_ms>BENCH_ACTION_MS) { bench_error(app,"action exceeded deadline"); return; }
   const Pane *p=app->pane;
-  const BenchStep *s=journey+rec_bench.action;
-  int pos=bench_position(app,s);
-  int content=bench_onscreen(app,s) && s->content(app);
-  int settled=content && !app->slide && !p->presentation.moving && !app->overlay.moving &&
+  const BenchStep *s=bench_step(rec_bench.action);
+  int pos=bench_position(app,s), onscreen=bench_onscreen(app,s), content=0, target=1;
+  BenchFrame f={.elapsed=done-rec_bench.started,.update=drawing-rec_bench.tick,.draw=ready-drawing,
+    .present=done-ready,.slide=app->slide,.pos=pos,.sql=ui_sql,.bakes=app->ui.misses,.action=rec_bench.action};
+#ifdef RF_BENCH_DEEP
+  const BenchDeepLeg *leg=s->kind==BENCH_DEEP_DRAG ? deep_legs+s->target : NULL;
+  if (leg) {
+    BenchViewport v=onscreen ? leg->view(app) : (BenchViewport){.missing=1,.wrong=1};
+    if (!rec_bench.deep.sampled) {
+      rec_bench.deep.sampled=1;
+      rec_bench.deep.origin=v.first;
+    } else {
+      rec_bench.deep.refills+=deep_direction(leg)*(v.window-rec_bench.deep.window)>0;
+    }
+    rec_bench.deep.first=v.first;
+    rec_bench.deep.window=v.window;
+    if (v.missing || v.wrong) { v.missing=1; v.marks=0; }
+    rec_bench.deep.missing+=v.missing;
+    rec_bench.deep.marks|=v.marks;
+    target=rec_bench.deep.reached=deep_target(leg,v) && (!(leg->required_marks&DEEP_HEAD) || !pos);
+    content=!v.missing;
+    f.viewport=v;
+  } else
+#endif
+  content=onscreen && s->content(app);
+  int settled=content && target && !app->slide && !p->presentation.moving && !app->overlay.moving &&
     !app->captured && !p->lv.fling && (s->layer!=PRESENT_TEXT || !p->reader.pending_scroll);
-  rec_bench.frames[rec_bench.n++]=(BenchFrame){done-rec_bench.started,drawing-rec_bench.tick,
-    ready-drawing,done-ready,app->slide,pos,settled ? 2 : content,ui_sql,app->ui.misses,rec_bench.action};
+  f.state=settled ? 2 : content;
+  rec_bench.frames[rec_bench.n++]=f;
   ui_sql=0;
+#ifdef RF_BENCH_DEEP
+  if (leg && f.viewport.wrong) { bench_error(app,"wrong fixture content in deep viewport"); return; }
+  if (leg && settled && (deep_direction(leg)*(f.viewport.first-rec_bench.deep.origin)<DEEP_MIN_ROWS ||
+      rec_bench.deep.refills<leg->min_refills || (rec_bench.deep.marks&leg->required_marks)!=leg->required_marks)) {
+    bench_error(app,"insufficient deep-scroll travel, refills or Markdown coverage"); return;
+  }
+#endif
   if (!settled) return;
   if (s->kind==BENCH_DRAG && abs(pos-rec_bench.origin)<24) { bench_error(app,"drag did not advance content"); return; }
-  if (++rec_bench.action==SDL_arraysize(journey)) {
+  if (++rec_bench.action==bench_action_count()) {
     bench_flush(app);
     boot("perf: end %u %u\n",rec_bench.action,rec_bench.n);
     bench_complete();

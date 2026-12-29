@@ -4133,7 +4133,7 @@ start_session: ;
     bench_tick(app, started);
 #ifndef __IPHONEOS__
     if (rec_bench.state == FINISHED) {
-      status = rec_bench.action != SDL_arraysize(journey);
+      status = rec_bench.action != bench_action_count();
       break;
     }
 #endif

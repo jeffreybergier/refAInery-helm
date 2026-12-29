@@ -38,7 +38,49 @@ perf: frame 230000 224000 1000 5000 0 0 2 0 2
 perf: end 4 8'''
 
 
+# v3 deep frames append clipped first/end rows, window origin (or laid rows),
+# missing-content flag, and visible Markdown markers. This return leg loses
+# content for two presents (one after first readiness) and then recovers.
+DEEP_TRACE = SWEEP_TRACE.replace(' v2 ', ' v3 ').replace('perf: end 4 8', '''perf: action stress-chat-return 0 0 deep 81 2 0
+perf: frame 5000 1000 1000 1000 0 4000 0 0 1 50 55 57 0 0
+perf: frame 21000 1000 1000 1000 0 4900 0 0 0 65 70 57 1 0
+perf: frame 38000 1000 1000 1000 0 5000 0 0 0 67 72 75 1 0
+perf: frame 55000 1000 1000 1000 0 5200 0 0 1 70 75 75 0 0
+perf: frame 72000 1000 1000 1000 0 6200 0 0 2 83 88 90 0 0
+perf: end 5 13''')
+
+
 class TestBenchmark(unittest.TestCase):
+    def test_deep_counts_missing_presents_even_after_readiness(self):
+        data = bench.summarize(DEEP_TRACE)
+        leg = data['actions'][-1]
+        self.assertEqual(data['variant'], 'deep')
+        self.assertEqual(data['missing_content_frames'], 2)
+        self.assertEqual(leg['missing_content_frames'], 2)
+        self.assertEqual(leg['longest_missing_streak'], 2)
+        self.assertEqual(leg['directional_window_changes'], 2)
+        self.assertEqual(leg['viewport_rows'], [50, 88])
+        self.assertEqual(leg['interval_ms']['max'], 17)
+
+    def test_deep_requires_direction_target_refills_and_markers(self):
+        for bad in [DEEP_TRACE.replace('deep 81 2 0', 'deep -81 2 0'),
+                    DEEP_TRACE.replace('deep 81 2 0', 'deep 91 2 0'),
+                    DEEP_TRACE.replace('deep 81 2 0', 'deep 81 3 0'),
+                    DEEP_TRACE.replace('deep 81 2 0', 'deep 81 2 3'),
+                    DEEP_TRACE.replace('1 50 55 57 0 0', '1 80 85 57 0 0'),
+                    DEEP_TRACE.replace('0 65 70 57 1 0', '0 65 70 57 0 0'),
+                    DEEP_TRACE.replace('2 83 88 90 0 0', '2 83 88 90 1 0'),
+                    SWEEP_TRACE.replace(' v2 ', ' v3 ')]:
+            with self.subTest(trace=bad), self.assertRaises(ValueError):
+                bench.summarize(bad)
+        markdown = DEEP_TRACE.replace('deep 81 2 0', 'deep 81 0 11')
+        markdown = markdown.replace('1 70 75 75 0 0', '1 70 75 75 0 3').replace('2 83 88 90 0 0', '2 83 88 90 0 8')
+        self.assertEqual(bench.summarize(markdown)['actions'][-1]['markdown_markers'], 11)
+        tail_disappeared = markdown.replace('1 70 75 75 0 3', '1 70 75 75 0 11')
+        tail_disappeared = tail_disappeared.replace('2 83 88 90 0 8', '2 83 88 90 0 0')
+        with self.assertRaisesRegex(ValueError, 'coverage'):
+            bench.summarize(tail_disappeared)
+
     def test_sweep_separates_first_present_content_and_settle(self):
         data = bench.summarize(SWEEP_TRACE)
         modal, drag, _, _ = data['actions']

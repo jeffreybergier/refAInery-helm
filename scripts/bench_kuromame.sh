@@ -2,7 +2,14 @@
 # Physical benchmark only. Never take a destination from an argument or env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+deep=0
+build_env=(-e HELM_BENCHMARK=rec)
 ipa=build/ios-bench/HELMbench.ipa
+if [[ ${HELM_BENCH_DEEP:-} == 1 ]]; then
+  deep=1
+  build_env+=(-e HELM_BENCH_DEEP=1)
+  ipa=build/ios-bench-deep/HELMbench.ipa
+fi
 reuse=no
 if [[ ${1:-} == --reuse ]]; then reuse=yes; shift; fi
 runs=${1:-1}
@@ -13,14 +20,16 @@ fi
 exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/helmbench-kuromame.lock"
 flock -n 9 || { echo 'kuromame benchmark already running' >&2; exit 1; }
 if [[ $reuse == no ]]; then
-  podman compose run --rm -e HELM_BENCHMARK=rec ios-preview
+  podman compose run --rm "${build_env[@]}" ios-preview
 fi
-python3 - "$ipa" <<'PY'
+python3 - "$ipa" "$deep" <<'PY'
 import plistlib, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as ipa:
     info = plistlib.loads(ipa.read('Payload/HELMbench.app/Info.plist'))
     if info['CFBundleIdentifier'] != 'test.refainery.helmbench' or info['CFBundleExecutable'] != 'HELMbench':
         sys.exit('Refusing non-benchmark IPA')
+    if info.get('HELMbenchDeep', False) is not (sys.argv[2] == '1'):
+        sys.exit('IPA benchmark variant does not match HELM_BENCH_DEEP')
 PY
 
 phone() {
@@ -43,7 +52,7 @@ mkdir -p build/kuromame
 out=$(mktemp -d build/kuromame/"$(date -u +%Y%m%dT%H%M%SZ)"-XXXXXX)
 echo "Evidence: $out"
 {
-  echo "reuse=$reuse host checkout at run time:"
+  echo "reuse=$reuse deep=$deep host checkout at run time:"
   git rev-parse HEAD
   git status --porcelain
   sha256sum "$ipa"

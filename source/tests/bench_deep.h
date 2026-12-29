@@ -1,0 +1,206 @@
+/* Post-present probes of the actual draw ranges and the prepared content
+ * the renderer consumes. No SQL, eager layout, readback or forced redraws. */
+enum { DEEP_TABLE=1, DEEP_CODE=2, DEEP_HEAD=4, DEEP_TAIL=8, DEEP_ENDPOINTS=12 };
+enum { DEEP_STROKE_MS=200, DEEP_MAX_STROKES=40, DEEP_MIN_ROWS=12 };
+
+typedef struct {
+  int first, end, window, missing, wrong, marks;
+} BenchViewport;
+
+static BenchViewport deep_list_rows(const App *app)
+{
+  const Pane *p=app->pane;
+  int height=list_height(app), rh=row_height(app), pos=(int)p->lv.pos;
+  RFRange drawn=rf_list_range(&p->lv,height,rh,total_rows(app));
+  /* The range iterator can include a fully clipped row at either edge. */
+  while (drawn.first<drawn.end && rf_list_y(&p->lv,(long)drawn.first+1,rh)<=pos) ++drawn.first;
+  while (drawn.first<drawn.end && rf_list_y(&p->lv,(long)drawn.end-1,rh)>=pos+height) --drawn.end;
+  return (BenchViewport){.first=(int)drawn.first,.end=(int)drawn.end,.missing=drawn.first==drawn.end};
+}
+
+static BenchViewport deep_episodes(const App *app)
+{
+  const Pane *p=app->pane;
+  if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast || strcmp(p->thread,"up-next"))
+    return (BenchViewport){.missing=1,.wrong=1};
+  BenchViewport v=deep_list_rows(app);
+  v.window=p->rec.first;
+  v.missing |= p->count!=BENCH_EPISODES;
+  for (int i=v.first;i<v.end;++i) {
+    int slot=i-p->rec.first;
+    if (slot<0 || slot>=p->rec.n || !*p->rec.rows[slot].id || !*p->rec.rows[slot].title) {
+      v.missing=1;
+      continue;
+    }
+    char id[65], title[64];
+    snprintf(id,sizeof id,"%064x",1001u+(unsigned)i);
+    snprintf(title,sizeof title,"Synthetic episode %04d: Test broadcast",i+1);
+    const RFRecRow *row=&p->rec.rows[slot];
+    v.wrong |= strcmp(id,row->id)!=0 || strcmp(title,row->title)!=0;
+  }
+  return v;
+}
+
+static BenchViewport deep_playlist(const App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *playlist=p->media;
+  if (!bench_rec_route(p,REC_MEDIA,LINK_REC_PLAYLIST) || !playlist || strcmp(playlist->key.id,BENCH_PLAYLIST))
+    return (BenchViewport){.missing=1,.wrong=1};
+  BenchViewport v=deep_list_rows(app);
+  v.window=playlist->first;
+  v.missing |= p->count!=BENCH_VIDEOS;
+  for (int i=v.first;i<v.end;++i) {
+    int slot=i-playlist->first;
+    if (slot<0 || slot>=playlist->loaded || !*playlist->videos[slot].occurrence.id ||
+        !*playlist->videos[slot].label.title) {
+      v.missing=1;
+      continue;
+    }
+    char id[32], item[32], title[64];
+    snprintf(id,sizeof id,"yte_bench_%03d",i);
+    snprintf(item,sizeof item,"ytv_bench_%03d",i);
+    snprintf(title,sizeof title,"Synthetic video %03d: Observatory camera",i);
+    const RFMediaVideo *row=&playlist->videos[slot];
+    v.wrong |= strcmp(id,row->occurrence.id)!=0 || strcmp(item,row->label.item.id)!=0 ||
+      row->ordinal!=(uint64_t)i || strcmp(title,row->label.title)!=0;
+  }
+  return v;
+}
+
+static BenchViewport deep_goals(const App *app)
+{
+  const Pane *p=app->pane;
+  if (!sessions_mode(app) || p->q.scope!=RF_SCOPE_MANAGED) return (BenchViewport){.missing=1,.wrong=1};
+  BenchViewport v=deep_list_rows(app);
+  /* The goal catalog is materialized, not paged. Do not invent refills. */
+  v.missing |= p->count!=BENCH_GOALS || p->smodel.count!=BENCH_GOALS;
+  for (int i=v.first;i<v.end;++i) {
+    if ((size_t)i>=p->smodel.count || !p->smodel.units) { v.missing=1; continue; }
+    const RFUnit *row=&p->smodel.units[i];
+    char id[32], root[32], title[64];
+    snprintf(id,sizeof id,"request-bench-%04d",i);
+    snprintf(root,sizeof root,"bench-root-%04d",i);
+    snprintf(title,sizeof title,"Synthetic goal %04d: Review field samples",i);
+    if (!*row->key || !*row->title) { v.missing=1; continue; }
+    v.wrong |= !row->has_session || strcmp(row->key,i ? id : BENCH_GOAL)!=0 ||
+      strcmp(row->session_key,i ? root : BENCH_ROOT)!=0 ||
+      strcmp(row->title,i ? title : "Basalt observatory field survey")!=0;
+  }
+  return v;
+}
+
+static BenchViewport deep_chat(const App *app)
+{
+  const Pane *p=app->pane;
+  if (p->module!=RF_FLOOR || p->screen!=DETAIL || !p->session_detail || !p->session_managed ||
+      p->request_only || strcmp(p->thread,BENCH_ROOT) || strcmp(p->request_id,BENCH_GOAL) || p->tier!=2)
+    return (BenchViewport){.missing=1,.wrong=1};
+  BenchViewport v=deep_list_rows(app);
+  /* Storage is newest first; use the window's high row in display order
+   * so a refill's sign is comparable across the three paged surfaces. */
+  v.window=(int)p->count-1-p->win_first;
+  v.missing |= p->count!=BENCH_MESSAGES;
+  for (int i=v.first;i<v.end;++i) {
+    int slot=(int)p->count-1-i-p->win_first;
+    if (slot<0 || slot>=p->win_n || i<p->lv.first || i>=p->lv.first+p->lv.measured) {
+      v.missing=1;
+      continue;
+    }
+    const RFEntry *entry=&p->win_entries[slot];
+    const RFMarkdown *doc=&p->documents[slot];
+    const char *body=rf_md_copy(doc,0);
+    if (entry->doc_state!=RF_DOC_READY || !*entry->id || doc->frame!=app->frame || !body || !doc->rows || !doc->count) {
+      v.missing=1;
+      continue;
+    }
+    char id[32], marker[24];
+    snprintf(id,sizeof id,"bench-message-%03d",i+1);
+    snprintf(marker,sizeof marker,"Station %03d:",i+1);
+    v.wrong |= i==BENCH_MESSAGES-1 ? strcmp(entry->id,BENCH_MESSAGE)!=0 || strcmp(body,BENCH_HEADING)!=0 :
+      strcmp(entry->id,id)!=0 || strncmp(body,marker,strlen(marker))!=0;
+  }
+  return v;
+}
+
+static BenchViewport deep_reader(const App *app)
+{
+  const RFReader *r=&app->pane->reader;
+  const RFMarkdown *d=&r->doc;
+  if (strcmp(r->source,BENCH_ROOT) || strcmp(r->selection,BENCH_MESSAGE))
+    return (BenchViewport){.missing=1,.wrong=1};
+  int visible=SDL_max(0,SDL_min(reader_height(app),app->height-app->pane->presentation.offset)-READER_TOP);
+  int end=(r->scroll+visible+RF_MD_LINE-1)/RF_MD_LINE;
+  BenchViewport v={.first=r->scroll/RF_MD_LINE,.end=end,.window=d->rows};
+  if (!visible || r->state!=RF_DOC_READY || d->frame!=app->frame || !d->has_pieces || d->incomplete ||
+      d->layout_failed || (d->flow ? end>d->rows : d->laid!=d->nblocks || end>d->rows+1)) {
+    v.missing=1;
+    return v;
+  }
+  int text=0, i=rf_md_first(d,v.first);
+  for (int row=v.first;row<end && row<d->rows;++row) {
+    int block=document_block(d,row), ink=0, grid=0;
+    for (;i<d->count && d->runs[i].row==row;++i) {
+      const RFMarkdownRun *run=&d->runs[i];
+      if (block<0 || run->block!=block) { v.wrong=1; continue; }
+      const RFBlock *b=&d->blocks[block];
+      int x=run->x-b->pan;
+      grid |= run->grid;
+      if (!run->n || x>=app->width-40 || x+run->w<=0) continue;
+      ink=1;
+      if (b->cols && run->n>=6 && !memcmp(run->text,"Ridge ",6)) v.marks|=DEEP_TABLE;
+      if (b->code && run->n>=8 && !memcmp(run->text,"station=",8)) v.marks|=DEEP_CODE;
+    }
+    if (block<0) continue; /* Inter-block spacing. */
+    const RFBlock *b=&d->blocks[block];
+    if (!ink) {
+      /* The fixture's fenced code has a trailing newline; a table can
+       * publish a divider as its own row. Neither is missing text. */
+      if (!(b->cols && grid) && !(b->code && !b->partial && row==b->bottom-1)) v.missing=1;
+      continue;
+    }
+    text=1;
+    if ((!block && b->heading) || (!d->flow && block==d->nblocks-1)) {
+      const char *label=rf_md_copy(d,block);
+      if (label && !block && !strcmp(label,BENCH_HEADING)) v.marks|=DEEP_HEAD;
+      if (label && block==d->nblocks-1 && !strcmp(label,BENCH_TAIL)) v.marks|=DEEP_TAIL;
+    }
+  }
+  v.missing |= !text;
+  return v;
+}
+
+/* aim encodes direction and a one-based leading-row threshold. Each leg
+ * has to end on its own target, not merely generate motion somewhere. */
+typedef struct {
+  BenchViewport (*view)(const App *);
+  int aim, min_refills, required_marks;
+} BenchDeepLeg;
+
+enum {
+  DEEP_POD_OUT, DEEP_POD_BACK, DEEP_VIDEO_OUT, DEEP_VIDEO_BACK,
+  DEEP_CHAT_OLDER, DEEP_CHAT_NEWER, DEEP_CHAT_REVERSE,
+  DEEP_GOALS_OUT, DEEP_GOALS_BACK,
+  DEEP_MD_OUT, DEEP_MD_MID, DEEP_MD_FAR, DEEP_MD_END,
+  DEEP_MD_RETURN_FAR, DEEP_MD_RETURN_MID, DEEP_MD_RETURN_NEAR, DEEP_MD_TOP
+};
+#define DEEP_MD (DEEP_TABLE|DEEP_CODE)
+static const BenchDeepLeg deep_legs[]={
+  [DEEP_POD_OUT]={deep_episodes,151,2,0}, [DEEP_POD_BACK]={deep_episodes,-1,2,0},
+  [DEEP_VIDEO_OUT]={deep_playlist,81,3,0}, [DEEP_VIDEO_BACK]={deep_playlist,-1,3,0},
+  [DEEP_CHAT_OLDER]={deep_chat,-73,3,0}, [DEEP_CHAT_NEWER]={deep_chat,127,3,0},
+  [DEEP_CHAT_REVERSE]={deep_chat,-77,3,0},
+  [DEEP_GOALS_OUT]={deep_goals,111,0,0}, [DEEP_GOALS_BACK]={deep_goals,-1,0,0},
+  [DEEP_MD_OUT]={deep_reader,131,0,DEEP_MD}, [DEEP_MD_MID]={deep_reader,276,0,DEEP_MD},
+  [DEEP_MD_FAR]={deep_reader,421,0,DEEP_MD}, [DEEP_MD_END]={deep_reader,1,0,DEEP_MD|DEEP_TAIL},
+  [DEEP_MD_RETURN_FAR]={deep_reader,-421,0,DEEP_MD}, [DEEP_MD_RETURN_MID]={deep_reader,-276,0,DEEP_MD},
+  [DEEP_MD_RETURN_NEAR]={deep_reader,-131,0,DEEP_MD}, [DEEP_MD_TOP]={deep_reader,-1,0,DEEP_MD|DEEP_HEAD}
+};
+
+static int deep_direction(const BenchDeepLeg *leg) { return leg->aim>0 ? 1 : -1; }
+
+static int deep_target(const BenchDeepLeg *leg, BenchViewport v)
+{
+  int endpoints=leg->required_marks&DEEP_ENDPOINTS;
+  return deep_direction(leg)*(v.first-(abs(leg->aim)-1))>=0 && (v.marks&endpoints)==endpoints;
+}

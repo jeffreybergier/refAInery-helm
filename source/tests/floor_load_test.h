@@ -86,13 +86,24 @@ static int floor_doc_slot(Pane *pane, const char *id)
   return -1;
 }
 
-static void floor_scroll_profile(App *app, int profile, const char *label)
+static void floor_scroll_profile(App *app, FloorWork *work, int profile, const char *label)
 {
   Pane *pane=app->pane;
   double worst=0, slowest=0, sum=0;
-  for (int frame=0;frame<80;frame++) {
-    pane->lv.pos-=110;
+  /* A drag walks out of the cold window, then reverses through the same
+   * cards. Track newly shaped previews, not just statements per page. */
+  int refills=0;
+  pane->down=1;
+  for (int frame=0;frame<120;frame++) {
+    pane->lv.pos+=frame<80 ? -110 : 110;
     CHECK(pane->lv.pos>0);
+    pane->lv.drag_anchor=pane->lv.pos-14;
+    int first=pane->win_first, count=pane->win_n;
+    unsigned previous[WIN_ROWS];
+    for (int i=0;i<count;i++) previous[i]=pane->documents[i].serial;
+    long anchor=rf_list_index(&pane->lv,(int)pane->lv.pos,CHAT_ESTIMATE);
+    int inset=(int)pane->lv.pos-rf_list_y(&pane->lv,anchor,CHAT_ESTIMATE);
+    FloorWork before=*work;
     Uint64 start=SDL_GetPerformanceCounter();
     prepare_rows(app);
     double prepare=floor_elapsed(start);
@@ -101,11 +112,46 @@ static void floor_scroll_profile(App *app, int profile, const char *label)
     if (elapsed>worst) worst=elapsed;
     if (prepare>slowest) slowest=prepare;
     sum+=elapsed;
-    RFRange visible=rf_list_range(&pane->lv,area_height(app),86,total_rows(app));
+    RFRange visible=rf_list_range(&pane->lv,area_height(app),CHAT_ESTIMATE,total_rows(app));
     CHECK((long)visible.first>=pane->lv.first && (long)visible.end<=pane->lv.first+pane->lv.measured);
+    CHECK(pane->lv.pos-pane->lv.drag_anchor==14);
+    if (first!=pane->win_first || count!=pane->win_n) {
+      int shaped=0;
+      for (int i=0;i<pane->win_n;i++) {
+        int old=pane->win_first+i-first;
+        if (pane->documents[i].serial && (old<0 || old>=count || pane->documents[i].serial!=previous[old])) ++shaped;
+      }
+      ++refills;
+      if (profile) printf("%s refill %02d %s: %d->%d; %d new of %d; %u pages, %u doc queries; "
+                          "%.3f ms prepare, %.3f ms with draw\n",label,refills,frame<80 ? "older" : "newer",
+                          first,pane->win_first,shaped,pane->win_n,work->pages-before.pages,
+                          work->documents-before.documents,prepare,elapsed);
+      else if (refills==1) CHECK(shaped<=5); /* No full overscan burst just to expose the first older row. */
+      int top=rf_list_y(&pane->lv,anchor,CHAT_ESTIMATE), end=rf_list_y(&pane->lv,anchor+1,CHAT_ESTIMATE);
+      CHECK((int)pane->lv.pos==top+SDL_min(inset,end-top-1));
+    }
   }
-  if (profile) printf("%s 80 frames: %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
-                      label,sum/80,slowest,worst);
+  pane->down=0;
+  CHECK(refills>=3);
+  RFReading saved={0};
+  capture_reading(pane,&saved);
+  CHECK(*saved.id);
+  if (profile) {
+    printf("%s 120 frames: %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
+           label,sum/120,slowest,worst);
+    Uint64 start=SDL_GetPerformanceCounter();
+    CHECK(restore_reading(app,&saved));
+    printf("%s saved anchor lookup and prepare: %.3f ms\n",label,floor_elapsed(start));
+  } else {
+    FloorWork before=*work;
+    int slot=floor_doc_slot(pane,saved.id);
+    CHECK(slot>=0);
+    unsigned serial=pane->documents[slot].serial;
+    remember_reading(app);
+    CHECK(!strcmp(pane->reading.id,saved.id) && pane->reading.inset==saved.inset);
+    prepare_rows(app);
+    CHECK(work->pages==before.pages && pane->documents[slot].serial==serial);
+  }
 }
 
 /* Force a refill with the reading anchor still in the overlapping rows. */
@@ -162,6 +208,76 @@ static void floor_overlap(App *app, sqlite3 *writer)
     slot=floor_doc_slot(p,before.id);
     CHECK(slot>=0 && p->win_entries[slot].redacted && !p->documents[slot].serial);
   }
+}
+
+static void floor_cached_authority(App *app, sqlite3 *writer)
+{
+  Pane *p=app->pane;
+  RFReading saved={0};
+  capture_reading(p,&saved);
+  int k=floor_doc_slot(p,saved.id);
+  CHECK(k>=0 && p->documents[k].has_pieces);
+  long row=rf_list_index(&p->lv,(int)p->lv.pos,CHAT_ESTIMATE);
+  CHECK(!sqlite3_exec(writer,"UPDATE noc_transcripts SET tier=1 WHERE id='root-0001'",NULL,NULL,NULL));
+  /* The next input can arrive before a worker notification. Do not reopen
+   * the old authorized card (even as a different fallback). */
+  activate_control(app,ELEM_ROWS+(int)row);
+  CHECK(!p->reader.text);
+  CHECK(!SDL_SetClipboardText("unchanged"));
+  document_copy(app,p->documents+k,0);
+  char *clipboard=SDL_GetClipboardText();
+  CHECK(clipboard && !strcmp(clipboard,"unchanged"));
+  SDL_free(clipboard);
+  p->down=1;
+  prepare_rows(app); /* Still inside the same measured window, mid-drag. */
+  p->down=0;
+  k=floor_doc_slot(p,saved.id);
+  CHECK(k>=0 && p->win_entries[k].doc_state==RF_DOC_STALE && !p->documents[k].has_pieces);
+  CHECK(!strncmp(rf_md_copy(p->documents+k,0),"Literal fallback for card",25));
+  CHECK(!sqlite3_exec(writer,"UPDATE noc_transcripts SET tier=2 WHERE id='root-0001'",NULL,NULL,NULL));
+  prepare_rows(app);
+  k=floor_doc_slot(p,saved.id);
+  CHECK(k>=0 && p->documents[k].has_pieces);
+  activate_control(app,ELEM_ROWS+(int)row);
+  CHECK(p->reader.text);
+  draw(app);
+  RFMarkdown *doc=&p->reader.doc;
+  int link=-1;
+  for (int i=0;i<doc->count;i++) if (doc->runs[i].url) { link=i; break; }
+  CHECK(link>=0);
+  int x=doc->box.x+doc->runs[link].x+1, y=doc->box.y+doc->runs[link].row*RF_MD_LINE+1;
+  int id=hit(app,x,y);
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id) && p->tap.serial && p->tap.run==link);
+  int urls=opened;
+  RFStore external={writer};
+  CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,saved.id,0,1,"","","",0,"","")==SQLITE_OK);
+  document_tick(app,SDL_GetTicks()+DOCUMENT_DOUBLE_MS+1);
+  CHECK(opened==urls);
+  document_copy(app,&p->reader.doc,0);
+  clipboard=SDL_GetClipboardText();
+  CHECK(clipboard && !strcmp(clipboard,"unchanged"));
+  SDL_free(clipboard);
+  prepare_rows(app);
+  CHECK(!p->reader.text);
+  CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,saved.id,0,0,"","","",0,"","")==SQLITE_OK);
+  prepare_rows(app);
+  RowCtx context={.app=app};
+  RFListModel model=make_model(&context);
+  rf_list_scroll_to(&p->lv,&model,area_height(app),INT_MAX);
+  prepare_rows(app);
+  capture_reading(p,&saved);
+  CHECK(*saved.id);
+  p->lv.fling=1;
+  p->lv.velocity=-200;
+  CHECK(!sqlite3_exec(writer,"UPDATE requests SET goal='During fling' WHERE id='request-0001'",NULL,NULL,NULL));
+  prepare_rows(app);
+  CHECK(p->lv.fling && p->lv.velocity==-200);
+  RFReading current={0};
+  capture_reading(p,&current);
+  CHECK(!strcmp(current.id,saved.id) && current.inset==saved.inset);
+  p->lv.fling=0;
+  p->lv.velocity=0;
 }
 
 static int floor_deny_entries(void *unused,int action,const char *table,const char *column,
@@ -338,14 +454,17 @@ static void check_floor_load(int profile)
     RFStore external={writer};
     CHECK(rf_store_entry_meta(&external,RF_FLOOR,"root-0001","003599",0,0,"","","",0,"","")==SQLITE_OK);
     refresh_visible_detail(app);
+    rf_list_reset(&pane->lv);
+    pane->lv.pos=rf_list_y(&pane->lv,pane->count,CHAT_ESTIMATE)-area_height(app);
     prepare_rows(app);
   }
   app->slide=app->entering=0;
   before=work;
-  floor_scroll_profile(app,profile,"Single-session scroll");
+  floor_scroll_profile(app,&work,profile,"Single-session scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
   else {
     CHECK(work.pages>before.pages && work.documents-before.documents<=2*(work.pages-before.pages));
+    floor_cached_authority(app,writer);
     RFReading middle={.id="001801"};
     CHECK(restore_reading(app,&middle));
     floor_overlap(app,NULL);
@@ -378,7 +497,7 @@ static void check_floor_load(int profile)
           same_id_child && !strcmp(same_id_child,"Separate child document"));
   }
   before=work;
-  floor_scroll_profile(app,profile,"Grouped scroll");
+  floor_scroll_profile(app,&work,profile,"Grouped scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
   else {
     CHECK(work.pages>before.pages && work.documents-before.documents<=2*(work.pages-before.pages));
@@ -471,6 +590,19 @@ static void check_floor_load(int profile)
     prepare_rows(app);
     RFRange visible=rf_list_range(&pane->lv,area,CHAT_ESTIMATE,total_rows(app));
     CHECK(pane->win_n>area/CHAT_ESTIMATE+2 && (long)visible.first>pane->lv.first && (long)visible.end==pane->count);
+    /* This unmeasured compact row is shorter than the old 80 px inset.
+     * Measuring it must clamp inside the same card, not jump to its neighbor. */
+    long short_row=pane->lv.first-2;
+    CHECK(short_row>=700);
+    pane->down=1;
+    pane->lv.pos=rf_list_y(&pane->lv,short_row,CHAT_ESTIMATE)+80;
+    pane->lv.drag_anchor=pane->lv.pos-14;
+    prepare_rows(app);
+    pane->down=0;
+    CHECK(rf_list_index(&pane->lv,(int)pane->lv.pos,CHAT_ESTIMATE)==short_row);
+    CHECK(pane->lv.pos==rf_list_y(&pane->lv,short_row+1,CHAT_ESTIMATE)-1);
+    CHECK(pane->lv.pos-pane->lv.drag_anchor==14);
+    rf_list_scroll_to(&pane->lv,&model,area,INT_MAX);
     floor_preview_limits(app,writer);
   }
   chat_clear(pane);

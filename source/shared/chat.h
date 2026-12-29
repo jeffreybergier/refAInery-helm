@@ -242,7 +242,8 @@ static void chat_measure(App *app, int area, int kept)
   int old_max = rf_list_y(v, total, CHAT_ESTIMATE) - area;
   long anchor = rf_list_index(v, (int)v->pos, CHAT_ESTIMATE);
   int old_y = rf_list_y(v, anchor, CHAT_ESTIMATE);
-  int pinned = !p->down && !p->reader.text && v->pos >= old_max - 2;
+  int floor = p->module == RF_FLOOR;
+  int pinned = !p->down && !p->reader.text && (!floor || !v->fling) && v->pos >= old_max - 2;
   /* A background poll can rebuild the entire window during the double-tap
    * interval. Hold at most the tapped preview until its replacement is known. */
   RFMarkdown tapped={0};
@@ -259,7 +260,6 @@ static void chat_measure(App *app, int area, int kept)
   v->first = p->count - p->win_first - p->win_n;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
   p->chat_width = app->width;
-  int floor = p->module == RF_FLOOR;
   FloorDocument pieces[WIN_ROWS]={0};
   int pieces_ok=!floor || floor_preview_pieces(app,pieces);
   int limit = app->width * 4 / 5 - 24;
@@ -323,7 +323,18 @@ static void chat_measure(App *app, int area, int kept)
   rf_markdown_clear(&tapped);
   double prior = v->pos;
   if (pinned) v->pos = fmax(0, rf_list_y(v, total, CHAT_ESTIMATE) - area);
-  else v->pos += rf_list_y(v, anchor, CHAT_ESTIMATE) - old_y;
+  else if (!floor) v->pos += rf_list_y(v, anchor, CHAT_ESTIMATE) - old_y;
+  else {
+    int top=rf_list_y(v,anchor,CHAT_ESTIMATE);
+    double inset=prior-old_y;
+    /* An estimated row can shrink under a drag. Don't let its old inset
+     * cross into a different message, or move the finger's scroll origin. */
+    if (anchor<total) {
+      int height=rf_list_y(v,anchor+1,CHAT_ESTIMATE)-top;
+      if (height>0 && inset>=height) inset=height-1;
+    }
+    v->pos=top+inset;
+  }
   v->drag_anchor += v->pos - prior;
 }
 

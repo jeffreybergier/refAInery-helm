@@ -81,6 +81,13 @@ Compare two deep directories with the same TSV command. The ordered deep-leg tar
 
 The v3 analyzer prints clipped viewport row span, starting/settled leading row, window changes (laid-out row count changes for Markdown), Markdown flags (`1` table, `2` code, `4` heading, `8` tail), and `missing` / `max-streak` per leg. JSON includes per-leg and journey totals for presented frames with any missing expected viewport content. This counts partial blanks and blanks after first readiness, not time between presents. Failure logs retain the partial frame trace and the failing leg's progress and missing count. Inspect cadence and missing content together: a blank present can still meet the timing budget, and re-press gaps are included in a leg's cadence. The viewport probe checks submitted draw geometry and render inputs, not actual display pixels.
 
+To isolate chat preparation from the scripted sweep, run `make build/render-loop-test`
+then `SDL_VIDEODRIVER=dummy build/render-loop-test --floor-profile`. This host-only
+fixture reports each refill in both directions, new preview layouts, page and
+document queries, prepare time, and prepare plus draw time. It also times a saved
+anchor lookup. The regression tests assert viewport coverage and bounded first
+refill work without treating host wall times as phone budgets.
+
 ## Reading a trace
 
 `SDL_GetPerformanceCounter` timestamps the real main loop. Frames are buffered in memory and exported **after** the journey. The header reports the renderer, SDL's VSync *flag*, logical size, fixture count and measured mean clock-read cost. The iPhone GLES2 renderer can report `vsync=False` despite HELM requesting VSync. Keep the normal scheduler: forcing continuous redraw would turn clean idle periods into artificial work and potentially mask the problem. The 60 Hz target is a **budget**, not a claim of physical scanout. `SDL_RenderPresent` return is the submission boundary, not a camera measurement. Scripted input excludes digitizer and OS delivery time.

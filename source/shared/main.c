@@ -1024,6 +1024,8 @@ static long reading_position(App *app, const char *id)
 static void chat_clear(Pane *p);
 static void chat_measure(App *app, int area, int kept);
 static int chat_keep_overlap(Pane *p, int first, int n);
+static void refresh_visible_detail(App *app);
+static void document_revalidate(App *app);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
 static void bunk_prepare(App *app);
@@ -1059,6 +1061,22 @@ static int chat_page(App *app,long first,int need,int mess,size_t *got,int *olde
   return rc;
 }
 
+/* After a short page is measured, cover any still-estimated visible
+ * pixels at the minimum card height, plus the older date predecessor. */
+static RFRange floor_refill_coverage(const Pane *p,int area)
+{
+  const RFListView *v=&p->lv;
+  int top=rf_list_y(v,v->first,CHAT_ESTIMATE);
+  int bottom=rf_list_y(v,v->first+v->measured,CHAT_ESTIMATE);
+  int oldest_end=rf_list_y(v,v->first+1,CHAT_ESTIMATE);
+  int older=p->lv.pos<oldest_end && v->first>0 ?
+    1+(int)ceil(fmax(0,top-p->lv.pos)/CHAT_MIN_HEIGHT) : 0;
+  int newer=p->lv.pos+area>=bottom ? 1+(int)((p->lv.pos+area-bottom)/CHAT_MIN_HEIGHT) : 0;
+  long first=SDL_max(0,p->win_first-newer);
+  long end=SDL_min(p->count,p->win_first+p->win_n+older);
+  return (RFRange){(size_t)first,(size_t)end};
+}
+
 /* Preparation runs after input and physics, never during a draw. */
 static void prepare_window(App *app)
 {
@@ -1066,7 +1084,8 @@ static void prepare_window(App *app)
   if (app->pane->module==RF_BUNK) { bunk_prepare(app); return; }
   if (app->pane->module==RF_REC && app->pane->screen==LIST) { rec_prepare(app); return; }
 #endif
-  int tail_need=0,retry=1;
+  int repair_need=0,retry=1;
+  long repair_first=0;
   RFRowSource source;
 refill:
   source = row_source(app);
@@ -1075,13 +1094,24 @@ refill:
   Pane *p=app->pane;
   int chat = source.kind == RF_ROWS_ENTRIES && (p->module == RF_MESS || p->session_detail);
   int mess=chat && p->module==RF_MESS, floor=chat && p->module==RF_FLOOR;
+  RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
+  if (floor && p->win_n && !rf_store_same_version(p->chat_version,version)) {
+    /* Worker revisions can be deferred during a drag or arrive after
+     * SQLite commits. Reconcile the entry count and keep the reading ID. */
+    refresh_visible_detail(app);
+    source=row_source(app);
+    repair_need=0;
+  } else if (floor && p->reader.selection[0] && !rf_store_same_version(p->reader.version,version)) {
+    document_revalidate(app);
+  }
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
 #ifdef RF_NOC_CLIENT
   if (source.kind==RF_ROWS_THREADS && app->pane->module==RF_MESS && prefetch_page(app,span,0)) return;
 #endif
   if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
-  if (span.first >= span.end || (!tail_need && rf_rows_slot(source, (long)span.first) >= 0 &&
+  if (span.first >= span.end || (!repair_need && (!floor || p->chat_width==app->width) &&
+                                 rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) {
     if (chat && (p->chat_width != app->width || (!p->win_n && p->lv.measured != (int)p->pending_n))) {
       p->chat_version=(RFStoreVersion){0};
@@ -1093,24 +1123,25 @@ refill:
    * eagerly shaping two dozen extra documents per edge. */
   int extra=area/CHAT_MIN_HEIGHT-area/CHAT_ESTIMATE+3;
   int max_over=chat ? SDL_min(WIN_OVER,SDL_max(6,extra)) : WIN_OVER;
+  int cold_rows=area/(CHAT_ESTIMATE+RF_MD_LINE)+2;
+  /* Authored cards can fill the cold pinned tail in fewer rows than the
+   * scroll estimate. Don't turn the first drag into a full overscan batch;
+   * keep the normal window for sustained scrolling. */
+  int first_refill=floor && p->win_n && !p->win_first && p->win_n<=cold_rows;
+  if (first_refill) max_over=SDL_min(max_over,3);
   int visible_rows = (int)(span.end - span.first);
   int over = visible_rows >= WIN_ROWS ? 0 : SDL_min(max_over,(WIN_ROWS-visible_rows)/2);
-  /* Authored FLOOR cards often fill the viewport in fewer rows than the
-   * scroll estimate. Try a short tail (including a predecessor) only at
-   * the cold pinned edge; exact measured geometry decides if it fits. */
-  int tight=floor && !tail_need && !p->lv.measured && !p->down && !p->reader.text &&
+  int tight=floor && !repair_need && !p->lv.measured && !p->down && !p->reader.text &&
     !p->pending_n && !span.first && span.end<(size_t)p->count &&
     p->lv.pos>=rf_list_y(&p->lv,p->count,CHAT_ESTIMATE)-area-2;
-  long want = !tail_need && span.first > (size_t)over ? (long)span.first - over : 0;
-  /* Do not move discarded newer-side padding to the older edge on the
-   * first scroll out of a tight FLOOR tail. */
+  long want = span.first > (size_t)over ? (long)span.first - over : 0;
   int padding=floor ? over+(int)(span.first-(size_t)want) : 2*over;
-  int need = tail_need ? tail_need : tight ? SDL_min(visible_rows,area/(CHAT_ESTIMATE+RF_MD_LINE)+2) :
-    visible_rows + padding;
+  int need = tight ? SDL_min(visible_rows,cold_rows) : visible_rows+padding;
+  if (repair_need) { want=repair_first; need=repair_need; }
   if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
   size_t got = 0;
   int older=0;
-  RFStoreVersion version=chat ? rf_store_version(&app->store) : (RFStoreVersion){0};
+  if (mess) version=rf_store_version(&app->store);
 #ifdef RF_BENCHMARK
   Uint64 began = SDL_GetPerformanceCounter();
 #endif
@@ -1132,7 +1163,7 @@ refill:
      * connection on both sides before carrying old layouts to new slots. */
     int kept=chat && p->win_n && p->chat_width==app->width &&
       rf_store_same_version(p->chat_version,version) &&
-      rf_store_same_version(version,rf_store_version(&app->store)) &&
+      (floor || rf_store_same_version(version,rf_store_version(&app->store))) &&
       chat_keep_overlap(p,(int)want,(int)got);
     p->win_first=(int)want;
     p->win_n=(int)got;
@@ -1145,23 +1176,26 @@ refill:
       RFListView prior;
       if (floor) prior=p->lv;
       chat_measure(app, area, kept);
-      if (floor && version.valid && !rf_store_same_version(version,rf_store_version(&app->store))) {
+      if (floor && !rf_store_same_version(version,rf_store_version(&app->store))) {
         /* Entries, piece sets and carried layouts must describe the same
          * projection. A worker commit can land between those reads. */
         p->lv=prior;
         p->win_n=p->win_older=0;
         p->chat_version=(RFStoreVersion){0};
         chat_clear(p);
-        tail_need=0;
-        if (retry--) goto refill;
+        repair_need=0;
+        if (retry--) {
+          refresh_visible_detail(app);
+          goto refill;
+        }
         p->notice=window_error;
-      } else if (tight && p->lv.first>0 && p->lv.measured &&
-                 rf_list_range(&p->lv,area,CHAT_ESTIMATE,total_rows(app)).first <= (size_t)p->lv.first) {
-        /* Cover the unmeasured pixels at the minimum possible row height,
-         * plus a predecessor for the first visible card's date. */
-        int missing=SDL_max(0,area-p->lv.offset[p->lv.measured]);
-        tail_need=p->win_n+1+(missing+CHAT_MIN_HEIGHT-1)/CHAT_MIN_HEIGHT;
-        goto refill;
+      } else if ((tight || first_refill) && !repair_need && p->lv.measured) {
+        RFRange cover=floor_refill_coverage(p,area);
+        if (cover.first<(size_t)p->win_first || cover.end>(size_t)(p->win_first+p->win_n)) {
+          repair_first=(long)cover.first;
+          repair_need=(int)(cover.end-cover.first);
+          goto refill;
+        }
       }
     }
   } else {
@@ -1910,8 +1944,8 @@ static void refresh_visible_detail(App *app)
   Pane *p = app->pane;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
-  int pinned = !p->down && !p->reader.text && (p->newest ? p->lv.pos <= 2 :
-    p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
+  int pinned = !p->down && !p->reader.text && (p->module!=RF_FLOOR || !p->lv.fling) &&
+    (p->newest ? p->lv.pos <= 2 : p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
   if (p->reply_open) {
@@ -2019,7 +2053,19 @@ static void remember_reading(App *app)
     if (!next.id[0]) return;
   }
   if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
-  if (rf_store_reading(&app->store, p->module, p->thread, &next, 1) == SQLITE_OK) p->reading = next;
+  int floor=p->module==RF_FLOOR;
+  RFStoreVersion before=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
+  if (rf_store_reading(&app->store,p->module,p->thread,&next,1)!=SQLITE_OK) return;
+  p->reading=next;
+  if (floor && before.valid) {
+    /* An anchor write changes the connection counter, not the projection.
+     * Never acknowledge a concurrent WAL commit along with it. */
+    RFStoreVersion after=rf_store_version(&app->store);
+    if (after.valid && before.external==after.external) {
+      if (rf_store_same_version(p->chat_version,before)) p->chat_version=after;
+      if (rf_store_same_version(p->reader.version,before)) p->reader.version=after;
+    }
+  }
 }
 
 static void open_detail(App *app)
@@ -2651,6 +2697,12 @@ static void activate_control(App *app, int id)
       long slot = p->count - 1 - i - p->win_first;
       if (slot < 0 || slot >= p->win_n) return;
       const RFEntry *item = &p->win_entries[slot];
+      int floor=p->module==RF_FLOOR;
+      RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
+      if (floor && !rf_store_same_version(p->chat_version,version)) {
+        app->dirty=1;
+        return;
+      }
       if (item->redacted) return;
       /* An event reached through the room and the thread has one URL. */
       snprintf(p->selection_root,sizeof p->selection_root,"%s",*p->view_root ? p->view_root : item->thread_root);
@@ -2670,7 +2722,8 @@ static void activate_control(App *app, int id)
         sqlite3_free(reader->text);
         reader->text = sqlite3_mprintf("%s\n%s",item->author,item->context);
       }
-      if (reader->text && !entry_document(app,&reader->doc,item,reader->text,app->width,0))
+      if (reader->text && (!entry_document(app,&reader->doc,item,reader->text,app->width,0) ||
+          (floor && !rf_store_same_version(version,rf_store_version(&app->store)))))
         reader_close(reader);
       if (!reader->text) p->notice = "Message unavailable";
       else {
@@ -2679,6 +2732,7 @@ static void activate_control(App *app, int id)
         snprintf(reader->source,sizeof reader->source,"%s",split ? item->origin : p->thread);
         reader->source_tier=p->tier;
         reader->state=item->doc_state;
+        reader->version=version;
 #ifdef RF_NOC_CLIENT
         if (split) reader->source_tier=rf_noc_tier(&app->store,item->origin);
 #endif

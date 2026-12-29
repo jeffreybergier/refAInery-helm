@@ -66,8 +66,22 @@ static void copy_plain_text(App *app,const char *text)
   document_feedback(app,!result ? "Copying…" : result>0 ? "Copied" : "Copy failed");
 }
 
+/* A tap can dispatch before the next dirty-frame preparation. A cached
+ * FLOOR layout is not authority to export a link or copy its old text. */
+static int floor_document_current(App *app,const RFMarkdown *doc)
+{
+  const Pane *p=app->pane;
+  if (p->module!=RF_FLOOR || p->screen!=DETAIL) return 1;
+  if (doc==&p->reader.doc && !p->reader.selection[0]) return 1;
+  RFStoreVersion projected=doc==&p->reader.doc ? p->reader.version : p->chat_version;
+  if (rf_store_same_version(projected,rf_store_version(&app->store))) return 1;
+  app->dirty=1;
+  return 0;
+}
+
 static void document_copy(App *app,RFMarkdown *d,int block)
 {
+  if (!floor_document_current(app,d)) return;
   const char *text=rf_md_copy(d,block);
   if (text) copy_plain_text(app,text);
   else document_feedback(app,"Expand to copy");
@@ -156,6 +170,7 @@ static void document_tick(App *app,Uint32 now)
   RFDocTap current=document_target(app,tap.x,tap.y,tap.id);
   if (current.block!=tap.block || current.run!=tap.run || !current.serial) return;
   if (tap.run>=0 && d->runs[tap.run].url) {
+    if (!floor_document_current(app,d)) return;
     open_document_url(app,d->runs[tap.run].url);
   } else if (p->screen==DETAIL && tap.id>=ELEM_ROWS && !pane_layer(p)) {
     p->open_body=1;

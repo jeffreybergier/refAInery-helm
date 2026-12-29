@@ -130,8 +130,9 @@ typedef RFMediaResult (*RFMediaIntentFn)(void *, const RFMediaIntent *);
  * Only the writer creates the required schema. Do not nest writes in
  * transactions on the borrowed RFStore. */
 RFMediaResult rf_media_store_open(RFMediaStore **, RFStore *, RFMediaDisk *);
-/* Optional worker maintenance, outside caller transactions. Reads work with
- * none or only some of these indexes. BUSY also covers a cancelled build. */
+/* Optional worker maintenance, outside caller transactions. OK can mean
+ * a large legacy projection was left alone. Reads work with none or only
+ * some of these indexes. BUSY also covers a cancelled build. */
 RFMediaResult rf_media_store_upgrade_indexes(RFMediaStore *);
 void rf_media_store_close(RFMediaStore *);
 RFMediaResult rf_media_store_get(RFMediaStore *, RFMediaTable, const RFMediaKey *, RFMediaRow *);

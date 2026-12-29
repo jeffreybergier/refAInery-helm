@@ -680,6 +680,13 @@ static void offline_access(RFNocProfile *p)
   rf_store_close(&db);
 }
 
+static void wait_startup_busy(RFMediaWorker *w)
+{
+  for (int n=0;n<300 && rf_media_worker_status(w).error==RF_MEDIA_OK;++n) SDL_Delay(10);
+  RFMediaWorkerStatus blocked=rf_media_worker_status(w);
+  assert(blocked.error==RF_MEDIA_BUSY && !blocked.catalog_ready && !blocked.device_ready);
+}
+
 static void startup_recovers_after_writer_releases(RFNocProfile *p)
 {
   RFStore peer={0};
@@ -690,9 +697,10 @@ static void startup_recovers_after_writer_releases(RFNocProfile *p)
   assert(sqlite3_exec(peer.db,"BEGIN IMMEDIATE",NULL,NULL,NULL)==SQLITE_OK);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
-  for (int n=0;n<300 && rf_media_worker_status(w).error==RF_MEDIA_OK;++n) SDL_Delay(10);
-  RFMediaWorkerStatus blocked=rf_media_worker_status(w);
-  assert(blocked.error==RF_MEDIA_BUSY && !blocked.catalog_ready && !blocked.device_ready);
+  wait_startup_busy(w);
+  close_worker(w); /* Stop with schema still locked. */
+  assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
+  wait_startup_busy(w);
   uint64_t ticket=0;
   assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
   assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
@@ -711,6 +719,13 @@ static void startup_recovers_after_writer_releases(RFNocProfile *p)
    * access. Even when optional DDL cannot run, the worker publishes readiness. */
   RFMediaDisk *disk=NULL;
   RFMediaStore *writer=NULL;
+  assert(rf_media_disk_open(&disk,"startup-fixture")==RF_MEDIA_OK);
+  assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
+  wait_startup_busy(w);
+  rf_media_disk_close(disk);
+  for (int n=0;n<300 && !rf_media_worker_status(w).device_ready;++n) SDL_Delay(10);
+  assert(rf_media_worker_status(w).device_ready);
+  close_worker(w);
   assert(rf_media_disk_open(&disk,"startup-fixture")==RF_MEDIA_OK);
   assert(rf_media_store_open(&writer,&peer,disk)==RF_MEDIA_OK);
   RFMediaRow stale={.key=video,.device_playable=1,.entry.copy=copy};

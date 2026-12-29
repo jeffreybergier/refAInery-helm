@@ -143,13 +143,13 @@ int rf_store_connect(RFStore *store,const char *path)
   return rc;
 }
 
-int rf_store_open(RFStore *store, const char *path)
+static int open_store(RFStore *store, const char *path, int wait)
 {
   store->db = NULL;
   if (rf_store_trace) rf_store_trace("open");
   int rc=store_connect(store,path,SQLITE_OPEN_CREATE);
   if (rf_store_trace) rf_store_trace("opened");
-  if (rc == SQLITE_OK) rc = sqlite3_busy_timeout(store->db, RF_STORE_BUSY_MS);
+  if (rc == SQLITE_OK && wait) rc = sqlite3_busy_timeout(store->db, RF_STORE_BUSY_MS);
   if (rc == SQLITE_OK) rc = exec(store, "PRAGMA journal_mode=WAL;");
   if (rf_store_trace) rf_store_trace("wal");
   if (rc == SQLITE_OK) rc = exec(store, schema);
@@ -159,29 +159,29 @@ int rf_store_open(RFStore *store, const char *path)
   if (rc == SQLITE_OK) rc = migrate_floor(store);
   if (rc == SQLITE_OK) rc = exec(store, bunk_schema);
   if (rf_store_trace) rf_store_trace("migrated");
+  if (rc == SQLITE_OK && !wait) rc = sqlite3_busy_timeout(store->db, RF_STORE_BUSY_MS);
   if (rc != SQLITE_OK) rf_store_close(store);
   return rc;
 }
 
-static int has_column(RFStore *store, const char *table, const char *column)
-{
-  char sql[96];
-  (void)snprintf(sql, sizeof sql, "PRAGMA table_info(%s)", table);
-  sqlite3_stmt *stmt = NULL;
-  if (sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL) != SQLITE_OK) return 0;
-  int found = 0;
-  while (sqlite3_step(stmt) == SQLITE_ROW) {
-    const char *name = (const char *)sqlite3_column_text(stmt, 1);
-    if (name && !strcmp(name, column)) { found = 1; break; }
-  }
-  sqlite3_finalize(stmt);
-  return found;
-}
+int rf_store_open(RFStore *store, const char *path) { return open_store(store,path,1); }
+int rf_store_open_nowait(RFStore *store, const char *path) { return open_store(store,path,0); }
 
 static int add_column(RFStore *store, const char *table, const char *column,
                       const char *decl)
 {
-  if (has_column(store, table, column)) return SQLITE_OK;
+  char probe[96];
+  (void)snprintf(probe, sizeof probe, "PRAGMA table_info(%s)", table);
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db, probe, -1, &stmt, NULL);
+  if (rc != SQLITE_OK) return rc;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    const char *name = (const char *)sqlite3_column_text(stmt, 1);
+    if (name && !strcmp(name, column)) break;
+  }
+  sqlite3_finalize(stmt);
+  if (rc == SQLITE_ROW) return SQLITE_OK;
+  if (rc != SQLITE_DONE) return rc;
   char sql[256];
   (void)snprintf(sql, sizeof sql, "ALTER TABLE %s ADD COLUMN %s %s",
                  table, column, decl);

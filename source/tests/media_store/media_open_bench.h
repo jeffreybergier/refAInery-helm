@@ -88,8 +88,8 @@ static void bench_media_open(void)
   assert(stat(path,&before)==0);
   start=monotonic_ms();
   assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
-  printf("optional_worker_ddl_ms=%.3f\n",monotonic_ms()-start);
-  bench_catalog_read(reader,playlist,MEMBERS,"same reader after index upgrade");
+  printf("optional_worker_maintenance_ms=%.3f\n",monotonic_ms()-start);
+  bench_catalog_read(reader,playlist,MEMBERS,"same reader after optional maintenance");
   assert(sqlite3_wal_checkpoint_v2(peer.db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL)==SQLITE_OK);
   assert(stat(path,&after)==0);
   printf("checkpointed_growth_bytes=%lld\n",(long long)(after.st_size-before.st_size));

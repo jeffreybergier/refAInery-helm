@@ -33,6 +33,7 @@ typedef struct {
   char file_error[128];
   RFMarkdown document;
   RFDocState doc_state;
+  char doc_revision[RF_DOC_REV_SIZE];
   unsigned revision;
   RFRecSnapshot snapshot;
   struct { unsigned frame,serial; int run,slot; } painted_art;

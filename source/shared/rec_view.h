@@ -60,13 +60,15 @@ static void rec_reader(App *app,Pane *p)
     sqlite3_snprintf(sizeof v->url,v->url,"%s",rec_column(s,4));
     v->seen=sqlite3_column_int(s,7); v->pending=sqlite3_column_int(s,9);
     const char *kind=rec_column(s,5), *ref=rec_column(s,6);
-    RFDocState state=rf_rec_doc_state(&app->store,p->thread,ref);
+    char revision[RF_DOC_REV_SIZE];
+    RFDocState state=rf_rec_doc_version(&app->store,p->thread,ref,revision);
     if (state!=RF_DOC_STALE && state!=RF_DOC_READY) {
       sqlite3_snprintf(sizeof v->status,v->status,"%s",document_state(state));
     } else if (sqlite3_column_type(s,8)!=SQLITE_NULL) {
       int anchor=(int)p->lv.pos/RF_MD_LINE-header,old=anchor;
-      if (!v->loaded || strcmp(ref,v->ref) || v->doc_state!=state) {
+      if (!v->loaded || strcmp(ref,v->ref) || v->doc_state!=state || strcmp(revision,v->doc_revision)) {
         sqlite3_snprintf(sizeof v->ref,v->ref,"%s",ref);
+        strcpy(v->doc_revision,revision);
         v->doc_state=state;
         loaded=rf_md_reading(&v->document,rec_column(s,8),app->width,
                              state==RF_DOC_READY,rec_declared,app);
@@ -477,6 +479,21 @@ static int rec_authorize_view(App *a,Pane *p)
   RFRecSnapshot current;
   if (rec_snapshot_read(&a->store,&current) && rec_view_matches(p,&current)) return 1;
   p->rec.valid=0;
+  a->dirty=1;
+  return 0;
+}
+
+/* Clipboard and link dispatch can precede the next body-revision wake.
+ * Catalog membership alone does not certify an already drawn revision. */
+static int rec_authorize_document(App *a,Pane *p)
+{
+  RFRecView *v=&p->rec;
+  char revision[RF_DOC_REV_SIZE];
+  if (!a->networked) return 1;
+  if (sqlite3_get_autocommit(a->store.db) &&
+      rf_rec_doc_version(&a->store,p->thread,v->ref,revision)==v->doc_state &&
+      !strcmp(revision,v->doc_revision) && rec_authorize_view(a,p)) return 1;
+  v->valid=0;
   a->dirty=1;
   return 0;
 }

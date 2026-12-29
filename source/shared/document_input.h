@@ -83,6 +83,10 @@ static int floor_document_current(App *app,const RFMarkdown *doc)
 
 static void document_copy(App *app,RFMarkdown *d,int block)
 {
+#ifdef RF_NOC_CLIENT
+  if (app->pane->workspace==REC_READER && d==&app->pane->rec.document &&
+      !rec_authorize_document(app,app->pane)) return;
+#endif
   if (!floor_document_current(app,d)) {
     Pane *p=app->pane;
     if (d!=&p->reader.doc || !p->reader.selection[0]) return;
@@ -214,6 +218,9 @@ static void document_tick(App *app,Uint32 now)
   }
   const char *url=document_link(d,tap.run);
   if (url) {
+#ifdef RF_NOC_CLIENT
+    if (p->workspace==REC_READER && d==&p->rec.document && !rec_authorize_document(app,p)) return;
+#endif
     open_document_url(app,url);
   } else if (p->screen==DETAIL && id>=ELEM_ROWS && !pane_layer(p)) {
     p->open_body=1;

@@ -93,24 +93,33 @@ int rf_doc_mess_pieces(RFStore *store,const char *thread,const char *id,
 #undef DOC_FLOOR_TIER
 
 // @relation(RF-SW-HELM-DOC-011, scope=line, role=Implementation)
-static RFDocState rec_document(RFStore *db,const char *id,const char *ref,const char *asset)
+static RFDocState rec_document(RFStore *db,const char *id,const char *ref,const char *asset,
+                               char *revision)
 {
   sqlite3_stmt *q=NULL;
   RFDocState state=RF_DOC_STALE;
-  if (sqlite3_prepare_v2(db->db,"SELECT d.state FROM documents d JOIN rec_visible i ON "
+  if (revision) revision[0]=0;
+  if (sqlite3_prepare_v2(db->db,"SELECT d.state,d.revision FROM documents d JOIN rec_visible i ON "
       "i.id=d.owner AND i.ref=d.ref WHERE d.module=3 AND d.owner=?1 AND d.id=?2 AND "
       "d.ref=?2 AND d.profile='rf-md-1' AND (?3 IS NULL OR instr(d.assets, char(34)||?3||char(34))>0)",
       -1,&q,NULL)==SQLITE_OK && sqlite3_bind_text(q,1,id,-1,SQLITE_STATIC)==SQLITE_OK &&
       sqlite3_bind_text(q,2,ref,-1,SQLITE_STATIC)==SQLITE_OK &&
-      sqlite3_bind_text(q,3,asset,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW)
+      sqlite3_bind_text(q,3,asset,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW) {
     state=(RFDocState)sqlite3_column_int(q,0);
+    if (revision) {
+      const unsigned char *text=sqlite3_column_text(q,1);
+      int n=sqlite3_column_bytes(q,1);
+      if (!text || n>=RF_DOC_REV_SIZE || memchr(text,0,(size_t)n)) state=RF_DOC_UNAVAILABLE;
+      else memcpy(revision,text,(size_t)n+1);
+    }
+  }
   sqlite3_finalize(q);
   return state;
 }
 
-RFDocState rf_rec_doc_state(RFStore *db,const char *id,const char *ref)
+RFDocState rf_rec_doc_version(RFStore *db,const char *id,const char *ref,char *revision)
 {
-  RFDocState state=rec_document(db,id,ref,NULL);
+  RFDocState state=rec_document(db,id,ref,NULL,revision);
   if (state!=RF_DOC_STALE) return state;
   /* A legacy article whose feed can no longer be refreshed is still
    * readable as stale literal text, but never gains resource access. */
@@ -124,10 +133,15 @@ RFDocState rf_rec_doc_state(RFStore *db,const char *id,const char *ref)
   return state;
 }
 
+RFDocState rf_rec_doc_state(RFStore *db,const char *id,const char *ref)
+{
+  return rf_rec_doc_version(db,id,ref,NULL);
+}
+
 int rf_rec_asset(RFStore *db,const char *id,const char *ref,const char *asset)
 {
   return asset && strlen(asset)==64 && strspn(asset,"0123456789abcdef")==64 &&
-    rec_document(db,id,ref,asset)==RF_DOC_READY;
+    rec_document(db,id,ref,asset,NULL)==RF_DOC_READY;
 }
 
 // @relation(RF-SW-DOC-009, scope=line, role=Implementation)

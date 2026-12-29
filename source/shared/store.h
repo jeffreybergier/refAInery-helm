@@ -59,6 +59,9 @@ int rf_doc_floor_pieces(RFStore *, const char *thread, const char *id,
                         RFDocPiece piece, void *context, int *count);
 int rf_doc_mess_pieces(RFStore *, const char *thread, const char *id,
                        RFDocPiece piece, void *context, int *count);
+enum { RF_DOC_REV_SIZE=65 };
+/* Optional revision of the committed REC document, empty for legacy text. */
+RFDocState rf_rec_doc_version(RFStore *,const char *id,const char *ref,char *revision);
 RFDocState rf_rec_doc_state(RFStore *,const char *id,const char *ref);
 int rf_rec_asset(RFStore *,const char *id,const char *ref,const char *asset);
 typedef struct { int64_t time; char id[RF_ID_SIZE]; } RFKey;

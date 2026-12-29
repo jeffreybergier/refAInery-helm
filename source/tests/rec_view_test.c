@@ -6,6 +6,8 @@
 #include <assert.h>
 #include <unistd.h>
 /* Exercise connected UI updates without starting a network client. */
+static int capture_external(const char *url);
+#define SDL_OpenURL capture_external
 #define rf_noc_worker_mail capture_mail
 #define rf_noc_worker_revision synthetic_worker_revision
 #define main helm_main
@@ -13,6 +15,15 @@
 #undef main
 #undef rf_noc_worker_revision
 #undef rf_noc_worker_mail
+#undef SDL_OpenURL
+
+static unsigned external_opens;
+static int capture_external(const char *url)
+{
+  assert(url && !strcmp(url,"https://example.invalid/guide"));
+  ++external_opens;
+  return 0;
+}
 
 static unsigned published;
 unsigned synthetic_worker_revision(RFNocWorker *worker)
@@ -515,6 +526,84 @@ static void check_reader_clip(App *a)
   mail_document_clear(&p->mail.document);
 }
 
+static void check_rec_reader_authority(const char *operation)
+{
+  char path[]="build/rec-reader-auth-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && !close(fd));
+  App *a=calloc(1,sizeof *a);
+  assert(a && rf_store_open(&a->store,path)==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  RFStore writer;
+  assert(rf_store_open(&writer,path)==SQLITE_OK);
+  assert(!sqlite3_exec(writer.db,
+    "INSERT INTO rec_sources VALUES(0,'" SRC "','News',1,0,100);"
+    "INSERT INTO rec_items VALUES(0,'" ITEM "','" SRC "',100,'Story','','','','full','ref',0);"
+    "INSERT INTO rec_bodies VALUES('ref','[Original](https://example.invalid/guide)',41);"
+    "INSERT INTO documents VALUES(3,'" ITEM "','ref','',-1,'rf-md-1','ref',1,'" SRC "',41,'','[]','','')",
+    NULL,NULL,NULL));
+  a->window=SDL_CreateWindow("reader authority",0,0,320,568,SDL_WINDOW_HIDDEN);
+  assert(a->window);
+  a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
+  assert(a->renderer);
+  a->theme=&rf_after_hours;
+  a->networked=1;
+  Pane *p=a->pane=&a->panes[a->leaf=READER_DEPTH];
+  p->screen=LIST; p->module=RF_REC; p->workspace=REC_READER;
+  strcpy(p->thread,ITEM);
+  layout(a,a->window);
+  rec_prepare(a);
+  RFMarkdown *doc=&p->rec.document;
+  assert(p->rec.loaded && !strcmp(rf_md_copy(doc,0),"Original"));
+  rf_ui_begin(&a->ui,a->renderer,a->theme,++a->frame,8);
+  int y=list_top(a)+rec_header(p)*RF_MD_LINE;
+  rec_draw(a,p,rec_header(p),0,y,a->width,RF_STATE_NORMAL);
+  int x=doc->box.x+doc->runs[0].x+2;
+  y+=RF_MD_LINE/2;
+  int id=hit(a,x,y);
+  assert(document_target(a,x,y,id).run==0 && doc->runs[0].url);
+
+  unsigned opened=external_opens;
+  document_press(a,x,y,id);
+  assert(document_release(a,x,y,id) && p->tap.serial);
+  document_tick(a,p->tap.when+DOCUMENT_DOUBLE_MS+1);
+  assert(external_opens==opened+1); /* A current link still works. */
+  document_copy(a,doc,0);
+  char *text=SDL_GetClipboardText();
+  assert(text && !strcmp(text,"Original"));
+  SDL_free(text);
+  assert(!SDL_SetClipboardText("unchanged"));
+
+  document_press(a,x,y,id);
+  assert(document_release(a,x,y,id) && p->tap.serial);
+  /* A committed replacement can arrive before the body-revision wake. The
+   * item and ref are unchanged, as are the catalog and its cursor. */
+  assert(!sqlite3_exec(writer.db,"BEGIN; UPDATE rec_bodies SET body='Replacement' WHERE ref='ref';"
+    "UPDATE documents SET revision='" CHILD "' WHERE owner='" ITEM "'; COMMIT",NULL,NULL,NULL));
+  if (!strcmp(operation,"link")) {
+    document_tick(a,p->tap.when+DOCUMENT_DOUBLE_MS+1);
+    assert(external_opens==opened+1);
+  } else if (!strcmp(operation,"copy")) {
+    document_press(a,x,y,id);
+    assert(document_release(a,x,y,id));
+    text=SDL_GetClipboardText();
+    assert(text && !strcmp(text,"unchanged"));
+    SDL_free(text);
+  } else {
+    assert(!strcmp(operation,"layout"));
+    ++a->sync.rec_body_revision;
+    rec_prepare(a);
+    assert(p->rec.loaded && !strcmp(rf_md_copy(doc,0),"Replacement"));
+  }
+  rf_markdown_clear(doc);
+  rf_ui_purge(&a->ui);
+  SDL_DestroyRenderer(a->renderer);
+  SDL_DestroyWindow(a->window);
+  rf_store_close(&writer);
+  rf_store_close(&a->store);
+  assert(!unlink(path));
+  free(a);
+}
+
 static int count_page_sql(unsigned kind,void *context,void *statement,void *text)
 {
   (void)kind; (void)statement; (void)text;
@@ -612,6 +701,9 @@ int main(int argc,char **argv)
   if (argc==2 && !strcmp(argv[1],"--original-proof")) {
     check_original_button(0); SDL_Quit(); return 0;
   }
+  if (argc==3 && !strcmp(argv[1],"--reader-authority")) {
+    check_rec_reader_authority(argv[2]); SDL_Quit(); return 0;
+  }
   const char *async=getenv("RF_REC_ASYNC_CASE");
   if (async) {
     if (!strcmp(async,"page")) {
@@ -653,6 +745,9 @@ int main(int argc,char **argv)
   check_rec_wheel_bursts();
   check_rec_superseded_motion();
   check_original_button(1);
+  check_rec_reader_authority("link");
+  check_rec_reader_authority("copy");
+  check_rec_reader_authority("layout");
   App *a=calloc(1,sizeof *a); assert(a);
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);

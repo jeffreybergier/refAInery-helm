@@ -82,8 +82,9 @@ static void podcast_button(RFControls *pass,SDL_Rect bar,int columns,int slot,in
 static void podcast_notes_controls(App *a,RFControls *pass,SDL_Rect bar)
 {
   RFRecView *v=&a->pane->rec;
-  const char *play=rf_media_bookmark_eligible(v->episode.position,v->episode.duration) ? "Resume" : "Play";
-  podcast_button(pass,bar,2,0,ELEM_POD_PLAY,play,!podcast_can_play(a,&v->episode));
+  const char *play=a->podcast_loading ? "Preparing…" :
+    rf_media_bookmark_eligible(v->episode.position,v->episode.duration) ? "Resume" : "Play";
+  podcast_button(pass,bar,2,0,ELEM_POD_PLAY,play,a->podcast_loading || !podcast_can_play(a,&v->episode));
   podcast_button(pass,bar,2,1,ELEM_POD_DOWNLOAD,"Download",!podcast_can_download(a,&v->episode));
 }
 
@@ -91,7 +92,7 @@ static void podcast_notes_action(App *a,Pane *p,int id)
 {
   RFRecView *v=&p->rec;
   if (id==ELEM_POD_PLAY) {
-    if (!podcast_can_play(a,&v->episode)) return;
+    if (a->podcast_loading || !podcast_can_play(a,&v->episode)) return;
     /* Offline, verify the local copy before selecting shared playback. */
     if (!podcast_online(a)) {
       RFMediaCopy local;

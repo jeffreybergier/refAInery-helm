@@ -720,80 +720,9 @@ static void media_command(App *app,RFMediaCommand command)
   if (result!=RF_MEDIA_OK && result!=RF_MEDIA_PENDING) media_notice(app,media_error(result));
 }
 
+#include "rec_podcast_play.h"
+
 // @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
-/* Same membership and total order as rec_collection_fetch, in one read
- * snapshot. Only the selected episode needs metadata and a cache request. */
-static RFMediaResult podcast_snapshot(RFStore *db,const char *scope,const char *id,
-                                      RFPodcastSlot **slots,size_t *count,size_t *start)
-{
-  char sql[2048];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT i.id," REC_POD_POSITION REC_POD_ITEMS
-    "%s WHERE (%s) ORDER BY %s DESC,i.stamp DESC,i.id",
-    !strcmp(scope,"downloaded") ? rec_podcast_files(db) : "",rec_podcast_filter(scope),rec_podcast_order(scope));
-  sqlite3_stmt *s=rec_query(db,sql,scope);
-  if (!s) return RF_MEDIA_IO;
-  size_t n=0,cap=0,index=SIZE_MAX;
-  RFPodcastSlot *list=NULL;
-  RFMediaResult result=RF_MEDIA_IO;
-  int rc;
-  while ((rc=sqlite3_step(s))==SQLITE_ROW) {
-    const char *item=rec_column(s,0);
-    if (!rf_rec_id(item)) break;
-    if (n==cap) {
-      if (cap>SIZE_MAX/2/sizeof *list) { result=RF_MEDIA_NOMEM; break; }
-      cap=cap ? 2*cap : 32;
-      RFPodcastSlot *grown=realloc(list,cap*sizeof *list);
-      if (!grown) { result=RF_MEDIA_NOMEM; break; }
-      list=grown;
-    }
-    if (!strcmp(item,id)) index=n;
-    strcpy(list[n].id,item);
-    list[n++].bookmark_ms=sqlite3_column_int64(s,1);
-  }
-  sqlite3_finalize(s);
-  if (rc!=SQLITE_DONE || index==SIZE_MAX) {
-    free(list);
-    return rc==SQLITE_DONE ? RF_MEDIA_EMPTY : result;
-  }
-  *slots=list; *count=n; *start=index;
-  return RF_MEDIA_OK;
-}
-
-static void podcast_play(App *app,const char *id,const char *scope)
-{
-  if (!app->media_session) { media_notice(app,"Podcast playback unavailable"); return; }
-  RFMediaSessionView v;
-  rf_media_session_view(app->media_session,&v);
-  if (v.podcast && v.entry && !strcmp(v.entry->label.item.id,id) && !strcmp(app->podcast_scope,scope)) {
-    if (v.state==RF_MEDIA_SESSION_PAUSED || v.state==RF_MEDIA_SESSION_FAILED || v.state==RF_MEDIA_SESSION_COMPLETE)
-      media_command(app,(RFMediaCommand){.kind=RF_MEDIA_PLAY});
-  } else {
-    RFPodcastSlot *slots=NULL;
-    size_t count=0,start=0;
-    RFMediaResult result=*scope ? podcast_snapshot(&app->store,scope,id,&slots,&count,&start) : RF_MEDIA_EMPTY;
-    if (result==RF_MEDIA_OK) {
-      result=rf_media_session_podcast_list(app->media_session,slots,count,start);
-      free(slots);
-    } else if (result==RF_MEDIA_EMPTY) {
-      /* Standalone link or an item since removed from the open playlist. */
-      RFMediaEntry entry;
-      if (rf_podcast_player_entry(&app->store,id,&entry)!=RF_MEDIA_OK) {
-        media_notice(app,"Episode unavailable"); return;
-      }
-      result=rf_media_session_podcast_start(app->media_session,&entry);
-    }
-    rf_media_session_view(app->media_session,&v);
-    if (result!=RF_MEDIA_OK && !(v.podcast && v.state==RF_MEDIA_SESSION_FAILED &&
-        v.entry && !strcmp(v.entry->label.item.id,id))) {
-      media_notice(app,media_error(result));
-      return;
-    }
-    sqlite3_snprintf(sizeof app->podcast_scope,app->podcast_scope,"%s",scope);
-  }
-  media_invalidate(app);
-  player_present(app);
-}
-
 static RFMediaResult media_podcast_prepare(void *context,const RFMediaEntry *e,RFMediaCopy *out,int request)
 {
   App *app=context;

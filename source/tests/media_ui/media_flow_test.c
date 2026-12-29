@@ -884,7 +884,19 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   puts("PASS: shared speed menu applies only explicitly chosen, supported rates");
 }
 
-static void podcast_play_and_rejection(App *app)
+static int wait_podcast_snapshot(RFListLoader *loader)
+{
+  for (int i=0;i<500;++i) {
+    SDL_LockMutex(loader->lock);
+    int ready=loader->podcast.state==POD_LOAD_READY;
+    SDL_UnlockMutex(loader->lock);
+    if (ready) return 1;
+    SDL_Delay(10);
+  }
+  return 0;
+}
+
+static void podcast_play_and_rejection(App *app,const char *dbpath)
 {
   /* Stop the fixture worker before selecting the episode so the request
    * remains pending in the real mailbox while we poll it. */
@@ -945,9 +957,35 @@ static void podcast_play_and_rejection(App *app)
   assert(podcast_can_play(app,&expired) && !podcast_can_download(app,&expired));
   rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
     .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});
+  app->loader=loader_open(dbpath);
+  assert(app->loader);
   podcast_notes_action(app,notes,ELEM_POD_PLAY);
-  rf_media_session_update(app->media_session);
   RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry); /* Play must hand off the archive query before touching the session. */
+  assert(wait_podcast_snapshot(app->loader));
+  assert(go(app,list));
+  podcast_publish_load(app); /* Back discards even a ready snapshot. */
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry && !app->podcast_loading);
+  assert(rec_open(app,id,"Episode notes",1,1));
+  notes=app->pane;
+  podcast_notes_action(app,notes,ELEM_POD_PLAY);
+  assert(wait_podcast_snapshot(app->loader));
+  RFStore writer;
+  assert(rf_store_open(&writer,dbpath)==SQLITE_OK);
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending SELECT id,'newer',1,NULL FROM rec_items WHERE stamp=50",NULL,NULL,NULL));
+  podcast_publish_load(app);
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry && app->podcast_loading); /* Retry instead of staging an obsolete playlist. */
+  assert(!sqlite3_exec(writer.db,"DELETE FROM rec_pending WHERE op='newer'",NULL,NULL,NULL));
+  rf_store_close(&writer);
+  for (int i=0;i<4 && app->podcast_loading;++i) {
+    assert(wait_podcast_snapshot(app->loader));
+    podcast_publish_load(app);
+  }
+  assert(!app->podcast_loading);
+  rf_media_session_update(app->media_session);
   rf_media_session_view(app->media_session,&v);
   assert(v.podcast && v.state==RF_MEDIA_LOADING && v.error==RF_MEDIA_OK);
   assert(v.index==1 && v.count==2);
@@ -1030,7 +1068,9 @@ int main(int argc,char **argv)
   reusable_player(app,disk,argv[1],argv[2]);
   podcast_speed_button(app,disk,argv[1]);
   lost_copy_in_foreground(app,disk,dbpath);
-  podcast_play_and_rejection(app);
+  podcast_play_and_rejection(app,dbpath);
+  loader_close(app->loader);
+  app->loader=NULL;
   media_stop(app);
   int drained=0;
   for (int n=0;n<500 && !(drained=media_drain(app));++n) SDL_Delay(10);

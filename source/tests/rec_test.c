@@ -146,14 +146,24 @@ static void podcast_projection(void)
   exec(&db,"CREATE TABLE rec_state(stage INTEGER PRIMARY KEY,status TEXT,next TEXT);"
     "CREATE TABLE rec_sources(stage INTEGER,id TEXT,title TEXT,active INTEGER,failed INTEGER,success INTEGER,PRIMARY KEY(stage,id));"
     "INSERT INTO rec_state VALUES(0,'ready',NULL),(1,'ready','" EPOCH "2:3');"
-    "INSERT INTO rec_sources VALUES(0,'" SRC "','Old news',1,0,0)");
+    "INSERT INTO rec_sources VALUES(0,'" SRC "','Old news',1,0,0);"
+    "CREATE TABLE rec_items(stage INTEGER,id TEXT,source TEXT,stamp INTEGER,title TEXT,author TEXT,"
+    "url TEXT,summary TEXT,kind TEXT,ref TEXT,read INTEGER,PRIMARY KEY(stage,id));"
+    "INSERT INTO rec_items VALUES(0,'" ITEM "','" SRC "',100,'Old title','','','','full','ref',0),"
+    "(1,'" ITEM2 "','" SRC "',100,'Staged title','','','','full','ref',0);"
+    "CREATE TABLE rec_pending(id TEXT,op TEXT,desired INTEGER,until TEXT,PRIMARY KEY(id,op));"
+    "INSERT INTO rec_pending VALUES('" ITEM "','older',0,NULL),('" ITEM "','newer',1,NULL)");
   assert(rf_rec_init(&db));
+  assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==1);
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==1);
   /* An old staging cursor cannot skip the new snapshot; current data survives. */
   sync_path="/api/rec/sync?format=doc-v1";
   reply=PAGE("6:1","true","true",CONFIG("7") "," POD_SOURCE);
   assert(rf_rec_step(&n,&db,1,"")==2);
   assert(scalar(&db,"SELECT active FROM rec_sources WHERE stage=0")==1);
   assert(rf_rec_init(&db));
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   sync_path="/api/rec/sync?format=doc-v1&cursor=" EPOCH "6:1";
   reply=PAGE("6","true","false",POD_ITEM(ITEM,"20.5","1","false","0"));
   assert(rf_rec_step(&n,&db,1,"")==-1);
@@ -170,7 +180,10 @@ static void podcast_projection(void)
   assert(scalar(&db,"SELECT ref='" AUDIO "' AND mime='audio/mpeg' AND bytes=123 AND duration=900 "
     "AND artwork='" REF "' AND season=1 AND episode=2 AND read_at=11 AND expires=22 AND eligible=1 "
     "AND position=20 AND listened=5 AND completed=0 AND ordinal=1 FROM rec_podcasts WHERE stage=0")==1);
-  assert(scalar(&db,"SELECT seen FROM rec_visible")==0);
+  assert(scalar(&db,"SELECT seen FROM rec_visible")==1);
+  assert(scalar(&db,"SELECT seen=1 AND history=5 FROM rec_list_keys")==1);
+  exec(&db,"DELETE FROM rec_pending WHERE op='newer'");
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=0 AND listened=1")==1);
   sync_path="/api/rec/sync?format=doc-v1&cursor=" EPOCH "6";
   reply=PAGE("6","false","false","");
   assert(rf_rec_step(&n,&db,1,"")==0);
@@ -251,6 +264,7 @@ static void podcast_outbox(void)
   assert(scalar(&db,"SELECT position FROM rec_podcasts WHERE id='" ITEM "'")==80);
   assert(rf_rec_queue(&db,FOLDER,1,EPOCH "13"));
   assert(scalar(&db,"SELECT count(*) FROM rec_visible WHERE seen=1")==3);
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==3);
   assert(scalar(&db,"SELECT position FROM rec_podcasts WHERE id='" ITEM "'")==80);
   rf_store_close(&db); assert(unlink(file)==0);
 }

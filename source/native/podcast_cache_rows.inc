@@ -81,6 +81,7 @@ static int pod_schema(RFStore *db)
       "hash TEXT NOT NULL,retry INTEGER NOT NULL,attempt INTEGER NOT NULL,mode INTEGER NOT NULL,"
       "memory INTEGER NOT NULL,temporary INTEGER NOT NULL,was_active INTEGER NOT NULL,verified TEXT NOT NULL);"
     "CREATE INDEX IF NOT EXISTS podcast_explicit ON podcast_files(mode,id) WHERE mode>0 AND state IN ('pending','failed');"
+    "CREATE INDEX IF NOT EXISTS podcast_ready ON podcast_files(id,ref) WHERE state='ready';"
     "CREATE TABLE IF NOT EXISTS podcast_settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
       "allow_other INTEGER NOT NULL,wifi INTEGER NOT NULL,usage INTEGER NOT NULL,available INTEGER NOT NULL,"
       "persisted INTEGER NOT NULL,error TEXT NOT NULL);"

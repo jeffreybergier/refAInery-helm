@@ -17,35 +17,49 @@ static inline const char *rec_podcast_title(const char *scope)
   return NULL;
 }
 
-/* Match rf_media_bookmark_eligible for offline projections from older REC. */
-#define REC_POD_RESUMABLE "(p.duration>480000 AND p.position>p.duration/10 AND p.position<p.duration-p.duration/10)"
+#include "rec_podcast_policy.h"
 #define REC_POD_POSITION "CASE WHEN " REC_POD_RESUMABLE " THEN p.position ELSE 0 END"
+#define REC_POD_SHOW " CROSS JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.known=1 "
+#define REC_POD_SOURCES REC_NEWS_SOURCE REC_POD_SHOW
 
-static const char *rec_podcast_filter(const char *scope)
+static const char *rec_podcast_filter(RFStore *db,const char *scope)
 {
   if (!strcmp(scope,"up-next") || !strcmp(scope,"unplayed")) return "h.active=1 AND i.seen=0";
-  if (!strcmp(scope,"in-progress")) return REC_POD_RESUMABLE;
+  if (!strcmp(scope,"in-progress")) return "i.progress=1";
   if (!strcmp(scope,"downloaded")) return "f.state='ready'";
   /* Keep removed shows accessible even if they were never listened to.
    * A read flag alone is not listening history: it belongs in Played. */
-  if (!strcmp(scope,"history")) return "(h.active=0 OR p.listened>0 OR p.completed>0)";
+  if (!strcmp(scope,"history")) return "(h.active=0 OR i.history>0)";
   if (!strcmp(scope,"played")) return "i.seen=1";
   if (!strcmp(scope,"all")) return "h.active=1";
+  if (!rec_is_folder(db,scope,1)) return "h.active=1 AND i.source=?1";
   /* Replication includes ancestors as placements; IN deduplicates a show. */
-  return "h.active=1 AND (h.id=?1 OR h.id IN (SELECT source FROM rec_show_folders WHERE stage=0 AND id=?1))";
+  return "h.active=1 AND i.source IN (SELECT ?1 UNION SELECT source FROM rec_show_folders WHERE stage=0 AND id=?1)";
 }
 
-#define REC_POD_ITEMS " FROM rec_visible i JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.known=1 " \
-  "LEFT JOIN rec_podcasts p ON p.stage=0 AND p.id=i.id "
+#define REC_POD_META " LEFT JOIN rec_podcasts p ON p.stage=0 AND p.id=i.id "
 #define REC_POD_FIELDS "coalesce(p.ref,''),p.artwork,p.duration," REC_POD_POSITION ",p.listened,f.state,f.error," \
-  "h.active=1 AND ((i.read=0 AND p.eligible=1) OR p.expires>(julianday('now')-2440587.5)*86400000)"
+  "h.active=1 AND ((b.read=0 AND p.eligible=1) OR p.expires>(julianday('now')-2440587.5)*86400000)"
+#define REC_READY_FILES " FROM podcast_files f CROSS JOIN rec_podcasts p ON p.stage=0 AND p.id=f.id AND p.ref=f.ref " \
+  "CROSS JOIN rec_list_keys i ON i.id=f.id" REC_POD_SOURCES
+
+static int rec_podcast_has_files(RFStore *db)
+{
+  return rec_scalar(db,"SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='podcast_files')","");
+}
 
 static const char *rec_podcast_files(RFStore *db)
 {
   /* Until the worker opens device storage, notes and lists still work. */
-  return rec_scalar(db,"SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='podcast_files')","") ?
-    " LEFT JOIN podcast_files f ON f.id=i.id AND f.ref=p.ref " :
+  return rec_podcast_has_files(db) ? " LEFT JOIN podcast_files f ON f.id=i.id AND f.ref=p.ref " :
     " LEFT JOIN (SELECT NULL AS state,NULL AS error) f ON 0 ";
+}
+
+static int rec_downloaded_count(RFStore *db,int unread)
+{
+  if (!rec_podcast_has_files(db)) return 0;
+  return rec_scalar(db,unread ? "SELECT count(*)" REC_READY_FILES "WHERE f.state='ready' AND i.seen=0" :
+    "SELECT count(*)" REC_READY_FILES "WHERE f.state='ready'","");
 }
 
 static void rec_podcast_episode(sqlite3_stmt *s,int col,RFPodEpisode *p)
@@ -65,33 +79,52 @@ static inline int rec_collection_count(RFStore *db,const char *scope,int podcast
   if (!*scope) return SDL_arraysize(rec_podcast_menu)+rec_scalar(db,
     "SELECT (SELECT count(*) FROM rec_shows WHERE stage=0 AND active=1)"
     "+(SELECT count(DISTINCT id) FROM rec_show_folders WHERE stage=0)",scope);
+  if (!strcmp(scope,"downloaded")) return rec_downloaded_count(db,0);
   char sql[1024];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT count(*)" REC_POD_ITEMS "%s WHERE %s",
-    !strcmp(scope,"downloaded") ? rec_podcast_files(db) : "",rec_podcast_filter(scope));
+  sqlite3_snprintf(sizeof sql,sql,"SELECT sum(i.n) FROM rec_list_totals i" REC_POD_SOURCES "WHERE %s",
+    !strcmp(scope,"history") ? "(h.active=0 OR i.listened=1)" : rec_podcast_filter(db,scope));
   return rec_scalar(db,sql,scope);
 }
 
 /* One total order per scope. Only history ranks actual listening above
  * publication date. Up Next reverses the primary key for oldest first;
  * ID breaks equal dates consistently in paging, anchoring and playback. */
-static const char *rec_podcast_order(const char *scope)
+static const char *rec_podcast_order(const char *scope,int reverse)
 {
-  if (!strcmp(scope,"up-next")) return "-i.stamp";
-  if (!strcmp(scope,"history")) return "max(coalesce(p.listened,0),coalesce(p.completed,0))";
-  return "i.stamp";
+  if (!strcmp(scope,"up-next")) return reverse ? "i.stamp DESC,i.id DESC" : "i.stamp,i.id";
+  if (!strcmp(scope,"history")) return reverse ? "i.history_key DESC,i.date_key DESC,i.id DESC" :
+    "i.history_key,i.date_key,i.id";
+  return reverse ? "i.date_key DESC,i.id DESC" : "i.date_key,i.id";
+}
+
+static const char *rec_podcast_key(const char *scope)
+{
+  return !strcmp(scope,"history") ? "i.history_key" : !strcmp(scope,"up-next") ? "i.stamp" : "i.date_key";
+}
+
+static const char *rec_podcast_keys(const char *scope)
+{
+  if (!strcmp(scope,"downloaded")) return REC_READY_FILES;
+  /* The seen/date_key index cannot provide the Up Next order. Avoid a
+   * planner choice that walks and sorts the whole unread archive. */
+  if (!strcmp(scope,"up-next")) return " FROM rec_list_keys i INDEXED BY rec_list_up_next" REC_POD_SOURCES;
+  return " FROM rec_list_keys i" REC_POD_SOURCES;
 }
 
 static inline int rec_collection_position(RFStore *db,const char *scope,const char *id,int podcast)
 {
   if (!podcast) return rec_position(db,scope,id);
   char sql[2048];
-  const char *order=rec_podcast_order(scope);
-  const char *files=!strcmp(scope,"downloaded") ? rec_podcast_files(db) : "", *filter=rec_podcast_filter(scope);
-  sqlite3_snprintf(sizeof sql,sql,"WITH anchor AS (SELECT %s AS pos,i.stamp AS stamp" REC_POD_ITEMS
-    "%s WHERE i.id=?2 AND (%s)) SELECT CASE WHEN EXISTS(SELECT 1 FROM anchor) THEN count(*) ELSE -1 END"
-    REC_POD_ITEMS "%s CROSS JOIN anchor a WHERE (%s) AND "
-    "(%s>a.pos OR (%s=a.pos AND (i.stamp>a.stamp OR (i.stamp=a.stamp AND i.id<?2))))",
-    order,files,filter,files,filter,order,order);
+  int downloaded=!strcmp(scope,"downloaded");
+  if (downloaded && !rec_podcast_has_files(db)) return -1;
+  const char *from=rec_podcast_keys(scope),*key=rec_podcast_key(scope),*filter=rec_podcast_filter(db,scope);
+  const char *anchor_from=downloaded ? REC_READY_FILES : " FROM rec_list_keys i" REC_POD_SOURCES;
+  const char *rank=!strcmp(scope,"history") ? "(i.history_key,i.date_key,i.id)<(a.pos,a.tie,?2)" : NULL;
+  char boundary[96];
+  sqlite3_snprintf(sizeof boundary,boundary,"(%s,i.id)<(a.pos,?2)",key);
+  sqlite3_snprintf(sizeof sql,sql,"SELECT (SELECT count(*)%s WHERE (%s) AND %s) "
+    "FROM (SELECT %s AS pos,i.date_key AS tie%s WHERE i.id=?2 AND (%s)) a",
+    from,filter,rank ? rank : boundary,key,anchor_from,filter);
   sqlite3_stmt *s=rec_query(db,sql,scope);
   if (!s) return -1;
   sqlite3_bind_text(s,2,id,-1,SQLITE_TRANSIENT);
@@ -104,13 +137,10 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
   int n=0;
   int unread[SDL_arraysize(rec_podcast_menu)]={0};
   if (first<(int)SDL_arraysize(rec_podcast_menu)-1) {
-    /* Aggregate the built-in counts together rather than scan the archive six times. */
-    char sql[2048];
-    sqlite3_snprintf(sizeof sql,sql,"SELECT sum(%s),sum(%s),sum(%s),sum(%s),sum(%s),0,sum(%s)"
-      REC_POD_ITEMS "%s WHERE i.seen=0",rec_podcast_filter("up-next"),rec_podcast_filter("in-progress"),
-      rec_podcast_filter("unplayed"),rec_podcast_filter("downloaded"),rec_podcast_filter("history"),
-      rec_podcast_filter("all"),rec_podcast_files(db));
-    sqlite3_stmt *s=rec_query(db,sql,"");
+    /* Menu badges are unread subsets, not the counts of the destination lists. */
+    sqlite3_stmt *s=rec_query(db,"SELECT sum(n*(h.active=1)),sum(n*i.progress),sum(n*(h.active=1)),"
+      "0,sum(n*(h.active=0 OR i.listened=1)),0,sum(n*(h.active=1)) "
+      "FROM rec_list_totals i" REC_POD_SOURCES "WHERE i.seen=0","");
     if (!s) return -1;
     if (sqlite3_step(s)==SQLITE_ROW) for (int i=0;i<(int)SDL_arraysize(rec_podcast_menu)-1;++i)
       unread[i]=sqlite3_column_int(s,i);
@@ -120,6 +150,7 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
     int i=first+n;
     RFRecRow *r=&rows[n];
     *r=(RFRecRow){.role=rec_podcast_menu[i].role,.unread=unread[i]};
+    if (r->role==REC_DOWNLOADED) r->unread=rec_downloaded_count(db,1);
     strcpy(r->id,rec_podcast_menu[i].id);
     strcpy(r->title,rec_podcast_menu[i].title);
   }
@@ -128,8 +159,8 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
     "WITH RECURSIVE folders AS (SELECT DISTINCT id,title,parent FROM rec_show_folders WHERE stage=0),"
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "
       "SELECT f.id,p.path||' / '||f.title,p.depth+1 FROM paths p JOIN folders f ON f.parent=p.id WHERE p.depth<12),"
-    "totals AS (SELECT i.source,count(*) n FROM rec_visible i JOIN rec_shows h "
-      "ON h.stage=0 AND h.id=i.source AND h.active=1 WHERE i.seen=0 GROUP BY i.source),"
+    "totals AS (SELECT i.source,sum(i.n) n FROM rec_list_totals i" REC_NEWS_SOURCE
+      "JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.active=1 WHERE i.seen=0 GROUP BY i.source),"
     "menu(id,title,role,unread,failed) AS ("
       "SELECT f.id,path,0,sum(n),0 FROM rec_show_folders f JOIN paths USING(id) LEFT JOIN totals USING(source) "
         "WHERE f.stage=0 GROUP BY f.id UNION ALL "
@@ -156,15 +187,18 @@ static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,cons
 {
   if (!podcast) return rec_fetch(db,rows,limit,scope,first,seek);
   if (!*scope) return rec_podcast_menu_fetch(db,rows,limit,first);
-  const char *cmp=seek.direction>0 ? "<" : ">";
-  char sql[2048],boundary[512]="";
-  const char *order=rec_podcast_order(scope);
-  if (seek.direction) sqlite3_snprintf(sizeof boundary,boundary,
-    "AND (%s%s?4 OR (%s=?4 AND (i.stamp%s?5 OR (i.stamp=?5 AND i.id%s=?6))))",order,cmp,order,cmp,
-    seek.direction>0 ? ">" : "<");
-  sqlite3_snprintf(sizeof sql,sql,"SELECT i.id,i.title,h.title,i.seen,i.stamp,%s," REC_POD_FIELDS REC_POD_ITEMS
-    "%s WHERE (%s) %s ORDER BY %s LIMIT ?2 OFFSET ?3",order,rec_podcast_files(db),rec_podcast_filter(scope),boundary,
-    seek.direction<0 ? "6,i.stamp,i.id DESC" : "6 DESC,i.stamp DESC,i.id");
+  int downloaded=!strcmp(scope,"downloaded"),history=!strcmp(scope,"history");
+  if (downloaded && !rec_podcast_has_files(db)) return seek.direction<0 ? -1 : 0;
+  const char *from=rec_podcast_keys(scope);
+  const char *meta=downloaded ? "" : REC_POD_META, *files=downloaded ? "" : rec_podcast_files(db);
+  const char *cmp=seek.direction>0 ? ">=" : "<=";
+  char sql[2048],boundary[128]="";
+  const char *key=rec_podcast_key(scope);
+  if (seek.direction) sqlite3_snprintf(sizeof boundary,boundary,"AND (%s,%si.id)%s(?4,%s?6)",key,
+    history ? "i.date_key," : "",cmp,history ? "?5," : "");
+  sqlite3_snprintf(sizeof sql,sql,"SELECT i.id,b.title,h.title,i.seen,i.stamp,%s,i.date_key," REC_POD_FIELDS
+    "%s CROSS JOIN rec_items b ON b.stage=0 AND b.id=i.id %s%s WHERE (%s) %s ORDER BY %s LIMIT ?2 OFFSET ?3",
+    key,from,meta,files,rec_podcast_filter(db,scope),boundary,rec_podcast_order(scope,seek.direction<0));
   sqlite3_stmt *s=rec_query(db,sql,scope);
   if (!s) return -1;
   sqlite3_bind_int(s,2,limit);
@@ -179,12 +213,12 @@ static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,cons
     RFRecRow *r=&rows[seek.direction<0 ? limit-1-n : n];
     ++n;
     *r=(RFRecRow){.unread=!sqlite3_column_int(s,3),.stamp=sqlite3_column_int64(s,4),.order=sqlite3_column_int64(s,5)};
-    r->tie=r->stamp;
+    r->tie=sqlite3_column_int64(s,6);
     sqlite3_snprintf(sizeof r->id,r->id,"%s",rec_column(s,0));
     sqlite3_snprintf(sizeof r->title,r->title,"%!.128s",rec_column(s,1));
     char age[32]; fmt_age(age,sizeof age,r->stamp/1000);
     sqlite3_snprintf(sizeof r->sub,r->sub,"%!.48s · %s",rec_column(s,2),age);
-    rec_podcast_episode(s,6,&r->episode);
+    rec_podcast_episode(s,7,&r->episode);
   }
   sqlite3_finalize(s);
   if (seek.direction<0 && n!=limit) return -1;
@@ -197,7 +231,8 @@ static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,cons
 static void rec_podcast_selected(RFStore *db,RFRecView *v,const char *id)
 {
   char sql[2048];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT " REC_POD_FIELDS REC_POD_ITEMS "%s WHERE i.id=?1",rec_podcast_files(db));
+  sqlite3_snprintf(sizeof sql,sql,"SELECT " REC_POD_FIELDS " FROM rec_list_keys i" REC_POD_SOURCES REC_POD_META
+    "CROSS JOIN rec_items b ON b.stage=0 AND b.id=i.id %s WHERE i.id=?1",rec_podcast_files(db));
   sqlite3_stmt *s=rec_query(db,sql,id);
   v->episode=(RFPodEpisode){0};
   v->file_error[0]=0;

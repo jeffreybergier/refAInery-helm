@@ -82,6 +82,18 @@ No checkpoint policy or compaction change is needed to apply the patch.
   more. Neither the timeout nor commit boundaries were changed. There is no
   guarantee of a concurrent writer succeeding during a large replacement.
 
+## News paging and write cost
+
+News merges ordered ranges from eligible sources using the existing source/date
+index. Unread skips feeds with zero unread buckets and uses the existing
+global seen index only when total unread is at most two pages. With many
+unread keys in the shared catalog, it can still walk runs of read keys inside
+a feed with unread items. This is an intentional read-side trade-off: a trial
+source/unread index also indexed unplayed podcasts and added 10.8 MiB at
+50,000 items. In a host probe the 50,000-row bulk mark held the writer lock
+longer than the 500 ms competing-writer timeout with that index. The extra
+index was dropped; News paging adds no schema or write amplification.
+
 ## Integration with asynchronous reads
 
 `perf/rec-final` records publication and effective overlay revisions in the

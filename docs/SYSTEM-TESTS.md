@@ -45,6 +45,9 @@ and after worker handoff; this is not a frame-interval measurement.
 checks that a clamped frame reports its drawn rows but misses intended content.
 `RF_REC_ASYNC_CASE=downloaded` checks stale Play membership,
 `play-action` checks action freshness, and `cancel` covers playlist cancellation.
+`build/rec-view-test --news-scopes` checks exact News counts, menus and ordered
+pages against raw committed rows. It also checks SQL work during opens, seeks
+and offset jumps as Podcast archives and read articles grow; no renderer is needed.
 `SDL_VIDEODRIVER=dummy build/render-loop-test --floor-only` exercises retained
 document gestures and a second-connection revocation between preparation and
 present, including the outgoing snapshot. Reader jump/layout checks run with

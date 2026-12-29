@@ -63,12 +63,40 @@ static int rec_scalar(RFStore *db,const char *query,const char *id)
   sqlite3_finalize(s); return value;
 }
 #define REC_NEWS_SOURCE " CROSS JOIN rec_sources s ON s.stage=0 AND s.id=i.source "
-static const char *rec_filter(const char *scope)
+typedef enum { NEWS_ACTIVE, NEWS_UNREAD, NEWS_ARCHIVE, NEWS_PLACEMENT } RFNewsScope;
+static RFNewsScope rec_news_scope(const char *scope)
 {
-  if (!strcmp(scope,"all")) return "s.active=1";
-  if (!strcmp(scope,"unread")) return "s.active=1 AND i.seen=0";
-  if (!strcmp(scope,"history")) return "s.active=0 AND i.source IN (SELECT id FROM rec_news_known WHERE stage=0)";
-  return "s.active=1 AND i.source IN (SELECT ?1 UNION SELECT source FROM rec_folders WHERE stage=0 AND id=?1)";
+  if (!strcmp(scope,"all")) return NEWS_ACTIVE;
+  if (!strcmp(scope,"unread")) return NEWS_UNREAD;
+  if (!strcmp(scope,"history")) return NEWS_ARCHIVE;
+  return NEWS_PLACEMENT;
+}
+
+/* Start from the committed catalog, not the shared News/Podcast item order.
+ * History admits only known News sources; active shared feeds stay mixed.
+ * UNION keeps a feed that is also a folder ID from appearing twice. */
+static const char *rec_news_sources(RFNewsScope scope)
+{
+  if (scope==NEWS_ARCHIVE) return "SELECT s.id FROM rec_news_known k CROSS JOIN rec_sources s "
+    "ON s.stage=0 AND s.id=k.id WHERE k.stage=0 AND s.active=0";
+  if (scope==NEWS_PLACEMENT) return "SELECT s.id FROM (SELECT ?1 AS id UNION "
+    "SELECT source FROM rec_folders WHERE stage=0 AND id=?1) f CROSS JOIN rec_sources s "
+    "ON s.stage=0 AND s.id=f.id WHERE s.active=1";
+  if (scope==NEWS_UNREAD) return "SELECT s.id FROM rec_sources s WHERE s.stage=0 AND s.active=1 "
+    "AND EXISTS(SELECT 1 FROM rec_list_totals t WHERE t.source=s.id AND t.seen=0)";
+  return "SELECT id FROM rec_sources WHERE stage=0 AND active=1";
+}
+
+static const char *rec_news_unread(RFNewsScope scope)
+{ return scope==NEWS_UNREAD ? " AND i.seen=0" : ""; }
+
+/* If the entire shared unread index fits in two pages, it is safe to scan
+ * it instead of probing read-heavy active sources. Budget by keys, not time. */
+static int rec_news_small_unread(RFStore *db)
+{
+  char sql[128];
+  sqlite3_snprintf(sizeof sql,sql,"SELECT coalesce(sum(n),0)<=%d FROM rec_list_totals WHERE seen=0",2*RF_PAGE_MAX);
+  return rec_scalar(db,sql,"");
 }
 /* A plain feed can use one ordered source range. Keep the union for folders
  * (and a possible feed/folder ID collision), not for every feed open. */
@@ -78,25 +106,32 @@ static int rec_is_folder(RFStore *db,const char *scope,int podcast)
     "SELECT EXISTS(SELECT 1 FROM rec_show_folders WHERE stage=0 AND id=?1)" :
     "SELECT EXISTS(SELECT 1 FROM rec_folders WHERE stage=0 AND id=?1)",scope);
 }
-static const char *rec_news_keys_filter(RFStore *db,const char *scope)
-{
-  if (strcmp(scope,"all") && strcmp(scope,"unread") && strcmp(scope,"history") && !rec_is_folder(db,scope,0))
-    return "s.active=1 AND i.source=?1";
-  return rec_filter(scope);
-}
 static int rec_count(RFStore *db,const char *scope)
 {
   if (!*scope) return 3+rec_scalar(db,"SELECT (SELECT count(*) FROM rec_sources WHERE stage=0 AND active=1)"
     "+(SELECT count(DISTINCT id) FROM rec_folders WHERE stage=0)",scope);
-  char sql[512];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT sum(i.n) FROM rec_list_totals i" REC_NEWS_SOURCE "WHERE %s",rec_filter(scope));
+  RFNewsScope kind=rec_news_scope(scope);
+  char sql[640];
+  sqlite3_snprintf(sizeof sql,sql,"SELECT sum(i.n) FROM (%s) s CROSS JOIN rec_list_totals i ON i.source=s.id%s",
+    rec_news_sources(kind),rec_news_unread(kind));
   return rec_scalar(db,sql,scope);
 }
 static int rec_position(RFStore *db,const char *scope,const char *id)
 {
-  char sql[640];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT count(*) FROM rec_list_keys a CROSS JOIN rec_list_keys i" REC_NEWS_SOURCE
-    "WHERE a.id=?2 AND %s AND (i.date_key,i.id)<(a.date_key,a.id)",rec_news_keys_filter(db,scope));
+  RFNewsScope kind=rec_news_scope(scope);
+  const char *unread=rec_news_unread(kind);
+  char sql[896];
+  if (kind==NEWS_UNREAD && rec_news_small_unread(db)) sqlite3_snprintf(sizeof sql,sql,
+    "SELECT count(*) FROM rec_list_keys a CROSS JOIN rec_list_keys i INDEXED BY rec_list_seen" REC_NEWS_SOURCE
+    "WHERE a.id=?2 AND s.active=1 AND i.seen=0 AND (i.date_key,i.id)<(a.date_key,a.id)");
+  /* Bound both index ranges explicitly; a correlated tuple comparison can
+   * scan every later ID in a tie even when the anchor is at the top. */
+  else sqlite3_snprintf(sizeof sql,sql,"SELECT sum("
+    "(SELECT count(*) FROM rec_list_keys i INDEXED BY rec_list_source_date "
+      "WHERE i.source=s.id%s AND i.date_key<a.date_key)+"
+    "(SELECT count(*) FROM rec_list_keys i INDEXED BY rec_list_source_date "
+      "WHERE i.source=s.id%s AND i.date_key=a.date_key AND i.id<a.id)"
+    ") FROM rec_list_keys a CROSS JOIN (%s) s WHERE a.id=?2",unread,unread,rec_news_sources(kind));
   sqlite3_stmt *s=rec_query(db,sql,scope);
   if (!s) return 0;
   sqlite3_bind_text(s,2,id,-1,SQLITE_TRANSIENT);
@@ -106,15 +141,11 @@ static int rec_position(RFStore *db,const char *scope,const char *id)
 /* Adjacent pages overlap. Seek inclusively from the known first (or last,
  * in reverse) row in rec_order. Only a disjoint jump needs OFFSET. */
 typedef struct { int direction; int64_t stamp,tie; char id[65]; } RFRecSeek;
+#include "rec_news_page.h"
 static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int first,RFRecSeek seek)
 {
-  char sql[2048];
-  if (*scope) sqlite3_snprintf(sizeof sql,sql,
-    "SELECT i.id,b.title,s.title,NOT i.seen,i.stamp,b.summary,i.date_key FROM rec_list_keys i" REC_NEWS_SOURCE
-    "CROSS JOIN rec_items b ON b.stage=0 AND b.id=i.id WHERE %s %s ORDER BY %s LIMIT ?2 OFFSET ?3",
-    rec_news_keys_filter(db,scope),seek.direction>0 ? "AND (i.date_key,i.id)>=(?4,?5)" :
-    seek.direction<0 ? "AND (i.date_key,i.id)<=(?4,?5)" : "",
-    seek.direction<0 ? "i.date_key DESC,i.id DESC" : "i.date_key,i.id");
+  char sql[3072];
+  if (*scope) rec_news_page_sql(db,sql,sizeof sql,scope,first,seek.direction);
   else sqlite3_snprintf(sizeof sql,sql,
     "WITH RECURSIVE folders AS (SELECT DISTINCT id,title,parent FROM rec_folders WHERE stage=0),"
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "

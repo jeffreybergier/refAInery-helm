@@ -603,10 +603,15 @@ static void check_rec_prefetch_web(void)
   free(a);
 }
 
+#include "rec_original_test.h"
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
-int main(void)
+int main(int argc,char **argv)
 {
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
+  if (argc==2 && !strcmp(argv[1],"--original-proof")) {
+    check_original_button(0); SDL_Quit(); return 0;
+  }
   const char *async=getenv("RF_REC_ASYNC_CASE");
   if (async) {
     if (!strcmp(async,"page")) {
@@ -647,6 +652,7 @@ int main(void)
   check_rec_stale_row_action();
   check_rec_wheel_bursts();
   check_rec_superseded_motion();
+  check_original_button(1);
   App *a=calloc(1,sizeof *a); assert(a);
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);

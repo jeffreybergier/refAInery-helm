@@ -3,11 +3,14 @@
 #include "ui.h"
 
 enum { RF_MD_LINE=24, RF_MD_BYTES=2097152, RF_MD_RUN=512 };
+enum { RF_MD_TASK_SIDE=10, RF_MD_TASK_ADVANCE=13 };
+typedef enum { RF_MD_NO_TASK, RF_MD_TASK_OPEN, RF_MD_TASK_DONE } RFMarkdownTask;
 typedef struct {
-  int start,end,first,limit,row,bottom,quote,level,heading,task,code,rule,cols;
+  int start,end,first,limit,row,bottom,quote,level,heading,code,rule,cols;
   int pan,overflow,cell,partial;
   int code_width; /* Widest measured code line, excluding indent. */
-  char marker[16];
+  RFMarkdownTask task; /* Generated marker, never an authored Unicode glyph. */
+  char marker[16]; /* Bullet or ordinal. */
 } RFBlock;
 typedef struct {
   const char *text,*url;

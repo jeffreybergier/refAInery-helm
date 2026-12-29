@@ -14,6 +14,31 @@ static int document_block(const RFMarkdown *d,int row)
   return lo<d->laid && row>=d->blocks[lo].row ? lo : -1;
 }
 
+/* Right-align to the old label edge. Use logical-point strokes so both
+ * states are crisp at 1x and Retina without a font, texture or cache entry. */
+static void document_task_marker(SDL_Renderer *r,int right,int center,RFMarkdownTask task,SDL_Color ink)
+{
+  enum { side=RF_MD_TASK_SIDE };
+  int x=right-side,y=center-side/2;
+  const SDL_Rect strokes[]={
+    {x,y,side,1}, {x,y+side-1,side,1}, {x,y+1,1,side-2}, {x+side-1,y+1,1,side-2},
+    {x+7,y+2,1,1}, {x+6,y+3,2,1}, {x+5,y+4,2,1},
+    {x+2,y+5,1,1}, {x+4,y+5,2,1}, {x+2,y+6,3,1}, {x+3,y+7,1,1}
+  };
+  SDL_SetRenderDrawColor(r,ink.r,ink.g,ink.b,ink.a);
+  int rc=SDL_RenderFillRects(r,strokes,task==RF_MD_TASK_DONE ? SDL_arraysize(strokes) : 4);
+#ifdef RF_SYSTEM_TEST
+  /* The browser probe reports visible glyphs and their tap targets, not just textures. */
+  extern void rf_observe_text(const char *text,SDL_Rect box,int size,int pixels);
+  float sx,sy;
+  SDL_RenderGetScale(r,&sx,&sy);
+  if (!rc) rf_observe_text(task==RF_MD_TASK_DONE ? "☑" : "☐",(SDL_Rect){x,y,side,side},
+    side,(int)(side*SDL_min(sx,sy)+0.5f));
+#else
+  (void)rc;
+#endif
+}
+
 enum { DOCUMENT_ROW_BLEED=2 };
 static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
                          const char *room,const char *event)
@@ -42,9 +67,10 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   for (int j=0;j<SDL_min(5,b->quote);j++)
     rf_fill(a->renderer,(SDL_Rect){x+6*j,y,2,RF_MD_LINE},t->signal);
   int first=rf_md_first(d,row);
-  if (row==b->row && *b->marker && first<d->count) {
+  if (row==b->row && first<d->count) {
     int space=d->runs[first].x-3;
-    rf_right_label(&a->ui,(SDL_Rect){x,y,space,RF_MD_LINE},b->marker,14,t->brass);
+    if (b->task) document_task_marker(a->renderer,x+space,y+RF_MD_LINE/2,b->task,t->brass);
+    else if (*b->marker) rf_right_label(&a->ui,(SDL_Rect){x,y,space,RF_MD_LINE},b->marker,14,t->brass);
   }
   /* Unaligned rasters start at at; don't spend the bake budget on text
    * to the right of a sliding pane's clip. Keep left-side overhang. */

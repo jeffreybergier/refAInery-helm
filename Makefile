@@ -88,7 +88,7 @@ build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
 build/render-loop-test: source/tests/render_loop_test.c source/tests/reader_benchmark.h \
-  source/tests/reader_layout_test.h source/tests/reader_modal_test.h \
+  source/tests/reader_layout_test.h source/tests/reader_modal_test.h source/tests/task_marker_test.h \
   source/tests/floor_load_test.h source/tests/floor_churn_test.h source/tests/floor_anchor_test.h \
   source/tests/bench_floor_fixture.h source/tests/mess_load_test.h $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -Wl,--wrap=md_parse -lm -o $@
@@ -115,12 +115,13 @@ build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $
 build/rec-writes-test: source/tests/rec_writes_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c source/tests/rec_async_test.h $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+build/rec-view-test: source/tests/rec_view_test.c source/tests/rec_async_test.h source/tests/rec_original_test.h \
+  $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
-	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure -pthread -lm -o $@
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure,--wrap=rf_text_bake -pthread -lm -o $@
 
 build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@

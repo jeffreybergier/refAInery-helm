@@ -6,20 +6,19 @@
 // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static int podcast_online(const App *a)
 {
-  return a->networked && !a->sync.rec_absent && a->sync.rec.state!=RF_UNAUTHORIZED &&
+  return a->networked && !a->sync.rec_absent && !podcast_rejected(a) &&
     (a->sync.rec.state==RF_CURRENT || a->media_status.connection==RF_MEDIA_CURRENT);
 }
 
 static int podcast_can_play(const App *a,const RFPodEpisode *e)
 {
-  if (!a->media_session || a->sync.rec.state==RF_UNAUTHORIZED || a->media_status.read_denied) return 0;
-  return e->file==POD_READY || (e->file!=POD_NO_AUDIO && podcast_online(a) &&
-    (e->retained || podcast_write_allowed(a,a->media_status.actions)));
+  if (!a->media_session || podcast_rejected(a)) return 0;
+  return e->file==POD_READY || (e->file!=POD_NO_AUDIO && podcast_online(a));
 }
 
 static int podcast_can_download(const App *a,const RFPodEpisode *e)
 {
-  return podcast_write_allowed(a,a->media_status.actions) && podcast_online(a) &&
+  return e->retained && podcast_online(a) &&
     (e->file==POD_NOT_SAVED || e->file==POD_FAILED || e->file==POD_STREAM);
 }
 
@@ -45,7 +44,7 @@ static void podcast_clock(char out[32],int64_t ms)
 static int podcast_picture(App *a,const char *id,const RFPodEpisode *e,int request)
 {
   char event[72],key[MEDIA_KEY_SIZE];
-  if (!rf_rec_id(e->artwork) || a->sync.rec.state==RF_UNAUTHORIZED || a->media_status.read_denied) return -1;
+  if (!rf_rec_id(e->artwork) || podcast_rejected(a)) return -1;
   snprintf(event,sizeof event,"podart:%s",e->artwork);
   if (rf_media_key_of(key,sizeof key,id,event,-1)) return -1;
   int slot=media_cache_find(a,key);
@@ -88,7 +87,7 @@ static void podcast_button(RFControls *pass,SDL_Rect bar,int columns,int slot,in
 
 static int podcast_can_queue(const App *a,const RFRecView *v)
 {
-  return v->valid && podcast_write_allowed(a,a->media_status.actions) &&
+  return v->valid && a->networked && !a->sync.rec_absent && !podcast_rejected(a) &&
     v->queue_version>=0 && (v->episode.ordinal>0 || v->episode.file!=POD_NO_AUDIO);
 }
 
@@ -112,8 +111,7 @@ static void podcast_notes_action(App *a,Pane *p,int id)
   RFRecView *v=&p->rec;
   if (id==ELEM_POD_PLAY) {
     if (!podcast_can_play(a,&v->episode)) return;
-    /* Offline, verify the local copy. Online, the worker can fetch retained
-     * audio for read-only profiles without asking REC to acquire it. */
+    /* Offline, verify the local copy before selecting shared playback. */
     if (!podcast_online(a)) {
       RFMediaCopy local;
       if (rf_podcast_copy(&a->store,p->thread,&local)!=1) {
@@ -129,7 +127,7 @@ static void podcast_notes_action(App *a,Pane *p,int id)
     if (!podcast_can_download(a,&v->episode)) return;
     p->notice=rf_podcast_request(&a->store,p->thread,0) ? "Download requested" : "Could not request download";
   } else {
-    if (!podcast_can_queue(a,v) || !podcast_write_allowed(a,media_grants(a))) return;
+    if (!podcast_can_queue(a,v)) return;
     const char *before="",*action=NULL;
     if (id==ELEM_POD_QUEUE) action=v->episode.ordinal ? "remove" : "enqueue";
     if (id==ELEM_POD_UP && *v->previous) { action="move"; before=v->previous; }

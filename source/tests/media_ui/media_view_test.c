@@ -30,29 +30,30 @@ static void exact_guarded_actions(void)
     .representation={"rec","rcf_a"},.revision="rv_local",.bytes=34},
     .rec_copy={.item={"rec","ytv_a"},.representation={"rec","rcf_a"},.revision="rv_remote",.bytes=48},
     .device_playable=1,.actions=~0u};
-  assert(!rf_media_ui_request(&request,0,RF_MEDIA_ITEMS,&row,RF_MEDIA_REC_REMOVE));
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_ITEMS,&row,RF_MEDIA_REC_REMOVE));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_UNCHECKED,RF_MEDIA_ITEMS,&row,RF_MEDIA_REC_REMOVE));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_REJECTED,RF_MEDIA_ITEMS,&row,RF_MEDIA_REC_REMOVE));
+  assert(rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_ITEMS,&row,RF_MEDIA_REC_REMOVE));
   assert(!strcmp(request.copy.revision,"rv_remote"));
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_ITEMS,&row,RF_MEDIA_DEVICE_REMOVE));
+  assert(rf_media_ui_request(&request,RF_ACCESS_REJECTED,RF_MEDIA_ITEMS,&row,RF_MEDIA_DEVICE_REMOVE));
   assert(!strcmp(request.copy.revision,"rv_local"));
   row.device_playable=0;
-  assert(!rf_media_ui_request(&request,~0u,RF_MEDIA_ITEMS,&row,RF_MEDIA_DEVICE_REMOVE));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_ITEMS,&row,RF_MEDIA_DEVICE_REMOVE));
   row=(RFMediaRow){.key={"rec","rcj_a"},.state=RF_MEDIA_JOB_PAUSED,.actions=~0u};
-  assert(!rf_media_ui_request(&request,~0u,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_REC_PAUSE));
-  assert(!rf_media_ui_request(&request,~0u,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_DEVICE_RESUME));
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_REC_RESUME));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_REC_PAUSE));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_DEVICE_RESUME));
+  assert(rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_REC_JOBS,&row,RF_MEDIA_REC_RESUME));
   assert(!strcmp(request.key.id,"rcj_a"));
   row=(RFMediaRow){.key={"rec","rch_a"},.basis="0:12",.actions=~0u};
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_HISTORY,&row,RF_MEDIA_HISTORY_REMOVE));
+  assert(rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_HISTORY,&row,RF_MEDIA_HISTORY_REMOVE));
   assert(!strcmp(request.basis,"0:12") && !strcmp(request.key.id,"rch_a"));
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_HISTORY,&row,RF_MEDIA_HISTORY_CLEAR));
+  assert(rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_HISTORY,&row,RF_MEDIA_HISTORY_CLEAR));
   assert(!strcmp(request.basis,"0:12") && !request.key.id[0]);
-  assert(!rf_media_ui_request(&request,~0u,RF_MEDIA_HISTORY,NULL,RF_MEDIA_HISTORY_CLEAR));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_HISTORY,NULL,RF_MEDIA_HISTORY_CLEAR));
   row=(RFMediaRow){.key={"rec","ytp_a"},.entry_count=2,.refresh=RF_MEDIA_REFRESH_INCOMPLETE,
     .actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE_PLAYLIST)};
-  assert(rf_media_ui_request(&request,~0u,RF_MEDIA_PLAYLISTS,&row,RF_MEDIA_ACQUIRE_PLAYLIST));
+  assert(rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_PLAYLISTS,&row,RF_MEDIA_ACQUIRE_PLAYLIST));
   row.actions=0; /* An unconfirmed list with the same status is not actionable. */
-  assert(!rf_media_ui_request(&request,~0u,RF_MEDIA_PLAYLISTS,&row,RF_MEDIA_ACQUIRE_PLAYLIST));
+  assert(!rf_media_ui_request(&request,RF_ACCESS_CONFIRMED,RF_MEDIA_PLAYLISTS,&row,RF_MEDIA_ACQUIRE_PLAYLIST));
 }
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-011, RF-SWT-MEDIA-HELM-012, RF-SWT-MEDIA-HELM-030, scope=range_end)
 

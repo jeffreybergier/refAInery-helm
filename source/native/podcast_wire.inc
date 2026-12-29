@@ -99,7 +99,7 @@ typedef struct {
 } PodChunk;
 
 static RFMediaResult pod_chunk(RFMediaLane *lane,const char *id,const char *ref,
-    const char *version,uint64_t offset,const PodSession *session,PodChunk *out)
+    const char *version,uint64_t offset,const PodSession *session,PodChunk *out,int *rejected)
 {
   RFResponse response={0};
   char wire[480];
@@ -121,6 +121,8 @@ static RFMediaResult pod_chunk(RFMediaLane *lane,const char *id,const char *ref,
       response=(RFResponse){bounded.status,(char *)body,bounded.length};
     } else { free(body); ok=0; }
   }
+  /* NOC uses 401 for credential failure. A 403 can reject a single intent. */
+  *rejected=ok && response.status==401;
   RFMediaResult r=pod_http(ok,response.status);
   if (r==RF_MEDIA_OK) {
     r=RF_MEDIA_CORRUPT;
@@ -148,13 +150,14 @@ static RFMediaResult pod_chunk(RFMediaLane *lane,const char *id,const char *ref,
   return r;
 }
 
-static RFMediaResult pod_release(RFMediaLane *lane,const PodSession *s)
+static RFMediaResult pod_release(RFMediaLane *lane,const PodSession *s,int *rejected)
 {
   char wire[320];
   snprintf(wire,sizeof wire,"{\"id\":\"%s\",\"ref\":\"%s\",\"session\":\"%s\",\"release\":true}",
     s->id,s->ref,s->token);
   RFResponse response={0};
   int ok=rf_noc_request_kind(&lane->noc,"/api/rec/play","rec-play",wire,&response);
+  if (rejected) *rejected=ok && response.status==401;
   RFMediaResult r=pod_http(ok,response.status);
   if (r==RF_MEDIA_OK) {
     cJSON *j=rf_media_wire_json(&response,1024);

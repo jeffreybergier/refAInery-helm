@@ -31,7 +31,7 @@ static unsigned device_actions(const RFMediaIntent *i)
       return BIT(DEVICE_PAUSE)|BIT(DEVICE_CANCEL);
     case RF_MEDIA_JOB_FAILED:
       /* Before an acquisition ACK there is nothing to retry. Cancel this
-       * intent; a fresh Download is subject to current admission and grants. */
+       * intent; a fresh Download requires authentication and eligibility. */
       return BIT(DEVICE_CANCEL)|((i->source.bytes || !strcmp(i->receipt,"ack")) &&
         strcmp(i->receipt,"corrupt") && strcmp(i->receipt,"denied") ? BIT(DEVICE_RETRY) : 0);
     default: return 0;
@@ -240,7 +240,7 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
 {
   const RFMediaKey *item=&intent->request.key;
   if (!rf_media_wire_key(item,"ytv_")) return RF_MEDIA_INVALID;
-  if (!lane->can_read) return RF_MEDIA_DENIED;
+  if (lane->access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_DENIED;
   for (RFMediaRecord *rec=lane->records;rec;rec=rec->next) {
     RFMediaIntent *i=&rec->value;
     if (!device(rec) || !same_key(&i->request.key,item)) continue;
@@ -261,11 +261,11 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
     if (rf_media_wire_copy(&row->rec_copy) && same_key(item,&row->rec_copy.item)) {
       intent->source=row->rec_copy; intent->acquisition=RF_MEDIA_JOB_COMPLETE;
     } else {
-      int available=row->source==RF_MEDIA_AVAILABLE;
+      int eligible=rf_media_can_attempt_acquisition(row->source);
       r=compatible_job(lane,intent,row);
       if (r==RF_MEDIA_MISSING) {
         intent->acquisition=RF_MEDIA_JOB_QUEUED;
-        r=!lane->can_write ? RF_MEDIA_DENIED : !available ? RF_MEDIA_MISSING : RF_MEDIA_OK;
+        r=eligible ? RF_MEDIA_OK : RF_MEDIA_MISSING;
       }
     }
     if (r==RF_MEDIA_OK) r=persist(lane,NULL,intent);
@@ -369,7 +369,7 @@ static RFMediaResult transfer(RFMediaLane *lane,RFMediaRecord *rec)
 
 RFMediaResult rf_media_device_step(RFMediaLane *lane,RFMediaRecord *rec,int *needs_catalog)
 {
-  if (!lane->can_read) return RF_MEDIA_DENIED;
+  if (lane->access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_DENIED;
   if (lane->cancelled(lane->context)) return RF_MEDIA_BUSY;
   RFMediaIntent i=rec->value;
   RFMediaRow *row=calloc(1,sizeof *row);
@@ -423,7 +423,6 @@ RFMediaResult rf_media_device_step(RFMediaLane *lane,RFMediaRecord *rec,int *nee
     return RF_MEDIA_PENDING; /* catalog polling waits for publication, not just the job receipt */
   }
   free(row);
-  if (!lane->can_write) return RF_MEDIA_DENIED;
   if (!i.frozen) {
     i.frozen=1;
     r=rf_media_record_save(lane,rec,&i);

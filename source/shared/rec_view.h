@@ -16,18 +16,15 @@ static int rec_header(const Pane *p) { return p->rec.podcast ? 6 : 4; }
 static int rec_can_mark(const App *a,const Pane *p,int bulk)
 {
 #ifdef RF_HELM_MEDIA
-  if (p->rec.podcast && !podcast_write_allowed(a,a->media_status.actions)) return 0;
+  if (p->rec.podcast && (a->sync.rec_absent || podcast_rejected(a))) return 0;
 #endif
-  return a->writable && a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
+  return a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
     (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.scope_cursor && p->count :
       p->workspace==REC_READER && (p->rec.podcast ? p->rec.present : p->rec.loaded));
 }
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
   if (!rec_can_mark(app,p,bulk)) return;
-#ifdef RF_HELM_MEDIA
-  if (p->rec.podcast && !podcast_write_allowed(app,media_grants(app))) return;
-#endif
   if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.scope_cursor : NULL)) {
     p->notice=bulk ? "List changed · Check it and retry" : p->rec.podcast ?
       "Could not queue played state" : "Could not queue reading state";
@@ -102,8 +99,8 @@ static void rec_reader(App *app,Pane *p)
   /* Only a deliberate News open can mark read; notes never do. */
   if (!v->podcast && loaded && v->automatic) {
     v->automatic=0;
-    if (!v->seen && app->writable && !strcmp(v->status,"Link only · Open original")) return;
-    if (!v->seen && app->writable) rec_mark(app,p,1,0);
+    if (!v->seen && !strcmp(v->status,"Link only · Open original")) return;
+    if (!v->seen) rec_mark(app,p,1,0);
   }
 }
 static int rec_cached_picture(App *app,const Pane *p,const char *url,int request)

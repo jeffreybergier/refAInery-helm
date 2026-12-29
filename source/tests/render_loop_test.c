@@ -353,7 +353,7 @@ int main(void)
   app->pane = &app->panes[LIST];
   app->pane->screen = LIST;
   app->pane->module = RF_FLOOR;
-  app->networked = app->writable = 1;
+  app->networked = 1;
   CHECK(list_top(app) == 44 && header_icon(app,0).y == 0);
   int pane_width = app->width;
   app->pane->roots=(RFRoots){.count=2,.ids={"gufo","astra"},.names={"GUFO","Astra"}};
@@ -417,8 +417,7 @@ int main(void)
   pointer(app, 2, find_button.x, find_button.y, 1);
   CHECK(app->pane->search_on && app->pane->pop_id == ELEM_NONE);
   app->pane->search_on = 0;
-  app->writable = 0;
-  CHECK(!box_for(app, ELEM_COMPOSER, &frame) && !compose_ready(app));
+  CHECK(box_for(app,ELEM_NEW_GOAL,&frame));
   app->pane->draft[0] = 0;
   app->pane->module = RF_MESS;
   CHECK(box_for(app, ELEM_SERVICE0 + 2, &frame) && frame.x + frame.w == find_button.x + find_button.w);
@@ -431,7 +430,7 @@ int main(void)
   SDL_Rect editor = composer_box(app), send = queue_box(app);
   CHECK(hit(app, editor.x, editor.y) == ELEM_NONE);
   CHECK(hit(app, send.x, send.y) == ELEM_NONE);
-  app->writable = app->pane->can_queue = 1;
+  app->pane->can_queue = 1;
   CHECK(box_for(app, ELEM_PICKER, &frame) && frame.y == find_button.y);
   SDL_Rect read;
   CHECK(!box_for(app, ELEM_MESS_READ, &read));
@@ -444,7 +443,7 @@ int main(void)
   CHECK(composer_box(app).y + composer_box(app).h <= frame.y);
   CHECK(detail_top(app) + area_height(app) <= composer_box(app).y);
   CHECK(hit(app, frame.x, frame.y) == ELEM_PICKER);
-  app->writable = app->pane->can_queue = 0;
+  app->pane->can_queue = 0;
   app->pane->module = RF_FLOOR;
   app->pane->session_detail = 1;
   CHECK(!box_for(app, ELEM_TOOL0, &frame) && !box_for(app, ELEM_TOOL0 + 2, &frame));
@@ -737,7 +736,7 @@ int main(void)
   wheel_at(app,100,0,-3);
   CHECK(app->pane->lv.pos==behind);
   CHECK(input(app,app->window,&dismiss) && !app->pane->picker_view && app->leaf==DETAIL);
-  app->pane->can_cancel=app->writable=1;
+  app->pane->can_cancel=1;
   strcpy(app->pane->request_id,"fixture-goal");
   activate_control(app,ELEM_MORE);
   activate_control(app,ELEM_TOOL0+2);
@@ -752,7 +751,7 @@ int main(void)
   confirmation(app,&confirm);
   CHECK(!confirm.result);
   CHECK(input(app,app->window,&dismiss) && !pane_layer(app->pane));
-  app->pane->can_cancel=app->writable=0;
+  app->pane->can_cancel=0;
   app->pane->request_id[0]=0;
   app->pane->reply_open=1;
   strcpy(app->pane->reply_body,"A short quote");
@@ -1206,7 +1205,7 @@ int main(void)
   activate_control(app,ELEM_BACK);
   activate_control(app,ELEM_FLOOR);
   CHECK(app->leaf==LIST && app->pane->module==RF_FLOOR);
-  app->networked = app->writable = 1;
+  app->networked = 1;
   app->pane->q = (RFSessionQuery){0};
   /* Retina: the drawable spans the screen, the content starts below the
    * status bar. The same touch must reach the same row with a keyboard. */
@@ -1258,8 +1257,7 @@ int main(void)
   CHECK(rf_store_session(&app->store, &child) == SQLITE_OK);
   sessions_rebuild(app);
   CHECK(app->pane->count == 70);
-  /* Find is a native editor even without permission to submit goals. */
-  app->writable = 0;
+  /* Find is a native editor, not a goal composer. */
   strcpy(app->pane->draft, "keep goal");
   activate_control(app, ELEM_FIND);
   CHECK(editor_visible(app) && !compose_ready(app));
@@ -1279,7 +1277,6 @@ int main(void)
   CHECK(!editor_visible(app) && app->pane->count == 70 && !app->pane->search[0]);
   CHECK(!strcmp(app->pane->draft, "keep goal"));
   app->pane->draft[0] = 0;
-  app->writable = 1;
   int index = 0;
   while (index < app->pane->count && !app->pane->smodel.units[index].has_session) ++index;
   CHECK(index < app->pane->count);

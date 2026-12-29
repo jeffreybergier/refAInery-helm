@@ -169,17 +169,18 @@ static void check_podcasts(App *a)
   assert(rec_collection_position(&a->store,"unplayed",EP2,1)==-1);
 
 #ifdef RF_HELM_MEDIA
+  int queued,unknown,failed,initial;
+  assert(rf_store_outbox_counts(&a->store,&initial,&unknown,&failed)==SQLITE_OK);
   assert(go(a,HOME)); select_screen(a);
   RFRoute route;
   assert(rf_route_parse("/rec/podcasts/items/" ITEM,&route));
   assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
   Pane *notes=a->pane;
-  int queued,unknown,failed;
   assert(notes->rec.podcast && notes->rec.loaded && !notes->rec.seen && !notes->rec.automatic);
   assert(notes->rec.episode.file==POD_CHECKING); /* Index-only rows are not playable copies. */
   char url[RF_URL_SIZE];
   assert(navigation_url(notes,url) && !strcmp(url,"/rec/podcasts/items/" ITEM));
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
   activate_control(a,ELEM_BACK);
   assert(a->pane->rec.podcast && !strcmp(a->pane->thread,"all"));
   a->pane->lv.pos=60.0*rec_collection_position(&a->store,"all",ITEM,1);
@@ -187,16 +188,16 @@ static void check_podcasts(App *a)
   int rank=rec_collection_position(&a->store,"all",ITEM,1);
   activate_control(a,ELEM_ROWS+rank); /* Open notes with an explicit tap. */
   assert(a->pane->workspace==REC_READER && !a->pane->rec.seen);
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
-  a->writable=0;
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
+  a->sync.rec.state=RF_UNAUTHORIZED;
   activate_control(a,ELEM_REC_READ);
   activate_control(a,ELEM_POD_QUEUE);
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
-  a->writable=1;
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
+  a->sync.rec.state=RF_OFFLINE;
   assert(!sqlite3_exec(a->store.db,"UPDATE rec_pod_state SET version=8",NULL,NULL,NULL));
   activate_control(a,ELEM_POD_UP); /* Reject a move from the stale version-7 pane. */
   assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,EP2));
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==initial);
   prepare_rows(a);
   activate_control(a,ELEM_POD_UP);
   assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,ITEM));
@@ -243,7 +244,7 @@ int main(void)
 {
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
   App *a=calloc(1,sizeof *a); assert(a);
-  a->pane=a->panes; a->networked=a->writable=1;
+  a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);
   a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
   a->theme=&rf_after_hours; layout(a,a->window);
@@ -316,10 +317,11 @@ int main(void)
   activate_control(a,ELEM_REC_READ);
   assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
   activate_control(a,ELEM_BACK);assert(a->pane->workspace==REC_ITEMS);
-  a->writable=0;
+  /* Reopening a cached article is an intentional read even while offline. */
   activate_control(a,ELEM_ROWS); prepare_rows(a);
-  assert(!a->pane->rec.seen && a->pane->rec.loaded);
-  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  assert(a->pane->rec.seen && a->pane->rec.loaded);
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==3);
+  activate_control(a,ELEM_REC_READ);
   activate_control(a,ELEM_BACK); activate_control(a,ELEM_BACK);
   assert(sqlite3_exec(a->store.db,"INSERT INTO rec_folders VALUES(0,'" SRC "','parent','日本',''),"
     "(0,'" SRC "','" CHILD "','News','parent');"
@@ -329,7 +331,6 @@ int main(void)
   assert(a->pane->count==6 && a->pane->rec.rows[0].unread==5001);
   assert(!strcmp(a->pane->rec.rows[3].title,"日本") && !strcmp(a->pane->rec.rows[4].title,"日本 / News"));
   assert(a->pane->rec.rows[4].unread==5001);
-  a->writable=1;
   assert(rf_store_cursor_set(&a->store,RF_REC,"00000000-0000-0000-0000-000000000001:9")==SQLITE_OK);
   activate_control(a,ELEM_ROWS+4);
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_REC_READ);

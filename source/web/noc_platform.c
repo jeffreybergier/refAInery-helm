@@ -53,7 +53,6 @@ int rf_noc_profile_load(RFNocProfile *profile, const char *prefs)
   (void)prefs;
   if (!EM_ASM_INT({ return Module.nocEnabled ? 1 : 0; })) return 0;
   if (!EM_ASM_INT({ return Module.nocContext ? 1 : 0; })) return -1;
-  profile->writable = EM_ASM_INT({ return Module.nocContext.writes === true ? 1 : 0; });
   memcpy(profile->db, "/cache/helm.sqlite", sizeof "/cache/helm.sqlite");
   return 1;
 }

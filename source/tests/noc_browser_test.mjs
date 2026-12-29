@@ -34,7 +34,7 @@ test('quota retry preserves the whole dirty batch and holds dependent flushes', 
   assert.deepEqual(batches.at(-1).sort((a, b) => a[0] - b[0]), [[0, 1], [64, 4], [127, 3]]);
 });
 
-const context = {cacheScope: 'a'.repeat(64), writes: true};
+const context = {cacheScope: 'a'.repeat(64)};
 
 test('browser transports shared C intents with credential scope, including FLOOR 202 receipts', async t => {
   const calls = [];
@@ -43,7 +43,7 @@ test('browser transports shared C intents with credential scope, including FLOOR
   });
   const send = (path, ctx, intent) => readNoc(path, 100, () => {}, ctx, '{}', intent);
   assert.equal((await send('/api/requests', context)).ok, false);
-  assert.equal((await send('/api/mess/send', {...context, writes: false}, 'mess-send')).ok, false);
+  assert.equal((await send('/api/mess/send', {}, 'mess-send')).ok, false);
   assert.equal((await send('/api/mess/send', undefined, 'mess-send')).ok, false);
   for (const [route, kind] of [['/api/mess/send','mess-send'], ['/api/requests','submit']]) {
     const result = await send(route, context, kind);
@@ -57,11 +57,11 @@ test('browser transports shared C intents with credential scope, including FLOOR
   assert.equal(calls.length, 2);
 });
 
-test('podcast POST forwards the NOC intent and retained audio GET needs only read access', async t => {
+test('podcast requests share one credential scope and forward the operation intent', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
-  const readOnly = {...context, writes: false};
   for (const [route, intent] of [['/api/rec/play','rec-play'], ['/api/rec/podcast','rec-podcast']]) {
-    assert.equal((await readNoc(route, 100, () => {}, readOnly, '{}', intent)).ok, false);
+    assert.equal((await readNoc(route, 100, () => {}, undefined, '{}', intent)).ok, false);
+    assert.equal((await readNoc(route, 100, () => {}, context, '{}')).ok, false);
     assert.equal((await readNoc(route, 100, () => {}, context, '{}', intent)).ok, true);
     const [path, init] = fetch.mock.calls.at(-1).arguments;
     assert.equal(path, route);
@@ -71,7 +71,7 @@ test('podcast POST forwards the NOC intent and retained audio GET needs only rea
   }
   assert.equal(fetch.mock.callCount(), 2);
   const retained = `/api/rec/audio?id=${'a'.repeat(64)}&ref=${'b'.repeat(64)}&offset=0&length=196608&version=`;
-  assert.equal((await readMedia(retained, null, null, 100, readOnly)).status, 200);
+  assert.equal((await readMedia(retained, null, null, 100, context)).status, 200);
   const [path, init] = fetch.mock.calls.at(-1).arguments;
   assert.equal(path, retained);
   assert.equal(init.method, 'GET');

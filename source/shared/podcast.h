@@ -2,7 +2,7 @@
 #define RF_PODCAST_H
 #include "store.h"
 
-/* Writable clients only. Returns nonzero once the durable intention commits.
+/* Returns nonzero once the durable intention commits for this cache.
  * checkpoint uses position_ms; enqueue/remove/move use the observed
  * rec_pod_state.version (never silently rebased); move inserts before
  * before_id (empty means tail).

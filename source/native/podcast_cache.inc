@@ -343,14 +343,10 @@ static int pod_stream(PodCache *cache,RFMediaLane *lane,PodFile *f,uint64_t tota
   return pod_save_change(cache,&lane->db,f);
 }
 
-static void pod_step(PodCache *cache,RFMediaLane *lane,PodFile *f,PodEpisode *p,int64_t now,int read_denied)
+static void pod_step(PodCache *cache,RFMediaLane *lane,PodFile *f,int64_t now,int *rejected)
 {
   RFStore *db=&lane->db;
-  if (read_denied || (f->mode==POD_PLAY && !lane->can_write && !pod_retained(p,now))) {
-    pod_mark(cache,db,f,RF_MEDIA_DENIED,now);
-    return;
-  }
-  int use_play=f->mode==POD_PLAY && lane->can_write;
+  int use_play=f->mode==POD_PLAY;
   if (pod_has_copy(f) && (strcmp(cache->checked_id,f->id) || strcmp(cache->checked_version,f->version) ||
       cache->checked_at!=f->received) && !pod_stat(cache,lane,f,now)) return;
   if (pod_complete(f)) return;
@@ -364,7 +360,7 @@ static void pod_step(PodCache *cache,RFMediaLane *lane,PodFile *f,PodEpisode *p,
     uuid(cache->session.token);
     strcpy(cache->session.id,f->id); strcpy(cache->session.ref,f->ref);
   }
-  RFMediaResult r=pod_chunk(lane,f->id,f->ref,f->version,f->received,use_play ? &cache->session : NULL,chunk);
+  RFMediaResult r=pod_chunk(lane,f->id,f->ref,f->version,f->received,use_play ? &cache->session : NULL,chunk,rejected);
   /* A reply is not authority to publish. Re-read the staged-out committed
    * view, device network policy and originating pin before touching bytes. */
   now=pod_now();
@@ -416,7 +412,7 @@ done:
   free(chunk);
 }
 
-static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network_turn,int read_denied,int reset)
+static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network_turn,int reset,int *rejected)
 {
   RFStore *db=&lane->db;
   if (!cache->schema && !(cache->schema=pod_schema(db))) return 0;
@@ -446,30 +442,33 @@ static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network
   if (!s || sqlite3_step(s)!=SQLITE_ROW) { sqlite3_finalize(s); return cache->changed; }
   cache->allow_other=sqlite3_column_int(s,0);
   sqlite3_finalize(s);
-  if (foreground && network_turn) {
+  /* REC audio can be configured independently of video. With no catalog
+   * snapshot the authenticated podcast endpoint still decides admission. */
+  if (lane->access==RF_ACCESS_REJECTED) cache->session=(PodSession){0};
+  else if (foreground && network_turn) {
     PodFile f={0}; PodEpisode p={0};
     int have=pod_next(cache,db,now,&f,&p);
     if (*cache->session.token && (!have || f.mode!=POD_PLAY || strcmp(f.id,cache->session.id) ||
-        strcmp(f.ref,cache->session.ref) || !lane->can_write)) {
+        strcmp(f.ref,cache->session.ref))) {
       /* Preserve a pin while that episode waits for REC/backoff. Release once
        * complete, cancelled or obsolete; REC also expires abandoned sessions. */
       PodFile holding={0}; PodEpisode current={0};
       if (pod_file(db,cache->session.id,&holding)!=1 || pod_episode(db,holding.id,&current)!=1 ||
           strcmp(holding.ref,cache->session.ref) || !pod_can_transfer(cache,&holding,&current,now) ||
-          pod_complete(&holding) || !lane->can_write || (have && f.mode==POD_PLAY)) {
-        if (lane->can_write) (void)pod_release(lane,&cache->session);
+          pod_complete(&holding) || (have && f.mode==POD_PLAY)) {
+        (void)pod_release(lane,&cache->session,rejected);
         cache->session=(PodSession){0};
         return 1;
       }
     }
-    if (have && (!read_denied || f.mode!=POD_AUTO)) { pod_step(cache,lane,&f,&p,now,read_denied); return 1; }
+    if (have) { pod_step(cache,lane,&f,now,rejected); return 1; }
   }
   return cache->changed;
 }
 
 static void pod_stop(PodCache *cache,RFMediaLane *lane)
 {
-  if (*cache->session.token && lane->can_write) (void)pod_release(lane,&cache->session);
+  if (*cache->session.token && lane->access!=RF_ACCESS_REJECTED) (void)pod_release(lane,&cache->session,NULL);
   /* The app unloaded the player before stopping this worker. Clean up any
    * released temporary disk copy even if the next sweep has not run yet. */
   char after[65]={0};

@@ -37,7 +37,7 @@ static void rec_invalidate(App *);
 static const char *media_connection(const App *app)
 {
   if (!app->media_worker) return "Media service unavailable";
-  if (app->media_status.read_denied) return "REC access denied · Local files only";
+  if (app->media_status.access==RF_ACCESS_REJECTED) return "REC access denied · Local files only";
   switch (app->media_status.connection) {
     case RF_MEDIA_CURRENT: return "REC projection current";
     case RF_MEDIA_STALE_REMOTE: return "Offline or sync failed · Cached REC catalog";
@@ -85,17 +85,14 @@ static void media_line(RFMediaPane *v,RFMediaLineKind kind,int value,int source,
 static void media_info(RFMediaPane *v,const char *title,const char *sub)
 { media_line(v,MV_INFO,0,-1,title,sub); }
 
-/* A read-only profile can issue device-only operations when the worker grants
- * them. Never substitute app->writable for that operation-specific mask. */
-static unsigned media_grants(App *app)
-{ return app->media_worker && !app->media_closing ? rf_media_worker_status(app->media_worker).actions : 0; }
-
-static int podcast_write_allowed(const App *app,unsigned grants)
+/* Credential rejection is not the same as an unavailable connection.
+ * The podcast outbox is independent of the video catalog. */
+static int podcast_rejected(const App *app)
 {
-  return app->networked && app->writable && app->sync.rec.state!=RF_UNAUTHORIZED &&
-    (grants&RF_MEDIA_ACTION_BIT(RF_MEDIA_SEND_OBSERVATION));
+  return app->sync.rec.state==RF_UNAUTHORIZED || app->media_status.access==RF_ACCESS_REJECTED ||
+    (app->media_worker && !app->media_closing &&
+      rf_media_worker_status(app->media_worker).access==RF_ACCESS_REJECTED);
 }
-
 static int media_reclaims_unusable(const RFMediaRow *row,RFMediaAction action)
 {
   return action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
@@ -107,11 +104,11 @@ static void media_action(App *app,RFMediaPane *v,RFMediaTable table,int index,RF
 {
   RFMediaRequest request;
   const RFMediaRow *row=index>=0 ? &v->rows[index] : NULL;
-  if (rf_media_ui_request(&request,app->media_status.actions,table,row,action)) {
+  if (rf_media_ui_request(&request,app->media_status.access,table,row,action)) {
     const char *hint=app->media_ticket ? "Waiting for acceptance…" :
       v->armed==(int)action+1 ? "Tap again to confirm" :
       app->media_status.connection==RF_MEDIA_STALE_REMOTE &&
-      !(action>=RF_MEDIA_DEVICE_PAUSE && action<=RF_MEDIA_DEVICE_REMOVE) ? "Requires REC connectivity to settle" : NULL;
+      !rf_media_local_action(action) ? "Requires REC connectivity to settle" : NULL;
     if (!hint && action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
         !row->entry.copy.bytes && !row->job.id[0]) hint="Cancel, then choose Download again";
     media_line(v,MV_ACTION,action,index,media_reclaims_unusable(row,action) ?
@@ -157,7 +154,7 @@ static void media_art_take(App *app)
       if (!rf_media_ui_key_equal(&app->media_art[slot].key,&key)) continue;
       app->media_art[slot].pending=0;
       app->dirty=1; /* An admission slot just opened for other visible rows. */
-      if (result==RF_MEDIA_OK && (app->media_status.actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD)) &&
+      if (result==RF_MEDIA_OK && app->media_status.access==RF_ACCESS_CONFIRMED &&
           pixels && w>0 && w<=512 && h>0 && h<=512) {
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
         rf_media_platform_artwork((unsigned)slot,&key,pixels,w,h);
@@ -302,7 +299,7 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
     return;
   }
   if (!app->media_store) { media_info(v,"Media catalog unavailable",media_connection(app)); return; }
-  int denied=app->media_status.read_denied;
+  int denied=app->media_status.access==RF_ACCESS_REJECTED;
   if (denied && v->table!=RF_MEDIA_DEVICE_COPIES && v->table!=RF_MEDIA_DEVICE_JOBS && v->table!=RF_MEDIA_ITEMS)
     return;
   RFMediaResult result=RF_MEDIA_OK;
@@ -373,7 +370,7 @@ static int media_local_ready(const App *app)
 static int media_sync_read(App *app,RFMediaPane *v)
 {
   memset(&v->rows[MEDIA_SYNC_ROW],0,sizeof v->rows[MEDIA_SYNC_ROW]);
-  return app->media_store && !app->media_status.read_denied && rf_media_store_get(app->media_store,RF_MEDIA_SYNC,&RF_MEDIA_SYNC_KEY,
+  return app->media_store && app->media_status.access!=RF_ACCESS_REJECTED && rf_media_store_get(app->media_store,RF_MEDIA_SYNC,&RF_MEDIA_SYNC_KEY,
     &v->rows[MEDIA_SYNC_ROW])==RF_MEDIA_OK;
 }
 
@@ -457,11 +454,11 @@ static unsigned media_item_jobs(App *app,RFMediaPane *v)
   RFMediaRow *item=&v->rows[0];
   RFMediaRow *rec=&v->rows[MEDIA_REC_JOB_ROW], *device=&v->rows[MEDIA_DEVICE_JOB_ROW];
   unsigned hide=0;
-  if (!app->media_status.read_denied && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,1,rec)==RF_MEDIA_OK) {
+  if (app->media_status.access!=RF_ACCESS_REJECTED && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,1,rec)==RF_MEDIA_OK) {
     media_job_link(v,RF_MEDIA_REC_JOBS,MEDIA_REC_JOB_ROW);
     item->actions|=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD); /* can join without another REC write */
     hide|=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE);
-  } else if (!app->media_status.read_denied && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,0,rec)==RF_MEDIA_OK) {
+  } else if (app->media_status.access!=RF_ACCESS_REJECTED && rf_media_store_item_job(app->media_store,RF_MEDIA_REC_JOBS,&item->key,0,rec)==RF_MEDIA_OK) {
     media_job_link(v,RF_MEDIA_REC_JOBS,MEDIA_REC_JOB_ROW);
     if (rec->state==RF_MEDIA_JOB_FAILED || rec->state==RF_MEDIA_JOB_CANCELLED)
       hide|=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE);
@@ -510,7 +507,7 @@ static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
   if (table==RF_MEDIA_DEVICE_JOBS) {
     char progress[128];
     RFMediaRow *rec=&v->rows[1];
-    if (!app->media_status.read_denied && !r->entry.copy.revision[0] && r->job.id[0] &&
+    if (app->media_status.access!=RF_ACCESS_REJECTED && !r->entry.copy.revision[0] && r->job.id[0] &&
         rf_media_store_get(app->media_store,RF_MEDIA_REC_JOBS,&r->job,rec)==RF_MEDIA_OK) {
       media_info(v,"REC acquisition",media_job(rec->state));
       media_job_progress(progress,sizeof progress,rec);
@@ -615,7 +612,7 @@ static void media_prepare(App *app)
       for (size_t i=0;i<SDL_arraysize(media_downloads);i++)
         media_line(v,MV_TABLE,media_downloads[i].table,-1,media_downloads[i].title,NULL);
     } else {
-      if (p->media_route==LINK_REC_YOUTUBE || app->media_status.read_denied ||
+      if (p->media_route==LINK_REC_YOUTUBE || app->media_status.access==RF_ACCESS_REJECTED ||
           (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
       if (p->media_route==LINK_REC_YOUTUBE || p->media_route==LINK_REC_PLAYLIST) {
@@ -634,7 +631,7 @@ static void media_prepare(App *app)
           media_action(app,v,RF_MEDIA_PLAYLISTS,0,RF_MEDIA_ACQUIRE_PLAYLIST);
           if (v->count==1 && !v->after.key.id[0]) media_info(v,
             v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT ? "Empty playlist" : "No confirmed entries",NULL);
-        } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && !app->media_status.read_denied) media_info(v,v->after.key.id[0] ? "End of list" :
+        } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,v))
@@ -720,7 +717,8 @@ static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
   RFMediaAction action=(RFMediaAction)line.value;
   RFMediaRequest request;
   const RFMediaRow *row=line.source>=0 ? &v->rows[line.source] : NULL;
-  if (!rf_media_ui_request(&request,media_grants(app),v->table,row,action)) {
+  if (!app->media_worker || app->media_closing ||
+      !rf_media_ui_request(&request,rf_media_worker_status(app->media_worker).access,v->table,row,action)) {
     media_notice(app,"Media action unavailable"); return;
   }
   int confirm=action==RF_MEDIA_REC_REMOVE || action==RF_MEDIA_DEVICE_REMOVE ||
@@ -802,13 +800,13 @@ static void podcast_play(App *app,const char *id)
 static RFMediaResult media_podcast_prepare(void *context,const RFMediaEntry *e,RFMediaCopy *out,int request)
 {
   App *app=context;
-  if (app->sync.rec.state==RF_UNAUTHORIZED || app->media_status.read_denied) return RF_MEDIA_DENIED;
+  if (podcast_rejected(app)) return RF_MEDIA_DENIED;
   const char *id=e->label.item.id;
   int copied=rf_podcast_copy(&app->store,id,out);
   if (copied==1) return RF_MEDIA_OK;
   if (request) {
-    /* The local request is not a NOC mutation. The worker may fetch retained
-     * audio via GET with read access; only NOC write access allows POST Play. */
+    /* The worker sends the explicit Play intent. Automatic or manual
+     * downloads use the retained-audio endpoint instead. */
     return rf_podcast_request(&app->store,id,1) ? RF_MEDIA_PENDING : RF_MEDIA_MISSING;
   }
   return copied<0 ? RF_MEDIA_MISSING : RF_MEDIA_PENDING;
@@ -923,12 +921,13 @@ static RFMediaResult media_observe(void *context,const RFMediaObservation *obser
 {
   App *app=context;
   if (!strcmp(observation->item.scope,"podcast")) {
-    if (!podcast_write_allowed(app,media_grants(app))) return RF_MEDIA_OK;
-    RFMediaResult result=rf_podcast_player_intent(&app->store,1,observation);
+    if (!app->networked || app->sync.rec_absent || podcast_rejected(app)) return RF_MEDIA_OK;
+    RFMediaResult result=rf_podcast_player_intent(&app->store,observation);
     if (result==RF_MEDIA_OK && observation->kind==RF_MEDIA_OBS_COMPLETE) rec_invalidate(app);
     return result;
   }
-  if (!app->media_worker || !(media_grants(app)&RF_MEDIA_ACTION_BIT(RF_MEDIA_SEND_OBSERVATION))) return RF_MEDIA_OK;
+  if (!app->media_worker || app->media_closing ||
+      rf_media_worker_status(app->media_worker).access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_OK;
   RFMediaObservation captured=*observation;
   rf_media_worker_capture_view(app->media_store,&captured);
   RFMediaResult result=rf_media_worker_observe(app->media_worker,&captured);
@@ -1035,14 +1034,14 @@ static void media_update(App *app)
     RFMediaWorkerStatus status=rf_media_worker_status(app->media_worker);
     RFMediaWorkerStatus old=app->media_status;
     app->media_status=status;
-    if (status.read_denied && !old.read_denied) media_forget_art(app);
+    if (status.access==RF_ACCESS_REJECTED && old.access!=RF_ACCESS_REJECTED) media_forget_art(app);
     if (status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) {
       for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
         if (!app->media_art[i].texture && !app->media_art[i].pending) app->media_art[i].key=(RFMediaKey){0};
       }
     }
-    if (status.revision!=old.revision || status.actions!=old.actions || status.connection!=old.connection ||
-        status.device_ready!=old.device_ready || status.read_denied!=old.read_denied ||
+    if (status.revision!=old.revision || status.access!=old.access || status.connection!=old.connection ||
+        status.device_ready!=old.device_ready ||
         status.error!=old.error || status.usage.committed!=old.usage.committed || status.usage.partial!=old.usage.partial) {
       for (int i=LIST;i<=app->leaf;i++) if (app->panes[i].media) app->panes[i].media->armed=0;
       media_invalidate(app);

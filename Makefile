@@ -100,8 +100,12 @@ build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c sourc
 build/rec-test: source/tests/rec_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c source/native/noc_media.c $(GFX) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DRF_NOC_CLIENT $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -lm -o $@
+build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+  $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
+  source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
 build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@

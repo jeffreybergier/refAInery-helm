@@ -94,11 +94,11 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   assert(shows(app,"Media unavailable"));
   assert(go(app,HOME));
   assert(rf_route_parse(second,&route));
-  app->media_status.read_denied=1;
+  app->media_status.access=RF_ACCESS_REJECTED;
   assert(navigation_start(app,&route)==1);
   assert(shows(app,"Media unavailable"));
   assert(!shows(app,"Local video"));
-  app->media_status.read_denied=0;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
   assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
   for (size_t i=0;i<SDL_arraysize(moved);i++) moved[i].ordinal=original_order[i];
   assert(rf_media_store_apply(projector,reorder,SDL_arraysize(reorder),NULL)==RF_MEDIA_OK);
@@ -144,10 +144,10 @@ static void navigate_and_play(App *app)
   address(app,"/rec");
   choose(app,MV_ROUTE,LINK_REC_DOWNLOADS);
   choose(app,MV_TABLE,RF_MEDIA_DEVICE_JOBS);
-  app->media_status.actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_CANCEL);
+  app->media_status.access=RF_ACCESS_REJECTED;
   choose(app,MV_ROW,0);
   assert(shows(app,"Remove unusable file from This Device"));
-  app->media_status.actions=0;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
   activate_control(app,ELEM_BACK);
   activate_control(app,ELEM_BACK);
   activate_control(app,ELEM_BACK);
@@ -155,9 +155,7 @@ static void navigate_and_play(App *app)
   address(app,"/rec/news");
   activate_control(app,ELEM_BACK);
   choose(app,MV_ROUTE,LINK_REC_HISTORY);
-  app->media_status.actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_HISTORY_CLEAR);
   assert(shows(app,"Clear REC history"));
-  app->media_status.actions=0;
   activate_control(app,ELEM_BACK);
   choose(app,MV_ROUTE,LINK_REC_YOUTUBE);
   assert(shows(app,"Watch Later"));
@@ -436,7 +434,7 @@ static void reusable_player(App *app,RFMediaDisk *disk,const char *audio,const c
 }
 // @relation(RF-SWT-MEDIA-HELM-015, scope=range_end)
 
-static void read_only_podcast_play(App *app)
+static void podcast_play_and_rejection(App *app)
 {
   /* Stop the fixture worker before selecting the episode so the request
    * remains pending in the real mailbox while we poll it. */
@@ -460,17 +458,19 @@ static void read_only_podcast_play(App *app)
   const char *id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   char *seed=sqlite3_mprintf("INSERT INTO rec_sources(stage,id,title,active) VALUES(0,'audio','Show',0);"
     "INSERT INTO rec_shows VALUES(0,'audio','Show',1,1);"
-    "INSERT INTO rec_items(stage,id,source,title,read) VALUES(0,%Q,'audio','Read-only audio',0);"
+    "INSERT INTO rec_items(stage,id,source,title,read) VALUES(0,%Q,'audio','Podcast audio',0);"
     "INSERT INTO rec_podcasts(stage,id,ref,eligible) VALUES(0,%Q,%Q,1)",id,id,id);
   assert(seed && sqlite3_exec(app->store.db,seed,NULL,NULL,NULL)==SQLITE_OK);
   sqlite3_free(seed);
-  app->writable=0;
   app->sync.rec.state=RF_CURRENT;
   Pane *notes=app->pane;
   strcpy(notes->thread,id);
   rec_podcast_selected(&app->store,&notes->rec,id);
   assert(podcast_can_play(app,&notes->rec.episode));
-  assert(!podcast_can_download(app,&notes->rec.episode));
+  assert(podcast_can_download(app,&notes->rec.episode));
+  RFPodEpisode expired=notes->rec.episode;
+  expired.retained=0;
+  assert(podcast_can_play(app,&expired) && !podcast_can_download(app,&expired));
   rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
     .prepare=media_podcast_prepare,.next=media_podcast_next,.pin=media_podcast_pin});
   podcast_notes_action(app,notes,ELEM_POD_PLAY);
@@ -485,14 +485,21 @@ static void read_only_podcast_play(App *app)
   assert(sqlite3_column_int(s,0)==1);
   sqlite3_finalize(s);
 
-  /* A native profile can be configured with a token without having server
-   * write authorization. Verified read-only playback must not queue writes. */
-  app->writable=1;
+  /* Rejection prevents new local overlays; a transport outage does not. */
+  app->sync.rec.state=RF_UNAUTHORIZED;
+  assert(!podcast_can_play(app,&notes->rec.episode));
+  assert(!podcast_can_download(app,&notes->rec.episode));
   RFMediaObservation complete={.kind=RF_MEDIA_OBS_COMPLETE,.item={.scope="podcast"}};
   strcpy(complete.item.id,id);
   assert(media_observe(app,&complete)==RF_MEDIA_OK);
   assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM rec_pod_pending",-1,&s,NULL)==SQLITE_OK);
   assert(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==0);
+  sqlite3_finalize(s);
+  app->sync.rec.state=RF_OFFLINE;
+  assert(!podcast_can_download(app,&notes->rec.episode));
+  assert(media_observe(app,&complete)==RF_MEDIA_OK);
+  assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM rec_pod_pending",-1,&s,NULL)==SQLITE_OK);
+  assert(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==1);
   sqlite3_finalize(s);
 }
 
@@ -534,7 +541,7 @@ int main(int argc,char **argv)
   occurrence_round_trip(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
   lost_copy_in_foreground(app,disk,dbpath);
-  read_only_podcast_play(app);
+  podcast_play_and_rejection(app);
   media_stop(app);
   int drained=0;
   for (int n=0;n<500 && !(drained=media_drain(app));++n) SDL_Delay(10);

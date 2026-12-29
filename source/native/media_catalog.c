@@ -197,7 +197,7 @@ static int sync(const cJSON *j,Walk *w,RFMediaRow *row)
   return 1;
 }
 
-static int video(const cJSON *j,RFMediaRow *row,uint64_t epoch,unsigned actions)
+static int video(const cJSON *j,RFMediaRow *row,uint64_t epoch)
 {
   RFMediaEntry *entry=&row->entry;
   entry->label.item=row->key;
@@ -226,12 +226,12 @@ static int video(const cJSON *j,RFMediaRow *row,uint64_t epoch,unsigned actions)
   entry->bookmark_ms=!row->completed && duration>480000 && position>=0 && position*10>duration &&
     position*10<duration*9 ? position : -1;
   snprintf(entry->viewing_basis,sizeof entry->viewing_basis,"%" PRIu64 ":%" PRIu64,version,epoch);
-  if (row->rec_copy.bytes || ((actions&BIT(ACQUIRE)) && row->source==RF_MEDIA_AVAILABLE)) row->actions|=actions&BIT(DEVICE_DOWNLOAD);
-  if (row->source==RF_MEDIA_AVAILABLE) row->actions|=actions&BIT(ACQUIRE);
+  if (rf_media_can_attempt_acquisition(row->source)) row->actions|=BIT(ACQUIRE);
+  if (row->rec_copy.bytes || (row->actions&BIT(ACQUIRE))) row->actions|=BIT(DEVICE_DOWNLOAD);
   return 1;
 }
 
-static int job(const cJSON *j,RFMediaRow *row,unsigned actions)
+static int job(const cJSON *j,RFMediaRow *row)
 {
   int n=OPTION(FIELD("state"),"queued","downloading","processing","paused","completed","failed","cancelled");
   int64_t total, eta;
@@ -249,9 +249,8 @@ static int job(const cJSON *j,RFMediaRow *row,unsigned actions)
   row->job=row->key;
   row->error=is(failure,"no_space") ? RF_MEDIA_SPACE : is(failure,"unavailable") ? RF_MEDIA_MISSING :
     is(failure,"blocked") ? RF_MEDIA_DENIED : !cJSON_IsNull(failure) ? RF_MEDIA_IO : RF_MEDIA_OK;
-  unsigned allowed=n<=2 ? BIT(REC_PAUSE)|BIT(REC_CANCEL) : n==3 ? BIT(REC_RESUME)|BIT(REC_CANCEL) :
+  row->actions=n<=2 ? BIT(REC_PAUSE)|BIT(REC_CANCEL) : n==3 ? BIT(REC_RESUME)|BIT(REC_CANCEL) :
     n>=5 ? BIT(REC_RETRY) : 0;
-  row->actions=actions&allowed;
   return 1;
 }
 
@@ -265,7 +264,7 @@ static unsigned kind(const cJSON *j)
   return n<0 ? 0u : 4u+(unsigned)n;
 }
 
-static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,unsigned actions)
+static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table)
 {
   unsigned rank=kind(j);
   if (!rank || rank<w->rank || (!w->rank && rank!=1) || (w->rank && rank==1)) return 0;
@@ -290,10 +289,10 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
     strcpy(identity->video,row->entry.label.item.id);
   }
   switch (rank) {
-    case 2: return job(j,row,actions);
+    case 2: return job(j,row);
     case 3:
       snprintf(row->basis,sizeof row->basis,"0:%" PRIu64,w->epoch);
-      row->actions=actions&BIT(HISTORY_REMOVE);
+      row->actions=BIT(HISTORY_REMOVE);
       row->completed=cJSON_IsTrue(FIELD("completed"));
       return cJSON_IsBool(FIELD("completed")) && timestamp(FIELD("playedAt"),&row->activity_ms,0,0);
     case 4: {
@@ -310,12 +309,12 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
       row->refreshed_ms=w->refreshed;
       if (refresh!=2) {
         row->source=RF_MEDIA_AVAILABLE; /* confirmed membership, even if stale */
-        row->actions=actions&BIT(ACQUIRE_PLAYLIST);
+        row->actions=BIT(ACQUIRE_PLAYLIST);
       }
       return 1;
     }
     case 5:
-      if (!video(j,row,w->epoch,actions)) return 0;
+      if (!video(j,row,w->epoch)) return 0;
       identity->has_file=row->rec_copy.bytes!=0;
       return !identity->has_file || remember(w,row->rec_copy.representation.id)!=NULL;
     case 6:
@@ -334,19 +333,19 @@ static int normalize(const cJSON *j,Walk *w,RFMediaRow *row,RFMediaTable *table,
   return 0;
 }
 
-static RFMediaResult stage(RFMediaStore *store,const cJSON *rows,Walk *w,unsigned actions,RFMediaRow *row)
+static RFMediaResult stage(RFMediaStore *store,const cJSON *rows,Walk *w,RFMediaRow *row)
 {
   const cJSON *j;
   cJSON_ArrayForEach(j,rows) {
     *row=(RFMediaRow){0};
     RFMediaTable table=RF_MEDIA_ITEMS;
-    if (!normalize(j,w,row,&table,actions)) return RF_MEDIA_CORRUPT;
+    if (!normalize(j,w,row,&table)) return RF_MEDIA_CORRUPT;
     RFMediaChange change={.table=table,.key=row->key,.row=row};
     RFMediaResult r=rf_media_store_snapshot_stage(store,&change,1);
     if (r!=RF_MEDIA_OK) return r;
     if (table==RF_MEDIA_ITEMS && row->rec_copy.bytes) {
       row->done_bytes=row->total_bytes=row->rec_copy.bytes;
-      row->actions=actions&(BIT(REC_REMOVE)|BIT(DEVICE_DOWNLOAD));
+      row->actions=BIT(REC_REMOVE)|BIT(DEVICE_DOWNLOAD);
       change.table=RF_MEDIA_REC_COPIES;
       r=rf_media_store_snapshot_stage(store,&change,1);
       if (r!=RF_MEDIA_OK) return r;
@@ -356,7 +355,7 @@ static RFMediaResult stage(RFMediaStore *store,const cJSON *rows,Walk *w,unsigne
 }
 
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-005, RF-SW-MEDIA-HELM-028, scope=range_start, role=Implementation)
-RFMediaResult rf_media_wire_catalog(const RFNoc *noc,RFMediaStore *store,unsigned actions,
+RFMediaResult rf_media_wire_catalog(const RFNoc *noc,RFMediaStore *store,
     RFNocMediaCancelled cancelled,void *context,uint64_t *history_epoch)
 {
   char (*cursors)[257]=calloc(MAX_PAGES,sizeof *cursors);
@@ -370,14 +369,16 @@ RFMediaResult rf_media_wire_catalog(const RFNoc *noc,RFMediaStore *store,unsigne
     if (n) snprintf(path,sizeof path,"/api/rec/catalog?cursor=%s",cursors[n]);
     RFResponse response={0};
     int delivered=rf_noc_request(noc,path,NULL,&response);
-    if (cancelled && cancelled(context)) {
-      rf_noc_response_free(&response);
-      r=RF_MEDIA_BUSY;
-      break;
-    }
+    /* A rejected credential applies to the whole session even when this
+     * particular catalog walk has just been superseded. */
     if (!delivered || response.status!=200) {
       r=rf_media_wire_http(delivered,response.status);
       rf_noc_response_free(&response);
+      break;
+    }
+    if (cancelled && cancelled(context)) {
+      rf_noc_response_free(&response);
+      r=RF_MEDIA_BUSY;
       break;
     }
     cJSON *j=rf_media_wire_json(&response,RF_MEDIA_PAGE_BYTES);
@@ -391,7 +392,7 @@ RFMediaResult rf_media_wire_catalog(const RFNoc *noc,RFMediaStore *store,unsigne
       for (size_t k=1;k<=n;++k) if (!strcmp(cursors[k],token)) valid=0;
       if (valid) strcpy(cursors[n+1],token);
     }
-    r=valid ? stage(store,rows,&w,actions,row) : RF_MEDIA_CORRUPT;
+    r=valid ? stage(store,rows,&w,row) : RF_MEDIA_CORRUPT;
     cJSON_Delete(j);
     if (r!=RF_MEDIA_OK) break;
     if (last) {

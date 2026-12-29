@@ -9,8 +9,7 @@ typedef enum { RF_MEDIA_CONNECTING, RF_MEDIA_CURRENT, RF_MEDIA_STALE_REMOTE,
 typedef struct {
   uint64_t revision;
   RFMediaConnection connection;
-  unsigned actions;
-  int read_denied; /* explicit revocation, not a transport outage */
+  RFMediaAccess access;
   int device_ready; /* worker has revalidated the local index this foreground */
   RFMediaUsage usage;
   RFMediaResult error;

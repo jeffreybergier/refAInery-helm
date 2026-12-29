@@ -15,6 +15,13 @@ typedef enum {
   RF_MEDIA_JOB_FAILED, RF_MEDIA_JOB_COMPLETE, RF_MEDIA_JOB_CANCELLED
 } RFMediaJobState;
 typedef enum { RF_MEDIA_UNKNOWN, RF_MEDIA_AVAILABLE, RF_MEDIA_UNAVAILABLE } RFMediaAvailability;
+
+/* Flat playlists can omit availability. REC accepts an explicit acquisition
+ * attempt for these videos without claiming they are already playable. */
+static inline int rf_media_can_attempt_acquisition(RFMediaAvailability source)
+{
+  return source==RF_MEDIA_AVAILABLE || source==RF_MEDIA_UNKNOWN;
+}
 typedef enum { RF_MEDIA_REFRESH_UNKNOWN, RF_MEDIA_REFRESH_CURRENT,
   RF_MEDIA_REFRESH_RUNNING, RF_MEDIA_REFRESH_INCOMPLETE, RF_MEDIA_REFRESH_FAILED,
   RF_MEDIA_REFRESH_BACKOFF, RF_MEDIA_REFRESH_BLOCKED
@@ -41,7 +48,7 @@ typedef struct {
   uint64_t ordinal, done_bytes, total_bytes, entry_count, rec_count, device_count;
   int64_t activity_ms, published_ms, refreshed_ms;
   int viewed, completed, device_playable;
-  unsigned actions; /* worker-normalized action mask, see below */
+  unsigned actions; /* eligible operations for this resource, independent of credentials */
   RFMediaPlaylistKind playlist_kind;
   RFMediaSyncFailure sync_failure;
   RFMediaJobFailure job_failure;
@@ -60,6 +67,18 @@ typedef enum {
   RF_MEDIA_HISTORY_CLEAR, RF_MEDIA_SEND_OBSERVATION
 } RFMediaAction;
 #define RF_MEDIA_ACTION_BIT(action) (1u << (unsigned)(action))
+
+/* Only a successful authenticated request establishes access. Transport
+ * failures leave the last result for this cache scope unchanged. */
+typedef enum { RF_ACCESS_UNCHECKED, RF_ACCESS_CONFIRMED, RF_ACCESS_REJECTED } RFMediaAccess;
+static inline int rf_media_local_action(RFMediaAction action)
+{
+  return action>=RF_MEDIA_DEVICE_PAUSE && action<=RF_MEDIA_DEVICE_REMOVE;
+}
+static inline int rf_media_accepts(RFMediaAccess access,RFMediaAction action)
+{
+  return access==RF_ACCESS_CONFIRMED || rf_media_local_action(action);
+}
 typedef struct {
   RFMediaAction action;
   RFMediaKey key;

@@ -211,8 +211,7 @@ static void draw_pane(App *app)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
                24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
     if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
-      hint=p->view_root[0] ? "Thread · read only" : app->writable ?
-        "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
+      hint=p->view_root[0] ? "Thread · read only" : "Read only · sending unavailable in this chat";
     if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
       hint="Mail · read only";
 #ifdef RF_HELM_MEDIA
@@ -223,10 +222,10 @@ static void draw_pane(App *app)
       if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
         24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
       hint=app->sync.rec.state==RF_UNAUTHORIZED ? "REC access denied" :
-        p->rec.pending ? (p->rec.podcast ? "Podcast changes pending" : "Reading state pending") :
         app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ?
         (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
-        *p->rec.status ? p->rec.status : !app->writable ? "Read only" : NULL;
+        p->rec.pending ? (p->rec.podcast ? "Podcast changes pending" : "Reading state pending") :
+        *p->rec.status ? p->rec.status : NULL;
     }
     if (p->mail.draft && !p->mail.token[0]) {
       const RFMailDraft *d=p->mail.draft;

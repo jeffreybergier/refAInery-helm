@@ -187,7 +187,7 @@ retry_batch:;
       "DELETE FROM documents WHERE module=3 AND ref NOT IN (SELECT ref FROM rec_bodies)",wanted));
   }
   cJSON_Delete(doc); sqlite3_free(refs);
-  return ok ? 1 : -1;
+  return ok ? 1 : status==401 ? RF_UNAUTHORIZED : -1;
 }
 // @relation(RF-SW-REC-012, scope=range_end)
 int rf_rec_step(const RFNoc *noc,RFStore *db,int catalog,const char *selected)
@@ -203,9 +203,11 @@ int rf_rec_step(const RFNoc *noc,RFStore *db,int catalog,const char *selected)
   char *path=sqlite3_mprintf("/api/rec/sync?format=doc-v1%s%s",*saved?"&cursor=":"",saved);
   RFResponse r={0};
   cJSON *doc=NULL;
-  if (path && rf_noc_request(noc,path,NULL,&r) && r.status==200 && r.data && !memchr(r.data,0,r.length) && document_json(r.data,r.length))
+  int delivered=path && rf_noc_request(noc,path,NULL,&r);
+  if (delivered && r.status==200 && r.data && !memchr(r.data,0,r.length) && document_json(r.data,r.length))
     doc=cJSON_ParseWithOpts(r.data,NULL,1);
-  int result=doc ? rec_page(db,doc,saved,next && *next) : r.status==404 ? -2 : -1;
+  int result=doc ? rec_page(db,doc,saved,next && *next) :
+    delivered && r.status==401 ? RF_UNAUTHORIZED : delivered && r.status==404 ? -2 : -1;
   sqlite3_free(next); sqlite3_free(path); cJSON_Delete(doc); rf_noc_response_free(&r);
   return result;
 }

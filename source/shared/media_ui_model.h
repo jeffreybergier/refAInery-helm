@@ -33,10 +33,10 @@ static inline int rf_media_ui_playable(const RFMediaRow *row)
 }
 
 // @relation(RF-SW-MEDIA-HELM-007, RF-SW-MEDIA-HELM-008, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
-static inline int rf_media_ui_request(RFMediaRequest *out,unsigned grants,RFMediaTable table,
+static inline int rf_media_ui_request(RFMediaRequest *out,RFMediaAccess access,RFMediaTable table,
     const RFMediaRow *row,RFMediaAction action)
 {
-  if ((unsigned)action>=RF_MEDIA_SEND_OBSERVATION || !(grants & RF_MEDIA_ACTION_BIT(action))) return 0;
+  if ((unsigned)action>=RF_MEDIA_SEND_OBSERVATION || !rf_media_accepts(access,action)) return 0;
   if (action!=RF_MEDIA_REFRESH && action!=RF_MEDIA_HISTORY_CLEAR &&
       (!row || !(row->actions & RF_MEDIA_ACTION_BIT(action)) || !row->key.id[0])) return 0;
   *out=(RFMediaRequest){.action=action};
@@ -62,7 +62,7 @@ static inline int rf_media_ui_request(RFMediaRequest *out,unsigned grants,RFMedi
       default: return 0;
     }
   } else if (action==RF_MEDIA_ACQUIRE_PLAYLIST) {
-    /* Stale confirmed membership remains eligible. The row grant, not
+    /* Stale confirmed membership remains eligible. The row action, not
      * display status, distinguishes it from unconfirmed membership. */
     if (table!=RF_MEDIA_PLAYLISTS || !row->entry_count) return 0;
   } else if (action==RF_MEDIA_ACQUIRE || action==RF_MEDIA_DEVICE_DOWNLOAD) {

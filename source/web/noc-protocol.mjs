@@ -2,7 +2,7 @@
 // parsing and projection updates. A sync stream is sampled for the same bounded
 // interval as the native transport.
 export async function readNoc(path, limit, copy, context, json, intent) {
-  if (!context?.cacheScope || (json != null && (context.writes !== true || !intent))) return { ok: false };
+  if (!context?.cacheScope || (json != null && !intent)) return { ok: false };
   if (!path.startsWith('/api/') || /[\r\n #\\]/u.test(path)) return { ok: false };
   const stream = /^\/api\/sync(?:\?|$)/u.test(path);
   const controller = new AbortController();

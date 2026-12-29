@@ -21,7 +21,7 @@ typedef struct {
   RFMediaRecord *records, **end;
   uint64_t order;
   size_t pending;
-  unsigned can_write, can_read;
+  RFMediaAccess access;
   RFNocMediaCancelled cancelled;
   void *context;
 } RFMediaLane;

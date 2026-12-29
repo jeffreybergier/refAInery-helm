@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
-static SDL_atomic_t online, pulls, writes, starts, progress, clears, revoked, acquiring;
+static SDL_atomic_t online, pulls, starts, progress, clears, revoked, acquiring;
 static SDL_atomic_t resume_fixture, first_slice, bad_etag, tail_slices;
 static char original_start[4097];
 static SDL_atomic_t replay_case, remote_version, remote_epoch, remote_events, rejected;
@@ -29,7 +29,10 @@ static const char absent_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
   "\"nextEligibleAt\":null,\"failure\":null,\"historyEpoch\":7,\"completeBytes\":0,\"incompleteBytes\":0},"
   "{\"type\":\"video\",\"id\":\"ytv_fixture\",\"title\":null,\"channel\":null,\"durationMs\":null,"
-  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"available\",\"file\":null,"
+  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"unknown\",\"file\":null,"
+  "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}},"
+  "{\"type\":\"video\",\"id\":\"ytv_private\",\"title\":null,\"channel\":null,\"durationMs\":null,"
+  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"private\",\"file\":null,"
   "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
 static const RFMediaKey video={"rec","ytv_fixture"};
 static const RFMediaCopy copy={.item={"rec","ytv_fixture"},.representation={"rec","rcf_fixture"},
@@ -56,10 +59,9 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
   (void)n;
   assert(!json);
   if (!SDL_AtomicGet(&online)) return 0;
-  assert(!strcmp(path,"/api/context") || !strcmp(path,"/api/rec/catalog"));
+  assert(!strcmp(path,"/api/rec/catalog"));
   if (SDL_AtomicGet(&revoked)) { r->status=401; return 1; }
-  const char *body=!strcmp(path,"/api/context") ? (SDL_AtomicGet(&writes) ? "{\"writes\":true}" : "{\"writes\":false}") :
-    SDL_AtomicGet(&reject_acquisition) ? absent_snapshot : SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
+  const char *body=SDL_AtomicGet(&reject_acquisition) ? absent_snapshot : SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
   char large[sizeof snapshot+20];
   if (body==snapshot && (SDL_AtomicGet(&resume_fixture) || SDL_AtomicGet(&many_ranges))) {
     const char *field=strstr(body,"\"total\":3");
@@ -75,7 +77,7 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
 int rf_noc_request_kind(const RFNoc *n,const char *p,const char *k,const char *j,RFResponse *r)
 {
   (void)n;
-  assert(SDL_AtomicGet(&writes) && SDL_AtomicGet(&online));
+  assert(!SDL_AtomicGet(&revoked) && SDL_AtomicGet(&online));
   assert(!strcmp(p,"/api/rec/control") && !strcmp(k,"rec-control"));
   cJSON *root=cJSON_Parse(j);
   assert(root);
@@ -300,7 +302,7 @@ static void link_resolution(RFMediaWorker *w)
 // @relation(RF-SWT-MEDIA-HELM-029, RF-SWT-MEDIA-HELM-030, scope=range_start, role=Test)
 static void offline_replay(RFNocProfile *p)
 {
-  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1);
+  SDL_AtomicSet(&online,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"view-fixture")==RF_MEDIA_OK);
   wait_current(w);
@@ -333,7 +335,7 @@ static void offline_replay(RFNocProfile *p)
 static void reuse_processing_acquisition(RFNocProfile *p)
 {
   /* Joining already authorized work is local intent, not a REC write. */
-  SDL_AtomicSet(&writes,0); SDL_AtomicSet(&online,1); SDL_AtomicSet(&acquiring,1);
+  SDL_AtomicSet(&online,1); SDL_AtomicSet(&acquiring,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"processing-fixture")==RF_MEDIA_OK);
   wait_current(w);
@@ -485,7 +487,7 @@ static void repeated_offline_plays(RFNocProfile *p,int scenario)
   char ns[32];
   snprintf(ns,sizeof ns,"repeat-%d",scenario);
   SDL_AtomicSet(&replay_case,scenario);
-  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1);
+  SDL_AtomicSet(&online,1);
   SDL_AtomicSet(&remote_version,0); SDL_AtomicSet(&remote_epoch,7);
   SDL_AtomicSet(&remote_events,0); SDL_AtomicSet(&rejected,0);
   RFMediaWorker *w=NULL;
@@ -526,15 +528,23 @@ static void repeated_offline_plays(RFNocProfile *p,int scenario)
 // @relation(RF-SWT-MEDIA-HELM-011, scope=range_start, role=Test)
 static void unaccepted_acquisition_can_be_cancelled(RFNocProfile *p)
 {
-  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&reject_acquisition,1);
+  SDL_AtomicSet(&online,1); SDL_AtomicSet(&reject_acquisition,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"rejected-acquire")==RF_MEDIA_OK);
   wait_current(w);
-  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   RFStore db={0}; RFMediaStore *store=NULL;
   assert(rf_store_open(&db,p->db)==SQLITE_OK);
   assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
   RFMediaRow row={0};
+  const RFMediaKey hidden={"rec","ytv_private"};
+  unsigned downloads=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE)|RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD);
+  assert(rf_media_store_get(store,RF_MEDIA_ITEMS,&hidden,&row)==RF_MEDIA_OK && !(row.actions&downloads));
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=hidden})==RF_MEDIA_STALE);
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=hidden})==RF_MEDIA_MISSING);
+  assert(rf_media_store_get(store,RF_MEDIA_ITEMS,&video,&row)==RF_MEDIA_OK && row.source==RF_MEDIA_UNKNOWN);
+  assert((row.actions&downloads)==downloads);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=video});
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   for (int n=0;n<500;++n) {
     if (rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row)==RF_MEDIA_OK &&
         row.state==RF_MEDIA_JOB_FAILED) break;
@@ -582,7 +592,7 @@ static void journal_capacity(RFNocProfile *p,int completed)
     assert(rf_media_store_intent_put(store,&i)==RF_MEDIA_OK);
   }
   rf_media_store_close(store); rf_store_close(&db); rf_media_disk_close(disk);
-  SDL_AtomicSet(&online,1); SDL_AtomicSet(&writes,1);
+  SDL_AtomicSet(&online,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
   wait_current(w);
@@ -603,10 +613,39 @@ static void journal_capacity(RFNocProfile *p,int completed)
 // @relation(RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-012, RF-SWT-MEDIA-HELM-013, scope=range_end)
 
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-008, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-013, scope=range_start, role=Test)
+static void offline_access(RFNocProfile *p)
+{
+  static const struct { const char *cached; RFMediaAccess expected; } cases[]={
+    {"",RF_ACCESS_UNCHECKED},{"read",RF_ACCESS_CONFIRMED},{"write",RF_ACCESS_CONFIRMED},
+    {"ok",RF_ACCESS_CONFIRMED},{"invalid",RF_ACCESS_UNCHECKED},{"none",RF_ACCESS_REJECTED}
+  };
+  SDL_AtomicSet(&online,0);
+  RFStore db={0};
+  assert(rf_store_open(&db,p->db)==SQLITE_OK);
+  for (size_t i=0;i<SDL_arraysize(cases);++i) {
+    if (i) assert(rf_store_pref_set(&db,"media-auth-v1",cases[i].cached)==SQLITE_OK);
+    RFMediaWorker *w=NULL;
+    assert(rf_media_worker_open(&w,p,"access-fixture")==RF_MEDIA_OK);
+    for (int n=0;n<500 && rf_media_worker_status(w).connection==RF_MEDIA_CONNECTING;++n) SDL_Delay(10);
+    RFMediaWorkerStatus status=rf_media_worker_status(w);
+    assert(status.connection==RF_MEDIA_STALE_REMOTE && status.device_ready && status.access==cases[i].expected);
+    if (status.access!=RF_ACCESS_CONFIRMED) {
+      uint64_t ticket=0;
+      assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+    }
+    close_worker(w);
+    if (status.access==RF_ACCESS_CONFIRMED) {
+      char value[8];
+      assert(rf_store_pref_get(&db,"media-auth-v1",value,sizeof value)==SQLITE_OK && !strcmp(value,"ok"));
+    }
+  }
+  rf_store_close(&db);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
-  RFNocProfile p={.writable=1};
+  RFNocProfile p={0};
   assert(strlen(argv[1])<sizeof p.db && strlen(argv[2])<sizeof p.db);
   strcpy(p.db,argv[1]);
   const char *focused=getenv("RF_MEDIA_LANE_CASE");
@@ -619,6 +658,7 @@ int main(int argc,char **argv)
     else assert(!"unknown lane case");
     return 0;
   }
+  offline_access(&p);
   RFMediaWorker *w=NULL;
   SDL_AtomicSet(&online,1);
   assert(rf_media_worker_open(&w,&p,"fixture")==RF_MEDIA_OK);
@@ -628,16 +668,20 @@ int main(int argc,char **argv)
   fetch_artwork(w,"rca_malformed",RF_MEDIA_CORRUPT);
   SDL_AtomicSet(&revoked,1);
   fetch_artwork(w,"rca_fixture",RF_MEDIA_DENIED);
-  assert(rf_media_worker_status(w).read_denied);
+  assert(rf_media_worker_status(w).access==RF_ACCESS_REJECTED);
+  uint64_t ticket=0;
+  const RFMediaRequest acquire={.action=RF_MEDIA_ACQUIRE,.key=video};
+  assert(rf_media_worker_post(w,&acquire,&ticket)==RF_MEDIA_DENIED && !ticket);
+  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video},&ticket)==RF_MEDIA_DENIED && !ticket);
+  RFMediaObservation obs={.kind=RF_MEDIA_OBS_PLAYED,.item=video,.play_id=1,.sequence=1,.basis="0:7",
+      .position_ms=0,.duration_ms=600000};
+  assert(rf_media_worker_observe(w,&obs)==RF_MEDIA_DENIED);
   assert(rf_media_worker_artwork(w,&(RFMediaKey){"rec","rca_fixture"})==RF_MEDIA_DENIED);
   SDL_AtomicSet(&revoked,0);
   rf_media_worker_foreground(w,1);
   wait_current(w);
-  assert(!rf_media_worker_status(w).read_denied);
+  assert(rf_media_worker_status(w).access==RF_ACCESS_CONFIRMED);
   assert(!SDL_AtomicGet(&pulls));
-  RFMediaObservation obs={.kind=RF_MEDIA_OBS_PLAYED,.item=video,.play_id=1,.sequence=1,.basis="0:7",
-      .position_ms=0,.duration_ms=600000};
-  assert(rf_media_worker_observe(w,&obs)==RF_MEDIA_DENIED);
   post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   copy_state(w,3);
   assert(SDL_AtomicGet(&pulls)==1);

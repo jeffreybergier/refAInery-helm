@@ -21,17 +21,18 @@
 #define POD_ITEM(ID, POS, ORD, READ, DONE) "{\"type\":\"item\",\"id\":\"" ID "\",\"source\":\"" SRC "\",\"ref\":\"" REF "\",\"title\":\"Episode\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"unavailable\"},\"received\":100,\"read\":" READ ",\"audioRef\":\"" AUDIO "\",\"audioMime\":\"audio/mpeg\",\"audioBytes\":123,\"durationMs\":900,\"artwork\":\"" REF "\",\"season\":1,\"episode\":2,\"readAt\":11,\"expiresAt\":22,\"eligible\":true,\"positionMs\":" POS ",\"listenedAt\":5,\"completedAt\":" DONE ",\"queueIndex\":" ORD "}"
 #define PAGE(N, SNAPSHOT, MORE, ROWS) "{\"snapshot\":" SNAPSHOT ",\"reset\":false,\"more\":" MORE ",\"cursor\":\"" EPOCH N "\",\"rows\":[" ROWS "]}"
 static const char *reply, *sync_path, *post_action, *post_fields;
-static int posts, lookups, post_status, receipt_status=200, ack_version=7;
+static int posts, lookups, sync_status=200, post_status, receipt_status=200, ack_version=7;
 static char receipt[512], sent[512];
 int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *r)
 {
   (void)n; assert(!body && !strncmp(path,"/api/rec/",9));
   if (strstr(path,"bodies?")) assert(strstr(path,"format=doc-v1"));
   const char *result=reply;
-  int status=200;
+  int status=sync_status;
   if (strstr(path,"receipt?")) {
     ++lookups; result=receipt; status=receipt_status;
   } else if (sync_path) assert(!strcmp(path,sync_path));
+  if (!status) return 0;
   *r=(RFResponse){status,strdup(result),strlen(result)};
   return 1;
 }
@@ -104,7 +105,7 @@ static void news(void)
   reply="{\"snapshot\":true,\"more\":false,\"reset\":false,\"cursor\":\"" EPOCH "4\",\"rows\":[{\"type\":\"source\",\"id\":\"" SRC "\",\"title\":\"News\",\"folders\":[],\"active\":true}]}";
   assert(rf_rec_step(&n,&db,1,"")==1);
   assert(scalar(&db,"SELECT seen FROM rec_visible")==0);
-  /* A reset or a read-only change must not fetch the same ref again. */
+  /* A reset or a change to read state must not fetch the same ref again. */
   assert(rf_rec_step(&n,&db,0,ITEM)==0 && scalar(&db,"SELECT count(*) FROM rec_bodies")==1);
   assert(!rf_rec_queue(&db,SRC,1,EPOCH "2"));
   assert(rf_rec_queue(&db,SRC,1,EPOCH "4") && scalar(&db,"SELECT seen FROM rec_visible")==1);
@@ -113,6 +114,30 @@ static void news(void)
 }
 
 // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
+static void podcast_rejection(void)
+{
+  RFNoc n={0};
+  RFStore db={0};
+  assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_noc_outbox_init(&db));
+  reply=PAGE("1","true","false",CONFIG("7") "," POD_SOURCE "," POD_ITEM(ITEM,"0","0","false","0"));
+  assert(rf_rec_step(&n,&db,1,"")==1);
+  sync_status=0;
+  assert(rf_rec_step(&n,&db,1,"")!=RF_UNAUTHORIZED);
+  assert(rf_podcast_queue(&db,ITEM,"complete",0,0,NULL));
+  assert(scalar(&db,"SELECT seen FROM rec_visible")==1);
+
+  sync_status=401;
+  assert(rf_rec_step(&n,&db,1,"")==RF_UNAUTHORIZED);
+  assert(scalar(&db,"SELECT count(*) FROM rec_visible")==1);
+  assert(scalar(&db,"SELECT state FROM outbox")==RF_QUEUED);
+  posts=0; post_action="complete"; post_fields=NULL; post_status=401;
+  assert(rf_noc_dispatch(&n,&db) && posts==1);
+  assert(scalar(&db,"SELECT state FROM outbox")==RF_FAILED);
+  assert(scalar(&db,"SELECT seen FROM rec_visible")==0);
+  sync_status=200;
+  rf_store_close(&db);
+}
+
 static void podcast_projection(void)
 {
   RFStore db; RFNoc n={0}; char cursor[RF_CURSOR_SIZE];
@@ -276,6 +301,6 @@ static void podcast_queue_and_epoch(void)
 int main(void)
 {
   news(); podcast_projection();
-  podcast_outbox(); podcast_queue_and_epoch();
+  podcast_outbox(); podcast_queue_and_epoch(); podcast_rejection();
   puts("rec-test ok");
 }

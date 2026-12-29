@@ -38,7 +38,7 @@ static void seed(RFStore *db)
 }
 
 // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
-static void read_only_projection_and_order(RFStore *db)
+static void projection_and_order(RFStore *db)
 {
   RFMediaEntry e;
   assert(rf_podcast_player_entry(db, A, &e) == RF_MEDIA_OK);
@@ -50,26 +50,22 @@ static void read_only_projection_and_order(RFStore *db)
   assert(rf_podcast_player_next(db, C, &e) == RF_MEDIA_EMPTY);
   assert(scalar(db, "SELECT count(*) FROM outbox") == 0); /* Metadata reads don't play. */
 
-  RFMediaObservation o = {.kind = RF_MEDIA_OBS_COMPLETE, .item = {"podcast", A}};
-  assert(rf_podcast_player_intent(db, 0, &o) == RF_MEDIA_OK);
-  assert(scalar(db, "SELECT seen FROM rec_visible WHERE id='" A "'") == 0);
-  assert(scalar(db, "SELECT count(*) FROM outbox") == 0);
 }
 
 static void offline_intents_survive_reopen(RFStore *db, const char *file)
 {
   RFMediaObservation o = {.kind = RF_MEDIA_OBS_PAUSE, .item = {"podcast", A}, .position_ms = 899};
   sql(db, "CREATE TEMP TRIGGER unavailable BEFORE INSERT ON noc_intents BEGIN SELECT raise(ABORT,'offline write error'); END");
-  assert(rf_podcast_player_intent(db, 1, &o) == RF_MEDIA_BUSY);
+  assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_BUSY);
   assert(scalar(db, "SELECT count(*) FROM outbox") == 0);
   sql(db, "DROP TRIGGER unavailable");
-  assert(rf_podcast_player_intent(db, 1, &o) == RF_MEDIA_OK);
+  assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_OK);
   o.kind = RF_MEDIA_OBS_SEEK;
   o.position_ms = 5;
-  assert(rf_podcast_player_intent(db, 1, &o) == RF_MEDIA_OK);
+  assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_OK);
   assert(scalar(db, "SELECT seen FROM rec_visible WHERE id='" A "'") == 0);
   o.kind = RF_MEDIA_OBS_COMPLETE;
-  assert(rf_podcast_player_intent(db, 1, &o) == RF_MEDIA_OK);
+  assert(rf_podcast_player_intent(db, &o) == RF_MEDIA_OK);
   rf_store_close(db);
   assert(rf_store_open(db, file) == SQLITE_OK && rf_noc_outbox_init(db));
   assert(scalar(db, "SELECT count(*) FROM outbox WHERE body='checkpoint'") == 2);
@@ -89,7 +85,7 @@ int main(void)
   assert(fd >= 0 && close(fd) == 0);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   seed(&db);
-  read_only_projection_and_order(&db);
+  projection_and_order(&db);
   offline_intents_survive_reopen(&db, file);
   rf_store_close(&db);
   assert(unlink(file) == 0);

@@ -247,10 +247,10 @@ static int work(void *opaque)
     int poll = manual || SDL_GetTicks() - last_poll >= 2000u;
     int before = sqlite3_total_changes(db.db);
     if (poll) {
-      if (!manual && w->profile.writable) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
+      if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
       count_outbox(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
-      if (w->profile.writable && (manual || SDL_GetTicks()-roots_poll>=60000u)) {
+      if (manual || SDL_GetTicks()-roots_poll>=60000u) {
         if (rf_noc_roots(&noc,&db)) roots_poll=SDL_GetTicks();
         else roots_poll=SDL_GetTicks()-50000u; /* Retry after ten seconds. */
       }
@@ -326,7 +326,7 @@ static int work(void *opaque)
       memset(report, 0, sizeof *report);
       if (!strcmp(kind,"mail-action")) {
         report->mail_job=w->mail_job;
-        if (w->profile.writable) rf_noc_mail_action(&noc,&db,w->mail_job);
+        rf_noc_mail_action(&noc,&db,w->mail_job);
         snprintf(result,sizeof result,"MAIL ACTION");
       } else if (!strcmp(kind, "mail")) {
         /* The slot remains exclusively owned until outcome consumption. */
@@ -344,7 +344,7 @@ static int work(void *opaque)
         snprintf(result, sizeof result, "%s", report->count ? "STATISTICS UPDATED" : "STATISTICS FAILED");
       } else if (!strcmp(kind, "mess-read")) {
         snprintf(report->session,sizeof report->session,"%s",path);
-        projection_changed = w->profile.writable && rf_noc_can_queue(&db,RF_MESS,path) &&
+        projection_changed = rf_noc_can_queue(&db,RF_MESS,path) &&
           rf_noc_mess_read(&noc,&db,path,body);
         snprintf(result,sizeof result,"%s",projection_changed ? "READ CONFIRMED" : "READ UNCONFIRMED");
       } else if (!strcmp(kind, "packs")) {
@@ -361,7 +361,7 @@ static int work(void *opaque)
                        ok ? "PACK ASSETS UPDATED" : "PACK ASSETS FAILED");
       } else if (!strcmp(kind, "import-pack")) {
         /* path carries the room, body the pack id; gated private import. */
-        int outcome = w->profile.writable ? rf_noc_import_pack(&noc, &db, path, body) : RF_ACTION_REJECTED;
+        int outcome = rf_noc_import_pack(&noc, &db, path, body);
         projection_changed = outcome == RF_ACTION_ACCEPTED;
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
@@ -468,11 +468,15 @@ static int work(void *opaque)
       rec_bodies=result>0 || (rec_catalog && result==0);
       SDL_LockMutex(w->lock);
       int changed=0;
-      if (rec_catalog || result<0) {
+      /* A timeout or a cached body is not evidence that rejected
+       * credentials work again. Only an accepted sync can clear that state. */
+      if ((rec_catalog || result<0) &&
+          (w->sync.rec.state!=RF_UNAUTHORIZED || (rec_catalog && result>=0))) {
         int absent=result==-2;
         changed=w->sync.rec_absent!=absent;
         w->sync.rec_absent=absent;
-        changed|=record_poll(&w->sync.rec,absent ? RF_CONNECTING : result<0 ? RF_STALE : rec_more ? RF_CONNECTING : RF_CURRENT);
+        changed|=record_poll(&w->sync.rec,result==RF_UNAUTHORIZED ? RF_UNAUTHORIZED :
+          absent || rec_more ? RF_CONNECTING : result<0 ? RF_STALE : RF_CURRENT);
       }
       /* Body hydration changes readers but never the subscription totals
        * or article ordering. Catalog pages may include visible deltas. */
@@ -554,15 +558,11 @@ int rf_noc_worker_start(RFNocWorker *w)
   return w->thread != NULL;
 }
 
-int rf_noc_worker_writable(const RFNocWorker *w) { return w && w->profile.writable; }
-
 static int enqueue(RFNocWorker *w, const char *kind, const char *path,
                    const char *json, const RFMailQuery *mail, RFMailJob *job)
 {
   if (!w || !kind || !path || strlen(kind) >= sizeof w->a_kind ||
       strlen(path) >= sizeof w->a_path) return 0;
-  if (!w->profile.writable && !mail && strcmp(kind, "tier") && strcmp(kind, "statistics") && strcmp(kind, "packs") &&
-      strcmp(kind, "pack-assets")) return 0;
   int ok = 0;
   SDL_LockMutex(w->lock);
   if (!w->a_pending && !w->a_running && !w->outcome[0]) {

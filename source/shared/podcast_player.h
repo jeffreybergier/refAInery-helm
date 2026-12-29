@@ -49,9 +49,8 @@ static inline RFMediaResult rf_podcast_player_next(RFStore *db, const char *id, 
 }
 #undef RF_PODCAST_PLAYER_FIELDS
 
-static inline RFMediaResult rf_podcast_player_intent(RFStore *db, int writable, const RFMediaObservation *o)
+static inline RFMediaResult rf_podcast_player_intent(RFStore *db, const RFMediaObservation *o)
 {
-  if (!writable) return RF_MEDIA_OK; /* Read-only playback can still advance. */
   int complete = o->kind == RF_MEDIA_OBS_COMPLETE;
   if (!complete && o->position_ms < 0) return RF_MEDIA_OK;
   return rf_podcast_queue(db, o->item.id, complete ? "complete" : "checkpoint", complete ? 0 : o->position_ms, 0, NULL)

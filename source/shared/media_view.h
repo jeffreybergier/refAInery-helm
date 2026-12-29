@@ -80,21 +80,21 @@ static void media_info(RFMediaPane *v,const char *title,const char *sub)
 
 static int media_reclaims_unusable(const RFMediaRow *row,RFMediaAction action)
 {
-  return action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
+  return action==RF_MEDIA_DEVICE_CANCEL && row->state==RF_MEDIA_JOB_FAILED &&
     (row->error==RF_MEDIA_CORRUPT || row->error==RF_MEDIA_MISSING) && row->entry.copy.bytes &&
     !(row->actions&RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_RETRY));
 }
 
-static void media_action(App *app,RFMediaPane *v,RFMediaTable table,int index,RFMediaAction action)
+static void media_action(App *app,RFMediaPane *v,int index,RFMediaAction action)
 {
   RFMediaRequest request;
-  const RFMediaRow *row=index>=0 ? &v->rows[index] : NULL;
-  if (rf_media_ui_request(&request,app->media_status.access,table,row,action)) {
+  const RFMediaRow *row=&v->rows[index];
+  if (rf_media_ui_request(&request,app->media_status.access,v->table,row,action)) {
     const char *hint=app->media_ticket ? "Waiting for acceptance…" :
       v->armed==(int)action+1 ? "Tap again to confirm" :
       app->media_status.connection==RF_MEDIA_STALE_REMOTE &&
       !rf_media_local_action(action) ? "Requires REC connectivity to settle" : NULL;
-    if (!hint && action==RF_MEDIA_DEVICE_CANCEL && row && row->state==RF_MEDIA_JOB_FAILED &&
+    if (!hint && action==RF_MEDIA_DEVICE_CANCEL && row->state==RF_MEDIA_JOB_FAILED &&
         !row->entry.copy.bytes && !row->job.id[0]) hint="Cancel, then choose Download again";
     media_line(v,MV_ACTION,action,index,media_reclaims_unusable(row,action) ?
       "Remove unusable file from This Device" : media_actions[action],hint);
@@ -460,8 +460,9 @@ static unsigned media_item_jobs(App *app,RFMediaPane *v)
 }
 // @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
-static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
+static void media_show_item(App *app,RFMediaPane *v)
 {
+  RFMediaTable table=v->table;
   RFMediaRow *r=&v->rows[0];
   media_show_record(app,v,table,0,0);
   if (table==RF_MEDIA_ITEMS || table==RF_MEDIA_HISTORY) {
@@ -513,7 +514,7 @@ static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
     media_line(v,MV_ROUTE,LINK_REC_VIDEO,0,"Open video",NULL);
   unsigned hide=table==RF_MEDIA_ITEMS ? media_item_jobs(app,v) : 0;
   for (int i=RF_MEDIA_ACQUIRE;i<=RF_MEDIA_HISTORY_REMOVE;i++) {
-    if (!(hide&RF_MEDIA_ACTION_BIT(i))) media_action(app,v,table,0,(RFMediaAction)i);
+    if (!(hide&RF_MEDIA_ACTION_BIT(i))) media_action(app,v,0,(RFMediaAction)i);
   }
 }
 
@@ -548,7 +549,7 @@ static void media_prepare(App *app)
       if (p->media_route==LINK_REC_PLAYLIST && v->object && v->count==1 && !v->n &&
           !v->after.key.id[0] && v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT)
         v->empty_playlist=1;
-      else if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v,v->table);
+      else if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v);
       else {
         if (v->object) {
           media_show_record(app,v,RF_MEDIA_PLAYLISTS,0,0);
@@ -556,14 +557,14 @@ static void media_prepare(App *app)
             if (v->rows[0].device_count) media_line(v,MV_QUEUE,0,0,"Play downloaded entries",NULL);
             else media_info(v,"No playable entries on This Device",NULL);
           }
-          media_action(app,v,RF_MEDIA_PLAYLISTS,0,RF_MEDIA_ACQUIRE_PLAYLIST);
+          media_action(app,v,0,RF_MEDIA_ACQUIRE_PLAYLIST);
           if (v->count==1 && !v->after.key.id[0] && v->rows[0].refresh!=RF_MEDIA_REFRESH_CURRENT)
             media_info(v,"No confirmed entries",NULL);
         } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,&v->rows[MEDIA_SYNC_ROW]))
-          media_action(app,v,v->table,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
+          media_action(app,v,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
         if (v->after.key.id[0]) media_line(v,MV_FIRST,0,-1,"First page",NULL);
         RFMediaTable table=v->object ? RF_MEDIA_OCCURRENCES : v->table;
         for (size_t i=(size_t)v->object;i<v->count;i++) media_show_record(app,v,table,(int)i,
@@ -610,12 +611,18 @@ static void media_draw(App *app,Pane *p,int row,int x,int y,int width,RFState st
   rf_cell_draw(&app->ui,box,cell,line->kind==MV_INFO ? RF_STATE_NORMAL : state);
 }
 
+static RFMediaSessionView player_view(App *app)
+{
+  RFMediaSessionView view={0};
+  if (app->media_session) rf_media_session_view(app->media_session,&view);
+  return view;
+}
+
 static void media_indicator(App *app,RFControls *pass)
 {
   if (!media_bar_height(app)) return;
-  RFMediaSessionView v={0};
+  RFMediaSessionView v=player_view(app);
   char title[256];
-  if (app->media_session) rf_media_session_view(app->media_session,&v);
   if (!v.entry) return;
   sqlite3_snprintf(sizeof title,title,"%s · %!.43s",media_playback(v.state),v.entry->label.title[0] ? v.entry->label.title : "Now Playing");
   int y=app->pane->screen==HOME ? (app->height<560 ? 65 : 100) : NAV_BAR_H;
@@ -642,7 +649,8 @@ static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
   if (app->media_ticket) { media_notice(app,"Waiting for media command acceptance"); return; }
   RFMediaAction action=(RFMediaAction)line.value;
   RFMediaRequest request;
-  const RFMediaRow *row=line.source>=0 ? &v->rows[line.source] : NULL;
+  if ((unsigned)line.source>=SDL_arraysize(v->rows)) return;
+  const RFMediaRow *row=&v->rows[line.source];
   if (!app->media_worker || app->media_closing ||
       !rf_media_ui_request(&request,rf_media_worker_status(app->media_worker).access,v->table,row,action)) {
     media_notice(app,"Media action unavailable"); return;
@@ -682,8 +690,7 @@ static void media_play(App *app,RFMediaPane *v,RFMediaLine line)
   RFMediaResult result=start<count ? rf_media_session_start(app->media_session,entries,count,start,line.kind!=MV_PLAY) : RF_MEDIA_MISSING;
   if (queue) rf_media_store_queue_free(queue);
   media_invalidate(app);
-  RFMediaSessionView current={0};
-  rf_media_session_view(app->media_session,&current);
+  RFMediaSessionView current=player_view(app);
   if (result==RF_MEDIA_OK || result==RF_MEDIA_PENDING || current.state==RF_MEDIA_SESSION_FAILED)
     player_present(app);
   else media_notice(app,media_error(result));
@@ -850,9 +857,8 @@ static void media_update(App *app)
     if (!app->background) media_art_take(app);
   }
   if (!app->media_session) return;
-  RFMediaSessionView current={0};
+  RFMediaSessionView current=player_view(app);
   RFMediaKey empty={0};
-  rf_media_session_view(app->media_session,&current);
   if (app->player.open) player_tick(app,&current,now);
   const RFMediaKey *item=current.entry ? &current.entry->label.item : &empty;
   const RFMediaKey *occ=current.entry ? &current.entry->occurrence : &empty;
@@ -860,14 +866,14 @@ static void media_update(App *app)
    * metadata the same authorized cache as the visible SDL rows. */
   if (current.entry) media_art_request(app,&current.entry->label.artwork);
   unsigned flags=(unsigned)(!!current.can_prev | (!!current.can_next<<1) | (!!current.can_seek<<2) |
-    (!!current.audio_only<<3) | (!!current.fullscreen<<4) | (!!current.fill<<5));
-  if (app->media_state!=current.state || app->media_time!=current.position_ms || app->media_rate!=current.rate ||
+    (!!current.audio_only<<3) | (!!current.fill<<4));
+  if (app->media_state!=current.state || app->media_time!=current.position_ms ||
       app->media_duration!=current.duration_ms || app->media_flags!=flags ||
       app->media_session_error!=current.error ||
       app->media_index!=current.index ||
       app->media_count!=current.count || !rf_media_ui_key_equal(&app->media_playing,item) ||
       !rf_media_ui_key_equal(&app->media_occurrence,occ)) {
-    app->media_state=current.state; app->media_time=current.position_ms; app->media_rate=current.rate;
+    app->media_state=current.state; app->media_time=current.position_ms;
     app->media_duration=current.duration_ms; app->media_flags=flags;
     app->media_session_error=current.error; app->media_index=current.index;
     app->media_count=current.count; app->media_playing=*item; app->media_occurrence=*occ;

@@ -270,7 +270,6 @@ typedef struct {
   RFMediaKey media_playing, media_occurrence;
   RFMediaPlayback media_state;
   int64_t media_time, media_duration;
-  double media_rate;
   unsigned media_flags;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;

@@ -10,13 +10,6 @@ static void player_present(App *app)
   app->player.hide_at=SDL_GetTicks()+PLAYER_HIDE_MS;
 }
 
-static RFMediaSessionView player_view(App *app)
-{
-  RFMediaSessionView view={0};
-  if (app->media_session) rf_media_session_view(app->media_session,&view);
-  return view;
-}
-
 static int player_video(const RFMediaSessionView *v)
 {
   return v->entry && !strncmp(v->entry->copy.mime,"video/",6) && !v->audio_only &&

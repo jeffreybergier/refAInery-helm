@@ -13,6 +13,9 @@ static inline const char *rf_noc_intent(const char *path)
 typedef struct { const char *origin, *pat, *ca; } RFNoc;
 typedef struct { long status; char *data; size_t length; } RFResponse;
 
+/* Borrowed until unregister on this thread. */
+typedef struct { void (*lost)(void *); void *context; } RFNocAuthWatch;
+int rf_noc_watch_auth(RFNocAuthWatch *watch);
 int rf_noc_origin_valid(const char *origin);
 /* Pass a zeroed response; release it after every request, including failures.
  * Invoke only from the transport worker. No redirects. */

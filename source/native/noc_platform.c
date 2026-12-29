@@ -12,6 +12,40 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdlib.h>
+#include <time.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
+int rf_noc_display_zone(char zone[128])
+{
+  tzset();
+#ifdef __APPLE__
+  CFTimeZoneResetSystem();
+  CFTimeZoneRef current=CFTimeZoneCopySystem();
+  if (!current) return 0;
+  int ok=CFStringGetCString(CFTimeZoneGetName(current),zone,128,kCFStringEncodingUTF8);
+  CFRelease(current);
+  return ok;
+#else
+  const char *name=getenv("TZ");
+  char link[1024];
+  if (!name) {
+    ssize_t n=readlink("/etc/localtime",link,sizeof link-1);
+    if (n<=0) return 0;
+    link[n]=0;
+    name=link;
+  }
+  const char *root=strstr(name,"/zoneinfo/");
+  if (root) name=root+10;
+  if (*name==':') ++name;
+  if (!*name || !strcmp(name,"UTC0")) name="UTC";
+  if (strlen(name)>=128 || *name=='/') return 0;
+  strcpy(zone,name);
+  return 1;
+#endif
+}
 
 static int append(char *out, size_t size, const char *prefix, const char *name)
 {

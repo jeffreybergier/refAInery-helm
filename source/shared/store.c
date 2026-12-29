@@ -119,6 +119,7 @@ static int migrate(RFStore *store);
 void (*rf_store_trace)(const char *stage) = NULL;
 
 #include "document_store.h"
+#include "bunk_store.h"
 
 int rf_store_open(RFStore *store, const char *path)
 {
@@ -135,6 +136,7 @@ int rf_store_open(RFStore *store, const char *path)
   if (rf_store_trace) rf_store_trace("schema");
   if (rc == SQLITE_OK) rc = migrate(store);
   if (rc == SQLITE_OK) rc = exec(store, document_schema);
+  if (rc == SQLITE_OK) rc = exec(store, bunk_schema);
   if (rf_store_trace) rf_store_trace("migrated");
   if (rc != SQLITE_OK) rf_store_close(store);
   return rc;
@@ -250,7 +252,7 @@ static int valid(const char *text, size_t cap)
 int rf_store_thread(RFStore *store, RFModule module, const char *id,
                     int64_t time, const char *title)
 {
-  if (!valid(id, RF_ID_SIZE) || !*id || !valid(title, RF_TITLE_SIZE))
+  if (module==RF_BUNK || !valid(id, RF_ID_SIZE) || !*id || !valid(title, RF_TITLE_SIZE))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
@@ -318,7 +320,7 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
                    const char *id, int64_t time, const char *author,
                    const char *text)
 {
-  if (!valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
+  if (module==RF_BUNK || !valid(thread, RF_ID_SIZE) || !*thread || !valid(id, RF_ID_SIZE) ||
       !*id || !valid(author, RF_TITLE_SIZE) || !text)
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
@@ -1375,7 +1377,8 @@ static int store_send_body(RFStore *store, const RFSend *send, const char *body,
 {
   /* A send needs text, or a MESS artwork selection (a standalone sticker has
    * empty text); the two are never both blank. */
-  if (!valid(send->operation, sizeof send->operation) || !send->operation[0] ||
+  if ((send->module!=RF_MESS && send->module!=RF_FLOOR && send->module!=RF_REC) ||
+      !valid(send->operation, sizeof send->operation) || !send->operation[0] ||
       !valid(send->thread, sizeof send->thread) || (!send->thread[0] && send->module != RF_FLOOR) ||
       !valid(body, capacity) || (!body[0] && !send->artwork[0]))
     return SQLITE_RANGE;

@@ -118,6 +118,7 @@ int rf_noc_outbox_init(RFStore *db)
 
 static sqlite3_stmt *target(RFStore *db, RFModule module, const char *thread)
 {
+  if (module==RF_BUNK) return NULL;
   sqlite3_stmt *q = NULL;
   if (sqlite3_prepare_v2(db->db, "SELECT provider,account FROM noc_targets "
       "WHERE module=?1 AND id=?2 AND enabled=1", -1, &q, NULL) == SQLITE_OK &&

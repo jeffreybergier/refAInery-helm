@@ -13,7 +13,8 @@ typedef enum {
   LINK_SESSION, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
   LINK_REC_NEWS, LINK_REC_YOUTUBE, LINK_REC_PLAYLIST, LINK_REC_VIDEO,
   LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_REC_OCCURRENCE,
-  LINK_REC_PODCASTS, LINK_REC_POD_SCOPE, LINK_REC_EPISODE, LINK_REC_POD_SETTINGS, LINK_COUNT
+  LINK_REC_PODCASTS, LINK_REC_POD_SCOPE, LINK_REC_EPISODE, LINK_REC_POD_SETTINGS,
+  LINK_BUNK, LINK_CONTACTS, LINK_CONTACT, LINK_CALENDAR, LINK_DAY, LINK_OCCURRENCE, LINK_COUNT
 } RFDestination;
 typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
@@ -25,7 +26,9 @@ static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/rec/news",0}, {"/rec/youtube",0}, {"/rec/youtube/playlists",2},
   {"/rec/media",2}, {"/rec/downloads",0}, {"/rec/history",0}, {"/rec/now-playing",0},
   {"/rec/youtube/occurrences",3},
-  {"/rec/podcasts",0}, {"/rec/podcasts/feeds",1}, {"/rec/podcasts/items",1}, {"/rec/podcasts/settings",0}
+  {"/rec/podcasts",0}, {"/rec/podcasts/feeds",1}, {"/rec/podcasts/items",1}, {"/rec/podcasts/settings",0},
+  {"/bunk",0}, {"/bunk/contacts",0}, {"/bunk/contacts",1},
+  {"/bunk/calendar",0}, {"/bunk/calendar",1}, {"/bunk/occurrences",1}
 };
 
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
@@ -80,6 +83,22 @@ static inline int rf_route_podcast_valid(const RFRoute *r)
   return 1;
 }
 // @relation(RF-SW-HELM-POD-001, scope=range_end)
+// @relation(RF-SW-BUNK-UI, scope=range_start, role=Implementation)
+static inline int rf_route_bunk_valid(const RFRoute *r)
+{
+  const char *s=r->id[0];
+  if (r->kind==LINK_CONTACT || r->kind==LINK_OCCURRENCE) return rf_rec_id(s);
+  /* Lexical check here; navigation validates the civil date with helm_date. */
+  if (r->kind==LINK_DAY) {
+    if (strlen(s)!=10) return 0;
+    for (int i=0;i<10;i++) {
+      if (i==4 || i==7) { if (s[i]!='-') return 0; }
+      else if (s[i]<'0' || s[i]>'9') return 0;
+    }
+  }
+  return 1;
+}
+// @relation(RF-SW-BUNK-UI, scope=range_end)
 static const char route_alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /* 0 invalid, 1 literal, 2 needs Base64url. A literal tilde is always
@@ -150,7 +169,7 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
       if (!route_segment(&s,r->id[i])) return 0;
     }
     if (*s || i!=rf_paths[k].count) continue;
-    return rf_route_media_valid(r) && rf_route_podcast_valid(r) &&
+    return rf_route_media_valid(r) && rf_route_podcast_valid(r) && rf_route_bunk_valid(r) &&
       (k!=LINK_CARD || (r->id[1][0]>='1' && r->id[1][0]<='4' && !r->id[1][1]));
   }
   return 0;
@@ -158,7 +177,7 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
 
 static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
 {
-  if ((unsigned)r->kind>=LINK_COUNT || !rf_route_media_valid(r) || !rf_route_podcast_valid(r)) return 0;
+  if ((unsigned)r->kind>=LINK_COUNT || !rf_route_media_valid(r) || !rf_route_podcast_valid(r) || !rf_route_bunk_valid(r)) return 0;
   const char *base=rf_paths[r->kind].path;
   size_t n=strlen(base);
   memcpy(out,base,n);

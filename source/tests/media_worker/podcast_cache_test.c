@@ -2,6 +2,7 @@
 #include "media_storage.h"
 #include "media_wire.h"
 #include "podcast_cache.h"
+#include "bunk_auth.inc"
 #include <SDL.h>
 #include <assert.h>
 #include <stdio.h>
@@ -40,6 +41,7 @@ static int reply(RFResponse *r,long status,const char *body)
 {
   r->status=status; r->length=strlen(body); r->data=strdup(body);
   assert(r->data);
+  observe_status(status);
   return 1;
 }
 static int chunk(RFResponse *r,int offset,const char *ref,const char *version)

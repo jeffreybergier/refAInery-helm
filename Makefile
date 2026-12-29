@@ -249,4 +249,12 @@ test-date: build/helm-date-test
 	done
 
 
-test: test-date
+test: test-date test-bunk-sync
+
+.PHONY: test-bunk-sync
+test-bunk-sync: | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(SDL_FLAGS) source/tests/bunk_sync_test.c \
+	  source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c \
+	  source/native/noc_worker.c source/native/noc_media.c source/shared/store.c $(HELM_DATE_CORE) \
+	  $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) -lm -o build/bunk-sync-test
+	TZ=Asia/Tokyo build/bunk-sync-test

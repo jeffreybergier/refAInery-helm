@@ -21,7 +21,7 @@ struct RFNocWorker {
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision, refresh;
+  SDL_atomic_t stop, revision, refresh, bunk_revoked;
   RFSyncStatus sync;
   Uint32 wake_event;
   RFModule module;
@@ -42,6 +42,8 @@ struct RFNocWorker {
   int m_req_n, m_ready_n;
 };
 
+static void session_lost(void *context);
+
 int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t size)
 {
   RFNocProfile profile = {0};
@@ -51,6 +53,7 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
     RFNocWorker *w = length <= size ? calloc(1, sizeof *w) : NULL;
     if (w && (w->lock = SDL_CreateMutex())) {
       w->profile = profile;
+      if (rf_noc_bunk_eligible(w)) w->profile.session_watch=(RFNocAuthWatch){session_lost,w};
       memcpy(db, profile.db, length);
       *out = w;
     } else {
@@ -62,10 +65,8 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
   return status;
 }
 
-#ifdef RF_HELM_MEDIA
 const RFNocProfile *rf_noc_worker_profile(const RFNocWorker *w)
 { return w ? &w->profile : NULL; }
-#endif
 
 /* Publish state first, then wake the UI. The event carries no owned data. */
 static void wake_ui(RFNocWorker *w)
@@ -221,6 +222,70 @@ static void count_outbox(RFNocWorker *w, RFStore *db)
   if (changed) wake_ui(w);
 }
 
+// @relation(RF-SW-BUNK-SYNC, scope=range_start, role=Implementation)
+typedef struct {
+  RFNocWorker *worker;
+  RFStore *store;
+  int more;
+  RFCivil date;
+  char zone[128];
+  Uint32 last;
+} BunkWorker;
+
+int rf_noc_bunk_eligible(const RFNocWorker *worker)
+{
+  return worker && (*worker->profile.pat || worker->profile.bunk_session);
+}
+
+int rf_noc_bunk_revoked(RFNocWorker *worker)
+{
+  return worker && SDL_AtomicGet(&worker->bunk_revoked);
+}
+
+enum { BUNK_VISIBLE, BUNK_HIDDEN, BUNK_PURGE };
+
+/* Either lane can lose the session, even inside another module's transaction.
+ * Hide immediately. Only the NOC worker may touch its SQLite connection. */
+static void session_lost(void *context)
+{
+  RFNocWorker *w=context;
+  if (SDL_AtomicSet(&w->bunk_revoked,BUNK_PURGE)==BUNK_VISIBLE) publish_revision(w);
+}
+
+static int bunk_purge(BunkWorker *b)
+{
+  if (SDL_AtomicGet(&b->worker->bunk_revoked)!=BUNK_PURGE) return 1;
+  b->more=0;
+  if (!sqlite3_get_autocommit(b->store->db) || !rf_bunk_invalidate(b->store)) return 0;
+  SDL_AtomicSet(&b->worker->bunk_revoked,BUNK_HIDDEN);
+  publish_revision(b->worker);
+  return 1;
+}
+
+static void bunk_tick(BunkWorker *b,const RFNoc *noc,int poll,int manual)
+{
+  if (!bunk_purge(b) || (!poll && !b->more)) return;
+  char zone[128]={0};
+  if (!rf_noc_display_zone(zone)) zone[0]=0;
+  RFCivil date=rf_date_today();
+  if (!manual && !b->more && !rf_date_compare(date,b->date) && !strcmp(zone,b->zone) &&
+      SDL_GetTicks()-b->last<30000u) return;
+  b->date=date;
+  snprintf(b->zone,sizeof b->zone,"%s",zone);
+  int result=rf_bunk_sync_step(noc,b->store,date,zone);
+  b->last=SDL_GetTicks();
+  b->more=result==2;
+  if (result==-2 || result==RF_UNAUTHORIZED) {
+    session_lost(b->worker);
+    (void)bunk_purge(b);
+    return;
+  }
+  /* Never clear a sibling's denial racing an in-flight publication. */
+  if (result==1) SDL_AtomicCAS(&b->worker->bunk_revoked,BUNK_HIDDEN,BUNK_VISIBLE);
+  if (result==1 || result<0) publish_revision(b->worker);
+}
+// @relation(RF-SW-BUNK-SYNC, scope=range_end)
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -234,6 +299,14 @@ static int work(void *opaque)
     return 1;
   }
   RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca };
+  BunkWorker bunk={.worker=w,.store=&db};
+  int eligible=rf_noc_bunk_eligible(w);
+  if (eligible && !rf_noc_watch_auth(&w->profile.session_watch)) {
+    session_lost(w);
+    (void)bunk_purge(&bunk);
+    rf_store_close(&db);
+    return 1;
+  }
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
   char previous[RF_ID_SIZE] = "";
@@ -272,7 +345,7 @@ static int work(void *opaque)
     memcpy(selected, w->selected, sizeof selected);
     SDL_UnlockMutex(w->lock);
     before = sqlite3_total_changes(db.db);
-    if (!SDL_AtomicGet(&w->stop) && module!=RF_REC && *selected &&
+    if (!SDL_AtomicGet(&w->stop) && (module==RF_FLOOR || module==RF_MESS) && *selected &&
         (poll || module != previous_module || strcmp(selected, previous))) {
       int result = rf_noc_poll(&noc, &db, module, selected);
       SDL_LockMutex(w->lock);
@@ -461,6 +534,7 @@ static int work(void *opaque)
     /* One background operation per turn. Give visible artwork first use
      * of the connection but still advance on every fourth busy turn. */
     ++turns;
+    if (eligible && !SDL_AtomicGet(&w->stop)) bunk_tick(&bunk,&noc,poll,manual);
     int rec_catalog=poll || rec_more;
     if ((rec_catalog || rec_changed || rec_bodies) && !SDL_AtomicGet(&w->stop)) {
       int result=rf_rec_step(&noc,&db,rec_catalog,module==RF_REC ? selected : "");
@@ -541,9 +615,12 @@ static int work(void *opaque)
       int changed = module != w->module || strcmp(selected, w->selected) ||
                     w->link_pending || w->a_pending || w->m_req_n > 0;
       SDL_UnlockMutex(w->lock);
-      if (changed || backlog || assets || mail_work || rec_more || rec_bodies || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
+      if (changed || bunk.more || SDL_AtomicGet(&w->bunk_revoked)==BUNK_PURGE ||
+          backlog || assets || mail_work || rec_more || rec_bodies || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
     }
   }
+  (void)bunk_purge(&bunk);
+  rf_noc_watch_auth(NULL);
   rf_store_close(&db);
   return 0;
 }
@@ -635,7 +712,7 @@ void rf_noc_worker_select(RFNocWorker *w, RFModule module, const char *thread)
   SDL_LockMutex(w->lock);
   if (module != w->module || strcmp(thread, w->selected))
     w->sync.history=(RFSyncRow){0};
-  w->sync.selected=module!=RF_REC && !!*thread;
+  w->sync.selected=(module==RF_FLOOR || module==RF_MESS) && !!*thread;
   w->module = module;
   snprintf(w->selected, sizeof w->selected, "%s", thread);
   SDL_UnlockMutex(w->lock);

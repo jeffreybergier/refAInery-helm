@@ -1,5 +1,6 @@
 #include "noc_transport.h"
 #include <curl/curl.h>
+#include "bunk_auth.inc"
 #include <stdio.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -114,11 +115,13 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   }
   SET_ENDPOINT(stream ? 1800L : 8000L);
   SET(CURLOPT_WRITEFUNCTION, receive);
-  RFDownload download={response,strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?")
+  RFDownload download={response,!strncmp(path,"/api/bunk/sync?",15) ||
+    (strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?"))
     ? 1048576u : RF_BODY_MAX};
   SET(CURLOPT_WRITEDATA, &download);
   CURLcode result = curl_easy_perform(curl);
   (void)curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->status);
+  observe_status(response->status);
   ok = result == CURLE_OK || (stream && result == CURLE_OPERATION_TIMEDOUT &&
                               response->status == 200);
 done:
@@ -262,6 +265,7 @@ int rf_noc_media_get(const RFNoc *noc, const char *path, const char *range,
 #endif
   if (curl_easy_perform(curl) != CURLE_OK || (cancelled && cancelled(context)) ||
       curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &t.result.status) != CURLE_OK || !t.result.status) goto done;
+  observe_status(t.result.status);
   memcpy(body, t.bytes, t.result.length);
   *response = t.result;
   ok = 1;

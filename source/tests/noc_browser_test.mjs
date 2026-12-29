@@ -36,6 +36,31 @@ test('quota retry preserves the whole dirty batch and holds dependent flushes', 
 
 const context = {cacheScope: 'a'.repeat(64)};
 
+// @relation(RF-SWT-BUNK-SYNC, scope=line, role=Test)
+test('local and legacy scopes skip BUNK without losing HELM; authenticated 401 still revokes', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push([path, init.headers['X-RefAInery-Cache-Scope']]);
+    return new Response(null, {status: path.startsWith('/api/bunk/') ? 401 : 200});
+  });
+  const module = {HEAP32: new Int32Array(new SharedArrayBuffer(16)),
+    nocUnauthorized() { this.nocRevoked = true; }};
+  const send = path => request(module, path, 0, 100, 0);
+  const bunk = '/api/bunk/sync?from=fixture';
+  for (const ctx of [context, {...context, bunk: false}, {...context, bunk: 'true'}]) {
+    module.nocContext = ctx;
+    await send(bunk);
+    assert.equal(module.HEAP32[3], 0);
+    assert.ok(!module.nocRevoked);
+  }
+  await send('/api/context');
+  assert.deepEqual(calls, [['/api/context', context.cacheScope]]);
+  module.nocContext = {...context, bunk: true};
+  await send(bunk);
+  assert.deepEqual(calls[1], [bunk, context.cacheScope]);
+  assert.equal(module.nocRevoked, true);
+});
+
 test('browser transports shared C intents with credential scope, including FLOOR 202 receipts', async t => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {

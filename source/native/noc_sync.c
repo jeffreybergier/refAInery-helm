@@ -120,6 +120,7 @@ static int health(long status)
 
 static cJSON *json_status(const RFNoc *noc,const char *path,int *failure,long *status);
 #include "document_wire.h"
+#include "bunk_sync.h"
 
 static cJSON *json_status(const RFNoc *noc,const char *path,int *failure,long *status)
 {
@@ -1282,6 +1283,7 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
 static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
                    HistoryJob *job, int pages, int requested_tier, int *failure)
 {
+  if (module!=RF_MESS && module!=RF_FLOOR) return 0;
   char target[3 * RF_ID_SIZE], cursor[RF_CURSOR_SIZE] = "";
   long long offset = 0;
   int tier = 2;
@@ -1388,6 +1390,7 @@ int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const ch
 
 int rf_noc_poll(const RFNoc *noc, RFStore *db, RFModule module, const char *detail)
 {
+  if (module!=RF_FLOOR && module!=RF_MESS) return RF_STALE;
   int failure = RF_STALE, ok;
   if (*detail) ok = history(noc, db, module, detail, NULL, 1, 0, &failure);
   else if (module == RF_FLOOR) ok = floor_poll(noc, db, &failure);
@@ -1424,7 +1427,7 @@ static cJSON *linked_event(const RFNoc *noc,RFStore *db,const char *room,const c
 int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continuation)
 {
   const char *key=r->id[0];
-  if (r->kind>=LINK_JOB) {
+  if (r->kind>=LINK_JOB && r->kind<=LINK_CARD) {
     if (!continuation && rf_noc_poll(noc,db,RF_FLOOR,"")!=RF_CURRENT) return 0;
     if (r->kind!=LINK_CARD) return 1;
     int tier=r->id[1][0]-'0', actual=0, failure=0;

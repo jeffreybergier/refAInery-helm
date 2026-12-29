@@ -35,7 +35,8 @@ typedef struct {
 #define RF_OPERATION_SIZE 129
 #define RF_PAGE_MAX 64
 
-typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3 } RFModule;
+/* BUNK uses its own read-only replica, not the thread store or outbox. */
+typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3, RF_BUNK = 4 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
 /* RECONNECT is a local mail projection, never a persisted wire state. */

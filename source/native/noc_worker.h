@@ -2,15 +2,13 @@
 #define RF_NOC_WORKER_H
 #include "store.h"
 #include "noc_sync.h"
+#include "noc_platform.h"
 
 typedef struct RFNocWorker RFNocWorker;
 /* Missing profile means synthetic mode (0); malformed profile is an error (-1). */
 int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t size);
-#ifdef RF_HELM_MEDIA
-#include "noc_platform.h"
-/* Immutable, borrowed only while starting the sibling media lane. */
+/* Immutable; the sibling media lane must drain before this worker closes. */
 const RFNocProfile *rf_noc_worker_profile(const RFNocWorker *);
-#endif
 int rf_noc_worker_start(RFNocWorker *worker);
 /* Enqueue one action; "statistics" takes the session key as path. */
 int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path,
@@ -29,6 +27,9 @@ typedef struct {
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+int rf_noc_bunk_eligible(const RFNocWorker *worker);
+/* Fail closed even while a busy database defers the durable invalidation. */
+int rf_noc_bunk_revoked(RFNocWorker *worker);
 /* Latest-only navigation mailbox. A NULL request cancels pending reads. */
 void rf_noc_worker_link(RFNocWorker *worker,const RFRoute *route);
 int rf_noc_link_result(RFNocWorker *worker);

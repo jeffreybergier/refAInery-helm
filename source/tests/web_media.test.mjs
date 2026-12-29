@@ -279,6 +279,10 @@ if (typeof process !== 'undefined' && process.versions?.node) {
       'source/native/media_wire.c','source/native/media_catalog.c','source/native/media_device.c']) {
       assert.equal(link.split(/\s+/).filter(word => word===unit).length,1,unit);
     }
+    for (const unit of ['dt_core.c', 'dt_util.c']) {
+      assert.equal(link.split(/\s+/).filter(word => word === `source/deps/c-dt/${unit}`).length, 1, unit);
+    }
+    assert.ok(link.includes('--extern-pre-js "$src/c-dt-notice.js"'), 'missing c-dt notice in shipped JS');
     const web = commands.filter(line => line.startsWith('emcc '))
       .flatMap(line => line.match(/source\/web\/\S+\.c\b/g) ?? []).sort();
     assert.deepEqual(web,['source/web/media_adapter.c','source/web/noc_platform.c']);

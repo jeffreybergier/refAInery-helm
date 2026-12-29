@@ -4,6 +4,13 @@
 #include "store.h"
 #include "mail.h"
 #include "destination.h"
+#include "helm_date.h"
+/* One worker-only GET. 2 staged, 1 published, 0 current, -1 retry,
+ * -2 disabled, -3 revoked. Zone must identify the device localtime zone. */
+int rf_bunk_sync(const RFNoc *noc, RFStore *store, RFCivil today, const char *zone);
+/* Worker variant: caller must hide and purge on -2/-3, in that order. */
+int rf_bunk_sync_step(const RFNoc *noc, RFStore *store, RFCivil today, const char *zone);
+int rf_bunk_invalidate(RFStore *store);
 int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *route, int continuation);
 /* One bounded manifest, metadata or body operation; -1 failed, 0 idle, >0 committed. */
 int rf_mail_step(const RFNoc *noc, RFStore *db, int manifest);

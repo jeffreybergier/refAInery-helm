@@ -673,6 +673,10 @@ static void remote_step(Engine *e,int skip_idle)
 static int thread_main(void *context)
 {
   RFMediaWorker *w=context;
+#ifdef RF_HELM_MEDIA
+  RFNocAuthWatch *watch=&w->profile.session_watch;
+  if (watch->lost && !rf_noc_watch_auth(watch)) watch->lost(watch->context);
+#endif
   Engine *e=calloc(1,sizeof *e);
   RFMediaResult init=e ? RF_MEDIA_OK : RF_MEDIA_NOMEM;
   if (e) {
@@ -798,6 +802,9 @@ static int thread_main(void *context)
     if (lane->disk) rf_media_disk_close(lane->disk);
     free(e);
   }
+#ifdef RF_HELM_MEDIA
+  if (watch->lost) rf_noc_watch_auth(NULL);
+#endif
   SDL_AtomicSet(&w->done,1);
   return 0;
 }

@@ -34,7 +34,14 @@ static void check_upgrade_presentation(void)
   cache_boot_begin(a);
   assert(advance(a,0)==1 && !a->loader && !worker_starts);
   assert(render_frame(a,NULL)==0 && a->ui.ink_bytes>0 && !worker_starts);
+  assert(native_frame_wait(a,0,a->cache_due-32,1)==32);
+  SDL_Event lifecycle={.type=SDL_APP_WILLENTERBACKGROUND};
+  assert(input(a,a->window,&lifecycle));
   a->cache_due=SDL_GetTicks();
+  assert(native_frame_wait(a,0,a->cache_due,0)<0 && advance(a,0)==0);
+  assert(a->cache_boot==CACHE_WAIT && !worker_starts && !a->loader);
+  lifecycle.type=SDL_APP_DIDENTERFOREGROUND;
+  assert(input(a,a->window,&lifecycle));
   assert(advance(a,0)==1 && a->cache_rc==SQLITE_AUTH);
   assert(!a->loader && !worker_starts && a->networked && sqlite3_get_autocommit(a->store.db));
   assert(!rf_rec_list_indexed(&a->store));
@@ -50,10 +57,21 @@ static void check_upgrade_presentation(void)
   tap.button.x=retry.x+retry.w/2;
   tap.button.y=retry.y+retry.h/2;
   assert(input(a,a->window,&tap) && advance(a,0)==0); /* stale release is not a retry */
-  tap.type=SDL_MOUSEBUTTONDOWN;
-  assert(input(a,a->window,&tap));
-  tap.type=SDL_MOUSEBUTTONUP;
-  assert(input(a,a->window,&tap) && advance(a,0)==1 && !worker_starts);
+  SDL_Event finger={.tfinger={.type=SDL_FINGERDOWN,.touchId=1,.fingerId=10,
+    .x=(float)tap.button.x/a->viewport_w,.y=(float)(tap.button.y+a->viewport_top)/a->viewport_h}};
+  assert(input(a,a->window,&finger));
+  finger.type=SDL_FINGERUP;
+  finger.tfinger.fingerId=11;
+  assert(input(a,a->window,&finger) && advance(a,0)==0); /* a different finger cannot retry */
+  assert(input(a,a->window,&tap) && advance(a,0)==0); /* neither can a mouse release */
+  SDL_Event lost={.window={.type=SDL_WINDOWEVENT,.event=SDL_WINDOWEVENT_FOCUS_LOST}};
+  assert(input(a,a->window,&lost));
+  finger.tfinger.fingerId=10;
+  assert(input(a,a->window,&finger) && advance(a,0)==0); /* focus loss cancels the original press */
+  finger.type=SDL_FINGERDOWN;
+  assert(input(a,a->window,&finger));
+  finger.type=SDL_FINGERUP;
+  assert(input(a,a->window,&finger) && advance(a,0)==1 && !worker_starts);
   assert(render_frame(a,NULL)==0);
   a->cache_due=SDL_GetTicks();
   assert(advance(a,0)==1 && a->cache_rc==SQLITE_OK && worker_starts==1 && a->loader);

@@ -127,9 +127,9 @@ static View live_view(App *app)
 {
   View v={0};
 #ifdef RF_HELM_MEDIA
-  if (app->pane->workspace==REC_MEDIA && app->pane->media && app->pane->media->empty_playlist) {
+  if (app->pane->workspace==REC_MEDIA && app->pane->media && app->pane->media_route==LINK_REC_PLAYLIST) {
     v.empty_icon=RF_ICON_VIDEO_SLASH;
-    v.empty_message="No Content";
+    v.empty_message=app->pane->media->empty_message;
   }
 #endif
   v.screen = app->pane->screen;
@@ -222,7 +222,7 @@ static void draw_pane(App *app)
       hint="Mail · read only";
 #ifdef RF_HELM_MEDIA
     if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC &&
-        !(p->media && p->media->empty_playlist)) hint=media_connection(app);
+        p->media_route!=LINK_REC_PLAYLIST) hint=media_connection(app);
 #endif
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
       if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",

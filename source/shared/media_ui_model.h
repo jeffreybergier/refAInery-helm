@@ -25,6 +25,31 @@ static inline int64_t rf_media_ui_seek(int64_t duration,int x,int width)
   return (duration/width)*x + (duration%width)*x/width;
 }
 
+typedef enum { VIDEO_MISSING, VIDEO_ACTIVE, VIDEO_FAILED, VIDEO_PLAYABLE } RFVideoState;
+
+static inline int rf_video_rec_failure(const RFMediaVideo *v)
+{ return !v->on_rec && v->rec.state==RF_MEDIA_JOB_FAILED; }
+
+static inline RFVideoState rf_video_state(const RFMediaVideo *v)
+{
+  if (v->playable) return VIDEO_PLAYABLE;
+  RFMediaJobState state=v->device.state;
+  if (state==RF_MEDIA_JOB_FAILED) return VIDEO_FAILED;
+  if (state==RF_MEDIA_JOB_QUEUED || state==RF_MEDIA_JOB_ACQUIRING || state==RF_MEDIA_JOB_PROCESSING ||
+      state==RF_MEDIA_JOB_TRANSFERRING || state==RF_MEDIA_JOB_PAUSED) return VIDEO_ACTIVE;
+  return !v->dismissed && rf_video_rec_failure(v) ? VIDEO_FAILED : VIDEO_MISSING;
+}
+
+/* A negative value means indeterminate, never a made-up percentage. */
+static inline double rf_video_progress(const RFMediaVideo *v)
+{
+  int local=v->device.state==RF_MEDIA_JOB_TRANSFERRING || v->on_rec || v->device.total;
+  const RFVideoJob *job=local ? &v->device : &v->rec;
+  if (!job->total || job->state==RF_MEDIA_JOB_QUEUED || job->state==RF_MEDIA_JOB_FAILED) return -1.;
+  double fraction=job->done>=job->total ? 1. : (double)job->done/job->total;
+  return .5*(local+fraction);
+}
+
 static inline int rf_media_ui_playable(const RFMediaRow *row)
 {
   return row->device_playable && row->entry.label.item.id[0] && row->entry.copy.representation.id[0] &&

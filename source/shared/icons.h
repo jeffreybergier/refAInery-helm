@@ -17,6 +17,7 @@
 #include "arrows_icon_paths.h"
 #include "rec_icon_paths.h"
 #include "video_icon_paths.h"
+#include "cloud_icon_paths.h"
 #include "player_icon_paths.h"
 #include "scale_icon_paths.h"
 
@@ -66,6 +67,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
   [RF_ICON_SYNC] = GLYPH(arrows_rotate, 20, 256, 192, 512),
   [RF_ICON_WARNING] = GLYPH(warning, 21, 256, 208, 516),
+  [RF_ICON_CLOUD_ARROW_DOWN] = GLYPH(cloud_arrow_down, 25, 288, 192, 576),
   [RF_ICON_STOP] = GLYPH(stop, 18, 224, 192, 448),
   [RF_ICON_DOT] = GLYPH(circle, 12, 256, 192, 512),
   [RF_ICON_INBOX] = GLYPH(inbox, 22, 256, 192, 512),

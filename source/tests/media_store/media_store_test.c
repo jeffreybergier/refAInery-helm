@@ -176,12 +176,28 @@ static void queue_joins_local_revision_and_projected_view(RFMediaStore *writer, 
     put(RF_MEDIA_OCCURRENCES, &second), put(RF_MEDIA_OCCURRENCES, &first),
     put(RF_MEDIA_OCCURRENCES, &unavailable), put(RF_MEDIA_REC_COPIES, &item)};
   assert(rf_media_store_apply(writer, catalog, 6, NULL) == RF_MEDIA_OK);
+  RFMediaVideo video;
+  int total=0, loaded=0;
+  assert(rf_media_store_video_count(reader,&playlist.key,&total)==RF_MEDIA_OK && total==2);
+  assert(rf_media_store_video_window(reader,&playlist.key,NULL,1,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+  assert(!strcmp(video.occurrence.id,"second") && !strcmp(video.label.title,"canonical label"));
+  assert(!video.playable && video.on_rec && video.duration_ms==900000);
+  assert(rf_media_store_video_window(reader,&playlist.key,NULL,2,&video,1,&loaded)==RF_MEDIA_OK && !loaded);
   RFMediaEntry *queue = NULL;
   size_t count = 1;
   assert(rf_media_store_queue(reader, &playlist.key, &queue, &count) == RF_MEDIA_EMPTY);
   assert(!queue && !count);
   RFMediaChange local = put(RF_MEDIA_DEVICE_COPIES, &copy);
   assert(rf_media_store_apply(writer, &local, 1, NULL) == RF_MEDIA_OK);
+  assert(rf_media_store_video_window(reader,&playlist.key,NULL,0,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+  assert(video.playable && !strcmp(video.occurrence.id,"first"));
+  /* A transfer update refreshes the same window by seek, even deep in a list. */
+  RFMediaCursor anchor={.key=video.occurrence,.ordinal=video.ordinal};
+  assert(rf_media_store_video_window(reader,&playlist.key,&anchor,1,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+  assert(!strcmp(video.occurrence.id,"second"));
+  anchor=(RFMediaCursor){.key=video.occurrence,.ordinal=video.ordinal};
+  assert(rf_media_store_video_window(reader,&playlist.key,&anchor,0,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+  assert(!strcmp(video.occurrence.id,"second"));
   assert(rf_media_store_queue(reader, &playlist.key, &queue, &count) == RF_MEDIA_OK);
   assert(count == 2 && !strcmp(queue[0].occurrence.id, "first") && !strcmp(queue[1].occurrence.id, "second"));
   assert(!strcmp(queue[0].copy.revision, "old-local") && !strcmp(queue[1].label.title, "canonical label"));

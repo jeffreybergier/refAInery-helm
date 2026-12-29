@@ -145,6 +145,7 @@ typedef struct {
 #ifdef RF_HELM_MEDIA
   struct RFMediaPane *media;
   RFDestination media_route;
+  int video_dialog;
 #endif
   int can_queue, writing;
   int down, dragged, y_down, y_last;
@@ -273,10 +274,11 @@ typedef struct {
   unsigned media_flags;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
-  uint64_t media_link_generation, media_ticket, youtube_ticket;
+  uint64_t media_link_generation, media_ticket, youtube_ticket, video_ticket;
   const char *youtube_notice;
   MediaSyncInfo youtube_sync;
   Uint32 media_next_poll, media_last_pump;
+  int video_spinner;
   struct {
     RFMediaKey key;
     SDL_Texture *texture;
@@ -720,7 +722,12 @@ static void fmt_age(char *out, size_t size, int64_t t)
 }
 
 static int pane_row_height(const Pane *p)
-{ return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? RF_CELL_HEIGHT : 86; }
+{
+#ifdef RF_HELM_MEDIA
+  if (p->workspace==REC_MEDIA && p->media_route==LINK_REC_PLAYLIST) return 86;
+#endif
+  return p->workspace==MAIL_READ || p->workspace==REC_READER ? MAIL_LINE_HEIGHT : p->screen==LIST ? RF_CELL_HEIGHT : 86;
+}
 static int row_height(const App *app) { return pane_row_height(app->pane); }
 static int tools_visible(const App *app)
 {
@@ -936,6 +943,7 @@ typedef enum {
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
   ELEM_PLAYER_RATE, ELEM_PLAYER_STOP,
+  ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1597,6 +1605,9 @@ static void draw(App *app)
   SDL_Color bg = app->theme->soot;
   (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
   (void)SDL_RenderClear(app->renderer);
+#ifdef RF_HELM_MEDIA
+  app->video_spinner=0;
+#endif
   int covered=app_layer(app)==PRESENT_PLAYER && !app->overlay.offset;
   if (!covered) draw_panes(app);
   if (app_layer(app)) {
@@ -2154,6 +2165,7 @@ static void activate_control(App *app, int id)
   if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
+  if (app->pane->video_dialog) { video_dialog_action(app,id); return; }
   if (id==ELEM_PLAYER_DONE) { player_done(app); return; }
   if (id==ELEM_MEDIA_NOW) {
     if (app->media_count) player_present(app);

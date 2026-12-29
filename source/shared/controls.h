@@ -192,9 +192,51 @@ static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 
 #include "goal_controls.h"
 
+#ifdef RF_HELM_MEDIA
+static void video_dialog(App *app,RFControls *pass)
+{
+  const RFMediaVideo *video=&app->pane->media->target;
+  RFVideoState state=rf_video_state(video);
+  int failed=state==VIDEO_FAILED, active=state==VIDEO_ACTIVE;
+  RFMediaRequest request;
+  int enabled=video_request(video,app->media_status.access,0,&request);
+  int w=SDL_min(336,app->width-32),h=106+(failed ? 3 : 2)*44;
+  SDL_Rect box={(app->width-w)/2,(app->height-h)/2,w,h};
+  if (pass->paint) {
+    surface(app,box,4,0);
+    const char *title=failed ? "Download failed" : active ? "Cancel download?" : "Download video?";
+    rf_center_label(&app->ui,(SDL_Rect){box.x,box.y+9,w,30},title,18,app->theme->ink);
+    const char *message=video->label.title[0] ? video->label.title : "Untitled video";
+    char detail[256];
+    if (failed) {
+      int remote=rf_video_rec_failure(video);
+      const RFVideoJob *job=remote ? &video->rec : &video->device;
+      const char *reason=job->failure==RF_MEDIA_JOB_NO_SPACE ? "Not enough storage" : media_failure_text(job->failure,job->error);
+      snprintf(detail,sizeof detail,"%s: %s",remote ? "REC" : "HELM",reason ? reason : "Download interrupted");
+      message=detail;
+    } else if (!enabled) message="Download unavailable";
+    rf_label(&app->ui,message,box.x+16,box.y+46,w-32,2,RF_DETAIL);
+    rf_fill(app->renderer,(SDL_Rect){box.x,box.y+104,w,1},app->theme->edge);
+  }
+  SDL_Rect row={box.x+4,box.y+106,w-8,44};
+  action_row(app,pass,row,ELEM_VIDEO_CONFIRM,failed ? "Retry" : active ? "Cancel Download" : "Download",
+             active,!enabled || app->media_ticket);
+  if (failed) {
+    row.y+=44;
+    action_row(app,pass,row,ELEM_VIDEO_DELETE,"Delete Download",1,app->media_ticket ||
+      (!video_can_cancel(video) && !rf_video_rec_failure(video)));
+  }
+  row.y+=44;
+  action_row(app,pass,row,ELEM_VIDEO_DISMISS,active ? "Keep Downloading" : "Cancel",0,0);
+}
+#endif
+
 static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
+#ifdef RF_HELM_MEDIA
+  if (p->video_dialog) { video_dialog(app,pass); return 1; }
+#endif
   if (p->goal_open) {
     goal_controls(app,pass);
   } else if (p->cancel_armed || p->mail.confirming) {

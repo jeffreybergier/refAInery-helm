@@ -1,0 +1,31 @@
+/* Font Awesome 7 Free Solid, copyright 2026 Fonticons, Inc.
+ * Glyph outline extracted with stbtt_GetCodepointShape.
+ * See LICENSE-Font-Awesome.txt. U+F0ED cloud-arrow-down. */
+static stbtt_vertex fa_cloud_arrow_down[] = {
+  {144,-32,0,0,0,0,STBTT_vmove,0},
+  {0,112,65,-32,0,32,STBTT_vcubic,0},
+  {98,248,0,175,41,229,STBTT_vcubic,0},
+  {96,272,97,256,96,264,STBTT_vcubic,0},
+  {240,416,96,351,161,416,STBTT_vcubic,0},
+  {368,339,295,416,344,385,STBTT_vcubic,0},
+  {416,352,382,347,398,352,STBTT_vcubic,0},
+  {512,256,469,352,512,309,STBTT_vcubic,0},
+  {502,212,512,240,508,225,STBTT_vcubic,0},
+  {576,96,546,192,576,148,STBTT_vcubic,0},
+  {448,-32,576,25,519,-32,STBTT_vcubic,0},
+  {144,-32,0,0,0,0,STBTT_vline,0},
+  {377,135,0,0,0,0,STBTT_vmove,0},
+  {377,169,386,144,386,160,STBTT_vcubic,0},
+  {343,169,368,178,352,178,STBTT_vcubic,0},
+  {312,138,0,0,0,0,STBTT_vline,0},
+  {312,240,0,0,0,0,STBTT_vline,0},
+  {288,264,312,253,301,264,STBTT_vcubic,0},
+  {264,240,275,264,264,253,STBTT_vcubic,0},
+  {264,138,0,0,0,0,STBTT_vline,0},
+  {233,169,0,0,0,0,STBTT_vline,0},
+  {199,169,224,178,209,178,STBTT_vcubic,0},
+  {199,135,190,159,190,144,STBTT_vcubic,0},
+  {271,63,0,0,0,0,STBTT_vline,0},
+  {305,63,281,54,296,54,STBTT_vcubic,0},
+  {377,135,0,0,0,0,STBTT_vline,0},
+};

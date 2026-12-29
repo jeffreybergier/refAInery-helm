@@ -712,6 +712,87 @@ RFMediaResult rf_media_store_item_job(RFMediaStore *s,RFMediaTable table,const R
 }
 // @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
+/* Rank only actual videos, not unavailable membership placeholders. Keep
+ * OFFSET inside the indexed membership scan: never decode or join skipped rows. */
+#define VIDEO_MEMBERS " FROM " ROWS " WHERE kind=1 AND parent_scope=? AND parent_id=? AND item_id<>''"
+RFMediaResult rf_media_store_video_count(RFMediaStore *s,const RFMediaKey *playlist,int *total)
+{
+  if (!s || !valid_key(playlist,1) || !total) return RF_MEDIA_INVALID;
+  *total=0;
+  sqlite3_stmt *st=NULL;
+  int rc=sqlite3_prepare_v2(s->db,"SELECT count(*)" VIDEO_MEMBERS,-1,&st,NULL);
+  if (rc==SQLITE_OK) rc=bind_key(st,1,playlist);
+  if (rc==SQLITE_OK) rc=sqlite3_step(st);
+  if (rc==SQLITE_ROW) {
+    sqlite3_int64 n=sqlite3_column_int64(st,0);
+    if (n>INT_MAX) rc=SQLITE_TOOBIG;
+    else *total=(int)n;
+  }
+  sqlite3_finalize(st);
+  return db_result(rc);
+}
+
+static RFVideoJob video_job(const RFMediaRow *row)
+{
+  return (RFVideoJob){.key=row->key,.state=row->state,.failure=row->job_failure,.error=row->error,
+    .actions=row->actions,.done=row->done_bytes,.total=row->total_bytes,.updated=row->activity_ms};
+}
+
+RFMediaResult rf_media_store_video_window(RFMediaStore *s,const RFMediaKey *playlist,const RFMediaCursor *anchor,
+    int skip,RFMediaVideo *videos,int capacity,int *loaded)
+{
+  if (!s || !valid_key(playlist,1) || (anchor && !valid_key(&anchor->key,1)) ||
+      skip<0 || !videos || capacity<=0 || !loaded) return RF_MEDIA_INVALID;
+  *loaded=0;
+  unsigned char seek[SEEK_MAX];
+  size_t len=anchor ? seek_key(RF_MEDIA_OCCURRENCES,anchor,seek) : 0;
+  sqlite3_stmt *st=NULL;
+#define LATEST_JOB(kind_id) "(SELECT payload FROM " ROWS " WHERE kind=" kind_id \
+  " AND item_scope=r.item_scope AND item_id=r.item_id ORDER BY seek LIMIT 1)"
+  int rc=sqlite3_prepare_v2(s->db,
+    "SELECT r.payload,d.payload,i.payload," LATEST_JOB("4") "," LATEST_JOB("3")
+    " FROM (SELECT payload,item_scope,item_id,seek" VIDEO_MEMBERS " AND seek>=? ORDER BY seek LIMIT ? OFFSET ?) r"
+    " LEFT" LOCAL_JOIN LOCAL_BY_ITEM
+    " LEFT JOIN " ROWS " i ON i.kind=2 AND i.scope=r.item_scope AND i.id=r.item_id ORDER BY r.seek",-1,&st,NULL);
+#undef LATEST_JOB
+  if (rc==SQLITE_OK) rc=bind_key(st,1,playlist);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_blob(st,3,seek,(int)len,SQLITE_STATIC);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(st,4,capacity);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(st,5,skip);
+  RFMediaResult result=db_result(rc);
+  int n=0;
+  while (result==RF_MEDIA_OK && (rc=sqlite3_step(st))==SQLITE_ROW) {
+    RFMediaRow row;
+    result=read_projection(st,RF_MEDIA_OCCURRENCES,&row);
+    if (result!=RF_MEDIA_OK) break;
+    RFMediaVideo *v=&videos[n++];
+    *v=(RFMediaVideo){.occurrence=row.key,.ordinal=row.ordinal,.label=row.entry.label,
+      .playable=row.device_playable,.duration_ms=-1};
+    if (sqlite3_column_type(st,2)!=SQLITE_NULL) {
+      result=read_row(st,2,&row);
+      if (result!=RF_MEDIA_OK) break;
+      if (!v->label.title[0]) strcpy(v->label.title,row.entry.label.title);
+      strcpy(v->label.channel,row.entry.label.channel);
+      v->label.artwork=row.entry.label.artwork;
+      v->duration_ms=row.entry.duration_ms;
+      v->actions=row.actions;
+      v->on_rec=!!row.rec_copy.revision[0];
+    }
+    for (int col=3;col<=4;col++) {
+      if (sqlite3_column_type(st,col)==SQLITE_NULL) continue;
+      result=read_row(st,col,&row);
+      if (result!=RF_MEDIA_OK) break;
+      if (col==3) v->device=video_job(&row);
+      else v->rec=video_job(&row);
+    }
+  }
+  if (result==RF_MEDIA_OK) result=db_result(rc);
+  sqlite3_finalize(st);
+  if (result==RF_MEDIA_OK) *loaded=n;
+  return result;
+}
+#undef VIDEO_MEMBERS
+
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-028, scope=range_start, role=Implementation)
 RFMediaResult rf_media_store_queue(RFMediaStore *s, const RFMediaKey *playlist, RFMediaEntry **out, size_t *count)
 {

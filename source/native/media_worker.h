@@ -7,7 +7,7 @@ typedef struct RFMediaWorker RFMediaWorker;
 typedef enum { RF_MEDIA_CONNECTING, RF_MEDIA_CURRENT, RF_MEDIA_STALE_REMOTE,
                RF_MEDIA_REC_UNAVAILABLE } RFMediaConnection;
 typedef struct {
-  uint64_t revision;
+  uint64_t revision, catalog_revision; /* membership changes only on catalog publication */
   RFMediaConnection connection;
   RFMediaAccess access;
   int device_ready; /* worker has revalidated the local index this foreground */

@@ -6,7 +6,7 @@
 
 /* Private shared SDL presentation. The only worker writes are explicit
  * controls and session observations; preparing rows is a committed read. */
-enum { MEDIA_PAGE=12, MEDIA_LINES=36, MEDIA_SYNC_ROW=MEDIA_PAGE+1,
+enum { MEDIA_PAGE=12, MEDIA_LINES=36, VIDEO_WINDOW=40, MEDIA_SYNC_ROW=MEDIA_PAGE+1,
   MEDIA_REC_JOB_ROW, MEDIA_DEVICE_JOB_ROW };
 typedef enum { MV_INFO, MV_ROUTE, MV_TABLE, MV_ROW, MV_FIRST, MV_MORE, MV_ACTION,
   MV_PLAY, MV_RESUME, MV_QUEUE, MV_JOB } RFMediaLineKind;
@@ -19,9 +19,18 @@ typedef struct RFMediaPane {
   RFMediaTable table;
   RFMediaKey key, playlist, occurrence;
   RFMediaCursor after, next;
-  RFMediaRow rows[MEDIA_DEVICE_JOB_ROW+1];
+  union {
+    RFMediaRow rows[MEDIA_DEVICE_JOB_ROW+1];
+    struct {
+      RFMediaVideo videos[VIDEO_WINDOW], target;
+      struct { int width, split; } titles[VIDEO_WINDOW];
+      int first, loaded, target_index;
+      uint64_t catalog_revision;
+    };
+  };
   RFMediaLine lines[MEDIA_LINES];
   size_t count;
+  const char *empty_message;
   int n, valid, object, armed, empty_playlist;
   uint64_t revision, resolving;
   RFMediaResult resolved;
@@ -311,7 +320,6 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
     return;
   RFMediaResult result=RF_MEDIA_OK;
   RFMediaQuery q={.table=v->table};
-  int playlist=p->media_route==LINK_REC_PLAYLIST;
   RFMediaKey key=v->key;
   // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
   if (p->media_route==LINK_REC_OCCURRENCE) {
@@ -349,22 +357,18 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
     }
     v->count=1;
     v->object=1;
-    if (!playlist) {
-      if (v->table==RF_MEDIA_HISTORY || v->table==RF_MEDIA_REC_JOBS) media_join_item(app,v->table,&v->rows[0]);
-      return;
-    }
-    q.table=RF_MEDIA_OCCURRENCES;
-    q.parent=v->key;
+    if (v->table==RF_MEDIA_HISTORY || v->table==RF_MEDIA_REC_JOBS) media_join_item(app,v->table,&v->rows[0]);
+    return;
   }
   RFMediaCursor end={0};
-  size_t n=0, base=(size_t)v->object;
+  size_t n=0;
   result=rf_media_store_page(app->media_store,&q,v->after.key.id[0] ? &v->after : NULL,
-    v->rows+base,MEDIA_PAGE,&n,&end);
+    v->rows,MEDIA_PAGE,&n,&end);
   if (result!=RF_MEDIA_OK) { media_info(v,"Could not read more media",media_error(result)); return; }
-  v->count=base+n;
+  v->count=n;
   if (n==MEDIA_PAGE) v->next=end;
-  if (q.table==RF_MEDIA_OCCURRENCES || q.table==RF_MEDIA_HISTORY || q.table==RF_MEDIA_REC_JOBS) {
-    for (size_t i=base;i<v->count;i++) media_join_item(app,q.table,&v->rows[i]);
+  if (q.table==RF_MEDIA_HISTORY || q.table==RF_MEDIA_REC_JOBS) {
+    for (size_t i=0;i<v->count;i++) media_join_item(app,q.table,&v->rows[i]);
   }
 }
 
@@ -540,6 +544,9 @@ static void media_show_item(App *app,RFMediaPane *v)
   }
 }
 
+static void media_play(App *,RFMediaPane *,RFMediaLine,const RFMediaKey *);
+#include "playlist_view.h"
+
 static void media_prepare(App *app)
 {
   Pane *p=app->pane;
@@ -549,6 +556,7 @@ static void media_prepare(App *app)
     if (v) v->resolved=RF_MEDIA_OK;
   }
   if (!v) { p->count=0; p->notice="Media view unavailable"; return; }
+  if (p->media_route==LINK_REC_PLAYLIST) { video_prepare(app,p,v); return; }
   if ((!v->valid || v->revision!=app->media_status.revision) && !p->down) {
     v->valid=1; v->revision=app->media_status.revision;
     v->n=0;
@@ -567,30 +575,15 @@ static void media_prepare(App *app)
           (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
       media_rows_read(app,p,v);
-      /* Keep errors, unconfirmed membership and subsequent pages distinct from an empty list. */
-      if (p->media_route==LINK_REC_PLAYLIST && v->object && v->count==1 && !v->n &&
-          !v->after.key.id[0] && v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT)
-        v->empty_playlist=1;
-      else if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v);
+      if (v->object) media_show_item(app,v);
       else {
-        if (v->object) {
-          media_show_record(app,v,RF_MEDIA_PLAYLISTS,0,0);
-          if (app->media_session && media_local_ready(app)) {
-            if (v->rows[0].device_count) media_line(v,MV_QUEUE,0,0,"Play downloaded entries",NULL);
-            else media_info(v,"No playable entries on This Device",NULL);
-          }
-          media_action(app,v,0,RF_MEDIA_ACQUIRE_PLAYLIST);
-          if (v->count==1 && !v->after.key.id[0] && v->rows[0].refresh!=RF_MEDIA_REFRESH_CURRENT)
-            media_info(v,"No confirmed entries",NULL);
-        } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
+        if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,&v->rows[MEDIA_SYNC_ROW]))
           media_action(app,v,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
         if (v->after.key.id[0]) media_line(v,MV_FIRST,0,-1,"First page",NULL);
-        RFMediaTable table=v->object ? RF_MEDIA_OCCURRENCES : v->table;
-        for (size_t i=(size_t)v->object;i<v->count;i++) media_show_record(app,v,table,(int)i,
-          table!=RF_MEDIA_OCCURRENCES || v->rows[i].entry.label.item.id[0]);
+        for (size_t i=0;i<v->count;i++) media_show_record(app,v,v->table,(int)i,1);
         if (v->next.key.id[0]) media_line(v,MV_MORE,0,-1,"Next page",NULL);
       }
     }
@@ -605,7 +598,11 @@ static void media_prepare(App *app)
 
 static void media_draw(App *app,Pane *p,int row,int x,int y,int width,RFState state)
 {
-  const RFMediaPane *v=p->media;
+  RFMediaPane *v=p->media;
+  if (v && p->media_route==LINK_REC_PLAYLIST) {
+    video_draw(app,v,row,(SDL_Rect){x,y,width,pane_row_height(p)},state);
+    return;
+  }
   if (!v || row<0 || row>=v->n) return;
   const RFMediaLine *line=&v->lines[row];
   SDL_Rect box={x,y,width,RF_CELL_HEIGHT};
@@ -697,7 +694,7 @@ static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
 }
 
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, scope=range_start, role=Implementation)
-static void media_play(App *app,RFMediaPane *v,RFMediaLine line)
+static void media_play(App *app,RFMediaPane *v,RFMediaLine line,const RFMediaKey *occurrence)
 {
   if (!app->media_session || !media_local_ready(app)) { media_notice(app,"Local playback unavailable"); return; }
   RFMediaEntry *queue=NULL;
@@ -712,7 +709,7 @@ static void media_play(App *app,RFMediaPane *v,RFMediaLine line)
       return;
     }
     entries=queue;
-    start=rf_media_ui_start_index(entries,count,v->occurrence.id[0] ? &v->occurrence : NULL);
+    start=rf_media_ui_start_index(entries,count,occurrence);
   } else if (!rf_media_ui_playable(&v->rows[0])) {
     media_notice(app,"No playable copy on This Device"); return;
   }
@@ -804,6 +801,7 @@ static void media_activate(App *app,int id)
   Pane *p=app->pane;
   RFMediaPane *v=p->media;
   int i=id-ELEM_ROWS;
+  if (v && p->media_route==LINK_REC_PLAYLIST) { video_activate(app,p,v,i); return; }
   if (!v || i<0 || i>=v->n) return;
   RFMediaLine line=v->lines[i];
   if (line.kind!=MV_ACTION || v->armed!=line.value+1) { v->armed=0; v->valid=0; app->dirty=1; }
@@ -819,9 +817,7 @@ static void media_activate(App *app,int id)
       break;
     case MV_ROW:
       if (!row) break;
-      if (p->media_route==LINK_REC_PLAYLIST) {
-        (void)media_open(app,LINK_REC_OCCURRENCE,NULL,RF_MEDIA_ITEMS,&v->key,&row->key);
-      } else if (v->table==RF_MEDIA_PLAYLISTS) {
+      if (v->table==RF_MEDIA_PLAYLISTS) {
         (void)media_open(app,LINK_REC_PLAYLIST,&row->key,RF_MEDIA_PLAYLISTS,NULL,NULL);
       } else if (v->table==RF_MEDIA_REC_COPIES || v->table==RF_MEDIA_DEVICE_COPIES) {
         (void)media_open(app,LINK_REC_VIDEO,&row->key,RF_MEDIA_ITEMS,NULL,NULL);
@@ -830,7 +826,7 @@ static void media_activate(App *app,int id)
     case MV_FIRST: v->after=(RFMediaCursor){0}; rf_list_reset(&p->lv); break;
     case MV_MORE: v->after=v->next; rf_list_reset(&p->lv); break;
     case MV_ACTION: media_send(app,v,line); break;
-    case MV_QUEUE: case MV_PLAY: case MV_RESUME: media_play(app,v,line); break;
+    case MV_QUEUE: case MV_PLAY: case MV_RESUME: media_play(app,v,line,&v->occurrence); break;
     default: break;
   }
 }
@@ -926,6 +922,7 @@ static void media_update(App *app)
   Uint32 now=SDL_GetTicks();
   if (app->media_closing || !SDL_TICKS_PASSED(now,app->media_next_poll)) return;
   app->media_next_poll=now+80;
+  if (app->video_spinner && !app->background) app->dirty=1;
 #if !defined(__EMSCRIPTEN__) && !defined(__IPHONEOS__)
   if (app->media_session) rf_media_host_pump(now-app->media_last_pump);
 #endif
@@ -950,7 +947,10 @@ static void media_update(App *app)
     for (unsigned i=0;i<16 && rf_media_worker_take(app->media_worker,&outcome)==RF_MEDIA_OK;i++) {
       if (!app->media_ticket || outcome.ticket!=app->media_ticket) continue;
       app->media_ticket=0;
-      if (app->youtube_ticket==outcome.ticket) {
+      if (app->video_ticket==outcome.ticket) {
+        app->video_ticket=0; /* The row itself shows successful admission and progress. */
+        if (outcome.result!=RF_MEDIA_OK) media_notice(app,media_error(outcome.result));
+      } else if (app->youtube_ticket==outcome.ticket) {
         app->youtube_ticket=0;
         app->youtube_notice=outcome.result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(outcome.result);
       } else media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Downloads or REC status for progress" : media_error(outcome.result));

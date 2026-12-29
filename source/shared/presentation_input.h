@@ -4,6 +4,7 @@
 static int dismiss_id(const Pane *p)
 {
   switch (pane_layer(p)) {
+    case PRESENT_VIDEO: return ELEM_VIDEO_DISMISS;
     case PRESENT_CANCEL: return ELEM_KEEP;
     case PRESENT_TRASH: return ELEM_MAIL_CANCEL;
     case PRESENT_PHOTO: return ELEM_PHOTO_DONE;

@@ -159,6 +159,8 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   address(app,second);
   assert(shows(app,"Local video"));
   assert(!strcmp(app->pane->media->occurrence.id,"yte_second"));
+  assert(shows(app,"REC job · Processing"));
+  assert(shows(app,"ETA 18 s"));
   RFMediaSessionView current={0};
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);
@@ -190,6 +192,103 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   rf_media_store_close(projector);
 }
 // @relation(RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-021, scope=range_end)
+
+static void playlist_window(App *app,RFMediaDisk *disk)
+{
+  RFMediaStore *writer=NULL;
+  assert(rf_media_store_open(&writer,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaRow list={.key={"rec","ytp_long"},.refresh=RF_MEDIA_REFRESH_CURRENT,.entry_count=120};
+  RFMediaRow item={.key={"rec","ytv_new"},.entry.label={.title="A title",.channel="Channel"},
+    .actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD)};
+  item.entry.label.item=item.key;
+  RFMediaChange catalog[]={{RF_MEDIA_PLAYLISTS,list.key,0,&list},{RF_MEDIA_ITEMS,item.key,0,&item}};
+  assert(rf_media_store_apply(writer,catalog,2,NULL)==RF_MEDIA_OK);
+  RFMediaRow member={.playlist=list.key,.key.scope="rec",.entry.label.item=item.key};
+  for (int i=0;i<120;i++) {
+    snprintf(member.key.id,sizeof member.key.id,"yte_long%d",i);
+    member.ordinal=i;
+    RFMediaChange add={RF_MEDIA_OCCURRENCES,member.key,0,&member};
+    assert(rf_media_store_apply(writer,&add,1,NULL)==RF_MEDIA_OK);
+  }
+  assert(go(app,HOME));
+  RFRoute route;
+  assert(rf_route_parse("/rec/youtube/playlists/rec/ytp_long",&route) && navigation_start(app,&route)==1);
+  app->slide=0;
+  prepare_rows(app);
+  Pane *p=app->pane;
+  assert(p->count==120 && p->media->n==0 && p->media->loaded<120);
+  p->lv.pos=114*row_height(app);
+  prepare_rows(app);
+  draw(app);
+  assert(app->ui.icons[RF_ICON_CLOUD_ARROW_DOWN]);
+  int depth=app->leaf;
+  activate_control(app,ELEM_ROWS+119);
+  assert(app->leaf==depth && pane_layer(p)==PRESENT_VIDEO && !app->media_ticket);
+  assert(!strcmp(p->media->target.occurrence.id,"yte_long119"));
+  RFControls confirm={.find_id=ELEM_VIDEO_CONFIRM};
+  assert(query_controls(app,&confirm) && confirm.result==ELEM_VIDEO_CONFIRM);
+  RFMediaRequest request;
+  assert(video_request(&p->media->target,RF_ACCESS_CONFIRMED,0,&request));
+  assert(request.action==RF_MEDIA_DEVICE_DOWNLOAD && rf_media_ui_key_equal(&request.key,&item.key));
+  assert(!video_request(&p->media->target,RF_ACCESS_REJECTED,0,&request));
+  layer_key(app,SDLK_ESCAPE);
+  assert(!pane_layer(p) && !app->media_ticket);
+  RFMediaRow job={.key={"rec","rcj_problem"},.state=RF_MEDIA_JOB_FAILED,.entry.label.item=item.key,
+    .job_failure=RF_MEDIA_JOB_NO_SPACE,.actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_REC_RETRY)};
+  RFMediaChange change={RF_MEDIA_REC_JOBS,job.key,0,&job};
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  media_invalidate(app);
+  prepare_rows(app);
+  draw(app);
+  assert(app->ui.icons[RF_ICON_WARNING]);
+  activate_control(app,ELEM_ROWS+119);
+  RFControls remove={.find_id=ELEM_VIDEO_DELETE};
+  assert(query_controls(app,&remove) && remove.result==ELEM_VIDEO_DELETE);
+  assert(video_request(&p->media->target,RF_ACCESS_CONFIRMED,0,&request));
+  assert(request.action==RF_MEDIA_DEVICE_DOWNLOAD && !strcmp(request.retry_rec,"rcj_problem"));
+  draw(app);
+  activate_control(app,ELEM_VIDEO_DELETE);
+  prepare_rows(app);
+  assert(!pane_layer(p) && !app->media_ticket);
+  activate_control(app,ELEM_ROWS+119);
+  assert(rf_video_state(&p->media->target)==VIDEO_MISSING);
+  assert(rf_media_store_get(writer,RF_MEDIA_REC_JOBS,&job.key,&job)==RF_MEDIA_OK && job.state==RF_MEDIA_JOB_FAILED);
+  RFMediaChange drop={RF_MEDIA_OCCURRENCES,member.key,1,NULL};
+  assert(rf_media_store_apply(writer,&drop,1,NULL)==RF_MEDIA_OK);
+  activate_control(app,ELEM_VIDEO_CONFIRM);
+  assert(!pane_layer(p) && !app->media_ticket && p->notice && strstr(p->notice,"changed"));
+  RFMediaRow local={.key={"device","00000000-0000-4000-8000-000000000123"},.state=RF_MEDIA_JOB_FAILED,
+    .error=RF_MEDIA_SPACE,.entry.label.item=item.key,
+    .actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_RETRY)|RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_CANCEL)};
+  change.remove=1;
+  RFMediaChange jobs[]={change,{RF_MEDIA_DEVICE_JOBS,local.key,0,&local}};
+  assert(rf_media_store_apply(writer,jobs,2,NULL)==RF_MEDIA_OK);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS+118);
+  assert(pane_layer(p)==PRESENT_VIDEO && rf_video_state(&p->media->target)==VIDEO_FAILED);
+  assert(video_request(&p->media->target,RF_ACCESS_CONFIRMED,1,&request));
+  assert(request.action==RF_MEDIA_DEVICE_CANCEL && rf_media_ui_key_equal(&request.key,&local.key));
+  assert(video_request(&p->media->target,RF_ACCESS_CONFIRMED,0,&request));
+  assert(request.action==RF_MEDIA_DEVICE_RETRY && rf_media_ui_key_equal(&request.key,&local.key));
+  layer_key(app,SDLK_ESCAPE);
+  local.state=RF_MEDIA_JOB_QUEUED;
+  local.error=RF_MEDIA_OK;
+  assert(rf_media_store_apply(writer,&jobs[1],1,NULL)==RF_MEDIA_OK);
+  media_invalidate(app);
+  prepare_rows(app);
+  draw(app);
+  assert(app->video_spinner && app->ui.progress_circle);
+  rf_ui_purge(&app->ui);
+  assert(!app->ui.progress_circle);
+  activate_control(app,ELEM_ROWS+118);
+  assert(pane_layer(p)==PRESENT_VIDEO && video_request(&p->media->target,RF_ACCESS_CONFIRMED,0,&request));
+  assert(request.action==RF_MEDIA_DEVICE_CANCEL && rf_media_ui_key_equal(&request.key,&local.key));
+  layer_key(app,SDLK_ESCAPE);
+  jobs[1].remove=1;
+  assert(rf_media_store_apply(writer,&jobs[1],1,NULL)==RF_MEDIA_OK);
+  rf_media_store_close(writer);
+  assert(go(app,HOME));
+}
 
 static void empty_playlist(App *app,RFMediaDisk *disk)
 {
@@ -283,15 +382,13 @@ static void navigate_and_play(App *app)
   app->media_status.access=RF_ACCESS_CONFIRMED;
   choose(app,MV_ROW,0);
   address(app,"/rec/youtube/playlists/rec/ytp_mix");
-  choose(app,MV_ROW,2);
-  address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
+  prepare_rows(app);
+  assert(app->pane->count==2 && !shows(app,"Download confirmed playlist"));
   RFMediaSessionView current={0};
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);
-  assert(shows(app,"REC job · Processing"));
-  assert(shows(app,"ETA 18 s"));
   int depth=app->leaf;
-  choose(app,MV_QUEUE,0);
+  activate_control(app,ELEM_ROWS+1);
   assert(app_layer(app) && app->leaf==depth);
   address(app,"/rec/now-playing");
   rf_media_host_pump(0);
@@ -337,7 +434,7 @@ static void navigate_and_play(App *app)
   layout(app,app->window);
   player_tap(app,app->viewport_w-24,22);
   assert(!app_layer(app));
-  address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
+  address(app,"/rec/youtube/playlists/rec/ytp_mix");
   media_place_surface(app);
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
@@ -856,6 +953,7 @@ int main(int argc,char **argv)
   navigate_and_play(app);
   occurrence_round_trip(app,disk);
   empty_playlist(app,disk);
+  playlist_window(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
   podcast_speed_button(app,disk,argv[1]);
   lost_copy_in_foreground(app,disk,dbpath);

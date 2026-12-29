@@ -241,6 +241,17 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
   const RFMediaKey *item=&intent->request.key;
   if (!rf_media_wire_key(item,"ytv_")) return RF_MEDIA_INVALID;
   if (lane->access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_DENIED;
+  /* Retry the exact failed provider job, never a different video's job or
+   * an ordinary download command (REC retains failed jobs until retried). */
+  if (intent->request.retry_rec[0]) {
+    RFMediaRow row;
+    RFMediaResult r=rf_media_store_item_job(lane->store,RF_MEDIA_REC_JOBS,item,0,&row);
+    if (r!=RF_MEDIA_OK || !rf_media_wire_key(&row.key,"rcj_") ||
+        strcmp(row.key.id,intent->request.retry_rec) || !(row.actions&BIT(REC_RETRY)) ||
+        (row.state!=RF_MEDIA_JOB_FAILED && row.state!=RF_MEDIA_JOB_CANCELLED)) return RF_MEDIA_STALE;
+    intent->rec_job=row.key;
+  }
+  RFMediaRecord *replace=NULL;
   for (RFMediaRecord *rec=lane->records;rec;rec=rec->next) {
     RFMediaIntent *i=&rec->value;
     if (!device(rec) || !same_key(&i->request.key,item)) continue;
@@ -249,10 +260,16 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
       if (r!=RF_MEDIA_OK) return r;
       continue;
     }
+    if (intent->request.replace_device[0]) {
+      if (i->transfer!=RF_MEDIA_JOB_FAILED || strcmp(i->id,intent->request.replace_device)) return RF_MEDIA_STALE;
+      replace=rec;
+      continue;
+    }
     if (i->transfer==RF_MEDIA_JOB_FAILED) return RF_MEDIA_STALE; /* use Retry or Cancel explicitly */
     strcpy(intent->id,i->id);
     return RF_MEDIA_OK;
   }
+  if (intent->request.replace_device[0] && !replace) return RF_MEDIA_STALE;
   RFMediaRow *row=calloc(1,sizeof *row);
   if (!row) return RF_MEDIA_NOMEM;
   RFMediaResult r=lookup(lane,RF_MEDIA_ITEMS,item,row);
@@ -260,6 +277,9 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
     intent->transfer=RF_MEDIA_JOB_QUEUED;
     if (rf_media_wire_copy(&row->rec_copy) && same_key(item,&row->rec_copy.item)) {
       intent->source=row->rec_copy; intent->acquisition=RF_MEDIA_JOB_COMPLETE;
+      intent->rec_job=(RFMediaKey){0};
+    } else if (intent->rec_job.id[0]) {
+      intent->acquisition=RF_MEDIA_JOB_QUEUED;
     } else {
       int eligible=rf_media_can_attempt_acquisition(row->source);
       r=compatible_job(lane,intent,row);
@@ -268,7 +288,15 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
         r=eligible ? RF_MEDIA_OK : RF_MEDIA_MISSING;
       }
     }
-    if (r==RF_MEDIA_OK) r=persist(lane,NULL,intent);
+    if (r==RF_MEDIA_OK && replace) {
+      RFMediaRequest cancel={.action=RF_MEDIA_DEVICE_CANCEL,.key.scope="device"};
+      strcpy(cancel.key.id,replace->value.id);
+      r=rf_media_device_control(lane,&cancel);
+    }
+    if (r==RF_MEDIA_OK) {
+      intent->request.retry_rec[0]=intent->request.replace_device[0]=0;
+      r=persist(lane,NULL,intent);
+    }
   }
   free(row);
   return r;
@@ -429,7 +457,13 @@ RFMediaResult rf_media_device_step(RFMediaLane *lane,RFMediaRecord *rec,int *nee
     if (r!=RF_MEDIA_OK) return r;
   }
   RFMediaReceipt receipt={0};
-  r=rf_media_wire_send(&lane->noc,&i,&receipt);
+  /* Only the wire command targets a job. Keep the durable device intent
+   * addressed to its video across uncertain delivery and restart. */
+  if (i.rec_job.id[0]) {
+    RFMediaIntent retry={.request={.action=RF_MEDIA_REC_RETRY,.key=i.rec_job},.frozen=1};
+    strcpy(retry.id,i.id);
+    r=rf_media_wire_send(&lane->noc,&retry,&receipt);
+  } else r=rf_media_wire_send(&lane->noc,&i,&receipt);
   if (r==RF_MEDIA_OK) {
     i.rec_job=receipt.job;
     strcpy(i.receipt,"ack");

@@ -28,7 +28,7 @@ typedef enum {
   RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP,
   RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_VIDEO_SLASH,
   RF_ICON_HEADPHONES, RF_ICON_BACKWARD_FAST, RF_ICON_FORWARD_FAST, RF_ICON_PLAY,
-  RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT, RF_ICON_COUNT
+  RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT, RF_ICON_CLOUD_ARROW_DOWN, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -36,7 +36,7 @@ typedef struct {
   SDL_Renderer *renderer;
   const RFTheme *theme;
   RFInk cache[RF_INK_SLOTS];
-  SDL_Texture *icons[RF_ICON_COUNT], *empty_icons[RF_ICON_COUNT];
+  SDL_Texture *icons[RF_ICON_COUNT], *empty_icons[RF_ICON_COUNT], *progress_circle;
   size_t ink_bytes;
   float scale;
   unsigned frame, misses;
@@ -47,6 +47,8 @@ typedef struct {
 void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,
                  unsigned frame, int budget);
 void rf_ui_purge(RFUIContext *ui);
+/* Clockwise from twelve o'clock. A negative fraction spins with the supplied clock. */
+void rf_progress_circle(RFUIContext *,int x,int y,int radius,double progress,Uint32 now);
 int rf_icon_size(RFIcon icon);
 void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink);
 typedef enum {

@@ -72,8 +72,31 @@ static void seek_and_duplicate_selection(void)
 }
 // @relation(RF-SWT-MEDIA-HELM-016, RF-SWT-MEDIA-HELM-021, scope=range_end)
 
+static void playlist_states(void)
+{
+  RFMediaVideo v={.on_rec=1,.rec.state=RF_MEDIA_JOB_FAILED};
+  assert(rf_video_state(&v)==VIDEO_MISSING);
+  v.on_rec=0;
+  assert(rf_video_state(&v)==VIDEO_FAILED);
+  v.rec=(RFVideoJob){.state=RF_MEDIA_JOB_ACQUIRING,.done=5,.total=10};
+  assert(rf_video_state(&v)==VIDEO_MISSING); /* no HELM request */
+  v.device.state=RF_MEDIA_JOB_QUEUED;
+  assert(rf_video_state(&v)==VIDEO_ACTIVE && rf_video_progress(&v)==.25);
+  v.rec.total=0;
+  assert(rf_video_progress(&v)<0);
+  v.device=(RFVideoJob){.state=RF_MEDIA_JOB_TRANSFERRING,.done=10,.total=20};
+  assert(rf_video_progress(&v)==.75);
+  v.device.done=25;
+  assert(rf_video_progress(&v)==1.);
+  v.device.state=RF_MEDIA_JOB_FAILED;
+  assert(rf_video_state(&v)==VIDEO_FAILED);
+  v.playable=1;
+  assert(rf_video_state(&v)==VIDEO_PLAYABLE);
+}
+
 int main(void)
 {
+  playlist_states();
   canonical_destinations();
   exact_guarded_actions();
   seek_and_duplicate_selection();

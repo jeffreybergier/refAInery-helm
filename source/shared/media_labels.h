@@ -100,13 +100,16 @@ static void media_date(char *out,size_t cap,int64_t ms,int include_time)
   (void)strftime(out,cap,include_time ? "%Y-%m-%d %H:%M UTC" : "%Y-%m-%d",&utc);
 }
 
-static const char *media_job_failure(const RFMediaRow *r)
+static const char *media_failure_text(RFMediaJobFailure failure,RFMediaResult error)
 {
   static const char *const reasons[]={
     NULL,"Source unavailable","Acquisition blocked","Provider failed","Invalid media","No space on REC","Interrupted"
   };
-  return reasons[r->job_failure] ? reasons[r->job_failure] : r->error<0 ? media_error(r->error) : NULL;
+  return reasons[failure] ? reasons[failure] : error<0 ? media_error(error) : NULL;
 }
+
+static const char *media_job_failure(const RFMediaRow *r)
+{ return media_failure_text(r->job_failure,r->error); }
 
 static void media_job_progress(char *out,size_t cap,const RFMediaRow *r)
 {

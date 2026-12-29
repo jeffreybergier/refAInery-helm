@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "text.h"
 #include "icons.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef RF_SYSTEM_TEST
@@ -44,9 +45,39 @@ void rf_ui_purge(RFUIContext *ui)
     item->bytes = 0;
   }
   purge_icons(ui);
+  if (ui->progress_circle) SDL_DestroyTexture(ui->progress_circle);
+  ui->progress_circle=NULL;
   ui->ink_bytes = 0;
 }
 
+
+/* One reusable, supersampled ring. Draw at texture resolution so a Retina
+ * renderer doesn't stretch individual logical pixels into jagged steps. */
+void rf_progress_circle(RFUIContext *ui,int x,int y,int radius,double progress,Uint32 now)
+{
+  enum { side=64 };
+  if (!ui->progress_circle) {
+    ui->progress_circle=SDL_CreateTexture(ui->renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STREAMING,side,side);
+    if (!ui->progress_circle) return;
+    SDL_SetTextureBlendMode(ui->progress_circle,SDL_BLENDMODE_BLEND);
+  }
+  Uint32 pixels[side*side]={0};
+  const double turn=6.283185307179586;
+  double start=progress<0 ? (now%1080)/1080. : 0.;
+  double half=turn*.5*(progress<0 ? .27 : fmin(progress,1.));
+  double dx=sin(turn*start+half),dy=-cos(turn*start+half),edge=cos(half);
+  for (int j=0;j<side;j++) for (int i=0;i<side;i++) {
+    double u=i+.5-side/2, v=j+.5-side/2, distance=sqrt(u*u+v*v);
+    double alpha=4.-fabs(distance-28.);
+    if (alpha<=0.) continue;
+    SDL_Color c=u*dx+v*dy>distance*edge ? ui->theme->brass : ui->theme->edge;
+    Uint32 a=(Uint32)(fmin(alpha,1.)*(255-ui->texture_fade));
+    pixels[j*side+i]=(a<<24)|((Uint32)c.b<<16)|((Uint32)c.g<<8)|c.r;
+  }
+  SDL_Rect box={x-radius,y-radius,2*radius,2*radius};
+  if (!SDL_UpdateTexture(ui->progress_circle,NULL,pixels,side*sizeof(Uint32)))
+    SDL_RenderCopy(ui->renderer,ui->progress_circle,NULL,&box);
+}
 
 typedef enum { INK, DIM, BRASS, SIGNAL } Tone;
 typedef struct { int size, bold; Tone tone; } Font;

@@ -5,10 +5,13 @@
  * its layer. No renderer targets or screen-sized texture snapshots. */
 enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
        PRESENT_PACKS, PRESENT_REPLY, PRESENT_TEXT, PRESENT_STATS,
-       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_GOAL };
+       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_VIDEO, PRESENT_GOAL };
 
 static int pane_layer(const Pane *p)
 {
+#ifdef RF_HELM_MEDIA
+  if (p->video_dialog) return PRESENT_VIDEO;
+#endif
   if (p->cancel_armed) return PRESENT_CANCEL;
   if (p->mail.confirming) return PRESENT_TRASH;
   if (p->photo[0]) return PRESENT_PHOTO;

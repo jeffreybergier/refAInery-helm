@@ -5,7 +5,7 @@ import { withBrowser, match } from './browser.mjs';
 
 // Flat playlist metadata can identify a video without proving availability.
 // @relation(RF-SWT-MEDIA-HELM-004, RF-SWT-MEDIA-HELM-008, scope=line, role=Test)
-test('unknown video availability offers both downloads and only dispatches on click', { timeout: 60000 }, async () => {
+test('playlist downloads only the selected video after explicit confirmation', { timeout: 60000 }, async () => {
   const rows = [
     {type:'status', kind:'sync', state:'current', lastAttemptAt:null, lastSuccessAt:null, nextEligibleAt:null,
       failure:null, historyEpoch:0, completeBytes:0, incompleteBytes:0},
@@ -19,19 +19,33 @@ test('unknown video availability offers both downloads and only dispatches on cl
   const rec = {async callModule(role, method, input) {
     if (method === 'rec.catalog') return {result:{cursor:null, next:null, rows}};
     if (method === 'rec.control' || method === 'rec.file') transfers.push([method, input.action, input.id]);
-    if (method === 'rec.control') return {result:{...input, outcome:'accepted', jobId:'rcj_item', viewVersion:null, historyEpoch:null}};
+    if (method === 'rec.control') {
+      rows.splice(1, 0, {type:'status', kind:'job', id:'rcj_item', videoId:'ytv_item', state:'downloading',
+        bytes:1, total:4, etaSeconds:30, failure:null, updatedAt:'2026-01-01T00:00:00.000Z'});
+      return {result:{...input, outcome:'accepted', jobId:'rcj_item', viewVersion:null, historyEpoch:null}};
+    }
     return {status:404};
   }};
   await withBrowser(async ({driver:d}) => {
     await d.resize(320);
-    for (const target of ['REC', 'YouTube', 'Flat list', 'Flat video']) await d.click(target);
-    await d.label('Source availability unknown');
-    await d.label('Download on REC');
-    const screen = await d.label('Download to This Device');
-    assert.ok(!match(screen, 'Play from start'));
+    for (const target of ['REC', 'YouTube', 'Flat list']) await d.click(target);
+    const list = await d.label('Flat video');
+    assert.ok(!match(list, /Download confirmed playlist|Next page|Play downloaded/));
+    await d.click('Flat video');
+    const screen = await d.label('Download video?');
+    assert.equal(screen.leaf, list.leaf);
+    await d.click('Cancel');
+    await d.wait(s => !match(s, 'Download video?'), 'dismissed without downloading');
     assert.deepEqual(transfers, []);
-    await d.click('Download on REC');
+    await d.click('Flat video');
+    await d.click('Download');
     await d.wait(() => transfers.length > 0, 'explicit REC download');
+    await d.click('Flat video');
+    await d.label('Cancel download?');
+    await d.click('Cancel Download');
+    await d.wait(s => !match(s, 'Cancel download?'), 'cancelled locally');
+    await d.click('Flat video');
+    await d.label('Download video?');
     assert.deepEqual(transfers, [['rec.control', 'download', 'ytv_item']]);
   }, {rec});
 });

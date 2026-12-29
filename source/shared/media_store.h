@@ -56,6 +56,25 @@ typedef struct {
   int64_t next_eligible_ms, eta_seconds; /* -1 means unknown */
   int total_known;
 } RFMediaRow;
+/* Playlist window: one occurrence plus only the job fields needed by a row. */
+typedef struct {
+  RFMediaKey key;
+  RFMediaJobState state;
+  RFMediaJobFailure failure;
+  RFMediaResult error;
+  unsigned actions;
+  uint64_t done, total;
+  int64_t updated;
+} RFVideoJob;
+typedef struct {
+  RFMediaKey occurrence;
+  RFMediaLabel label;
+  RFVideoJob rec, device;
+  uint64_t ordinal;
+  int64_t duration_ms;
+  unsigned actions;
+  int playable, on_rec, dismissed;
+} RFMediaVideo;
 typedef struct { RFMediaTable table; RFMediaKey parent; } RFMediaQuery;
 typedef struct { uint64_t ordinal; int64_t time_ms; RFMediaKey key; } RFMediaCursor;
 typedef enum {
@@ -85,6 +104,9 @@ typedef struct {
   RFMediaCopy copy;
   RFMediaObservation observation;
   char basis[RF_MEDIA_ID_CAP];
+  /* One-shot DEVICE_DOWNLOAD admission guards, not replay fields. On admission
+   * the durable intent holds the selected REC job and a fresh operation ID. */
+  char retry_rec[RF_MEDIA_ID_CAP], replace_device[37];
 } RFMediaRequest;
 typedef struct {
   char id[RF_MEDIA_ID_CAP], order[RF_MEDIA_ID_CAP];
@@ -114,6 +136,10 @@ RFMediaResult rf_media_store_page(RFMediaStore *, const RFMediaQuery *,
 /* Recent work for a canonical item, independent of playlist membership.
  * active_only selects compatible REC work (including paused acquisition). */
 RFMediaResult rf_media_store_item_job(RFMediaStore *,RFMediaTable,const RFMediaKey *,int active_only,RFMediaRow *);
+RFMediaResult rf_media_store_video_count(RFMediaStore *,const RFMediaKey *,int *total);
+/* Skip relative to the inclusive anchor, or the beginning for random access. */
+RFMediaResult rf_media_store_video_window(RFMediaStore *,const RFMediaKey *,const RFMediaCursor *anchor,
+    int skip,RFMediaVideo *,int capacity,int *loaded);
 /* Copy-out of the current playable index; no disk access or playback. */
 RFMediaResult rf_media_store_queue(RFMediaStore *, const RFMediaKey *playlist,
     RFMediaEntry **, size_t *count);

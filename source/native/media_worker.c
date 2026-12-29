@@ -52,6 +52,7 @@ typedef struct {
   RFMediaResult diagnostic;
   RFMediaUsage usage;
   uint32_t catalog_at, work_at;
+  uint64_t catalog_revision;
   char last_device[RF_MEDIA_ID_CAP];
   int need_catalog;
 #ifdef RF_HELM_MEDIA
@@ -88,6 +89,7 @@ static void status(Engine *e,RFMediaResult error)
   RFMediaWorker *w=e->owner;
   SDL_LockMutex(w->mutex);
   w->status.connection=e->connection;
+  w->status.catalog_revision=e->catalog_revision;
   w->status.access=e->lane.access;
   w->status.usage=e->usage;
   w->status.error=error;
@@ -465,6 +467,7 @@ static RFMediaResult admit(Engine *e,const Mail *mail,char id[RF_MEDIA_ID_CAP])
   if (a==RF_MEDIA_SEND_OBSERVATION) return admit_observation(e,&i);
   if (a==RF_MEDIA_DEVICE_DOWNLOAD) {
     r=rf_media_device_admit(lane,&i);
+    if (r==RF_MEDIA_OK && mail->request.replace_device[0]) r=compact_device(lane);
     if (r==RF_MEDIA_OK && !i.source.bytes && e->connection==RF_MEDIA_CURRENT) e->need_catalog=1;
   } else {
     r=authorize_row(e,&i);
@@ -520,7 +523,10 @@ static RFMediaResult catalog(Engine *e,uint64_t generation)
   RFMediaResult r=catalog_cancelled(&walk) ? RF_MEDIA_BUSY : rf_media_wire_catalog(&lane->noc,lane->store,
       catalog_cancelled,&walk,NULL);
   if (r==RF_MEDIA_BUSY && catalog_cancelled(&walk)) return r;
-  if (r==RF_MEDIA_OK) set_access(e,RF_ACCESS_CONFIRMED);
+  if (r==RF_MEDIA_OK) {
+    ++e->catalog_revision;
+    set_access(e,RF_ACCESS_CONFIRMED);
+  }
   if (r==RF_MEDIA_DENIED) set_access(e,RF_ACCESS_REJECTED);
   e->connection=r==RF_MEDIA_OK ? RF_MEDIA_CURRENT :
     r==RF_MEDIA_UNSUPPORTED ? RF_MEDIA_REC_UNAVAILABLE : RF_MEDIA_STALE_REMOTE;
@@ -830,7 +836,8 @@ static int request_valid(const RFMediaRequest *r)
   return r && (unsigned)r->action<=RF_MEDIA_SEND_OBSERVATION && key_terminated(&r->key) &&
     key_terminated(&r->copy.item) && key_terminated(&r->copy.representation) &&
     memchr(r->copy.revision,0,sizeof r->copy.revision) && memchr(r->copy.mime,0,sizeof r->copy.mime) &&
-    memchr(r->basis,0,sizeof r->basis);
+    memchr(r->basis,0,sizeof r->basis) && memchr(r->retry_rec,0,sizeof r->retry_rec) &&
+    memchr(r->replace_device,0,sizeof r->replace_device);
 }
 
 static RFMediaResult enqueue(RFMediaWorker *w,const RFMediaRequest *request,uint64_t *ticket,

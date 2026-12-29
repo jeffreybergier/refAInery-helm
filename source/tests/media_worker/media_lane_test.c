@@ -45,6 +45,7 @@ static const char snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "\"revision\":\"rv_fixture\",\"mime\":\"video/mp4\",\"total\":3},"
   "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
 
+static SDL_atomic_t retry_count;
 static const char pending_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
   "\"nextEligibleAt\":null,\"failure\":null,\"historyEpoch\":7,\"completeBytes\":0,\"incompleteBytes\":0},"
@@ -62,6 +63,14 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
   assert(!strcmp(path,"/api/rec/catalog"));
   if (SDL_AtomicGet(&revoked)) { r->status=401; return 1; }
   const char *body=SDL_AtomicGet(&reject_acquisition) ? absent_snapshot : SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
+  char failed[sizeof pending_snapshot+32];
+  if (SDL_AtomicGet(&acquiring)==2) {
+    const char *state=strstr(pending_snapshot,"\"processing\"");
+    const char *tail=strstr(state,"\"updatedAt\"");
+    snprintf(failed,sizeof failed,"%.*s\"failed\",\"bytes\":0,\"total\":3,\"etaSeconds\":null,\"failure\":\"no_space\",%s",
+      (int)(state-pending_snapshot),pending_snapshot,tail);
+    body=failed;
+  }
   char large[sizeof snapshot+20];
   if (body==snapshot && (SDL_AtomicGet(&resume_fixture) || SDL_AtomicGet(&many_ranges))) {
     const char *field=strstr(body,"\"total\":3");
@@ -91,7 +100,13 @@ int rf_noc_request_kind(const RFNoc *n,const char *p,const char *k,const char *j
     return 1;
   }
   int scenario=SDL_AtomicGet(&replay_case);
-  if (scenario) {
+  if (SDL_AtomicGet(&acquiring)==2) {
+    assert(!strcmp(action,"retry") && !strcmp(cJSON_GetObjectItemCaseSensitive(root,"id")->valuestring,"rcj_fixture"));
+    SDL_AtomicAdd(&retry_count,1);
+    SDL_AtomicSet(&acquiring,0);
+    snprintf(body,sizeof body,"{\"operationId\":\"%s\",\"action\":\"retry\",\"id\":\"rcj_fixture\",\"outcome\":\"accepted\","
+        "\"jobId\":\"rcj_fixture\",\"viewVersion\":null,\"historyEpoch\":null}",op);
+  } else if (scenario) {
     assert(!strcmp(action,"view"));
     int base=cJSON_GetObjectItemCaseSensitive(root,"baseVersion")->valueint;
     int epoch=cJSON_GetObjectItemCaseSensitive(root,"historyEpoch")->valueint;
@@ -358,9 +373,21 @@ static void reuse_processing_acquisition(RFNocProfile *p)
   assert(rf_media_store_get(store,RF_MEDIA_REC_JOBS,&row.job,&rec)==RF_MEDIA_OK);
   assert(rec.eta_seconds==0 && rec.total_known && rec.state==RF_MEDIA_JOB_PROCESSING);
   assert(SDL_AtomicGet(&pulls)==1);
-  SDL_AtomicSet(&acquiring,0);
+  SDL_AtomicSet(&acquiring,2);
   rf_media_worker_foreground(w,1);
+  for (int n=0;n<500 && row.state!=RF_MEDIA_JOB_FAILED;n++) {
+    SDL_Delay(10);
+    (void)rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row);
+  }
+  assert(row.state==RF_MEDIA_JOB_FAILED && row.error==RF_MEDIA_SPACE);
+  RFMediaRequest retry={.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video,.retry_rec="rcj_wrong"};
+  strcpy(retry.replace_device,row.key.id);
+  assert(post_result(w,retry)==RF_MEDIA_STALE);
+  assert(rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row)==RF_MEDIA_OK && row.state==RF_MEDIA_JOB_FAILED);
+  strcpy(retry.retry_rec,"rcj_fixture");
+  post(w,retry);
   copy_state(w,3);
+  assert(SDL_AtomicGet(&retry_count)==1);
   assert(SDL_AtomicGet(&pulls)==2);
   close_worker(w);
   rf_media_store_close(store); rf_store_close(&db);

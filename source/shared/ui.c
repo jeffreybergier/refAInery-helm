@@ -13,6 +13,8 @@ static void purge_icons(RFUIContext *ui)
   for (int i = 0; i < RF_ICON_COUNT; ++i) {
     if (ui->icons[i]) SDL_DestroyTexture(ui->icons[i]);
     ui->icons[i] = NULL;
+    if (ui->empty_icons[i]) SDL_DestroyTexture(ui->empty_icons[i]);
+    ui->empty_icons[i] = NULL;
   }
 }
 
@@ -276,6 +278,14 @@ void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
 {
   draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,ALIGN_CENTER);
+}
+
+void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message)
+{
+  enum { side=56, gap=12, line=24 };
+  int y=frame.y+(frame.h-side-gap-line)/2;
+  draw_icon(ui,icon,frame.x+frame.w/2,y+side/2,ui->theme->dim,side,ui->empty_icons);
+  rf_center_label(ui,(SDL_Rect){frame.x+16,y+side+gap,frame.w-32,line},message,18,ui->theme->dim);
 }
 
 void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)

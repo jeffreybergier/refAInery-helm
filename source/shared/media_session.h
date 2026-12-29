@@ -3,6 +3,10 @@
 
 #include "media_adapter.h"
 
+/* Shared by transport and the corresponding previous/skip controls. */
+#define RF_MEDIA_SHORT_MS INT64_C(480000)
+#define RF_MEDIA_RESTART_MS INT64_C(5000)
+
 /* Owned by the UI thread. View entries are borrowed until the next call or
  * player event. Observe must copy/enqueue synchronously and never reenter.
  * View.error also surfaces observation admission failures without stopping play. */

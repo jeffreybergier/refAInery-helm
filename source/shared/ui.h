@@ -26,7 +26,9 @@ typedef enum {
   RF_ICON_INBOX, RF_ICON_DRAFTS, RF_ICON_SENT, RF_ICON_ARCHIVE,
   RF_ICON_JUNK, RF_ICON_TRASH, RF_ICON_FOLDER, RF_ICON_REPLY, RF_ICON_FORWARD,
   RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP,
-  RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_COUNT
+  RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_VIDEO_SLASH,
+  RF_ICON_HEADPHONES, RF_ICON_BACKWARD_FAST, RF_ICON_FORWARD_FAST, RF_ICON_PLAY,
+  RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -34,7 +36,7 @@ typedef struct {
   SDL_Renderer *renderer;
   const RFTheme *theme;
   RFInk cache[RF_INK_SLOTS];
-  SDL_Texture *icons[RF_ICON_COUNT];
+  SDL_Texture *icons[RF_ICON_COUNT], *empty_icons[RF_ICON_COUNT];
   size_t ink_bytes;
   float scale;
   unsigned frame, misses;
@@ -78,6 +80,7 @@ typedef struct {
 } RFControls;
 
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
+void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message);
 void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled);
 void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,

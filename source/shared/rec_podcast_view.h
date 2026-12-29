@@ -4,12 +4,6 @@
 #include "podcast_cache.h"
 
 // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
-static int podcast_online(const App *a)
-{
-  return a->networked && !a->sync.rec_absent && !podcast_rejected(a) &&
-    (a->sync.rec.state==RF_CURRENT || a->media_status.connection==RF_MEDIA_CURRENT);
-}
-
 static int podcast_can_play(const App *a,const RFPodEpisode *e)
 {
   if (!a->media_session || podcast_rejected(a)) return 0;

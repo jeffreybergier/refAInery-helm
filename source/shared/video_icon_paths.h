@@ -1,0 +1,32 @@
+/* Font Awesome 7 Free Solid, copyright 2026 Fonticons, Inc.
+ * U+F4E2 video-slash, extracted with stbtt_GetCodepointShape.
+ * See LICENSE-Font-Awesome.txt. */
+static stbtt_vertex fa_video_slash[] = {
+  {41,473,0,0,0,0,STBTT_vmove,0},
+  {7,473,32,482,16,482,STBTT_vcubic,0},
+  {7,439,-2,464,-2,448,STBTT_vcubic,0},
+  {535,-89,0,0,0,0,STBTT_vline,0},
+  {569,-89,544,-99,560,-99,STBTT_vcubic,0},
+  {569,-55,578,-80,578,-65,STBTT_vcubic,0},
+  {416,98,0,0,0,0,STBTT_vline,0},
+  {416,320,0,0,0,0,STBTT_vline,0},
+  {352,384,416,355,387,384,STBTT_vcubic,0},
+  {130,384,0,0,0,0,STBTT_vline,0},
+  {41,473,0,0,0,0,STBTT_vline,0},
+  {32,320,0,0,0,0,STBTT_vmove,0},
+  {32,64,0,0,0,0,STBTT_vline,0},
+  {96,0,32,29,61,0,STBTT_vcubic,0},
+  {352,0,0,0,0,0,STBTT_vline,0},
+  {374,4,360,0,367,1,STBTT_vcubic,0},
+  {36,342,0,0,0,0,STBTT_vline,0},
+  {32,320,33,335,32,328,STBTT_vcubic,0},
+  {464,112,0,0,0,0,STBTT_vmove,0},
+  {538,53,0,0,0,0,STBTT_vline,0},
+  {552,48,542,50,547,48,STBTT_vcubic,0},
+  {576,72,565,48,576,59,STBTT_vcubic,0},
+  {576,312,0,0,0,0,STBTT_vline,0},
+  {552,336,576,325,565,336,STBTT_vcubic,0},
+  {538,331,547,336,542,334,STBTT_vcubic,0},
+  {464,272,0,0,0,0,STBTT_vline,0},
+  {464,112,0,0,0,0,STBTT_vline,0},
+};

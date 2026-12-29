@@ -110,6 +110,9 @@ build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared
 build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
+build/rec-writes-test: source/tests/rec_writes_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -pthread -lm -o $@
+
 build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
@@ -199,7 +202,7 @@ build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text
 build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all test-media build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-writes-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/text-ios-pixels-test
@@ -219,6 +222,7 @@ test: all test-media build/text-ios-pixels-test build/bunk-art-test build/docume
 	build/noc-worker-test
 	build/backfill-test
 	build/rec-test
+	build/rec-writes-test
 	SDL_VIDEODRIVER=dummy build/rec-view-test
 	build/assets-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp

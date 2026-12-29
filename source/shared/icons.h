@@ -17,6 +17,7 @@
 #include "arrows_icon_paths.h"
 #include "rec_icon_paths.h"
 #include "video_icon_paths.h"
+#include "player_icon_paths.h"
 
 /* Original cell symbols, 24-unit grid, y up. */
 #define M(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
@@ -46,6 +47,13 @@ typedef struct {
 static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_ROBOT] = GLYPH(robot, 24, 320, 224, 640),
   [RF_ICON_VIDEO_SLASH] = GLYPH(video_slash, 22, 288, 192, 582),
+  [RF_ICON_HEADPHONES] = GLYPH(headphones, 22, 224, 208, 480),
+  [RF_ICON_BACKWARD_FAST] = GLYPH(backward_fast, 22, 256, 192, 512),
+  [RF_ICON_FORWARD_FAST] = GLYPH(forward_fast, 22, 256, 192, 512),
+  [RF_ICON_PLAY] = GLYPH(play, 20, 210, 192, 480),
+  [RF_ICON_PAUSE] = GLYPH(pause, 20, 192, 192, 448),
+  [RF_ICON_ROTATE_LEFT] = GLYPH(rotate_left, 22, 256, 192, 562),
+  [RF_ICON_ROTATE_RIGHT] = GLYPH(rotate_right, 22, 256, 192, 562),
   [RF_ICON_SUN] = GLYPH(sun, 24, 288, 192, 576),
   [RF_ICON_MOON] = GLYPH(moon, 20, 222, 192, 512),
   [RF_ICON_CLOSE] = GLYPH(close_mark, 16, 192, 192, 392),

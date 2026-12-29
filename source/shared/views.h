@@ -107,10 +107,6 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     home(app);
     return;
   }
-#ifdef RF_HELM_MEDIA
-  int video_height=live ? media_video_height(app) : 0;
-  if (video_height) rf_fill(app->renderer,(SDL_Rect){dx+12,NAV_BAR_H+5,app->width-24,video_height-10},theme->dark);
-#endif
   if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11 + media_bar_height(app), app->width - 32, 1, RF_DETAIL_TITLE);
   if (v->empty_message) {
     rf_empty_state(&app->ui,(SDL_Rect){dx,v->top,app->width,v->height},v->empty_icon,v->empty_message);
@@ -222,7 +218,7 @@ static void draw_pane(App *app)
     if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
       hint="Mail · read only";
 #ifdef RF_HELM_MEDIA
-    if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC && p->media_route!=LINK_REC_NOW &&
+    if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC &&
         !(p->media && p->media->empty_playlist)) hint=media_connection(app);
 #endif
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {

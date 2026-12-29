@@ -109,7 +109,7 @@ typedef enum { HOME, LIST, DETAIL } Screen;
  * FLOOR has no workspace menu, so its detail is one column earlier. */
 enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
 #ifdef RF_HELM_MEDIA
-  LAST_DEPTH = READER_DEPTH+1 /* Global Now Playing can open over a reader. */
+  LAST_DEPTH = READER_DEPTH+1 /* REC item and job details. */
 #else
   LAST_DEPTH = READER_DEPTH
 #endif
@@ -254,6 +254,14 @@ typedef struct {
 #ifdef RF_HELM_MEDIA
   RFMediaStore *media_store;
   RFMediaSession *media_session;
+  struct {
+    int open, hidden, pressed;
+    Uint32 hide_at, last_tap;
+    int tap_x, tap_y;
+    size_t index;
+    RFMediaKey item, occurrence;
+    int64_t scrub_ms;
+  } player;
   RFMediaWorker *media_worker;
   RFMediaWorkerStatus media_status;
   RFMediaResult media_observation, media_player_error, media_session_error;
@@ -263,7 +271,6 @@ typedef struct {
   int64_t media_time, media_duration;
   double media_rate;
   unsigned media_flags;
-  int media_video;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
   uint64_t media_link_generation, media_ticket, youtube_ticket;
@@ -724,7 +731,7 @@ static int tools_visible(const App *app)
 static int media_bar_height(const App *app)
 {
 #ifdef RF_HELM_MEDIA
-  if (app->media_count && app->pane==&app->panes[app->leaf] && app->pane->media_route!=LINK_REC_NOW)
+  if (app->media_count && app->pane==&app->panes[app->leaf])
     return 34;
 #else
   (void)app;
@@ -811,24 +818,11 @@ static int service_filter_on(const App *app)
   return app->pane->screen == LIST && app->pane->module == RF_MESS &&
     app->pane->workspace == CHAT_LIST && app->networked;
 }
-#ifdef RF_HELM_MEDIA
-static int media_video_height(const App *app)
-{
-  if (!app->media_video || app->pane!=&app->panes[app->leaf] || app->pane->media_route!=LINK_REC_NOW) return 0;
-  /* Keep at least two control rows usable even on a short landscape screen. */
-  int room=footer_top(app)-NAV_BAR_H-2*RF_CELL_HEIGHT;
-  return room>=62 ? SDL_min(room,(app->width-24)*9/16+10) : 0;
-}
-#endif
 
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  int top=NAV_BAR_H+media_bar_height(app);
-#ifdef RF_HELM_MEDIA
-  top+=media_video_height(app);
-#endif
-  return top;
+  return NAV_BAR_H+media_bar_height(app);
 }
 static int list_height(const App *app)
 {
@@ -936,7 +930,8 @@ typedef enum {
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
-  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK,
+  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_DONE,
+  ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1524,9 +1519,6 @@ static int hit(App *app, int x, int y)
   if (query_controls(app, &pass) || pass.result || p->screen == HOME)
     return pass.result;
   if (p->workspace==MAIL_READ) return ELEM_NONE;
-#ifdef RF_HELM_MEDIA
-  if (media_hit_seek(app,x,y)) return ELEM_MEDIA_SEEK;
-#endif
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
       (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
@@ -1575,6 +1567,15 @@ static void draw(App *app)
   SDL_Color bg = app->theme->soot;
   (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
   (void)SDL_RenderClear(app->renderer);
+#ifdef RF_HELM_MEDIA
+  if (app->player.open) {
+#ifdef RF_SYSTEM_TEST
+    rf_observe_overlay();
+#endif
+    RFControls pass={.paint=&app->ui,.pressed=app->player.pressed};
+    player_controls(app,&pass);
+  } else
+#endif
   if (app->multi) {
     SDL_Rect surface = { 0, app->viewport_top, app->viewport_w, app->height };
     for (int i = HOME; i <= (int)app->leaf; ++i) {
@@ -1597,7 +1598,7 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
-  if (app_layer(app)) {
+  if (app_layer(app)==PRESENT_SYNC) {
 #ifdef RF_SYSTEM_TEST
     rf_observe_overlay();
 #endif
@@ -2144,7 +2145,7 @@ static void activate_control(App *app, int id)
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
   if (id==ELEM_MEDIA_NOW) {
-    if (app->media_count) (void)media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL);
+    if (app->media_count) player_present(app);
     return;
   }
 #endif
@@ -2719,6 +2720,9 @@ static void clear_hover(App *app)
 
 static void cancel_pointer(App *app)
 {
+#ifdef RF_HELM_MEDIA
+  app->player.pressed=0;
+#endif
   app->sync_pressed=0;
   if (app->captured) {
     app->captured->down = 0;
@@ -2733,6 +2737,9 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
+#ifdef RF_HELM_MEDIA
+  if (app->player.open) { player_pointer(app,event,x,y); return; }
+#endif
   if (app_layer(app)) {
     if (app->overlay.moving) return;
     RFControls pass={.x=x,.y=y};
@@ -2756,15 +2763,6 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     if (event!=1) app->dirty=1;
     return;
   }
-#ifdef RF_HELM_MEDIA
-  if (app->captured && app->captured->pressed==ELEM_MEDIA_SEEK && event!=0) {
-    app->pane=app->captured;
-    media_scrub(app,x-pane_x(app,depth_of(app,app->pane)),event==2);
-    if (event==2) cancel_pointer(app);
-    app->pane=&app->panes[app->leaf];
-    return;
-  }
-#endif
   if (mouse) { app->mouse_x=x; app->mouse_y=y; }
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
@@ -2793,12 +2791,6 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_offset = app->offset;
     app->gesture = 0;
     pointer(app, event, local_x, y, mouse);
-#ifdef RF_HELM_MEDIA
-    if (target->pressed==ELEM_MEDIA_SEEK && target->media) {
-      target->media->scrub=0;
-      media_scrub(app,local_x,0);
-    }
-#endif
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
@@ -2941,6 +2933,12 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
   if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
     Pane *leaf=&app->panes[app->leaf];
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) {
+      if (event->type==SDL_KEYDOWN && !event->key.repeat) player_key(app,event->key.keysym.sym);
+      return 1;
+    }
+#endif
     Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open) ? &app->panes[LIST] : leaf;
     if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
       app->pane=owner;
@@ -3202,7 +3200,7 @@ static void advance_effects(App *app, Uint32 now)
     tick_presentation(app,&pane->presentation,pane_layer(pane),now);
   }
   app->pane=&app->panes[app->leaf];
-  tick_presentation(app,&app->overlay,app_layer(app),now);
+  tick_presentation(app,&app->overlay,app_layer(app)==PRESENT_SYNC ? PRESENT_SYNC : PRESENT_NONE,now);
   Pane *editor=app->resume_editor;
   if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
     app->resume_editor=NULL;

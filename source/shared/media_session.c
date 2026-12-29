@@ -6,8 +6,6 @@
 #include <string.h>
 #include <sys/time.h>
 
-#define SHORT_MS INT64_C(480000)
-#define RESTART_MS INT64_C(5000)
 #define TICK_MS INT64_C(5000)
 
 struct RFMediaSession {
@@ -54,7 +52,7 @@ static int valid(const RFMediaEntry *e)
 
 static int eligible(int64_t position, int64_t duration)
 {
-  if (duration <= SHORT_MS || position <= duration / 10) return 0;
+  if (duration <= RF_MEDIA_SHORT_MS || position <= duration / 10) return 0;
   /* ceil(0.9 * duration), without overflow or floating-point rounding. */
   return position < duration - duration / 10;
 }
@@ -97,12 +95,12 @@ static void publish(RFMediaSession *s)
     rf_media_player_now(s->player, NULL);
     return;
   }
-  int long_item = v->duration_ms > SHORT_MS;
+  int long_item = v->duration_ms > RF_MEDIA_SHORT_MS;
   int position_known = v->position_ms >= 0;
   v->can_seek = s->ready && !s->interrupted && v->duration_ms > 0 && position_known;
   int navigable = !s->interrupted;
   v->can_prev = navigable && (long_item ? v->can_seek && v->position_ms > 0 :
-      v->index > 0 || (v->duration_ms >= 0 && v->can_seek && v->position_ms > RESTART_MS));
+      v->index > 0 || (v->duration_ms >= 0 && v->can_seek && v->position_ms > RF_MEDIA_RESTART_MS));
   v->can_next = navigable && (long_item ? v->can_seek && v->position_ms < v->duration_ms :
       v->index + 1 < v->count);
   RFMediaNow n = {.load_id = s->id, .label = v->entry->label, .position_ms = v->position_ms,
@@ -244,11 +242,11 @@ static RFMediaResult previous_next(RFMediaSession *s, int next)
   RFMediaSessionView *v = &s->view;
   if (!(next ? v->can_next : v->can_prev)) return RF_MEDIA_EMPTY;
   int64_t target = 0;
-  if (v->duration_ms > SHORT_MS) {
+  if (v->duration_ms > RF_MEDIA_SHORT_MS) {
     int64_t p = v->position_ms;
     target = next ? p + (v->duration_ms - p < 60000 ? v->duration_ms - p : 60000) :
         (p > 30000 ? p - 30000 : 0);
-  } else if (next || v->duration_ms < 0 || !v->can_seek || v->position_ms <= RESTART_MS) {
+  } else if (next || v->duration_ms < 0 || !v->can_seek || v->position_ms <= RF_MEDIA_RESTART_MS) {
     return select_entry(s, next ? v->index + 1 : v->index - 1, 1, s->wants_play);
   }
   return control(s, &(RFMediaCommand){.kind = RF_MEDIA_SEEK, .position_ms = target});

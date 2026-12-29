@@ -22,6 +22,25 @@ static void choose(App *app,RFMediaLineKind kind,int value)
   assert(!"expected media control is missing");
 }
 
+static void player_tap(App *app,int x,int y)
+{
+  assert(app_layer(app));
+  route_pointer(app,0,x,y,1);
+  route_pointer(app,2,x,y,1);
+}
+
+static void close_player(App *app)
+{
+  RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  if (v.state==RF_MEDIA_PLAYING) {
+    player_tap(app,app->viewport_w-24,app->height-24);
+    rf_media_host_pump(0);
+  }
+  player_tap(app,app->viewport_w-24,22);
+  assert(!app_layer(app));
+}
+
 static int shows(App *app,const char *text)
 {
   prepare_rows(app);
@@ -34,7 +53,7 @@ static int shows(App *app,const char *text)
 static void address(App *app,const char *expected)
 {
   char url[RF_URL_SIZE];
-  assert(navigation_url(app->pane,url) && !strcmp(url,expected));
+  assert(navigation_visible_url(app,url) && !strcmp(url,expected));
 }
 
 /* Uses the normal shared navigation and a fresh pane stack on a committed replica. */
@@ -81,7 +100,7 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   rf_media_session_view(app->media_session,&current);
   assert(current.entry && !strcmp(current.entry->occurrence.id,"yte_second"));
   assert(current.index==0); /* Fixture was reordered: the second ID is now first. */
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  close_player(app);
 
   assert(go(app,HOME));
   assert(rf_route_parse("/rec/youtube/occurrences/rec/ytp_other/yte_second",&route));
@@ -205,7 +224,9 @@ static void navigate_and_play(App *app)
   assert(!current.entry);
   assert(shows(app,"REC job · Processing"));
   assert(shows(app,"ETA 18 s"));
+  int depth=app->leaf;
   choose(app,MV_QUEUE,0);
+  assert(app_layer(app) && app->leaf==depth);
   address(app,"/rec/now-playing");
   rf_media_host_pump(0);
   rf_media_host_pump(1);
@@ -218,11 +239,31 @@ static void navigate_and_play(App *app)
   prepare_rows(app);
   media_place_surface(app);
   assert(app->media_surface.visible);
-  const int y=app->media_surface.y;
-  app->pane->lv.pos=60;
+  assert(app->media_surface.x==0 && app->media_surface.w==app->viewport_w);
+  SDL_SetWindowSize(app->window,1024,600);
+  layout(app,app->window);
   media_place_surface(app);
-  assert(app->media_surface.visible && app->media_surface.y==y); /* controls may scroll, not video */
-  activate_control(app,ELEM_BACK);
+  assert(app->multi && app->width<app->viewport_w);
+  assert(app->media_surface.x==0 && app->media_surface.w==1024);
+  assert(app->media_surface.y==PLAYER_BAR && app->media_surface.h==600-2*PLAYER_BAR);
+  draw(app);
+  assert(app->ui.icons[RF_ICON_HEADPHONES] && app->ui.icons[RF_ICON_PAUSE]);
+  player_tick(app,&current,app->player.hide_at);
+  media_place_surface(app);
+  assert(app->media_surface.y==0 && app->media_surface.h==app->height);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  player_tap(app,24,22);
+  rf_media_session_view(app->media_session,&current);
+  assert(current.audio_only && current.index==1 && current.state==RF_MEDIA_PLAYING);
+  media_place_surface(app);
+  assert(!app->media_surface.visible);
+  player_tap(app,24,22);
+  media_place_surface(app);
+  assert(app->media_surface.visible);
+  SDL_SetWindowSize(app->window,360,600);
+  layout(app,app->window);
+  player_tap(app,app->viewport_w-24,22);
+  assert(!app_layer(app));
   address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
   media_place_surface(app);
   assert(!app->media_surface.visible);
@@ -230,7 +271,7 @@ static void navigate_and_play(App *app)
   assert(current.index==1 && current.count==2);
   activate_control(app,ELEM_MEDIA_NOW);
   address(app,"/rec/now-playing");
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  close_player(app);
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);
 }
@@ -375,17 +416,17 @@ static void check_player_fixture(App *app,const RFMediaRow *row,const char *occu
     assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==error && !v.can_seek);
   } else {
     assert(v.state==RF_MEDIA_PLAYING && v.error==RF_MEDIA_OK);
-    choose(app,MV_TRANSPORT,RF_MEDIA_PAUSE);
+    player_tap(app,app->viewport_w-24,app->height-24);
     rf_media_host_pump(0);
     rf_media_session_view(session,&v);
     assert(v.state==RF_MEDIA_SESSION_PAUSED);
-    choose(app,MV_TRANSPORT,RF_MEDIA_PLAY);
+    player_tap(app,app->viewport_w-24,app->height-24);
     rf_media_host_pump(0);
     rf_media_host_pump(100);
     rf_media_session_view(session,&v);
     assert(v.state==RF_MEDIA_PLAYING && v.position_ms==100);
   }
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  close_player(app);
   rf_media_session_view(session,&v);
   assert(v.state==RF_MEDIA_IDLE && !v.entry);
 }

@@ -1,5 +1,6 @@
 /* SQLite is the mailbox and a replaceable file index, not audio storage or
  * an authority for REC reads. The worker reads only the committed generation. */
+#include "podcast_snapshot_schema.h"
 #define POD_META " FROM rec_podcasts p JOIN rec_items i ON i.stage=0 AND i.id=p.id" \
   " LEFT JOIN rec_shows h ON h.stage=0 AND h.id=i.source "
 #define POD_ELIGIBLE "(coalesce(h.active,0)=1 AND i.read=0 AND p.eligible=1)"
@@ -75,26 +76,27 @@ static sqlite3_stmt *pod_query(RFStore *db,const char *sql,const char *id)
 
 static int pod_schema(RFStore *db)
 {
-  return sqlite3_exec(db->db,
+  /* The catalog has its own readiness; the REC owner can publish its core
+   * schema later. Never install triggers or run podcast work against an
+   * incomplete core. Reopens of an upgraded profile need no writer lock. */
+  sqlite3_stmt *s=pod_query(db,"SELECT count(*) FILTER(WHERE type='table' AND name IN "
+    "('rec_items','rec_sources','rec_shows','rec_podcasts')), count(*) FILTER(WHERE type='trigger' "
+    "AND name='podcast_snapshot_settings') FROM sqlite_master",NULL);
+  int core=0,installed=0;
+  if (s && sqlite3_step(s)==SQLITE_ROW) {
+    core=sqlite3_column_int(s,0)==4;
+    installed=sqlite3_column_int(s,1)>0;
+  }
+  sqlite3_finalize(s);
+  if (!core || installed) return core;
+  if (rf_store_begin(db)!=SQLITE_OK) return 0;
+  int ok=sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS podcast_files(id TEXT PRIMARY KEY,ref TEXT NOT NULL,version TEXT NOT NULL,"
       "mime TEXT NOT NULL,bytes INTEGER NOT NULL,received INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL,"
       "hash TEXT NOT NULL,retry INTEGER NOT NULL,attempt INTEGER NOT NULL,mode INTEGER NOT NULL,"
       "memory INTEGER NOT NULL,temporary INTEGER NOT NULL,was_active INTEGER NOT NULL,verified TEXT NOT NULL);"
     "CREATE INDEX IF NOT EXISTS podcast_explicit ON podcast_files(mode,id) WHERE mode>0 AND state IN ('pending','failed');"
     "CREATE INDEX IF NOT EXISTS podcast_ready ON podcast_files(id,ref) WHERE state='ready';"
-    /* Track only changes to Downloaded membership. Inspect the old row before
-     * REPLACE, which need not fire a DELETE trigger. */
-    "CREATE TABLE IF NOT EXISTS podcast_ready_version(version INTEGER NOT NULL);"
-    "INSERT INTO podcast_ready_version SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM podcast_ready_version);"
-    "CREATE TRIGGER IF NOT EXISTS podcast_ready_insert BEFORE INSERT ON podcast_files WHEN "
-      "(SELECT ref FROM podcast_files WHERE id=new.id AND state='ready') IS NOT "
-      "(CASE WHEN new.state='ready' THEN new.ref END) BEGIN "
-      "UPDATE podcast_ready_version SET version=version+1;END;"
-    "CREATE TRIGGER IF NOT EXISTS podcast_ready_delete AFTER DELETE ON podcast_files WHEN old.state='ready' BEGIN "
-      "UPDATE podcast_ready_version SET version=version+1;END;"
-    "CREATE TRIGGER IF NOT EXISTS podcast_ready_update AFTER UPDATE OF id,ref,state ON podcast_files WHEN "
-      "(old.state='ready' OR new.state='ready') AND (old.state,old.id,old.ref) IS NOT (new.state,new.id,new.ref) BEGIN "
-      "UPDATE podcast_ready_version SET version=version+1;END;"
     "CREATE TABLE IF NOT EXISTS podcast_settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
       "allow_other INTEGER NOT NULL,wifi INTEGER NOT NULL,usage INTEGER NOT NULL,available INTEGER NOT NULL,"
       "persisted INTEGER NOT NULL,error TEXT NOT NULL);"
@@ -104,7 +106,10 @@ static int pod_schema(RFStore *db)
       "retained INTEGER NOT NULL,persist INTEGER NOT NULL);"
     "INSERT OR IGNORE INTO podcast_control VALUES(1,'','','','',0,0);"
     "CREATE TABLE IF NOT EXISTS podcast_requests(id TEXT PRIMARY KEY,mode INTEGER NOT NULL,owner TEXT NOT NULL);",
-    NULL,NULL,NULL)==SQLITE_OK;
+    NULL,NULL,NULL)==SQLITE_OK && pod_snapshot_schema(db);
+  if (ok && rf_store_commit(db)==SQLITE_OK) return 1;
+  rf_store_rollback(db);
+  return 0;
 }
 
 static int pod_episode(RFStore *db,const char *id,PodEpisode *p)
@@ -230,12 +235,18 @@ void rf_podcast_pin(RFStore *db,const char *id)
 
 int rf_podcast_request(RFStore *db,const char *id,int play)
 {
-  if (!db || !db->db || !pod_key(id) || (play!=0 && play!=1) || rf_store_begin(db)!=SQLITE_OK) return 0;
-  int ok=pod_sql(db,"INSERT INTO podcast_requests SELECT %Q,%d,%Q FROM rec_podcasts"
-    " WHERE stage=0 AND id=%Q AND length(ref)=64 AND ((SELECT count(*) FROM podcast_requests)<64 OR"
-    " EXISTS(SELECT 1 FROM podcast_requests WHERE id=%Q)) ON CONFLICT(id) DO UPDATE SET"
-    " mode=CASE WHEN owner=excluded.owner THEN max(mode,excluded.mode) ELSE excluded.mode END,owner=excluded.owner",
-    id,play ? POD_PLAY : POD_DOWNLOAD,pod_process(),id,id) && sqlite3_changes(db->db)==1;
+  if (!db || !db->db || !pod_key(id) || (play!=0 && play!=1)) return 0;
+  /* The cache worker owns the mailbox. If it isn't open yet, fail the
+   * prepare instead of taking a foreground writer slot just to find out. */
+  sqlite3_stmt *s=pod_query(db,"INSERT INTO podcast_requests SELECT ?1,?2,?3 FROM rec_podcasts"
+    " WHERE stage=0 AND id=?1 AND length(ref)=64 AND ((SELECT count(*) FROM podcast_requests)<64 OR"
+    " EXISTS(SELECT 1 FROM podcast_requests WHERE id=?1)) ON CONFLICT(id) DO UPDATE SET"
+    " mode=CASE WHEN owner=excluded.owner THEN max(mode,excluded.mode) ELSE excluded.mode END,owner=excluded.owner",id);
+  int begun=s && sqlite3_bind_int(s,2,play ? POD_PLAY : POD_DOWNLOAD)==SQLITE_OK &&
+    sqlite3_bind_text(s,3,pod_process(),-1,SQLITE_STATIC)==SQLITE_OK && rf_store_begin(db)==SQLITE_OK;
+  int ok=begun && sqlite3_step(s)==SQLITE_DONE && sqlite3_changes(db->db)==1;
+  sqlite3_finalize(s);
+  if (!begun) return 0;
   if (ok && play) ok=pod_pin_write(db,id);
   if (ok && rf_store_commit(db)==SQLITE_OK) return 1;
   (void)rf_store_rollback(db);

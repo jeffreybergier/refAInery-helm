@@ -261,11 +261,10 @@ typedef struct {
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
+  Uint32 rec_poll;
 #ifdef RF_HELM_MEDIA
   RFMediaStore *media_store;
   RFMediaSession *media_session;
-  Uint32 podcast_poll;
-  int podcast_data_version;
   struct {
     int open, hidden, pressed, rate_open, rate_focus;
     Uint32 hide_at, last_tap, fade_tick;
@@ -3476,9 +3475,9 @@ static int advance(App *app, int snapshot_chat)
   }
 #ifdef RF_HELM_MEDIA
   media_update(app);
-  podcast_poll_ui(app);
   podcast_publish_load(app);
 #endif
+  rec_poll_ui(app);
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
 #endif

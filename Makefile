@@ -113,7 +113,7 @@ build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $
 build/rec-writes-test: source/tests/rec_writes_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+build/rec-view-test: source/tests/rec_view_test.c source/tests/rec_async_test.h $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
@@ -254,7 +254,7 @@ analyze: | build
 	@set -e; for source in $(sort $(filter-out $(MD4C),$(GUI)) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c)); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
-	@set -e; for source in source/shared/main.c source/native/noc_worker.c $(MEDIA_LANE) \
+	@set -e; for source in source/shared/main.c source/native/noc_worker.c source/tests/rec_view_test.c $(MEDIA_LANE) \
 	  $(MEDIA_SESSION) source/shared/media_store.c $(MEDIA_HOST) $(wildcard source/tests/media_*/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/media-$$(basename "$${source}" .c).plist"; \
 	done

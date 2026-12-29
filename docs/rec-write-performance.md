@@ -81,3 +81,58 @@ No checkpoint policy or compaction change is needed to apply the patch.
   rewritten, but the final comparison is linear, and high key churn costs
   more. Neither the timeout nor commit boundaries were changed. There is no
   guarantee of a concurrent writer succeeding during a large replacement.
+
+## Integration with asynchronous reads
+
+`perf/rec-final` records publication and effective overlay revisions in the
+same transactions as the data they describe. For a bulk seen change, SQLite
+materializes the grouped bucket moves once on the writer connection. The
+revision update examines the changed sources **before** opposite moves can net
+to zero in the totals. No per-item revision trigger runs on this path. The
+existing 6,144-row VM-step limits (170 / 235 / 850 steps per row for mark,
+reject and publish) and the 500 ms writer busy timeout still apply.
+
+A page worker reads the token before using a seek anchor, in the same WAL
+snapshot as its rows. The UI checks it again at handoff. A local mark can
+invalidate News without invalidating Up Next, and an unchanged wire cursor
+can still publish a new local generation. Pending notices can update without
+reranking a page. On the 50,000-episode fixture, READY validation read one
+105-step statement on the host under a concurrent WAL writer; page and rank
+queries stay off that path. A canceled Play exits between statements or at a
+SQLite VM progress checkpoint and does not interrupt the next page request.
+
+Device cache clocks distinguish settings, file labels/verification, and
+Downloaded membership. The media lane waits for core REC tables before
+installing those clocks. Old downloaded rows are adopted in place, and an
+upgraded reopen does not need a writer lock for podcast schema work. A legacy
+settings row remains usable before the file table exists. Payload metadata and
+byte-progress-only updates do not change Downloaded membership. See
+`docs/media-open-migration.md` for the separate YouTube catalog upgrade.
+
+### Integrated write profile (Linux, 2026-12-29 UTC)
+
+Median writer-lock ms over three interleaved before/after runs of
+`rec-writes-test --profile <rows>`. Before is the three merges at `c828176`
+without the integration fixes, not the older unoptimized `a3bc389`.
+
+| SQLite | Rows | Mark | Reject | Publish |
+| --- | ---: | ---: | ---: | ---: |
+| 3.55.0 | 6,144 | 27.8 → 27.0 | 31.8 → 31.1 | 117.2 → 115.5 |
+| 3.55.0 | 50,000 | 304.3 → 307.8 | 326.2 → 319.7 | 1,243.6 → 1,159.7 |
+| 3.43.2 | 6,144 | 27.9 → 25.9 | 27.7 → 29.6 | 106.0 → 105.5 |
+| 3.43.2 | 50,000 | 301.8 → 311.9 | 312.7 → 322.7 | 1,153.3 → 1,153.1 |
+
+At 50,000 rows the changes added 363 / 236 / 29 VM steps on 3.55.0 and
+377 / 254 / 28 on 3.43.2 to transactions that already take millions of
+steps. A separate trace of the production NOC thread with synthetic HTTP
+responses measured the bulk revision statement at 226 / 239 VM steps,
+respectively. The heavy statements were the seen-index update on rejection
+and the staged-row cleanup and key reconciliation on publish, not the clocks.
+
+The 50,000-row mark and reject admitted the competing mark in every trial;
+publication still held the writer slot beyond its timeout in every trial.
+With full date churn, the final lock was about 1.82 / 1.74 s (one run per
+SQLite). WAL readers continued to see the previous committed data. The new
+clock and schema pages added 8 KiB to the seeded database; in these 50,000-row
+runs they added about 8 KiB / 4 KiB / 4 KiB of WAL for mark/reject/publish.
+Timings vary with storage and scheduling; the VM-step budgets are the gate.

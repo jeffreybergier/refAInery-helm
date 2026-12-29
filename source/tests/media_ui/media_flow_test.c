@@ -1058,6 +1058,20 @@ static void podcast_play_and_rejection(App *app,const char *dbpath)
   podcast_publish_load(app);
   assert(app->podcast_loading); /* A new REC publication invalidates the snapshot. */
   assert(wait_podcast_snapshot(app->loader));
+  /* Publishing a replacement can preserve the wire cursor. */
+  assert(rf_store_cursor_set(&writer,RF_REC,"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:2")==SQLITE_OK);
+  podcast_publish_load(app);
+  assert(app->podcast_loading && wait_podcast_snapshot(app->loader));
+  /* News-only and archived-show marks are real projection changes, but
+   * neither can affect the active Up Next playlist. */
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_sources VALUES(0,'news','News',1,0,0);"
+    "INSERT INTO rec_items(stage,id,source,title,stamp,read) VALUES(0,'news-item','news','Story',1,0);"
+    "INSERT INTO rec_pending VALUES('news-item','news-mark',1,NULL);"
+    "INSERT INTO rec_sources VALUES(0,'archived','Archived',0,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'archived','Archived',0,1);"
+    "INSERT INTO rec_items(stage,id,source,title,stamp,read) VALUES(0,'archived-episode','archived','Archived episode',1,0);"
+    "INSERT INTO rec_pending VALUES('archived-episode','archived-mark',1,NULL)",NULL,NULL,NULL));
+  assert(rec_count(&app->store,"unread")==0 && rec_collection_count(&app->store,"played",1)==1);
   /* Unrelated commits on both connections must not keep Play in Preparing. */
   assert(!sqlite3_exec(writer.db,"CREATE TABLE unrelated_write(n);INSERT INTO unrelated_write VALUES(1)",NULL,NULL,NULL));
   rf_store_close(&writer);

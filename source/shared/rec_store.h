@@ -1,5 +1,6 @@
 #ifndef RF_REC_STORE_H
 #define RF_REC_STORE_H
+#include "rec_snapshot.h"
 /* No network or JSON in the UI. Counts and bounded windows are prepared
  * before draw; only the selected article can own a full document. */
 static void fmt_age(char *out,size_t size,int64_t t);
@@ -33,11 +34,11 @@ typedef struct {
   RFMarkdown document;
   RFDocState doc_state;
   unsigned revision;
-  int page_version;
+  RFRecSnapshot snapshot;
   int valid,first,n,automatic,seen,pending,loaded,present;
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
-  char ref[65],url[2049],details[RF_TITLE_SIZE],status[128],scope_cursor[RF_CURSOR_SIZE];
+  char ref[65],url[2049],details[RF_TITLE_SIZE],status[128];
 } RFRecView;
 #ifdef RF_NOC_CLIENT
 static const char *rec_column(sqlite3_stmt *s,int col)

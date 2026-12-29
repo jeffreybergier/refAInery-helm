@@ -42,9 +42,12 @@ done:
   cJSON_Delete(array);
 }
 
-int rf_noc_outbox_init(RFStore *db)
+int rf_noc_outbox_upgrade(RFStore *db)
 {
-  int ok = rf_assets_init(db) && rf_rec_init(db) && sqlite3_exec(db->db,
+  if (!rf_assets_init(db)) return sqlite3_errcode(db->db);
+  int rc = rf_rec_init(db);
+  if (rc != SQLITE_OK) return rc;
+  rc = sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_goal_catalog(singleton INTEGER PRIMARY KEY,agents TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_goal_settings(singleton INTEGER PRIMARY KEY,settings TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_roots(id TEXT PRIMARY KEY,name TEXT NOT NULL,preferred INTEGER NOT NULL);"
@@ -61,12 +64,13 @@ int rf_noc_outbox_init(RFStore *db)
     "CREATE TABLE IF NOT EXISTS noc_compose_actions(operation TEXT PRIMARY KEY "
     "REFERENCES noc_intents(operation) ON DELETE CASCADE,"
     "kind TEXT NOT NULL CHECK(kind IN ('steer','prompt')),path TEXT NOT NULL);",
-    NULL, NULL, NULL) == SQLITE_OK;
-  if (!ok) return 0;
+    NULL, NULL, NULL);
+  if (rc != SQLITE_OK) return rc;
   /* Older caches only stored previews. Replay the original history once,
    * retaining the current projection until its replacement head commits. */
-  if (rf_store_begin(db) != SQLITE_OK) return 0;
-  ok = sqlite3_exec(db->db,
+  rc = rf_store_begin(db);
+  if (rc != SQLITE_OK) return rc;
+  rc = sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_full_body_migration(done INTEGER PRIMARY KEY);"
     "UPDATE noc_transcripts SET cursor='',older=0 WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration) "
     "AND id IN (SELECT id FROM noc_history_jobs WHERE module=2);"
@@ -98,10 +102,15 @@ int rf_noc_outbox_init(RFStore *db)
     "DELETE FROM noc_assets WHERE room=old.id;"
     "DELETE FROM noc_packs WHERE room=old.id;"
     "DELETE FROM noc_pack_assets WHERE room=old.id;"
-    "UPDATE noc_history_jobs SET due=0,page='',head='',newest='' WHERE module=1 AND id=old.id; END;", NULL, NULL, NULL) == SQLITE_OK;
-  if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
-  (void)rf_store_rollback(db);
-  return 0;
+    "UPDATE noc_history_jobs SET due=0,page='',head='',newest='' WHERE module=1 AND id=old.id; END;", NULL, NULL, NULL);
+  if (rc == SQLITE_OK) rc = rf_store_commit(db);
+  if (rc != SQLITE_OK && !sqlite3_get_autocommit(db->db)) (void)rf_store_rollback(db);
+  return rc;
+}
+
+int rf_noc_outbox_init(RFStore *db)
+{
+  return rf_noc_outbox_upgrade(db) == SQLITE_OK;
 }
 
 static sqlite3_stmt *target(RFStore *db, RFModule module, const char *thread)

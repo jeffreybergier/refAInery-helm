@@ -10,12 +10,16 @@ static int capture_external(const char *url);
 #define SDL_OpenURL capture_external
 #define rf_noc_worker_mail capture_mail
 #define rf_noc_worker_revision synthetic_worker_revision
+#define rf_noc_worker_start capture_worker_start
 #define main helm_main
 #include "../shared/main.c"
 #undef main
+#undef rf_noc_worker_start
 #undef rf_noc_worker_revision
 #undef rf_noc_worker_mail
 #undef SDL_OpenURL
+
+#include "startup_cache_test.h"
 
 static unsigned external_opens;
 static int capture_external(const char *url)
@@ -709,6 +713,9 @@ int main(int argc,char **argv)
     return 0;
   }
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
+  if (argc==2 && !strcmp(argv[1],"--startup-upgrade")) {
+    check_upgrade_presentation(); SDL_Quit(); return 0;
+  }
   if (argc==2 && !strcmp(argv[1],"--original-proof")) {
     check_original_button(0); SDL_Quit(); return 0;
   }
@@ -755,6 +762,7 @@ int main(int argc,char **argv)
   check_downloaded_snapshot();
   check_rec_play_action();
 #endif
+  check_upgrade_presentation();
   check_rec_prefetch_snapshot();
   check_rec_pinned_ui();
   check_rec_first_visible_window();

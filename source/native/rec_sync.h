@@ -28,7 +28,8 @@ int rf_rec_cursor_valid(const char *cursor,int continuation)
 // @relation(RF-SW-REC-008, scope=range_start, role=Implementation)
 int rf_rec_init(RFStore *db)
 {
-  if (rf_store_begin(db)!=SQLITE_OK) return 0;
+  int rc=rf_store_begin(db);
+  if (rc!=SQLITE_OK) return rc;
   int ok=sql(db,
     "CREATE TABLE IF NOT EXISTS rec_state(stage INTEGER PRIMARY KEY,status TEXT,next TEXT);"
     "CREATE TABLE IF NOT EXISTS rec_sources(stage INTEGER,id TEXT,title TEXT,active INTEGER,failed INTEGER,success INTEGER,PRIMARY KEY(stage,id));"
@@ -47,7 +48,14 @@ int rf_rec_init(RFStore *db)
     "CREATE VIEW IF NOT EXISTS rec_visible AS SELECT i.*,s.title AS publisher,s.active,"
     "coalesce((SELECT desired FROM rec_pending p WHERE p.id=i.id ORDER BY p.rowid DESC LIMIT 1),i.read) AS seen "
     "FROM rec_items i JOIN rec_sources s ON s.stage=0 AND s.id=i.source WHERE i.stage=0;");
-  return finish(db,ok && podcast_schema(db) && rec_snapshot_schema(db) && rec_list_schema(db));
+  if (ok && podcast_schema(db) && rec_snapshot_schema(db) && rec_list_schema(db))
+    rc=rf_store_commit(db);
+  else {
+    rc=sqlite3_errcode(db->db);
+    if (rc==SQLITE_OK) rc=SQLITE_ERROR;
+  }
+  if (rc!=SQLITE_OK && !sqlite3_get_autocommit(db->db)) (void)rf_store_rollback(db);
+  return rc;
 }
 static int rec_row(RFStore *db,const cJSON *row,int stage)
 {

@@ -7,6 +7,7 @@
 #include <sys/types.h>
 #endif
 #include "bench.h"
+#include "frame_pace.h"
 #include "listview.h"
 #include "motion.h"
 #include "parts.h"
@@ -87,7 +88,6 @@ typedef struct {
   double resize_remaining;
   Uint32 start;
 } RFPresentation;
-#define FRAME_WAIT_MS 16
 #define WIN_ROWS RF_PAGE_MAX
 #define WIN_OVER 24
 #define OUTBOX_MAX RF_PENDING_ROWS
@@ -329,7 +329,7 @@ typedef struct {
   unsigned frame;
   int dirty, background;
   int fade, animate_feedback;
-  Uint32 fade_started, enter_started;
+  Uint32 fade_started, enter_started, motion_sampled;
   char outcome_buf[96];
 #ifdef RF_NOC_CLIENT
   RFNocReport outcome_report;
@@ -3299,6 +3299,25 @@ static int animating(const App *app)
   return 0;
 }
 
+static int native_frame_wait(const App *app, Uint32 origin, Uint32 now, int present_vsync)
+{
+  if (app->background || (!app->dirty && !animating(app))) return -1;
+  if (present_vsync) return 0;
+  Uint32 sample = app->motion_sampled;
+  if (app->entering) {
+    origin = app->enter_started;
+    /* A delayed tap can start navigation while effects are being updated. */
+    if (!SDL_TICKS_PASSED(sample, origin)) sample = origin;
+  }
+  /* Wake for the first phase not sampled yet, on the same grid as the
+   * slide. Round the absolute phase boundary up, not each frame period. */
+  Uint32 offset = (sample - origin) % 1000;
+  Uint32 phase = offset * RF_MOTION_HZ / 1000 + 1;
+  Uint32 next = (phase * 1000 + RF_MOTION_HZ - 1) / RF_MOTION_HZ - offset;
+  Uint32 spent = now - sample;
+  return spent < next ? (int)(next - spent) : 0;
+}
+
 #if defined(RF_SYSTEM_TEST) || defined(RF_REC_BENCHMARK)
 /* Installed only on the UI connection. Do not collect SQL or bound values. */
 static unsigned ui_sql;
@@ -3436,7 +3455,8 @@ static int advance(App *app, int snapshot_chat)
 #endif
   if (snapshot_chat && app->pane->screen == LIST && app->pane->count > 0)
     click(app, 40, list_top(app) + 20);
-  unsigned now = SDL_GetTicks();
+  Uint32 now = SDL_GetTicks();
+  app->motion_sampled = now;
   advance_effects(app, now);
   for (int i = LIST; i <= (int)app->leaf; ++i) {
     app->pane = &app->panes[i];
@@ -4047,7 +4067,8 @@ start_session: ;
     emscripten_set_main_loop_arg(browser_frame, app, 0, 1);
   }
 #endif
-  Uint32 deadline = SDL_GetTicks() + 6000;
+  Uint32 pace_origin = SDL_GetTicks();
+  Uint32 deadline = pace_origin + 6000;
 #ifdef RF_TRACE_FRAMES
   unsigned presents = 0;
   Uint32 idle_since = 0;
@@ -4057,7 +4078,9 @@ start_session: ;
   (void)SDL_GetRendererInfo(app->renderer, &info);
   status = 0;
   for (;;) {
+#if defined(RF_REC_BENCHMARK) || defined(RF_BENCHMARK)
     Uint32 started = SDL_GetTicks();
+#endif
 #ifdef RF_REC_BENCHMARK
     bench_tick(app, started);
 #ifndef __IPHONEOS__
@@ -4111,14 +4134,7 @@ start_session: ;
     }
     Uint32 now = SDL_GetTicks();
     if (snapshot && SDL_TICKS_PASSED(now, deadline)) { status = 1; break; }
-    int wait = -1;
-    if (!app->background) {
-      if (app->dirty || animating(app)) {
-        if (redraw && (info.flags & SDL_RENDERER_PRESENTVSYNC)) continue;
-        Uint32 elapsed = now - started;
-        wait = elapsed < FRAME_WAIT_MS ? FRAME_WAIT_MS - (int)elapsed : 0;
-      }
-    }
+    int wait = native_frame_wait(app, pace_origin, now, redraw && (info.flags & SDL_RENDERER_PRESENTVSYNC));
     if (!app->background) {
       if (app->sync_open && (wait<0 || wait>1000)) wait=1000;
       if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK &&
@@ -4157,7 +4173,13 @@ start_session: ;
 #endif
     /* SDL owns the platform event pump, including UIKit lifecycle events. */
     SDL_Event event;
-    if (wait && SDL_WaitEventTimeout(&event, wait) && !input(app, window, &event)) break;
+    if (!wait) continue;
+#if SDL_COMPILEDVERSION == SDL_VERSIONNUM(2, 0, 3)
+    int woke = wait > 0 ? rf_legacy_wait(&event, now, (Uint32)wait) : SDL_WaitEvent(&event);
+#else
+    int woke = SDL_WaitEventTimeout(&event, wait);
+#endif
+    if (woke && !input(app, window, &event)) break;
   }
 cleanup:
 #ifdef RF_HELM_MEDIA

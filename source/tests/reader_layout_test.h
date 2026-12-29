@@ -118,6 +118,41 @@ static void check_reader_large_blocks(void)
   }
 }
 
+static void check_reader_resize_pan_limit(void)
+{
+  enum { NO_WIDER_TAIL, WIDER_TAIL, DRAG_BEFORE_TAIL };
+  enum { FIRST_WIDE=54, OLD_WIDTH=320, NEW_WIDTH=340, DRAG=5 };
+  for (int scenario=NO_WIDER_TAIL;scenario<=DRAG_BEFORE_TAIL;scenario++) {
+    RFMarkdown d={0};
+    char code[1024]="```\n";
+    for (int i=0;i<FIRST_WIDE;i++) strcat(code,"short\n");
+    const char *line="0123456789012345678901234567890123456789012345678901234567890123456789";
+    strcat(code,line);
+    strcat(code,"\nshort\n");
+    if (scenario!=NO_WIDER_TAIL) { strcat(code,line); strcat(code,line); strcat(code,"\n"); }
+    strcat(code,"```");
+    CHECK(rf_md_piece(&d,code,1,0) && rf_md_start(&d,OLD_WIDTH));
+    CHECK(rf_md_extend(&d,FIRST_WIDE+1) && d.flow);
+    CHECK(rf_md_pan(&d,0,INT_MAX));
+    int requested=d.blocks[0].pan,anchor=0;
+    CHECK(requested>NEW_WIDTH-OLD_WIDTH);
+    CHECK(rf_md_reflow_reader(&d,NEW_WIDTH,&anchor) && d.rows<FIRST_WIDE);
+    CHECK(rf_md_extend(&d,FIRST_WIDE+1) && d.flow);
+    /* Only the first wide line is measured. Its right edge must still be
+     * hittable; applying the retained request uncapped would overshoot it. */
+    int last=rf_md_first(&d,FIRST_WIDE+1)-1;
+    CHECK(rf_md_hit(&d,FIRST_WIDE,NEW_WIDTH-40-1)==last);
+    int fitted=requested-(NEW_WIDTH-OLD_WIDTH);
+    /* A fresh drag starts at the visible pan, not the unavailable offset. */
+    if (scenario==DRAG_BEFORE_TAIL) CHECK(rf_md_pan(&d,0,-DRAG));
+    CHECK(rf_md_extend(&d,INT_MAX) && !d.flow);
+    int expected=scenario==WIDER_TAIL ? requested : fitted-(scenario==DRAG_BEFORE_TAIL ? DRAG : 0);
+    CHECK(d.blocks[0].pan==expected);
+    CHECK(rf_md_reflow(&d,OLD_WIDTH,NULL) && d.blocks[0].pan==expected);
+    rf_markdown_clear(&d);
+  }
+}
+
 static void check_reader_resize_frontier(void)
 {
   char *body=reader_fixture();

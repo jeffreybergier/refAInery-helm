@@ -2,6 +2,7 @@
 #define SDL_MAIN_HANDLED
 #define RF_TEST_PLATFORM_EDITOR
 #include <SDL.h>
+#include <unistd.h>
 
 /* Deterministic clock and queue for the SDL 2.0.3 wait, even on modern SDL. */
 static Uint32 pace_clock, pace_event_at;
@@ -328,6 +329,10 @@ int main(int argc, char **argv)
   if (!probe || !strcmp(probe,"tap")) check_reader_scrolled_tap(app);
   if (!probe || !strcmp(probe,"resize")) check_reader_resize_frontier();
   if (!probe || !strcmp(probe,"blocks")) check_reader_large_blocks();
+  if (!probe || !strcmp(probe,"sync")) check_reader_sync_page(app,0);
+  if (!probe || !strcmp(probe,"revoked")) check_reader_sync_page(app,1);
+  if (!probe || !strcmp(probe,"pan")) check_reader_modal_pan_resize(app);
+  if (!probe || !strcmp(probe,"pan-clamp")) check_reader_resize_pan_limit();
   if (!probe || !strcmp(probe,"modal")) {
     check_reader_modal_frames(app);
     check_reader_modal_scroll(app);

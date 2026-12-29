@@ -30,7 +30,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   SDL_RenderSetClipRect(a->renderer,paint);
   const RFBlock *b=d->blocks+index;
   const RFTheme *t=a->theme;
-  int left=x-b->pan;
+  int pan=rf_md_visible_pan(b),left=x-pan;
   if (b->rule) rf_fill(a->renderer,(SDL_Rect){x,y+11,width,1},t->edge);
   if (b->code) rf_fill(a->renderer,(SDL_Rect){x,y,width,RF_MD_LINE},t->dark);
   if (b->cols) {
@@ -78,7 +78,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   }
   if (b->overflow && !b->partial && row==b->bottom-1) {
     int thumb=width*width/(width+b->overflow);
-    int offset=(int)((double)b->pan*(width-thumb)/b->overflow);
+    int offset=(int)((double)pan*(width-thumb)/b->overflow);
     rf_fill(a->renderer,(SDL_Rect){x+offset,y+22,thumb,2},t->signal);
   }
   SDL_RenderSetClipRect(a->renderer,clipped ? &old : NULL);
@@ -240,15 +240,16 @@ static void document_revalidate(App *a)
       RFMarkdown updated={0};
       valid=entry_document_at(a,&updated,&item,body,r->source,r->selection,a->width,0);
       if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
-        /* The same authorized projection can keep its exact scroll frontier.
-         * Never keep a gesture issued before revalidation. */
+        /* Keep the authorized projection's exact scroll frontier,
+         * but invalidate taps issued before revalidation. */
         r->doc.serial=updated.serial;
         r->doc.frame=0;
         rf_markdown_clear(&updated);
       } else {
+        /* Keep the requested scroll for this selection. The replacement
+         * will resolve and clamp it as its rows are laid out. */
         rf_markdown_clear(&r->doc);
         r->doc=updated;
-        r->pending_scroll=0;
       }
       r->state=item.doc_state;
       sqlite3_free(r->text);

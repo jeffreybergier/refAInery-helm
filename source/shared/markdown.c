@@ -490,7 +490,7 @@ static int push(Flow *f,RFMarkdownRun r)
   runs[d->count++]=r;
   f->x+=r.w;
   RFBlock *b=d->blocks+r.block;
-  if (b->code) b->overflow=SDL_max(b->overflow,f->x-f->right);
+  if (b->code) b->code_width=SDL_max(b->code_width,f->x-f->left);
   return 1;
 }
 
@@ -612,6 +612,16 @@ static void start_block(Flow *f,RFBlock *b)
   }
 }
 
+static void publish_block(Flow *f,RFBlock *b,int bottom,int partial)
+{
+  b->partial=partial;
+  f->d->rows=b->bottom=bottom;
+  /* Code is never wrapped. Retain the widest measured line across
+   * reflow, even when it is outside the new prefix. */
+  if (b->code) b->overflow=SDL_max(0,f->left+b->code_width-f->right);
+  if (!partial || !b->code) b->pan=rf_md_visible_pan(b);
+}
+
 static int layout_block(Flow *f,int rows)
 {
   RFMarkdown *d=f->d;
@@ -695,19 +705,13 @@ static int layout_block(Flow *f,int rows)
     if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
     qsort(d->runs+f->table_first,(size_t)(d->count-f->table_first),sizeof *d->runs,compare_run);
   }
-  b->bottom=SDL_max(f->high,f->row)+1;
-  b->partial=0;
-  b->pan=SDL_min(b->pan,b->overflow);
-  d->rows=b->bottom;
+  publish_block(f,b,SDL_max(f->high,f->row)+1,0);
   if (!b->level && f->block+1<d->nblocks) d->rows++;
   f->block++;
   return 1;
 
 frontier:
-  b->partial=1;
-  d->rows=b->bottom=f->row;
-  /* Clamp a retained pan after reflow before painting the new prefix. */
-  b->pan=SDL_min(b->pan,b->overflow);
+  publish_block(f,b,f->row,1);
   return 1;
 }
 
@@ -715,7 +719,8 @@ int rf_md_pan(RFMarkdown *d,int block,int delta)
 {
   if (block<0 || block>=d->nblocks || !d->blocks[block].overflow) return 0;
   RFBlock *b=d->blocks+block;
-  b->pan=(int)SDL_max(0,SDL_min(b->overflow,(long long)b->pan+delta));
+  long long wanted=(long long)rf_md_visible_pan(b)+delta;
+  b->pan=(int)SDL_max(0,SDL_min(b->overflow,wanted));
   return 1;
 }
 // @relation(RF-SW-HELM-DOC-005, RF-SW-HELM-DOC-006, scope=range_end)
@@ -735,7 +740,7 @@ int rf_md_hit(const RFMarkdown *d,int row,int x)
 {
   for (int i=rf_md_first(d,row);i<d->count && d->runs[i].row==row;i++) {
     const RFMarkdownRun *r=d->runs+i;
-    int local=x+d->blocks[r->block].pan-r->x;
+    int local=x+rf_md_visible_pan(d->blocks+r->block)-r->x;
     if (local>=0 && local<r->w) return i;
   }
   return -1;

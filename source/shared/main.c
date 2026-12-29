@@ -3365,6 +3365,24 @@ static int native_frame_wait(const App *app, Uint32 origin, Uint32 now, int pres
   return spent < next ? (int)(next - spent) : 0;
 }
 
+/* Wake for the first tick that can dispatch a pending single activation:
+ * strictly past the double-tap window, never earlier and never up to a
+ * coarse 32 ms poll later. A tap held past its deadline — finger down or a
+ * preview awaiting repaint — keeps that coarse poll instead of spinning.
+ * Returns the smallest such wait, or -1 when no pane holds a tap. */
+static int document_wait_ms(const App *app, Uint32 now)
+{
+  int wait = -1;
+  for (int i = HOME; i <= (int)app->leaf; ++i) {
+    const RFDocTap *tap = &app->panes[i].tap;
+    if (!tap->serial) continue;
+    Uint32 due = tap->when + DOCUMENT_DOUBLE_MS + 1;
+    int until = SDL_TICKS_PASSED(now, due) ? 32 : (int)(due - now);
+    if (wait < 0 || until < wait) wait = until;
+  }
+  return wait;
+}
+
 #if defined(RF_SYSTEM_TEST) || defined(RF_REC_BENCHMARK)
 /* Installed only on the UI connection. Do not collect SQL or bound values. */
 static unsigned ui_sql;
@@ -4189,11 +4207,13 @@ start_session: ;
           (wait<0 || wait>250)) wait=250;
       for (int i=HOME;i<=app->leaf;++i) {
         Pane *p=&app->panes[i];
-        if ((p->tap.serial || p->copy_result || p->copy_token) && (wait<0 || wait>32)) wait=32;
+        if ((p->copy_result || p->copy_token) && (wait<0 || wait>32)) wait=32;
         if (!p->toast[0] || !p->toast_until) continue;
         int until=SDL_TICKS_PASSED(now,p->toast_until) ? 0 : (int)(p->toast_until-now);
         if (wait<0 || until<wait) wait=until;
       }
+      int tap_wait=document_wait_ms(app,now);
+      if (tap_wait>=0 && (wait<0 || tap_wait<wait)) wait=tap_wait;
     }
 #ifdef RF_HELM_MEDIA
     if ((app->media_worker || app->media_count) && (wait<0 || wait>100)) wait=100;

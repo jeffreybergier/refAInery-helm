@@ -124,6 +124,39 @@ static void check_native_cadence(void)
   free(app);
 }
 
+/* A pending single activation must wake the native idle at the first tick
+ * that can dispatch it — strictly past the double-tap window — instead of a
+ * coarse 32 ms poll, and must never spin once the tap is held or overdue. */
+static void check_tap_deadline(void)
+{
+  App *app = calloc(1, sizeof *app);
+  CHECK(app);
+  app->leaf = LIST;
+  const Uint32 origin = UINT32_MAX - 57; /* Cross the clock wrap, as above. */
+  CHECK(document_wait_ms(app, origin) == -1); /* No pending tap: idle stays unbounded. */
+  app->panes[LIST].tap = (RFDocTap){.serial = 7, .when = origin};
+  /* Inside the window, sleep until the dispatch tick, not up to 32 ms. */
+  CHECK(document_wait_ms(app, origin + 100) == DOCUMENT_DOUBLE_MS + 1 - 100);
+  /* The window edge is still a double-tap: wait the final tick, never early. */
+  CHECK(document_wait_ms(app, origin + DOCUMENT_DOUBLE_MS) == 1);
+  /* Held past the deadline — finger down or a preview awaiting repaint —
+   * the coarse poll returns; a spin would starve the UI thread. */
+  CHECK(document_wait_ms(app, origin + DOCUMENT_DOUBLE_MS + 1) == 32);
+  CHECK(document_wait_ms(app, origin + 2 * DOCUMENT_DOUBLE_MS) == 32);
+  /* The nearest deadline among open panes wins, not the first. */
+  app->panes[HOME].tap = (RFDocTap){.serial = 8, .when = origin};
+  app->panes[LIST].tap = (RFDocTap){.serial = 9, .when = origin - 50};
+  CHECK(document_wait_ms(app, origin + 200) == DOCUMENT_DOUBLE_MS + 1 - 250);
+  app->panes[HOME].tap = (RFDocTap){0};
+  /* A deadline crossing the SDL clock wrap keeps the same semantics. */
+  const Uint32 wrap = UINT32_MAX - 100;
+  app->panes[LIST].tap = (RFDocTap){.serial = 10, .when = wrap};
+  CHECK(document_wait_ms(app, wrap + 200) == DOCUMENT_DOUBLE_MS + 1 - 200);
+  CHECK(document_wait_ms(app, wrap + DOCUMENT_DOUBLE_MS) == 1);
+  CHECK(document_wait_ms(app, wrap + DOCUMENT_DOUBLE_MS + 1) == 32);
+  free(app);
+}
+
 /* Sample the actual framebuffer, not the viewport SDL reports back. */
 static void check_sliding_layer(App *app)
 {
@@ -240,6 +273,7 @@ int main(int argc, char **argv)
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_legacy_wait();
   check_native_cadence();
+  check_tap_deadline();
   check_routes();
   check_podcast_routes();
   RFRoute rec_route;

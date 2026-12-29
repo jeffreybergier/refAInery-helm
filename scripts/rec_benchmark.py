@@ -74,6 +74,11 @@ def action(name, phases, stall, kind, spec, frames, hz):
             raise ValueError(f'{name}: missing or premature settle')
         first_ready = next(i for i, s in enumerate(state) if s)
         result['ready_ms'] = round(elapsed[first_ready]*1000/hz, 3)
+        if kind == 'slide':
+            # An entering pane can pass its content check while most of it is
+            # still clipped or veiled. Report the first ready full-pane frame too.
+            full = next(t for t, remaining, s in zip(elapsed, slide, state) if not remaining and s)
+            result['unclipped_ready_ms'] = round(full*1000/hz, 3)
         if kind == 'tap':
             # Report the input-to-first-present wait and all gaps before/into
             # readiness separately from the historical post-ready cadence.
@@ -105,6 +110,7 @@ def action(name, phases, stall, kind, spec, frames, hz):
 
 TRACE_VARIANTS = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
                   'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
+CURRENT_VERSIONS = {'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
 EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
                       'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
                       'news-all', 'news-unread', 'news-history')
@@ -144,7 +150,7 @@ def check_supplemental(version, actions):
         raise ValueError(f'{version}: unexpected photo actions')
 
 
-def summarize(log, expected_variant=None):
+def summarize(log, expected_variant=None, *, expected_version=None):
     lines = [s.split()[1:] for s in log.splitlines() if s.startswith('perf: ')]
     for line in lines:
         if line and line[0] == 'error':
@@ -159,6 +165,8 @@ def summarize(log, expected_variant=None):
         raise ValueError('unknown trace version')
     if expected_variant and variant != expected_variant:
         raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
+    if expected_version and trace_version != expected_version:
+        raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
     deep = variant == 'deep'
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
@@ -249,10 +257,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', type=Path, nargs='+')
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras', 'extras-player'))
+    parser.add_argument('--expect-variant', choices=CURRENT_VERSIONS)
+    version = parser.add_mutually_exclusive_group()
+    version.add_argument('--expect-version', choices=('v1', *TRACE_VARIANTS))
+    version.add_argument('--expect-current', action='store_true',
+                         help='require the current trace version for --expect-variant')
     args = parser.parse_args()
+    if args.expect_current and not args.expect_variant:
+        parser.error('--expect-current requires --expect-variant')
+    expected_version = CURRENT_VERSIONS[args.expect_variant] if args.expect_current else args.expect_version
     try:
-        results = {str(path): summarize(path.read_text(), args.expect_variant) for path in args.logs}
+        results = {str(path): summarize(path.read_text(), args.expect_variant,
+                                       expected_version=expected_version) for path in args.logs}
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
     if args.json:

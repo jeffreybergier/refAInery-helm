@@ -27,8 +27,11 @@ slide phase counts and injected stalls). It validates the positive controls and 
 performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
 
 - **Action rows** show launch medians for first, ready and settle times, and the
-  worst pre-ready wait for a tap. Wait is separate from cadence: v2 taps use
-  every post-ready gap, while drags and slides use all their inter-present gaps.
+  worst pre-ready wait for a tap. For slides, `unclipped_ready_med_ms` uses
+  the first ready present with no remaining slide, rather than treating an
+  early, partially visible pane as fully readable. Wait is separate from
+  cadence: v2 taps use every post-ready gap, while drags and slides use all
+  their inter-present gaps.
   Consecutive scripted taps are separate actions, 700 ms apart after settlement;
   adjacency says nothing about whether either tap waited for disambiguation.
   `all_gap_max_ms` also includes pre-ready inter-present gaps, but not time to
@@ -98,7 +101,7 @@ HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh 3   # build/install, 3 launch
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh --reuse 3
 ```
 
-Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa` and checks both the IPA variant and the returned trace variant. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
+Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh v8 (extras) or v9 (extras-player) trace after launch, even with `--reuse`. Standard and deep still require v2 and v3. Historical traces can still be analyzed separately without `--expect-current`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
 
 The 126-action v8 journey keeps all 116 v6 actions (including the original 91 v4 actions, the normal REC warm/cold path, and both injected delay controls). It covers:
 

@@ -56,7 +56,7 @@ static int bench_players_start(App *app)
   if (!app->media_mounted) return 0;
   /* No observation sink, so playing synthetic items never stages progress
    * intents. The normal local copy, lookup and pin checks remain in place. */
-  app->media_player_error=rf_media_session_open(&app->media_session,NULL,app);
+  app->media_player_error=media_session_open(app,NULL);
   if (app->media_player_error!=RF_MEDIA_OK) return 0;
   rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
     .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});

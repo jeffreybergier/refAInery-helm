@@ -815,6 +815,33 @@ static void media_local_failure(void *context,const RFMediaCopy *copy,RFMediaRes
     (void)rf_media_worker_local_failure(app->media_worker,copy,error);
 }
 
+static void media_player_wake(void *context)
+{
+  App *app=context;
+  if (app->media_player_pending) return;
+  app->media_player_pending=1;
+#ifndef __EMSCRIPTEN__
+  /* iOS may deliver an AVFoundation callback inside SDL's event pump.
+   * Unblock the wait, then render only if advance finds a changed view. */
+  if (app->media_wake_event!=(Uint32)-1) {
+    SDL_Event event={.type=app->media_wake_event};
+    (void)SDL_PushEvent(&event);
+  }
+#endif
+}
+
+static RFMediaResult media_session_open(App *app,RFMediaObserveFn observe)
+{
+  RFMediaResult result=rf_media_session_open(&app->media_session,observe,app);
+  if (result==RF_MEDIA_OK) {
+#ifndef __EMSCRIPTEN__
+    app->media_wake_event=SDL_RegisterEvents(1);
+#endif
+    rf_media_session_wake(app->media_session,media_player_wake);
+  }
+  return result;
+}
+
 static void media_start(App *app)
 {
   const RFNocProfile *profile=rf_noc_worker_profile(app->noc);
@@ -841,7 +868,7 @@ static void media_start(App *app)
   (void)rf_media_store_open(&app->media_store,&app->store,NULL);
   (void)rf_media_worker_open(&app->media_worker,profile,name);
   if (app->media_mounted) {
-    app->media_player_error=rf_media_session_open(&app->media_session,media_observe,app);
+    app->media_player_error=media_session_open(app,media_observe);
     rf_media_session_local_failure(app->media_session,media_local_failure);
     rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
       .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});
@@ -874,10 +901,8 @@ static void media_foreground(App *app,int foreground)
 static int podcast_picture(App *,const char *,const RFPodEpisode *,int);
 #include "player_modal.h"
 
-static void media_update(App *app)
+static void media_poll(App *app,Uint32 now)
 {
-  Uint32 now=SDL_GetTicks();
-  if (app->media_closing || !SDL_TICKS_PASSED(now,app->media_next_poll)) return;
   app->media_next_poll=now+80;
   if (app->video_spinner && !app->background) app->dirty=1;
 #if !defined(__EMSCRIPTEN__) && !defined(__IPHONEOS__)
@@ -915,17 +940,27 @@ static void media_update(App *app)
     }
     if (!app->background) media_art_take(app);
   }
-  if (!app->media_session) return;
   rf_media_session_update(app->media_session);
+}
+
+static void media_update(App *app)
+{
+  if (app->media_closing) return;
+  Uint32 now=SDL_GetTicks();
+  int poll=SDL_TICKS_PASSED(now,app->media_next_poll);
+  if (poll) media_poll(app,now);
+  if ((!poll && !app->media_player_pending) || !app->media_session) return;
+  app->media_player_pending=0;
   RFMediaSessionView current=player_view(app);
   RFMediaKey empty={0};
   if (app->player.open) player_tick(app,&current,now);
   const RFMediaKey *item=current.entry ? &current.entry->label.item : &empty;
   const RFMediaKey *occ=current.entry ? &current.entry->occurrence : &empty;
-  /* A session can advance while the user is elsewhere. Give its system
-   * metadata the same authorized cache as the visible SDL rows. */
-  if (current.entry && !current.podcast) media_art_request(app,&current.entry->label.artwork);
-  if (current.podcast && app->player.open && !app->background) (void)player_podcast_picture(app,&current,1);
+  /* A session can advance while the user is elsewhere. Refresh its system
+   * artwork from the authorized cache on the maintenance cadence, not on
+   * every playback acknowledgement. */
+  if (poll && current.entry && !current.podcast) media_art_request(app,&current.entry->label.artwork);
+  if (poll && current.podcast && app->player.open && !app->background) (void)player_podcast_picture(app,&current,1);
   int recent=media_recent(&current,(int64_t)time(NULL));
   unsigned flags=(unsigned)(!!current.can_prev | (!!current.can_next<<1) | (!!current.can_seek<<2) |
     (!!current.audio_only<<3) | (!!current.fill<<4) | ((current.checkpoint_error<0)<<5));

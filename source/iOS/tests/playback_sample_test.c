@@ -59,9 +59,24 @@ static void legacy_cbr_info(void)
     assert(rf_ios_mp3_legacy_offset(bytes, i) == 0);
 }
 
+static void prompt_probes_keep_the_existing_watchdog(void)
+{
+  /* A resolved local item or a command without a playhead requirement can
+   * sample on the next run-loop turn, rather than a full timer period later. */
+  assert(rf_ios_media_probe_delay(.1, 0) == 0.);
+  /* A one-shot start probe gives the decoder time to advance. Don't
+   * schedule it at or after the unchanged regular watchdog deadline. */
+  assert(rf_ios_media_probe_delay(.1, 1) == .025);
+  assert(rf_ios_media_probe_delay(.025, 1) < 0.);
+  assert(rf_ios_media_probe_delay(.01, 1) < 0.);
+  assert(rf_ios_media_probe_delay(0., 0) < 0.);
+  assert(rf_ios_media_probe_delay(-.01, 0) < 0.);
+}
+
 int main(void)
 {
   audio_lifetime();
+  prompt_probes_keep_the_existing_watchdog();
   legacy_cbr_info();
   // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
   assert(!rf_ios_podcast_advanced(500, 500)); /* seek directly to EOF */

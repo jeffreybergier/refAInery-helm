@@ -274,7 +274,7 @@ bench-rec: build/rec-benchmark$(REC_BENCH_SUFFIX)
 	@set -e; state=$$(mktemp -d "$(CURDIR)/build/bench-state.XXXXXX"); trap 'rm -rf "$$state"' EXIT; \
 	  HELM_BENCH_STATE="$$state" SDL_VIDEODRIVER=dummy $< >$(REC_BENCH_LOG) 2>&1 || \
 	  { grep '^perf: error ' $(REC_BENCH_LOG) >&2 || :; exit 1; }
-	python3 scripts/rec_benchmark.py --expect-variant $(REC_BENCH_VARIANT) $(REC_BENCH_LOG)
+	python3 -B scripts/rec_benchmark.py --expect-variant $(REC_BENCH_VARIANT) --expect-current $(REC_BENCH_LOG)
 
 bench: build/helm-benchmark
 	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1

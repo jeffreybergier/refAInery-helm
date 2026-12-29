@@ -9,7 +9,7 @@ from pathlib import Path
 import rec_benchmark
 
 FIELDS = (
-    'first_med_ms', 'first_spread_ms', 'ready_med_ms', 'pre_ready_wait_max_ms',
+    'first_med_ms', 'first_spread_ms', 'ready_med_ms', 'unclipped_ready_med_ms', 'pre_ready_wait_max_ms',
     'settle_med_ms', 'all_gap_max_ms', 'cadence_p95_med_ms', 'cadence_p99_med_ms',
     'cadence_gap_max_ms', 'cadence_gap_action',
     'peak_update_ms', 'peak_draw_ms', 'peak_present_ms', 'sql_med', 'bakes_med',
@@ -86,7 +86,8 @@ def action_metrics(actions):
     for stage in ('update', 'draw', 'present'):
         result[f'peak_{stage}_ms'] = max(a[f'{stage}_ms']['max'] for a in actions)
     if actions[0]['kind'] == 'slide':
-        result.update(interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
+        result.update(unclipped_ready_med_ms=median(a.get('unclipped_ready_ms') for a in actions),
+                      interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
     elif actions[0]['kind'] in ('drag', 'deep'):
         result['distance_med'] = median(a['distance'] for a in actions)
     if actions[0]['kind'] == 'deep':

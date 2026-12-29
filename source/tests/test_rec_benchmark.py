@@ -125,6 +125,12 @@ class TestBenchmark(unittest.TestCase):
             with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'player checkpoints'):
                 bench.summarize(supplemental_trace('v5', names, 110), 'extras-player')
 
+    def test_explicit_version_check_allows_archives_without_accepting_substitution(self):
+        historical = supplemental_trace('v5', PLAYER, 110)
+        self.assertEqual(bench.summarize(historical, 'extras-player', expected_version='v5')['version'], 'v5')
+        with self.assertRaisesRegex(ValueError, 'expected v9 benchmark, got v5'):
+            bench.summarize(historical, 'extras-player', expected_version='v9')
+
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)
         leg = data['actions'][-1]

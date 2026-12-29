@@ -50,9 +50,12 @@ test('one global sync header reports partial failure, offline and recovery', {ti
   });
 });
 
-test('a trusted canvas click changes the painted screen and a real frame is readable', {timeout:30000}, async () => {
+test('a trusted canvas click works after HELM presents the startup gate and Home', {timeout:30000}, async () => {
   await withBrowser(async ({driver}) => {
-    await driver.wait(s => s.labels.some(l => l.text === 'HELM'), 'home');
+    const first = await driver.read("JSON.parse(document.getElementById('helm-frame').dataset.firstFrame)");
+    assert.ok(first.labels.some(l => l.text === 'Updating saved data'));
+    assert.deepEqual(first.controls, [], 'Home controls must not precede migration');
+    assert.deepEqual(first.panes, [], 'Home must not paint behind the startup gate');
     await driver.click('MESS');
     await driver.click('Chats');
     const screen = await driver.wait(s => s.title === 'Chats' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');

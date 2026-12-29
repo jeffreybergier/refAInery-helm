@@ -51,6 +51,7 @@ class Browser {
     throw Error(`Timeout: ${description} on ${s.title} (${s.status}); ${s.labels.map(l=>l.text).join(' | ').slice(-450)}`);
   }
   label(text) { return this.wait(s=>match(s,text), `painted ${text}`); }
+  home() { return this.wait(s=>s.leaf===0 && match(s,'Sync Status','controls'), 'interactive HELM Home'); }
   async raw(args) {
     // Same-document fragment navigation; no evaluation of input code in the page.
     const step = String(++this.seq);
@@ -108,7 +109,7 @@ class Browser {
     await this.state();
     await pw('goto',this.tab,'about:blank');
     await pw('goto',this.tab,this.url+fragment);
-    if (!fragment) await this.label('HELM');
+    if (!fragment) await this.home();
   }
   async open(name) {
     await this.click('MESS');
@@ -166,7 +167,7 @@ export async function withBrowser(fn, options) {
   try {
     tab = String((await pw('open',fixture.url)).tabId);
     const driver = new Browser(tab,fixture.url);
-    await driver.label('HELM');
+    await driver.home();
     return await fn({driver,fixture});
   } finally {
     try { if (tab) await pw('close',tab); } finally { await fixture.close(); }

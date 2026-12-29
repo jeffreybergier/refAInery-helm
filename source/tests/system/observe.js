@@ -40,6 +40,7 @@ Module.probe = (() => {
       state.moving = !!moving;
       state.ratio = copy.width / state.width;
       copy.dataset.state = JSON.stringify(state);
+      copy.dataset.firstFrame ??= copy.dataset.state;
     },
   };
 })();

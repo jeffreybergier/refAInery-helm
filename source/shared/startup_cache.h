@@ -55,7 +55,12 @@ static void cache_boot_draw(App *app)
   SDL_Color bg=app->theme->soot;
   SDL_SetRenderDrawColor(app->renderer,bg.r,bg.g,bg.b,bg.a);
   SDL_RenderClear(app->renderer);
-  rf_ui_begin(&app->ui,app->renderer,app->theme,++app->frame,8);
+  ++app->frame;
+#ifdef RF_SYSTEM_TEST
+  rf_observe_begin(app->frame,app->viewport_w,app->viewport_h,app->leaf,0);
+  rf_observe_overlay();
+#endif
+  rf_ui_begin(&app->ui,app->renderer,app->theme,app->frame,8);
   int width=app->viewport_w<400 ? app->viewport_w : 400;
   int left=(app->viewport_w-width)/2+24, top=cache_panel_top(app);
   width-=48;
@@ -78,6 +83,9 @@ static void cache_boot_draw(App *app)
     rf_label(&app->ui,"Keep refAInery open.",left,top+120,width,2,RF_BODY);
   }
   SDL_RenderPresent(app->renderer);
+#ifdef RF_SYSTEM_TEST
+  rf_observe_present(0);
+#endif
   app->dirty=0;
   if (app->cache_boot==CACHE_PRESENT) {
     /* Give the compositor (including the browser's RAF loop) a chance

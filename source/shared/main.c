@@ -127,6 +127,8 @@ typedef struct {
   const char *title, *thread;
   int top, height;
   RFRowSource rows;
+  RFIcon empty_icon;
+  const char *empty_message;
 } View;
 
 /* Snapshot of the outgoing screen, kept while the slide transition plays. */

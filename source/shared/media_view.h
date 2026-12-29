@@ -20,7 +20,7 @@ typedef struct RFMediaPane {
   RFMediaRow rows[MEDIA_DEVICE_JOB_ROW+1];
   RFMediaLine lines[MEDIA_LINES];
   size_t count;
-  int n, valid, object, armed, scrub;
+  int n, valid, object, armed, scrub, empty_playlist;
   size_t scrub_index;
   RFMediaKey scrub_item, scrub_occurrence;
   int64_t scrub_ms;
@@ -576,6 +576,7 @@ static void media_prepare(App *app)
   if ((!v->valid || v->revision!=app->media_status.revision) && !p->down) {
     v->valid=1; v->revision=app->media_status.revision;
     v->n=0;
+    v->empty_playlist=0;
     if (p->media_route==LINK_REC) {
       for (size_t i=0;i<SDL_arraysize(media_menu);i++) media_line(v,MV_ROUTE,media_menu[i].route,-1,media_menu[i].title,NULL);
     } else if (p->media_route==LINK_REC_NOW) media_show_now(app,v);
@@ -591,7 +592,11 @@ static void media_prepare(App *app)
           (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
       media_rows_read(app,p,v);
-      if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v,v->table);
+      /* Keep errors, unconfirmed membership and subsequent pages distinct from an empty list. */
+      if (p->media_route==LINK_REC_PLAYLIST && v->object && v->count==1 && !v->n &&
+          !v->after.key.id[0] && v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT)
+        v->empty_playlist=1;
+      else if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v,v->table);
       else {
         if (v->object) {
           media_show_record(app,v,RF_MEDIA_PLAYLISTS,0,0);
@@ -600,8 +605,8 @@ static void media_prepare(App *app)
             else media_info(v,"No playable entries on This Device",NULL);
           }
           media_action(app,v,RF_MEDIA_PLAYLISTS,0,RF_MEDIA_ACQUIRE_PLAYLIST);
-          if (v->count==1 && !v->after.key.id[0]) media_info(v,
-            v->rows[0].refresh==RF_MEDIA_REFRESH_CURRENT ? "Empty playlist" : "No confirmed entries",NULL);
+          if (v->count==1 && !v->after.key.id[0] && v->rows[0].refresh!=RF_MEDIA_REFRESH_CURRENT)
+            media_info(v,"No confirmed entries",NULL);
         } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);

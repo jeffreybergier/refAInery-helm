@@ -106,6 +106,31 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
 }
 // @relation(RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-021, scope=range_end)
 
+static void empty_playlist(App *app,RFMediaDisk *disk)
+{
+  RFMediaStore *projector=NULL;
+  assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaRow list={.key={"rec","ytp_empty"},.entry.label.title="Empty list",
+    .playlist_kind=RF_MEDIA_PLAYLIST_ORDINARY,.refresh=RF_MEDIA_REFRESH_CURRENT};
+  RFMediaChange change={.table=RF_MEDIA_PLAYLISTS,.key=list.key,.row=&list};
+  assert(rf_media_store_apply(projector,&change,1,NULL)==RF_MEDIA_OK);
+  rf_media_store_close(projector);
+  assert(go(app,HOME));
+  RFRoute route;
+  assert(rf_route_parse("/rec/youtube/playlists/rec/ytp_empty",&route));
+  assert(navigation_start(app,&route)==1);
+  prepare_rows(app);
+  View view=live_view(app);
+  assert(!view.count && view.empty_icon==RF_ICON_VIDEO_SLASH);
+  assert(view.empty_message && !strcmp(view.empty_message,"No Content"));
+  app->slide=0;
+  draw(app);
+  assert(app->ui.empty_icons[RF_ICON_VIDEO_SLASH]);
+  rf_ui_purge(&app->ui);
+  assert(!app->ui.empty_icons[RF_ICON_VIDEO_SLASH]);
+  assert(go(app,HOME));
+}
+
 static void fixture(RFMediaStore *store,RFMediaDisk *disk)
 {
   RFMediaRow rows[]={
@@ -491,6 +516,7 @@ int main(int argc,char **argv)
   rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
   occurrence_round_trip(app,disk);
+  empty_playlist(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
   lost_copy_in_foreground(app,disk,dbpath);
   media_stop(app);

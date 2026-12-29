@@ -43,6 +43,15 @@ perf: action control-back 10 220 slide
 perf: frame 230000 224000 1000 5000 0 0 2 0 2'''
 
 
+DEEP_TARGET = TARGET.replace('/ios-bench/', '/ios-bench-deep/')
+DEEP_HEADER = HEADER.replace(' v2 ', ' v3 ')
+DEEP = '''perf: action stress-chat 0 0 deep 16 2 0
+perf: frame 5000 1000 1000 1000 0 20 0 0 1 2 5 0 0 0
+perf: frame 21666 1000 1000 1000 0 60 1 0 0 7 10 3 1 0
+perf: frame 38000 1000 1000 1000 0 100 0 0 0 11 14 3 1 0
+perf: frame 54999 1000 1000 1000 0 160 1 0 2 15 18 10 0 0'''
+
+
 def trace(*blocks, header=HEADER):
     body = '\n'.join(blocks or (SLIDE, DRAG, TAPS, CONTROLS))
     return f'{header}\n{body}\nperf: end {body.count("perf: action")} {body.count("perf: frame")}\n'
@@ -157,6 +166,33 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
             for key, value in row.items():
                 if key.startswith('a_'):
                     self.assertEqual(row['b_' + key[2:]], value)
+
+    def test_deep_reports_missing_viewport_frames_and_streaks_only_where_measured(self):
+        no_blank = DEEP.replace('0 7 10 3 1 0', '1 7 10 3 0 0').replace('0 11 14 3 1 0', '1 11 14 3 0 0')
+        a = self.dir_with('a', trace(SLIDE, DEEP, CONTROLS, header=DEEP_HEADER), target=DEEP_TARGET)
+        b = self.dir_with('b', trace(SLIDE, no_blank, CONTROLS, header=DEEP_HEADER), target=DEEP_TARGET)
+        rows, _, _ = self.report(a, b)
+        deep = rows['action', 'stress-chat']
+        self.assertEqual((deep['a_missing_content_frames_med'], deep['b_missing_content_frames_med']), ('2', '0'))
+        self.assertEqual((deep['a_longest_missing_streak'], deep['b_longest_missing_streak']), ('2', '0'))
+        self.assertEqual(deep['a_distance_med'], '140')
+        self.assertEqual(rows['action', 'swipe']['a_longest_missing_streak'], '')
+        run = rows['run', 'run-1']
+        self.assertEqual((run['a_missing_content_frames'], run['b_missing_content_frames']), ('2', '0'))
+        standard = self.dir_with('standard', trace())
+        self.assertNotIn('missing_content', self.report(standard, standard)[1])
+
+    def test_deep_rejects_different_fixture_variant_or_leg_contract(self):
+        good = trace(DEEP, CONTROLS, header=DEEP_HEADER)
+        a = self.dir_with('a', good, target=DEEP_TARGET)
+        for label, bad in {
+            'fixture': good.replace('v3 384', 'v3 385'),
+            'target': good.replace('deep 16 2 0', 'deep 15 2 0'),
+            'window changes': good.replace('deep 16 2 0', 'deep 16 1 0'),
+            'variant': trace(header=HEADER),
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'differ'):
+                cmp.compare_dirs(a, self.dir_with(label, bad, target=DEEP_TARGET))
 
     def test_original_run_names_are_used_in_numeric_order(self):
         a = self.dir_with('a', trace(), trace())

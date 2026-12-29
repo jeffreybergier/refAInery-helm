@@ -16,13 +16,17 @@ FIELDS = (
     'distance_med', 'interior_med', 'partial_skips', 'complete_skips',
     'frames', 'over_budget', 'estimated_misses',
 )
+DEEP_FIELDS = ('missing_content_frames_med', 'missing_content_frames', 'longest_missing_streak')
 COLUMNS = ('scope', 'name', 'kind', 'possible') + tuple(f'{side}_{f}' for side in 'ab' for f in FIELDS)
+DEEP_COLUMNS = COLUMNS + tuple(f'{side}_{f}' for side in 'ab' for f in DEEP_FIELDS)
 
 
 def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
-    ipa = next((i for i, line in enumerate(lines) if line.endswith('build/ios-bench/HELMbench.ipa')), None)
+    ipa_paths = ('build/ios-bench/HELMbench.ipa', 'build/ios-bench-deep/HELMbench.ipa')
+    ipa = next((i for i, line in enumerate(lines)
+                if len(parts := line.split()) == 2 and parts[1] in ipa_paths), None)
     device = lines[ipa + 1:] if ipa is not None else []
     version = next((value for key, value in zip(device, device[1:]) if key == '<key>ProductVersion</key>'), '')
     if len(device) < 2 or not (version.startswith('<string>') and version.endswith('</string>')):
@@ -32,11 +36,12 @@ def device_identity(directory):
 
 def run_key(run):
     # timer_ns is measured clock overhead, not a run condition.
-    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture'))
+    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'variant'))
 
 
 def action_sequence(run):
-    return [(a['name'], a['kind'], a['control_ms'], a.get('possible')) for a in run['actions']]
+    return [(a['name'], a['kind'], a['control_ms'], a.get('possible'), a.get('deep_spec'))
+            for a in run['actions']]
 
 
 def load_dir(directory):
@@ -80,8 +85,11 @@ def action_metrics(actions):
         result[f'peak_{stage}_ms'] = max(a[f'{stage}_ms']['max'] for a in actions)
     if actions[0]['kind'] == 'slide':
         result.update(interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
-    elif actions[0]['kind'] == 'drag':
+    elif actions[0]['kind'] in ('drag', 'deep'):
         result['distance_med'] = median(a['distance'] for a in actions)
+    if actions[0]['kind'] == 'deep':
+        result.update(missing_content_frames_med=median(a['missing_content_frames'] for a in actions),
+                      longest_missing_streak=max(a['longest_missing_streak'] for a in actions))
     return result
 
 
@@ -93,6 +101,10 @@ def run_metrics(run):
     if worst is not None:
         result.update(cadence_gap_action=worst['name'], cadence_gap_max_ms=worst['interval_ms']['max'])
     result.update(skip_counts([a for a in actions if a['kind'] == 'slide']))
+    deep = [a for a in actions if a['kind'] == 'deep']
+    if deep:
+        result.update(missing_content_frames=sum(a['missing_content_frames'] for a in deep),
+                      longest_missing_streak=max(a['longest_missing_streak'] for a in deep))
     return result
 
 
@@ -117,19 +129,19 @@ def compare_dirs(dir_a, dir_b):
     for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
         for name, run in runs.items():
             if run_key(run) != run_key(first):
-                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes or fixture differ')
+                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or variant differ')
             if action_sequence(run) != sequence:
-                raise ValueError(f'{directory}/{name}.log: action order, kind, controls or phases differ')
+                raise ValueError(f'{directory}/{name}.log: action order, kind, controls, phases or deep targets differ')
 
     rows = []
-    for i, (name, kind, stall, possible) in enumerate(sequence):
+    for i, (name, kind, stall, possible, _) in enumerate(sequence):
         if not stall:
             rows.append(row('action', name,
                             action_metrics([r['actions'][i] for r in runs_a.values()]),
                             action_metrics([r['actions'][i] for r in runs_b.values()]),
                             kind=kind, possible=possible))
     rows.extend(row('run', name, run_metrics(run), run_metrics(runs_b[name])) for name, run in runs_a.items())
-    controls = [f'{name} ({stall} ms)' for name, _, stall, _ in sequence if stall]
+    controls = [f'{name} ({stall} ms)' for name, _, stall, _, _ in sequence if stall]
     return rows, identity, controls
 
 
@@ -144,7 +156,8 @@ def main(argv=None):
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(f'{name} {model} iOS {version}. Times are app-side, not display scanout.\n'
           f'Validated controls excluded: {", ".join(controls)}.', file=sys.stderr)
-    writer = csv.DictWriter(sys.stdout, fieldnames=COLUMNS, delimiter='\t', lineterminator='\n')
+    columns = DEEP_COLUMNS if any(r.get('kind') == 'deep' for r in rows) else COLUMNS
+    writer = csv.DictWriter(sys.stdout, fieldnames=columns, delimiter='\t', lineterminator='\n')
     writer.writeheader()
     writer.writerows(rows)
 

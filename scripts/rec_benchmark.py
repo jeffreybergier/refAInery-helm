@@ -99,7 +99,7 @@ def action(name, phases, stall, kind, spec, frames, hz):
         if stall and (not intervals or max(intervals) < stall-1):
             raise ValueError(f'{name}: injected scroll stall not detected')
         if kind == 'deep':
-            result.update(deep_scroll(name, spec, frames))
+            result.update(deep_spec=spec, **deep_scroll(name, spec, frames))
     return result
 
 

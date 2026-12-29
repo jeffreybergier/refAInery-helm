@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Compare saved kuromame captures (A and B). Write app-side metrics as TSV."""
+import argparse
+import csv
+import statistics
+import sys
+from pathlib import Path
+
+import rec_benchmark
+
+FIELDS = (
+    'first_med_ms', 'first_spread_ms', 'ready_med_ms', 'pre_ready_wait_max_ms',
+    'settle_med_ms', 'all_gap_max_ms', 'cadence_p95_med_ms', 'cadence_p99_med_ms',
+    'cadence_gap_max_ms', 'cadence_gap_action',
+    'peak_update_ms', 'peak_draw_ms', 'peak_present_ms', 'sql_med', 'bakes_med',
+    'distance_med', 'interior_med', 'partial_skips', 'complete_skips',
+    'frames', 'over_budget', 'estimated_misses',
+)
+COLUMNS = ('scope', 'name', 'kind', 'possible') + tuple(f'{side}_{f}' for side in 'ab' for f in FIELDS)
+
+
+def device_identity(directory):
+    lines = (directory / 'target.txt').read_text().splitlines()
+    lines = [line.strip() for line in lines if line.strip()]
+    ipa = next((i for i, line in enumerate(lines) if line.endswith('build/ios-bench/HELMbench.ipa')), None)
+    device = lines[ipa + 1:] if ipa is not None else []
+    version = next((value for key, value in zip(device, device[1:]) if key == '<key>ProductVersion</key>'), '')
+    if len(device) < 2 or not (version.startswith('<string>') and version.endswith('</string>')):
+        raise ValueError(f'{directory}: target.txt has no device record')
+    return device[0], device[1], version.removeprefix('<string>').removesuffix('</string>')
+
+
+def run_key(run):
+    # timer_ns is measured clock overhead, not a run condition.
+    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture'))
+
+
+def action_sequence(run):
+    return [(a['name'], a['kind'], a['control_ms'], a.get('possible')) for a in run['actions']]
+
+
+def load_dir(directory):
+    paths = sorted(directory.glob('run-*.log'), key=lambda path: int(path.stem.removeprefix('run-')))
+    if not paths:
+        raise ValueError(f'{directory}: no run-*.log traces')
+    runs = {}
+    for path in paths:
+        try:
+            runs[path.stem] = rec_benchmark.summarize(path.read_text())
+        except ValueError as error:
+            raise ValueError(f'{path}: {error}') from error
+    return runs
+
+
+def median(values):
+    values = [v for v in values if v is not None]
+    return round(statistics.median(values), 3) if values else None
+
+
+def skip_counts(slides):
+    return dict(partial_skips=sum(0 < a['interior'] < a['possible'] for a in slides),
+                complete_skips=sum(a['interior'] == 0 < a['possible'] for a in slides))
+
+
+def action_metrics(actions):
+    first = [a['first_ms'] for a in actions]
+    cadence = [a['interval_ms'] for a in actions if a['interval_ms'] is not None]
+    result = dict(first_med_ms=median(first), first_spread_ms=round(max(first) - min(first), 3),
+                  ready_med_ms=median(a.get('ready_ms') for a in actions),
+                  settle_med_ms=median(a['finish_ms'] for a in actions),
+                  pre_ready_wait_max_ms=max((a['release_to_ready_max_ms'] for a in actions
+                                             if 'release_to_ready_max_ms' in a), default=None),
+                  all_gap_max_ms=max((a['all_interval_ms']['max'] for a in actions
+                                      if a['all_interval_ms'] is not None), default=None),
+                  cadence_p95_med_ms=median(g['p95'] for g in cadence),
+                  cadence_p99_med_ms=median(g['p99'] for g in cadence),
+                  cadence_gap_max_ms=max((g['max'] for g in cadence), default=None),
+                  sql_med=median(a['sql'] for a in actions), bakes_med=median(a['bakes'] for a in actions))
+    for stage in ('update', 'draw', 'present'):
+        result[f'peak_{stage}_ms'] = max(a[f'{stage}_ms']['max'] for a in actions)
+    if actions[0]['kind'] == 'slide':
+        result.update(interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
+    elif actions[0]['kind'] == 'drag':
+        result['distance_med'] = median(a['distance'] for a in actions)
+    return result
+
+
+def run_metrics(run):
+    actions = [a for a in run['actions'] if not a['control_ms']]
+    result = {key: sum(a[key] for a in actions) for key in ('frames', 'over_budget', 'estimated_misses')}
+    worst = max((a for a in actions if a['interval_ms'] is not None),
+                key=lambda a: a['interval_ms']['max'], default=None)
+    if worst is not None:
+        result.update(cadence_gap_action=worst['name'], cadence_gap_max_ms=worst['interval_ms']['max'])
+    result.update(skip_counts([a for a in actions if a['kind'] == 'slide']))
+    return result
+
+
+def row(scope, name, a, b, **info):
+    return dict(scope=scope, name=name, **info,
+                **{f'a_{key}': value for key, value in a.items()},
+                **{f'b_{key}': value for key, value in b.items()})
+
+
+def compare_dirs(dir_a, dir_b):
+    dir_a, dir_b = Path(dir_a), Path(dir_b)
+    identity = device_identity(dir_a)
+    if identity != device_identity(dir_b):
+        raise ValueError(f'device mismatch between {dir_a} and {dir_b}')
+    runs_a, runs_b = load_dir(dir_a), load_dir(dir_b)
+    if len(runs_a) != len(runs_b):
+        raise ValueError(f'run counts differ: {len(runs_a)} vs {len(runs_b)}')
+    if runs_a.keys() != runs_b.keys():
+        raise ValueError('run filenames differ between directories')
+    first = next(iter(runs_a.values()))
+    sequence = action_sequence(first)
+    for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
+        for name, run in runs.items():
+            if run_key(run) != run_key(first):
+                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes or fixture differ')
+            if action_sequence(run) != sequence:
+                raise ValueError(f'{directory}/{name}.log: action order, kind, controls or phases differ')
+
+    rows = []
+    for i, (name, kind, stall, possible) in enumerate(sequence):
+        if not stall:
+            rows.append(row('action', name,
+                            action_metrics([r['actions'][i] for r in runs_a.values()]),
+                            action_metrics([r['actions'][i] for r in runs_b.values()]),
+                            kind=kind, possible=possible))
+    rows.extend(row('run', name, run_metrics(run), run_metrics(runs_b[name])) for name, run in runs_a.items())
+    controls = [f'{name} ({stall} ms)' for name, _, stall, _ in sequence if stall]
+    return rows, identity, controls
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dir_a', type=Path)
+    parser.add_argument('dir_b', type=Path)
+    args = parser.parse_args(argv)
+    try:
+        rows, (name, model, version), controls = compare_dirs(args.dir_a, args.dir_b)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    print(f'{name} {model} iOS {version}. Times are app-side, not display scanout.\n'
+          f'Validated controls excluded: {", ".join(controls)}.', file=sys.stderr)
+    writer = csv.DictWriter(sys.stdout, fieldnames=COLUMNS, delimiter='\t', lineterminator='\n')
+    writer.writeheader()
+    writer.writerows(rows)
+
+
+if __name__ == '__main__':
+    main()

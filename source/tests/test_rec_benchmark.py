@@ -101,6 +101,14 @@ class TestBenchmark(unittest.TestCase):
             with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'player checkpoints'):
                 bench.summarize(supplemental_trace('v5', names, 110), 'extras-player')
 
+    def test_current_phone_sweep_rejects_a_historical_ipa_of_the_same_variant(self):
+        historical = supplemental_trace('v5', PLAYER, 110)
+        current = supplemental_trace('v7', EXPANDED_PLAYER, 144)
+        self.assertEqual(bench.summarize(historical, 'extras-player')['version'], 'v5')
+        with self.assertRaisesRegex(ValueError, 'expected v7 benchmark, got v5'):
+            bench.summarize(historical, 'extras-player', expected_version='v7')
+        self.assertEqual(bench.summarize(current, 'extras-player', expected_version='v7')['version'], 'v7')
+
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)
         leg = data['actions'][-1]

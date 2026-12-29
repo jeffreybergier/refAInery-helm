@@ -121,7 +121,7 @@ COVERAGE_CHECKPOINTS = {
 COVERAGE_COUNTS = {'v6': 116, 'v7': 144}
 
 
-def summarize(log, expected_variant=None):
+def summarize(log, expected_variant=None, *, expected_version=None):
     lines = [s.split()[1:] for s in log.splitlines() if s.startswith('perf: ')]
     for line in lines:
         if line and line[0] == 'error':
@@ -136,6 +136,8 @@ def summarize(log, expected_variant=None):
         raise ValueError('unknown trace version')
     if expected_variant and variant != expected_variant:
         raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
+    if expected_version and trace_version != expected_version:
+        raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
     deep = variant == 'deep'
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
@@ -232,9 +234,11 @@ if __name__ == '__main__':
     parser.add_argument('logs', type=Path, nargs='+')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras', 'extras-player'))
+    parser.add_argument('--expect-version', choices=('v1', *TRACE_VARIANTS))
     args = parser.parse_args()
     try:
-        results = {str(path): summarize(path.read_text(), args.expect_variant) for path in args.logs}
+        results = {str(path): summarize(path.read_text(), args.expect_variant,
+                                       expected_version=args.expect_version) for path in args.logs}
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
     if args.json:

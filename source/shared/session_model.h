@@ -48,7 +48,10 @@ typedef struct {
 /* Zero-initialize before first build; clear before disposal. Units and
  * their contiguous participant rows own all displayed values. */
 void rf_session_clear(RFSessionModel *model);
+/* Read errors leave the previous model intact. Only fields projected for
+ * this query are validated; full metadata remains the store readers' job. */
 int rf_session_refresh(RFStore *store, const RFSessionQuery *query, RFSessionModel *model);
+/* Field arrays used by the query must be NUL-terminated. */
 int rf_session_build(const RFSession *sessions, size_t ns,
                      const RFRequest *requests, size_t nr,
                      const RFSessionQuery *q, RFSessionModel *model);

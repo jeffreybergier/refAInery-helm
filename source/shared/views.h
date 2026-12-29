@@ -222,9 +222,9 @@ static void draw_pane(App *app)
       if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
         24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
       hint=app->sync.rec.state==RF_UNAUTHORIZED ? "REC access denied" :
-        app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ?
-        (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
+        app->sync.rec_absent ? "REC not configured" :
         p->rec.pending ? (p->rec.podcast ? "Podcast changes pending" : "Reading state pending") :
+        app->sync.rec.state<0 ? (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
         *p->rec.status ? p->rec.status : NULL;
     }
     if (p->mail.draft && !p->mail.token[0]) {

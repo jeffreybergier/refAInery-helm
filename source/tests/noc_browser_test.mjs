@@ -37,7 +37,7 @@ test('quota retry preserves the whole dirty batch and holds dependent flushes', 
 const context = {cacheScope: 'a'.repeat(64)};
 
 // @relation(RF-SWT-BUNK-SYNC, scope=line, role=Test)
-test('local and legacy scopes skip BUNK without losing HELM; authenticated 401 still revokes', async t => {
+test('contexts without a BUNK grant skip BUNK without losing HELM; authenticated 401 still revokes', async t => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (path, init) => {
     calls.push([path, init.headers['X-RefAInery-Cache-Scope']]);

@@ -99,58 +99,50 @@ static int artwork_slot(const RFPart *part,void *context)
   slots->slots[slots->index++]=*part;
   return 0;
 }
-typedef struct { RFMarkdown *doc; size_t left; } FloorDocument;
+typedef struct { RFMarkdown *doc; size_t left; int pieces, failed; } FloorDocument;
 static int floor_document_piece(void *context,RFDocState state,const char *value)
 {
   FloorDocument *d=context;
   int authored=value && state==RF_DOC_READY;
   const char *text=!value ? "[Image]" : authored ? value : document_state(state);
   size_t len=strlen(text);
-  if (len>d->left || !rf_md_piece(d->doc,text,authored,0)) return 0;
+  if (len>d->left || !rf_md_piece(d->doc,text,authored,0)) { d->failed=1; return 0; }
+  d->left-=len;
+  ++d->pieces;
+  return 1;
+}
+
+static int floor_window_piece(void *context,size_t row,RFDocState state,const char *value)
+{
+  FloorDocument *build=context;
+  return floor_document_piece(build+row,state,value);
+}
+
+typedef struct { RFMarkdown *doc; const ArtSlots *art; size_t left; int index; } MessDocument;
+static int mess_document_piece(void *context,RFDocState state,const char *value)
+{
+  MessDocument *d=context;
+  int index=d->index++,slot=0;
+  char alt[RF_MD_RUN]="[Image]";
+  int emoji=index<d->art->index && d->art->slots[index].kind=='e';
+  if (emoji) {
+    RFPart part=d->art->slots[index];
+    if (part.len && part.len<sizeof alt) {
+      memcpy(alt,part.data,part.len); alt[part.len]=0;
+    }
+    if (!value && state==RF_DOC_READY && part.avail) slot=index+1;
+  }
+  const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
+  size_t len=strlen(text);
+  if (len>d->left || !rf_md_chat_piece(d->doc,text,!emoji && value && state==RF_DOC_READY,slot)) return 0;
   d->left-=len;
   return 1;
 }
 
-/* Use only the authorized piece sequence, or the total body if there are
- * no pieces. Never concatenate Markdown across independent parser contexts. */
-static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
-                             const char *thread,const char *id,int width,int compact)
+static int entry_document_finish(RFMarkdown *d,const RFEntry *e,const char *body,int width,
+                                  int floor,int pieces,int ok)
 {
-  Pane *p=a->pane;
-  int floor=p->module==RF_FLOOR;
-  int limit=compact ? 8192 : RF_MD_BYTES;
-  d->compact=compact;
-  int pieces=0,ok=1;
-  ArtSlots art={0};
-  if (!floor && *e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
-  // @relation(RF-SW-DOC-001, scope=range_start, role=Implementation)
-  if (e->doc_state!=RF_DOC_STALE && floor) {
-    FloorDocument build={d,(size_t)limit};
-    ok=rf_doc_floor_pieces(&a->store,thread,id,floor_document_piece,&build,&pieces);
-  } else if (e->doc_state!=RF_DOC_STALE) {
-    for (;pieces<1024;pieces++) {
-      char *value=NULL;
-      RFDocState state;
-      if (!rf_doc_piece(&a->store,p->module,thread,id,pieces,&state,&value)) break;
-      char alt[RF_MD_RUN]="[Image]";
-      int slot=0;
-      int emoji=pieces<art.index && art.slots[pieces].kind=='e';
-      if (emoji) {
-        RFPart part=art.slots[pieces];
-        if (part.len && part.len<sizeof alt) {
-          memcpy(alt,part.data,part.len); alt[part.len]=0;
-        }
-        if (!value && state==RF_DOC_READY && part.avail) slot=pieces+1;
-      }
-      const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
-      size_t len=strlen(text);
-      int authored=!emoji && value && state==RF_DOC_READY;
-      ok=len<=(size_t)limit && rf_md_chat_piece(d,text,authored,slot);
-      sqlite3_free(value);
-      if (!ok) break;
-      limit-=(int)len;
-    }
-  }
+  int compact=d->compact,limit=compact ? RF_FLOOR_PREVIEW_BYTES : RF_MD_BYTES;
   if (ok && !pieces) {
     int stale=e->doc_state==RF_DOC_STALE;
     const char *text=stale || e->doc_state==RF_DOC_READY ? body : document_state(e->doc_state);
@@ -158,7 +150,6 @@ static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *b
     ok=(!floor || stale) && strlen(text)<=(size_t)limit &&
        rf_md_piece(d,text,e->doc_state==RF_DOC_READY,0);
   }
-  // @relation(RF-SW-DOC-001, scope=range_end)
   d->has_pieces=pieces>0;
   /* The compact view paints 4 FLOOR / 8 MESS rows. One more preserves
    * its overflow affordance, without needing the tail's run geometry. */
@@ -170,6 +161,29 @@ static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *b
   d->incomplete=1;
   return 1;
 }
+/* Use only the authorized piece sequence, or the total body if there are
+ * no pieces. Never concatenate Markdown across independent parser contexts. */
+// @relation(RF-SW-DOC-001, scope=range_start, role=Implementation)
+static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                             const char *thread,const char *id,int width,int compact)
+{
+  Pane *p=a->pane;
+  int floor=p->module==RF_FLOOR;
+  int limit=compact ? RF_FLOOR_PREVIEW_BYTES : RF_MD_BYTES;
+  d->compact=compact;
+  int pieces=0,ok=1;
+  if (e->doc_state!=RF_DOC_STALE && floor) {
+    FloorDocument build={.doc=d,.left=(size_t)limit};
+    ok=rf_doc_floor_pieces(&a->store,thread,id,floor_document_piece,&build,&pieces);
+  } else if (e->doc_state!=RF_DOC_STALE && p->module==RF_MESS) {
+    ArtSlots art={0};
+    if (*e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
+    MessDocument build={d,&art,(size_t)limit,0};
+    ok=rf_doc_mess_pieces(&a->store,thread,id,mess_document_piece,&build,&pieces);
+  }
+  return entry_document_finish(d,e,body,width,floor,pieces,ok);
+}
+// @relation(RF-SW-DOC-001, scope=range_end)
 static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
                           int width,int compact)
 {

@@ -52,9 +52,11 @@ int rf_doc_piece(RFStore *, RFModule, const char *thread, const char *id,
                  int index, RFDocState *, char **text);
 /* Visit the same contiguous, tier-authorized FLOOR pieces in one read.
  * Text is borrowed during the callback; NULL is a structured slot. */
-typedef int (*RFFloorPiece)(void *context, RFDocState state, const char *text);
+typedef int (*RFDocPiece)(void *context, RFDocState state, const char *text);
 int rf_doc_floor_pieces(RFStore *, const char *thread, const char *id,
-                        RFFloorPiece piece, void *context, int *count);
+                        RFDocPiece piece, void *context, int *count);
+int rf_doc_mess_pieces(RFStore *, const char *thread, const char *id,
+                       RFDocPiece piece, void *context, int *count);
 RFDocState rf_rec_doc_state(RFStore *,const char *id,const char *ref);
 int rf_rec_asset(RFStore *,const char *id,const char *ref,const char *asset);
 typedef struct { int64_t time; char id[RF_ID_SIZE]; } RFKey;
@@ -91,6 +93,12 @@ typedef struct {
   char parts[RF_TEXT_SIZE];
   char reply_to[RF_ID_SIZE];
 } RFEntry;
+/* Compact FLOOR pages: visit contiguous authorized slots for the selected
+ * rows. Text is borrowed; a rejected piece stops only its own card. */
+#define RF_FLOOR_PREVIEW_BYTES 8192
+typedef int (*RFFloorPreviewPiece)(void *, size_t row, RFDocState, const char *);
+int rf_doc_floor_window(RFStore *, const char *thread, const RFEntry *, size_t count,
+                        const unsigned char *wanted, RFFloorPreviewPiece, void *);
 /* One MESS reaction on a message (NOC mess.relations, kind 'reactions').
  * The worker fetches these off-thread and stages them with history; views
  * read them back from committed SQLite state only. */
@@ -99,6 +107,10 @@ typedef struct {
   char sender[RF_TITLE_SIZE]; /* Matrix user who reacted */
   char key[RF_SMALL_SIZE];    /* emoji / annotation key */
 } RFReaction;
+#define RF_REACTION_LABEL 128
+/* One committed top-level MESS page. Redactions have no summaries. */
+void rf_store_mess_reactions(RFStore *, const char *thread, const RFEntry *rows,
+                             size_t n, char (*labels)[RF_REACTION_LABEL]);
 /* One LINE sticker/emoji pack in a MESS room's catalog (NOC mess.packs,
  * action 'list'). The worker fetches these off-thread and stages them; the
  * compose picker reads them back from committed SQLite state only. */

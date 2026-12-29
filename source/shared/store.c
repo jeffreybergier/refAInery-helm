@@ -27,12 +27,19 @@
   "FROM threads WHERE module=?1"
 #define ENTRY_COLUMNS \
   "SELECT e.time,e.id,e.author,e.body,m.edited,m.redacted,m.thread_root,"
-#define ENTRY_COLUMNS2 \
+#define ENTRY_FIELDS \
   "m.media_kind,m.media_name,m.media_available,m.parts,m.reply_to,e.from_me," \
-  "e.card,e.context,e.occurred_ms,e.failed FROM entries e"
+  "e.card,e.context,e.occurred_ms,e.failed"
+#define ENTRY_COLUMNS2 ENTRY_FIELDS " FROM entries e"
 #define ENTRY_META \
   " LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread AND m.id=e.id"
 #define ENTRY_SCOPE " WHERE e.module=?1 AND e.thread=?2"
+/* Same owner, profile and slot as the MESS document lookup. The unique key
+ * keeps one row per message; NULL state means there is no document. */
+#define MESS_DOC_COLUMNS ",d.state,substr(d.markdown,1,3072)"
+#define MESS_DOC_JOIN " LEFT JOIN documents d ON d.module=1 AND d.owner=e.thread AND d.id=e.id" \
+  " AND d.box='' AND d.slot=-1 AND d.profile='rf-md-1'"
+#define MESS_ORDER " ORDER BY e.time DESC,e.id DESC"
 
 static const char *const schema =
   "BEGIN;"
@@ -924,6 +931,14 @@ int rf_store_reactions_clear(RFStore *store, RFModule module, const char *thread
   return write_and_finish(stmt, rc);
 }
 
+static int reaction_columns(sqlite3_stmt *stmt,RFReaction *row)
+{
+  int rc=copy_column(stmt,0,row->id,sizeof row->id);
+  if (rc==SQLITE_OK) rc=copy_column(stmt,1,row->sender,sizeof row->sender);
+  if (rc==SQLITE_OK) rc=copy_column(stmt,2,row->key,sizeof row->key);
+  return rc;
+}
+
 int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
                           const char *entry, RFReaction *rows, size_t limit,
                           size_t *count)
@@ -941,13 +956,78 @@ int rf_store_reactions_at(RFStore *store, RFModule module, const char *thread,
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, (int)limit);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     if (*count >= limit) { rc = SQLITE_RANGE; break; }
-    RFReaction *row = &rows[*count];
-    rc = copy_column(stmt, 0, row->id, sizeof row->id);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->sender, sizeof row->sender);
-    if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->key, sizeof row->key);
+    rc = reaction_columns(stmt,&rows[*count]);
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);
+}
+
+static void reaction_label(char out[RF_REACTION_LABEL],const RFReaction *rows,int n)
+{
+  size_t used=0;
+  for (int i=0;i<n;i++) {
+    int seen=0,count=0;
+    for (int j=0;j<n;j++) if (!strcmp(rows[j].key,rows[i].key)) {
+      ++count;
+      if (j<i) seen=1;
+    }
+    if (seen) continue;
+    int wrote=count>1 ? snprintf(out+used,RF_REACTION_LABEL-used,"%s%s×%d",
+                                 used ? " " : "",rows[i].key,count) :
+      snprintf(out+used,RF_REACTION_LABEL-used,"%s%s",used ? " " : "",rows[i].key);
+    if (wrote<0 || (size_t)wrote>=RF_REACTION_LABEL-used) break;
+    used+=(size_t)wrote;
+  }
+}
+
+/* First 16 reactions by id for each supplied message; don't scan unrelated
+ * history or expect an OFFSET to match a second snapshot. Bind all keys. */
+void rf_store_mess_reactions(RFStore *store,const char *thread,const RFEntry *rows,
+                             size_t n,char (*labels)[RF_REACTION_LABEL])
+{
+  enum { REACTION_LIMIT=16 };
+  if (!n || n>RF_PAGE_MAX) return;
+  static const char prefix[]="WITH wanted(slot,entry) AS (VALUES ";
+  static const char suffix[]=") SELECT r.id,r.sender,r.rkey,w.slot FROM wanted w "
+    "JOIN reactions r ON r.rowid IN (SELECT rowid FROM reactions WHERE module=1 AND thread=? "
+    "AND entry=w.entry ORDER BY id LIMIT ?) ORDER BY w.slot,r.id";
+  char sql[sizeof prefix+sizeof suffix+RF_PAGE_MAX*6];
+  memcpy(sql,prefix,sizeof prefix-1);
+  size_t len=sizeof prefix-1;
+  int eligible=0;
+  for (size_t i=0;i<n;i++) {
+    labels[i][0]=0;
+    if (rows[i].redacted) continue;
+    if (eligible++) sql[len++]=',';
+    memcpy(sql+len,"(?,?)",5);
+    len+=5;
+  }
+  if (!eligible) return;
+  memcpy(sql+len,suffix,sizeof suffix);
+  sqlite3_stmt *stmt=NULL;
+  int rc=sqlite3_prepare_v2(store->db,sql,-1,&stmt,NULL);
+  int param=1;
+  for (size_t i=0;rc==SQLITE_OK && i<n;i++) if (!rows[i].redacted) {
+    rc=sqlite3_bind_int(stmt,param++,(int)i);
+    if (rc==SQLITE_OK) rc=BIND_TEXT(stmt,param++,rows[i].id);
+  }
+  if (rc==SQLITE_OK) rc=BIND_TEXT(stmt,param++,thread);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(stmt,param,REACTION_LIMIT);
+  RFReaction reactions[REACTION_LIMIT];
+  int slot=-1,count=0,bad=0;
+  if (rc==SQLITE_OK) while ((rc=sqlite3_step(stmt))==SQLITE_ROW) {
+    int next=sqlite3_column_int(stmt,3);
+    if (next<0 || (size_t)next>=n) { rc=SQLITE_CORRUPT; break; }
+    if (slot!=next) {
+      if (slot>=0 && !bad) reaction_label(labels[slot],reactions,count);
+      slot=next; count=bad=0;
+    }
+    if (!bad && count<REACTION_LIMIT && reaction_columns(stmt,&reactions[count])==SQLITE_OK) ++count;
+    else bad=1;
+  }
+  if (rc==SQLITE_DONE && slot>=0 && !bad) reaction_label(labels[slot],reactions,count);
+  if (finish(stmt,rc)!=SQLITE_OK)
+    for (size_t i=0;i<n;i++) labels[i][0]=0;
 }
 
 int rf_store_reaction_count(RFStore *store, RFModule module, const char *thread,
@@ -1170,10 +1250,20 @@ int rf_store_thread_replies_at(RFStore *store, RFModule module,
       !valid(thread, RF_ID_SIZE) || !*thread || !valid(root, RF_ID_SIZE) ||
       !*root)
     return SQLITE_RANGE;
-  int rc = sqlite3_prepare_v2(store->db,
-    "SELECT time,id,author,body,from_me FROM thread_replies WHERE module=?1 "
-    "AND thread=?2 AND root=?3 ORDER BY time DESC,id DESC "
-    "LIMIT ?5 OFFSET ?4", -1, &stmt, NULL);
+  #define REPLY_COLUMNS "SELECT e.time,e.id,e.author,e.body,e.from_me"
+  #define REPLY_SCOPE ENTRY_SCOPE " AND e.root=?3"
+  #define REPLY_PAGE REPLY_SCOPE MESS_ORDER " LIMIT ?5 OFFSET ?4"
+  #define MESS_REPLY REPLY_COLUMNS MESS_DOC_COLUMNS " FROM thread_replies e" MESS_DOC_JOIN
+  const char *query=REPLY_COLUMNS " FROM thread_replies e" REPLY_PAGE;
+  if (module==RF_MESS)
+    query=offset>=RF_PAGE_MAX ? MESS_REPLY REPLY_SCOPE
+      " AND (e.time,e.id)<=(SELECT time,id FROM thread_replies WHERE module=?1 AND thread=?2 AND root=?3 "
+      "ORDER BY time DESC,id DESC LIMIT 1 OFFSET ?4)" MESS_ORDER " LIMIT ?5" : MESS_REPLY REPLY_PAGE;
+  #undef MESS_REPLY
+  #undef REPLY_PAGE
+  #undef REPLY_SCOPE
+  #undef REPLY_COLUMNS
+  int rc = sqlite3_prepare_v2(store->db, query, -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, root);
@@ -1186,7 +1276,8 @@ int rf_store_thread_replies_at(RFStore *store, RFModule module,
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
     if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
-    if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
+    if (rc == SQLITE_OK && module==RF_MESS) doc_preview_columns(stmt,5,row);
+    else if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->from_me = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) ++*count;
   }
@@ -1478,17 +1569,6 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
   return finish(stmt, rc);
 }
 
-/* Group windows use a synthetic session/card uid and carry the real
- * session in column 8. Never resolve a child in its parent's scope. */
-static int preview(sqlite3_stmt *stmt,RFEntry *row)
-{
-  int rc=entry_preview(stmt,row);
-  if (rc!=SQLITE_OK) return rc;
-  RFStore store={sqlite3_db_handle(stmt)};
-  const char *id=strchr(row->id,'/');
-  doc_preview(&store,RF_FLOOR,(const char *)sqlite3_column_text(stmt,8),id?id+1:row->id,row);
-  return SQLITE_OK;
-}
 #include "group_history.h"
 
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
@@ -1521,20 +1601,31 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     "WITH page AS (SELECT rowid FROM entries e WHERE e.module=2 AND e.module=?1 AND e.thread=?2" \
     " ORDER BY " order " LIMIT ?4 OFFSET ?3) " \
     ENTRY_COLUMNS ENTRY_COLUMNS2 " JOIN page ON page.rowid=e.rowid" ENTRY_META " ORDER BY " order
+  /* Seek to a deep MESS offset using only the covering index; join
+   * documents and metadata after the seek, in the same result order. */
+  #define MESS_COLUMNS ENTRY_COLUMNS ENTRY_FIELDS MESS_DOC_COLUMNS " FROM entries e"
   const char *query;
-  if (offset>=RF_PAGE_MAX && (module==RF_FLOOR || newest))
+  if (module==RF_MESS && !newest)
+    query=offset>=RF_PAGE_MAX ?
+      MESS_COLUMNS ENTRY_META MESS_DOC_JOIN ENTRY_SCOPE
+      " AND (e.time,e.id)<=(SELECT time,id FROM entries WHERE module=?1 AND thread=?2 "
+      "ORDER BY time DESC,id DESC LIMIT 1 OFFSET ?3)" MESS_ORDER " LIMIT ?4" :
+      MESS_COLUMNS ENTRY_META MESS_DOC_JOIN ENTRY_SCOPE MESS_ORDER " LIMIT ?4 OFFSET ?3";
+  else if (offset>=RF_PAGE_MAX && (module==RF_FLOOR || newest))
     query=newest ? FLOOR_PAGE("e.time ASC,e.id DESC") : FLOOR_PAGE("e.time DESC,e.id DESC");
   else query=newest ? ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_META ENTRY_SCOPE
     " AND e.module=2 ORDER BY e.time ASC,e.id DESC LIMIT ?4 OFFSET ?3" :
     ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_META ENTRY_SCOPE " ORDER BY e.time DESC,e.id DESC LIMIT ?4 OFFSET ?3";
   #undef FLOOR_PAGE
+  #undef MESS_COLUMNS
   int rc = window(store, query, module, thread, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFEntry *row = &rows[*count];
     rc = key(stmt, &row->key, row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
     if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
-    if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
+    if (rc == SQLITE_OK && module==RF_MESS && !newest) doc_preview_columns(stmt,17,row);
+    else if (rc == SQLITE_OK && module!=RF_FLOOR) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
@@ -1546,7 +1637,8 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     if (rc == SQLITE_OK) rc = card_columns(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
-  return finish(stmt, rc);
+  rc=finish(stmt,rc);
+  return rc==SQLITE_OK && module==RF_FLOOR ? floor_preview_page(store,thread,rows,*count) : rc;
 }
 
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out)

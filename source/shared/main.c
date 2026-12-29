@@ -4145,10 +4145,14 @@ int main(int argc, char **argv)
 #endif
 #ifdef RF_REC_BENCHMARK
   if (argc > 1) return 2; /* Never populate a user-supplied database. */
+  (void)argv;
 #endif
+#if !defined(RF_REC_BENCHMARK) || defined(__IPHONEOS__)
   const char *path = ":memory:";
+#endif
   const char *snapshot = NULL;
   int snapshot_chat = 0;
+#ifndef RF_REC_BENCHMARK
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "--preview-db") && i + 1 < argc) path = argv[++i];
     else if (!strcmp(argv[i], "--snapshot") && i + 1 < argc) snapshot = argv[++i];
@@ -4160,6 +4164,7 @@ int main(int argc, char **argv)
       return 2;
     }
   }
+#endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
     SDL_Log("SDL init: %s", SDL_GetError());
     return 1;
@@ -4202,7 +4207,7 @@ start_session: ;
 #endif
 #if defined(RF_REC_BENCHMARK) && !defined(__IPHONEOS__)
   if (!bench_host_path(local_path,sizeof local_path)) goto cleanup;
-  path = local_path;
+  const char *path = local_path;
 #endif
 #if defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT)
   if (!app) goto cleanup;

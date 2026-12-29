@@ -41,8 +41,7 @@ static int bench_photo_upload(App *app,const BenchPhoto *photo,int flip)
   int ok=rf_media_decode(bytes,len,RF_DECODE_BYTES/4,&rgba,&w,&h);
   free(bytes);
   if (!ok) return 0;
-  media_cache_put(app,key,rgba,w,h); /* Takes ownership even on failure. */
-  return media_cache_find(app,key)>=0;
+  return media_cache_put(app,key,rgba,w,h)>=0; /* Takes ownership even on failure. */
 }
 
 static int bench_photo_seed(App *app)

@@ -3935,14 +3935,21 @@ start_session: ;
   char *pref = NULL;
   int status = 1;
   if (!window || !app) goto cleanup;
+#if defined(RF_REC_BENCHMARK) && !defined(__IPHONEOS__)
+  SDL_SetWindowSize(window,320,548); /* Match the phone's logical content area, not Retina pixels. */
+#endif
   app->window = window;
   app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!app->renderer) boot("boot: renderer-acc err=%s\n", SDL_GetError());
   if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
   boot("boot: renderer=%p err=%s\n", (void *)app->renderer, SDL_GetError());
   if (!app->renderer) goto cleanup;
-#if defined(__IPHONEOS__) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
+#if defined(__IPHONEOS__) || defined(RF_REC_BENCHMARK) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
   char local_path[2048];
+#endif
+#if defined(RF_REC_BENCHMARK) && !defined(__IPHONEOS__)
+  if (!bench_host_path(local_path,sizeof local_path)) goto cleanup;
+  path = local_path;
 #endif
 #if defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT)
   if (!app) goto cleanup;
@@ -3990,7 +3997,7 @@ start_session: ;
   boot("boot: store-open-rc=%d\n", open_rc);
   if (open_rc != SQLITE_OK) goto cleanup;
 #ifdef RF_REC_BENCHMARK
-  if (!bench_seed(app, path)) { bench_error("fixture failed"); goto cleanup; }
+  if (!bench_seed(app, path)) { bench_error(app,"fixture failed"); goto cleanup; }
 #endif
 #if defined(RF_SYSTEM_TEST) || defined(RF_REC_BENCHMARK)
   sqlite3_trace_v2(app->store.db,SQLITE_TRACE_STMT,count_statement,NULL);
@@ -4051,7 +4058,10 @@ start_session: ;
 #ifdef RF_REC_BENCHMARK
     bench_tick(app, started);
 #ifndef __IPHONEOS__
-    if (rec_bench.state == FINISHED) break;
+    if (rec_bench.state == FINISHED) {
+      status = rec_bench.action != SDL_arraysize(journey);
+      break;
+    }
 #endif
 #endif
 #ifdef RF_BENCHMARK
@@ -4128,9 +4138,6 @@ start_session: ;
       int until = SDL_TICKS_PASSED(now, rec_bench.due) ? 0 : (int)(rec_bench.due - now);
       if (wait < 0 || until < wait) wait = until;
     }
-#ifndef __IPHONEOS__
-    else break;
-#endif
 #endif
 #ifdef RF_BENCHMARK
     if (!snapshot && !app->networked && !app->background && app->bench.step < RF_BENCH_STEPS) {

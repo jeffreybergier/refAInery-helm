@@ -225,13 +225,15 @@ demo: all
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-benchmark: source/tests/rec_benchmark.h $(MEDIA_APP) | build/LICENSE-c-dt.txt
+build/rec-benchmark: source/tests/rec_benchmark.h source/tests/bench_floor.h source/tests/bench_rec.h $(MEDIA_APP) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter %.c,$^) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
 .PHONY: bench-rec
 bench-rec: build/rec-benchmark
-	SDL_VIDEODRIVER=dummy build/rec-benchmark >build/rec-bench.log 2>&1
+	@set -e; state=$$(mktemp -d "$(CURDIR)/build/bench-state.XXXXXX"); trap 'rm -rf "$$state"' EXIT; \
+	  HELM_BENCH_STATE="$$state" SDL_VIDEODRIVER=dummy build/rec-benchmark >build/rec-bench.log 2>&1 || \
+	  { grep '^perf: error ' build/rec-bench.log >&2 || :; exit 1; }
 	python3 scripts/rec_benchmark.py build/rec-bench.log
 
 bench: build/helm-benchmark

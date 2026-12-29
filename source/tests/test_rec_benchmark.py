@@ -22,7 +22,59 @@ perf: frame 230000 224000 1000 5000 0 0 2 0
 perf: end 3 8'''
 
 
+SWEEP_TRACE = '''perf: begin 1000000 opengles2 0 320 548 6144 125 v2 384 769 160 32 96
+perf: action floor-markdown 0 0 tap
+perf: frame 5000 1000 2000 1000 0 0 0 0 0
+perf: frame 350000 15000 2000 1000 0 0 9 24 1
+perf: frame 502000 1000 2000 1000 0 0 0 0 2
+perf: action floor-markdown-scroll 0 0 drag
+perf: frame 5000 1000 1000 1000 0 20 0 0 1
+perf: frame 400000 1000 1000 1000 0 300 0 0 2
+perf: action control-scroll 0 100 drag
+perf: frame 5000 1000 1000 1000 0 0 0 0 1
+perf: frame 112000 101000 1000 1000 0 20 0 0 2
+perf: action control-back 10 220 slide
+perf: frame 230000 224000 1000 5000 0 0 2 0 2
+perf: end 4 8'''
+
+
 class TestBenchmark(unittest.TestCase):
+    def test_sweep_separates_first_present_content_and_settle(self):
+        data = bench.summarize(SWEEP_TRACE)
+        modal, drag, _, _ = data['actions']
+        self.assertEqual(data['fixture']['goals'], 384)
+        self.assertEqual((modal['first_ms'], modal['ready_ms'], modal['finish_ms']), (5, 350, 502))
+        self.assertEqual(modal['kind'], 'tap')
+        self.assertNotIn('distance', modal)
+        self.assertEqual(modal['interval_ms']['max'], 152)  # exclude pre-ready wait for sheet taps
+        self.assertEqual(drag['distance'], 280)
+        self.assertEqual(drag['interval_ms']['max'], 395)
+
+    def test_slow_single_present_is_valid_when_ready_and_settled(self):
+        tap = ('perf: frame 7000000 6990000 2000 1000 0 0 9 24 2')
+        trace = SWEEP_TRACE.splitlines()
+        trace[2:5] = [tap]
+        modal = bench.summarize('\n'.join(trace).replace('end 4 8', 'end 4 6'))['actions'][0]
+        self.assertEqual((modal['first_ms'], modal['ready_ms'], modal['finish_ms']), (7000, 7000, 7000))
+
+    def test_slide_can_finish_animating_before_content_is_ready(self):
+        trace = SWEEP_TRACE.replace('floor-markdown 0 0 tap', 'floor-goal 10 0 slide')
+        trace = trace.replace('0 0 0 0 0\nperf: frame 350000', '10 0 0 0 0\nperf: frame 350000')
+        trace = trace.replace('350000 15000 2000 1000 0 0 9 24 1', '170000 15000 2000 1000 0 0 9 24 0')
+        slide = bench.summarize(trace)['actions'][0]
+        self.assertEqual((slide['first_ms'], slide['first_motion_ms'], slide['ready_ms']), (5, 170, 502))
+        self.assertTrue(slide['skipped'])
+
+    def test_v2_requires_real_settle_and_both_positive_controls(self):
+        for bad in [SWEEP_TRACE.replace('502000 1000 2000 1000 0 0 0 0 2', '502000 1000 2000 1000 0 0 0 0 1'),
+                    SWEEP_TRACE.replace('control-back 10 220 slide', 'control-back 10 0 slide'),
+                    SWEEP_TRACE.replace('control-scroll 0 100 drag', 'control-scroll 0 0 drag'),
+                    SWEEP_TRACE.replace('floor-markdown-scroll', 'floor-markdown'),
+                    SWEEP_TRACE.replace('9 24 1', '9 24 2'),
+                    SWEEP_TRACE.replace('0 300 0 0 2', '0 20 0 0 2')]:
+            with self.subTest(trace=bad), self.assertRaises(ValueError):
+                bench.summarize(bad)
+
     def test_skipped_and_partial_transitions(self):
         tap, _, control = bench.summarize(TRACE)['actions']
         self.assertEqual(tap['first_ms'], 33)

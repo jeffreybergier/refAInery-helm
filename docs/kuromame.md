@@ -5,14 +5,14 @@ Use **kuromame** (physical iPhone 5, iPhone5,2, iOS 8.4.1) for phone timing. Nev
 From `refAInery-helm` with the normal iOS build prerequisites and submodules:
 
 ```sh
-make bench-rec                          # quick host journey check, not phone data
+make bench-rec                          # complete host journey check, not phone data
 bash scripts/bench_kuromame.sh 3         # build, install, three launches
 bash scripts/bench_kuromame.sh --reuse 3 # rerun an unchanged IPA only
 ```
 
 The default command runs `podman compose run --rm -e HELM_BENCHMARK=rec ios-preview`. It installs **only** `build/ios-bench/HELMbench.ipa` (`test.refainery.helmbench`), with its own sandbox and URL scheme. The normal client and its profile are not used. A host-side `flock` serializes access across worktrees (a second runner refuses to start). The runner stops only HELMbench between launches and verifies it exited; if SDL swallows SIGTERM the runner force-stops this disposable app. No NOC, Keychain, network worker, media downloads or personal data. No production frame-rate or logging change.
 
-Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt` (device, checkout status and IPA hash), `run-*.log` (raw samples), and `summary.json` together. `--reuse` records the **current checkout**, not necessarily the source of the cached binary; match the IPA hash. A missing fresh trace, wrong route, empty fixture, stationary scroll, lost foreground, buffer overflow or failed delay control invalidates a run. An organically slow action is a measurement, not a runner error.
+Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt` (device, checkout status and IPA hash), `run-*.log` (raw samples), and `summary.json` together. `--reuse` records the **current checkout**, not necessarily the source of the cached binary; match the IPA hash. A missing fresh trace, wrong route, empty fixture, stationary scroll, lost foreground, buffer overflow or failed delay control invalidates a run. An organically slow action is a measurement if the expected content still appears and settles within the 10 s action deadline. On a benchmark error, keep the partial trace and error line; they are not a baseline.
 
 ```sh
 # Set BEFORE and AFTER to the two printed evidence directories.
@@ -23,9 +23,15 @@ python3 -B source/tests/test_rec_benchmark.py
 
 ## What runs
 
-The test seeds HELM's local REC tables with 64 shows, 6,144 unread episodes and synthetic notes. On iOS it uses the on-disk database and normal list prefetcher. The host smoke test uses SDL dummy video and in-memory SQLite. Neither measures network load. The first open is process-cold, **not** a cold filesystem cache: the seed runs on every launch.
+The test seeds committed SQLite projections in HELMbench's own sandbox. On the host, `make bench-rec` uses SDL dummy video at the phone's logical size and a temporary database/media directory under `build/`. Both use the normal list prefetcher. The first open is process-cold, **not** a cold filesystem cache: seeding runs on every launch.
 
-After the home animation, the driver sends pointer down/up through the normal shared touch router: REC → Podcasts → Up Next → episode notes → back. It drags the list over 400 ms, follows momentum, repeats with an intentional stall, returns to REC and opens Podcasts again with warm UI caches. Back is repeated with an intentional stall. Each step checks the destination and relevant contents. The driver coalesces late drag moves; it does not replay missed inputs faster to catch up.
+After the home animation, the driver sends pointer down/up through the normal shared touch router:
+
+- **Podcasts:** 64 shows and 6,144 unread episodes. Open REC → Podcasts → Up Next → episode notes; back, scroll with momentum, repeat with an intentional stall, and reopen Podcasts warm. Back is repeated with an intentional stall.
+- **YouTube:** 32 cached synthetic playlists, 96 distinct synthetic videos in the first playlist. Open the catalog and the populated playlist, scroll both, and back out. No video playback, downloads, real artwork or network timing.
+- **FLOOR:** 384 managed goals, 384 standalone Pi sessions, plus a child agent on the selected goal. Open the goal's 160-message transcript. Tap a visible Markdown block in the final answer to open the full reader, scroll, tap Done, then reopen the same answer warm and dismiss again. Verify the selected message and the parsed heading, table, code and end marker of the 36-section document. Scroll the chat, visit Agents, go back and scroll Goals, switch scope to Pi, open a standalone session, go back, scroll the session list and return Home.
+
+Each action checks the expected surface and relevant contents. The driver coalesces late moves in a fixed 400 ms drag; it does not replay missed inputs faster to catch up. No fixture invokes screen setup or navigation directly.
 
 Two **positive controls**, excluded from performance comparisons:
 
@@ -36,10 +42,11 @@ Two **positive controls**, excluded from performance comparisons:
 
 `SDL_GetPerformanceCounter` timestamps the real main loop. Frames are buffered in memory and exported **after** the journey. The header reports the renderer, SDL's VSync *flag*, logical size, fixture count and measured mean clock-read cost. The iPhone GLES2 renderer can report `vsync=False` despite HELM requesting VSync. Keep the normal scheduler: forcing continuous redraw would turn clean idle periods into artificial work and potentially mask the problem. The 60 Hz target is a **budget**, not a claim of physical scanout. `SDL_RenderPresent` return is the submission boundary, not a camera measurement. Scripted input excludes digitizer and OS delivery time.
 
-- **first / first motion / end** (ms): tap release to first present, first presented slide phase different from the start, and settled destination. For a skipped slide the first changed phase is already the endpoint. Count distinct intermediate phases, excluding both endpoints; `0/9 SKIPPED` catches a main-thread stall even if the next two presents are close together. A drag starts at pointer down and ends with the end of momentum; travel is the range of logical list positions.
-- **gap**: nearest-rank p50/p95/p99 and maximum between consecutive presents *within one action*. No press hold, inter-action pause or idle time. No interval exists for a one-frame transition. `over_budget` counts strict gaps over 1000/60 ms, including small scheduling jitter. `estimated_misses` sums `max(0, round(gap / budget) - 1)`; neither measures dropped hardware frames. Check first-response time separately. RF-SW-HELM-020 scroll targets: p95 ≤16.67 ms and p99 ≤33.33 ms.
+- **first / ready / end** (ms): tap release (pointer-down for a drag) to the first present, to the first present with the expected content, and to a present with that content and no remaining route/sheet motion or momentum. A press-feedback frame is not a ready frame. The Markdown tap takes the normal single-tap path and waits for the double-tap window before opening; the reader must actually present text, not just exist in memory. The timeout does not force redraws while waiting for data. On old traces `ready` is unknown.
+- **first motion** (ms, slides only): first presented phase past the start. For a skipped slide this is already the endpoint. `0/9 SKIPPED` catches a main-thread stall even if the next two presents are close together. Distinct intermediate phases exclude both endpoints. Drag travel is the range of presented logical list or reader positions; the driver also checks net movement from the starting position.
+- **gap**: nearest-rank p50/p95/p99 and maximum between consecutive presents *within one action*, with pre-ready gaps excluded for non-slide taps. Use first/ready/end to see the wait for those taps. No press hold or inter-action pause is counted. An action with only one eligible present has no interval. `over_budget` counts strict gaps over 1000/60 ms, including small scheduling jitter. `estimated_misses` sums `max(0, round(gap / budget) - 1)`; neither measures dropped hardware frames. RF-SW-HELM-020 scroll targets: p95 ≤16.67 ms and p99 ≤33.33 ms.
 - **update / draw / present**: wall time before draw (including dispatch, effects and preparation), inside draw, and in `SDL_RenderPresent` for rendered iterations. These are separate distributions, not additive percentiles. Gaps also include waits. SQL counts UI connection statements, not worker queries or SQL duration. Bakes count text cache misses. The trace callback, clock reads and sample copies have nonzero overhead; the clock figure is not a correction for the whole probe. Existing application logging stays enabled.
-- Raw `perf: frame` fields: elapsed, update, draw and present in counter ticks (frequency in `perf: begin`), slide phases remaining, list position, UI SQL statements since the previous sample and text bakes. No labels or SQL text are exported from the phone.
+- Raw v2 `perf: frame` fields: elapsed, update, draw and present in counter ticks (frequency in `perf: begin`), slide phases remaining, scroll position, UI SQL statements since the previous sample, text bakes and readiness (`0` waiting, `1` ready, `2` settled). Actions declare `slide`, `tap` or `drag`; the header records the fixture sizes. No message text or SQL is exported from the phone. The analyzer also reads the original REC-only trace format.
 
 ## Reference run before optimization
 
@@ -56,9 +63,9 @@ On the first Podcasts tap, 258–260 ms went into the UI iteration **before draw
 
 Ordinary scroll p95 was 17.5–20.8 ms, with a worst gap of 32.5 ms. Injecting 100 ms produced 106–119 ms gaps. Unmodified Back to REC showed 8–9 of 9 intermediate phases; injecting 220 ms produced none in all three runs. These are comparison points, not hard-coded pass thresholds.
 
-## Extending the screen sweep in FLOOR
+## Extending the screen sweep
 
-1. Work in `source/tests/rec_benchmark.h`. Extend `bench_seed` with deterministic synthetic rows matching the relevant committed schema. Keep fixture size constant across before/after. Do not enable real profiles or write to live services.
-2. Add named steps to `journey`: a zero-based visible row, `BENCH_BACK`, `BENCH_ROOM` (currently REC), or `BENCH_DRAG`. For other rooms generalize the room index and add an explicit destination/content check in `bench_destination`. Add a dedicated completion rule for non-slide UI such as sheets. Keep unique labels for repeats. Do not call destination setup directly, substitute screenshots for checks, or remove the positive controls.
-3. Run `make bench-rec` before using the phone. Split long sweeps into short journeys (2,048 buffered frames, 10 s per action, bounded device wait). Coordinate exclusive access to the phone. The original `make bench` remains the separate MESS/idle test.
-4. Build and run at least three phone launches per revision. Compare like-for-like action medians, worst gaps, skipped phases and individual outliers. Separate warm opens, exclude `control-` rows (`control_ms != 0`), and verify the screen still renders real content. Rebuild after every code change. Keep raw evidence under `build/`, not in Git. Report untested paths separately; synthetic offline timing does not prove performance during sync.
+1. Follow the module fixture/check headers (`source/tests/bench_floor.h`, `source/tests/bench_rec.h`) and register new fixtures in `bench_seed`. Use deterministic synthetic committed data. Keep fixture sizes constant across revisions. Do not enable real profiles, activate real accounts, or write to live services.
+2. Add named actions to `journey` in `source/tests/rec_benchmark.h`. A room or slide taps a real control ID (including `ELEM_ROWS + index` or `ELEM_BACK`); non-slide taps declare the expected layer, and drags specify the finger direction. Validate the visible content, not just the route. Use actual painted geometry when there is no rectangular control ID. Keep unique labels for repeats. Do not call destination setup directly or remove the positive controls.
+3. Run `make bench-rec` before using the phone. The runner has a 4,096-frame buffer, a 10 s deadline per action, and a bounded device wait. Split long sweeps rather than raising bounds indefinitely. Coordinate exclusive access. The original `make bench` remains the separate MESS/idle test.
+4. Rebuild and run at least three phone launches per revision. Compare matching fixtures and actions: medians, worst gaps, skipped phases and outliers. Separate warm opens and exclude `control-` rows (`control_ms != 0`). Keep raw evidence under `build/`, not in Git. Report untested paths separately; synthetic offline timing does not prove performance during sync.

@@ -4,6 +4,17 @@
 #endif
 #include <SDL.h>
 #include <assert.h>
+#include <unistd.h>
+#include "../shared/text.h"
+
+static unsigned measurements;
+static int test_measure(const char *text,int size,int face)
+{
+  ++measurements;
+  return rf_text_measure(text,size,face);
+}
+
+#define rf_text_measure test_measure
 #define rf_noc_worker_link test_link
 static int eligible;
 #define rf_noc_bunk_eligible test_eligible
@@ -11,6 +22,7 @@ static int eligible;
 #define main helm_main
 #include "../shared/main.c"
 #undef main
+#undef rf_text_measure
 
 // @relation(RF-SWT-BUNK-UI, scope=range_start, role=Test)
 static int revoked, pushes;
@@ -160,6 +172,30 @@ static void contact_sort(App *a)
   sqlite3_finalize(q);
 }
 
+static int trace_statement(unsigned kind,void *ctx,void *statement,void *text)
+{
+  (void)kind; (void)statement; (void)text;
+  ++*(unsigned *)ctx;
+  return 0;
+}
+
+static void poll(App *a)
+{
+  BunkMeta meta;
+  sqlite3_finalize(bunk_poll(a,&meta));
+}
+
+static unsigned scroll_frame(App *a)
+{
+  unsigned statements=0;
+  assert(sqlite3_trace_v2(a->store.db,SQLITE_TRACE_STMT,trace_statement,&statements)==SQLITE_OK);
+  ++a->pane->lv.pos;
+  a->dirty=1;
+  assert(advance(a,0)==1);
+  assert(sqlite3_trace_v2(a->store.db,0,NULL,NULL)==SQLITE_OK);
+  return statements;
+}
+
 static void exercise(int w,int h)
 {
   App *a=calloc(1,sizeof *a);
@@ -167,7 +203,13 @@ static void exercise(int w,int h)
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("BUNK",0,0,w,h,SDL_WINDOW_HIDDEN);
   a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
-  assert(a->renderer && !rf_store_open(&a->store,":memory:"));
+  char file[]="build/bunk-view.XXXXXX";
+  int wal=w==390;
+  if (wal) {
+    int fd=mkstemp(file);
+    assert(fd>=0 && !close(fd));
+  }
+  assert(a->renderer && !rf_store_open(&a->store,wal ? file : ":memory:"));
   a->theme=&rf_after_hours; layout(a,a->window);
   a->sync.mess.state=RF_OFFLINE;
   fixture(a);
@@ -204,12 +246,32 @@ static void exercise(int w,int h)
   assert(!strcmp(list->bunk.rows[1].title,list->bunk.rows[2].title));
   assert(strcmp(list->bunk.rows[1].id,list->bunk.rows[2].id)<0);
   shot(a,"contacts");
+  unsigned contacts_sql=scroll_frame(a);
+  if (getenv("BUNK_PROFILE")) printf("contacts scroll: %u statements/frame\n",contacts_sql);
+  assert(contacts_sql==1);
   list->lv.pos=700*RF_CELL_HEIGHT+9;
   prepare_rows(a);
   char anchor[65]; strcpy(anchor,bunk_at(&list->bunk,700)->id);
-  sql(a,"INSERT INTO bunk_contacts VALUES('" F "','" A "','Alan','alan',0); UPDATE bunk_meta SET revision=revision+1");
+  const char *publish="BEGIN; INSERT INTO bunk_contacts VALUES('" F "','" A "','Alan','alan',0); "
+    "UPDATE bunk_meta SET revision=revision+1; COMMIT;";
+  if (wal) {
+    /* Force a page miss when the worker has committed a new ordering, but
+     * the frame is still preparing against the previous publication. */
+    sqlite3 *writer=NULL;
+    assert(sqlite3_open(file,&writer)==SQLITE_OK);
+    BunkMeta observed;
+    sqlite3_stmt *snapshot=bunk_poll(a,&observed);
+    assert(snapshot && observed.revision==1);
+    assert(sqlite3_exec(writer,publish,NULL,NULL,NULL)==SQLITE_OK);
+    list->lv.pos=900*RF_CELL_HEIGHT;
+    bunk_prepare_observed(a,observed);
+    list->lv.pos=700*RF_CELL_HEIGHT+9;
+    bunk_prepare_observed(a,observed);
+    assert(!strcmp(anchor,bunk_at(&list->bunk,700)->id));
+    assert(sqlite3_finalize(snapshot)==SQLITE_OK && sqlite3_close(writer)==SQLITE_OK);
+  } else sql(a,publish);
   list->pressed=ELEM_ROWS+700;
-  bunk_poll(a); prepare_rows(a);
+  assert(advance(a,0)==1);
   assert(!list->pressed && list->lv.pos==701*RF_CELL_HEIGHT+9);
   assert(!strcmp(anchor,bunk_at(&list->bunk,701)->id));
   sql(a,"DELETE FROM bunk_contacts WHERE id='" F "'; UPDATE bunk_meta SET revision=revision+1");
@@ -219,16 +281,30 @@ static void exercise(int w,int h)
   tap(a,ELEM_ROWS+3);
   assert(list->lv.pos>600000);
   double pos=list->lv.pos;
+  sql(a,"WITH RECURSIVE n(i) AS (VALUES(10) UNION ALL SELECT i+1 FROM n WHERE i<39) "
+    "INSERT INTO bunk_fields SELECT '" D "',i,printf('Note %02d',i),"
+    "printf('Assigned to synthetic station %03d for the evening watch.',i*7) FROM n;");
+  unsigned before_measure=measurements;
+  Uint64 began=SDL_GetPerformanceCounter();
   tap(a,ELEM_ROWS+12001); expect(a,"/bunk/contacts/" D);
+  double contact_ms=1000.0*(SDL_GetPerformanceCounter()-began)/SDL_GetPerformanceFrequency();
+  unsigned card_measurements=measurements-before_measure;
+  if (getenv("BUNK_PROFILE")) printf("card open: %.3f ms, %u measurements\n",contact_ms,card_measurements);
+  assert(card_measurements<=1200);
+  assert(a->pane->bunk.lines[a->pane->count-1].ordinal==39);
   assert(a->pane->count>100);
   shot(a,"contact");
-  assert(strstr(a->pane->bunk.lines[a->pane->count-1].text,"END"));
+  int end_of_notes=0;
+  for (int i=0;i<a->pane->count;i++)
+    if (a->pane->bunk.lines[i].ordinal==5 && strstr(a->pane->bunk.lines[i].text,"END")) end_of_notes=1;
+  assert(end_of_notes);
   assert(hit(a,20,list_top(a)+4*28+5)==ELEM_NONE);
   assert(hit(a,a->width-30,list_top(a)+4*28+5)==ELEM_ROWS+4);
   tap(a,ELEM_ROWS+4);
   char *value=SDL_GetClipboardText();
   assert(value && !strcmp(value,"京都府\n二丁目")); SDL_free(value);
   tap(a,ELEM_BACK); assert(a->pane==list && list->lv.pos==pos);
+  assert(!a->slide && !a->ghost.view.lv && a->ghost.thread[0]==0);
   tap(a,ELEM_BACK); tap(a,ELEM_ROWS+1);
   assert(!rf_date_compare(a->pane->bunk.day,rf_date_today()));
   bunk_select(a,(RFCivil){2028,1,31}); prepare_rows(a);
@@ -269,7 +345,7 @@ static void exercise(int w,int h)
    * and cached glyphs until the next paint; revocation must scrub them now. */
   bunk_activate(a,BUNK_HIDE);
   assert(!a->pane->bunk.valid && a->pane->bunk.rows);
-  revoked=1; bunk_poll(a);
+  revoked=1; poll(a);
   assert(!a->pane->bunk.rows && !a->pane->count);
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
   revoked=0; prepare_rows(a);
@@ -286,7 +362,23 @@ static void exercise(int w,int h)
   tap(a,ELEM_BACK); tap(a,ELEM_BACK);
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
   tap(a,ELEM_BUNK); expect(a,"/bunk");
-  tap(a,ELEM_BACK);
+  if (!a->multi) {
+    /* A private pop draws cached public art immediately, then resumes
+     * the usual clock-driven animation. No private ghost is retained. */
+    assert(a->factory.texture && a->factory.theme==a->theme);
+    Uint32 cached=a->factory.phase,now=(cached+10)*RF_FACTORY_STEP_MS;
+    a->factory_phase=cached+1;
+    a->animate_feedback=1;
+    tap(a,ELEM_BACK);
+    a->factory_start=a->enter_started=now-20;
+    advance_effects(a,now);
+    assert(!a->slide && !a->ghost.view.lv && a->factory_phase==cached);
+    draw(a);
+    assert(a->factory.phase==cached);
+    advance_effects(a,now+20);
+    assert(a->factory_phase==rf_motion_factory_phase(now+20));
+    a->animate_feedback=0;
+  } else tap(a,ELEM_BACK);
   history(a);
   sql(a,"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<6000) "
     "INSERT INTO bunk_occurrences SELECT printf('%064x',x+50000),'" A "','Workshop','Hall',"
@@ -294,7 +386,10 @@ static void exercise(int w,int h)
     "UPDATE bunk_meta SET revision=revision+1");
   tap(a,ELEM_BUNK); tap(a,ELEM_ROWS+1); bunk_select(a,(RFCivil){2028,3,1}); prepare_rows(a);
   assert(a->pane->count==6000 && a->pane->bunk.n<=64);
-  a->pane->lv.pos=5100*86+5; prepare_rows(a);
+  a->pane->lv.pos=5100*86+4; prepare_rows(a);
+  unsigned agenda_sql=scroll_frame(a);
+  if (getenv("BUNK_PROFILE")) printf("agenda scroll: %u statements/frame\n",agenda_sql);
+  assert(agenda_sql==1);
   tap(a,ELEM_ROWS+5100); tap(a,ELEM_BACK);
   assert(a->pane->lv.pos==5100*86+5);
   if (a->multi) {
@@ -313,7 +408,8 @@ static void exercise(int w,int h)
   value=SDL_GetClipboardText();
   assert(value && !strcmp(value,"京都府\n二丁目")); SDL_free(value);
   assert(!strcmp(a->pane->bunk.lines[5].text,"Changed"));
-  revoked=1; a->pane->lv.fling=1; bunk_poll(a);
+  revoked=1; a->pane->lv.fling=1;
+  assert(advance(a,0)==1);
   assert(!a->pane->count && !a->pane->bunk.lines && !a->panes[WORKSPACE_DEPTH].bunk.rows);
   assert(!a->pane->bunk.meta.ready && !a->panes[WORKSPACE_DEPTH].bunk.meta.ready);
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
@@ -343,6 +439,7 @@ static void exercise(int w,int h)
   tap(a,ELEM_BACK); tap(a,ELEM_BACK); tap(a,ELEM_BACK);
   rf_factory_clear(&a->factory); rf_ui_purge(&a->ui);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a);
+  if (wal) assert(!unlink(file));
 }
 
 int main(void)

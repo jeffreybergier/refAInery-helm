@@ -5,13 +5,13 @@
  * No rasters or navigation callbacks are kept by the document. */
 static int document_block(const RFMarkdown *d,int row)
 {
-  int lo=0,hi=d->nblocks;
+  int lo=0,hi=d->laid;
   while (lo<hi) {
     int m=(lo+hi)/2;
     if (d->blocks[m].bottom<=row) lo=m+1;
     else hi=m;
   }
-  return lo<d->nblocks && row>=d->blocks[lo].row ? lo : -1;
+  return lo<d->laid && row>=d->blocks[lo].row ? lo : -1;
 }
 
 static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
@@ -82,8 +82,9 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
 static void reader_draw(App *a,RFReader *r,int width,int height)
 {
   reader_scroll(r,width,height,0);
-  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial ? "Empty body" : "Document unavailable",
-                              20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+  if (r->pending_scroll) a->ui.next_frame=1;
+  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial && !r->doc.layout_failed ?
+                              "Empty body" : "Document unavailable",20,READER_TOP,width-40,1,RF_NOTE_MUTED);
   int y=READER_TOP-r->scroll%RF_MD_LINE;
   for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<height;i++,y+=RF_MD_LINE)
     document_row(a,&r->doc,i,20,y,width-40,r->source,r->selection);
@@ -147,7 +148,10 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   }
   // @relation(RF-SW-DOC-001, scope=range_end)
   d->has_pieces=pieces>0;
-  if (ok && pieces<1024 && rf_md_reflow(d,width,NULL)) return 1;
+  /* The compact view paints 4 FLOOR / 8 MESS rows. One more preserves
+   * its overflow affordance, without needing the tail's run geometry. */
+  if (ok && pieces<1024 && (compact ? rf_md_preview(d,width,floor ? 5 : 9) : rf_md_start(d,width)))
+    return 1;
   rf_markdown_clear(d);
   const char *fallback=compact ? (*e->preview ? e->preview : "Open full document") : "Document unavailable";
   if (!rf_md_literal(d,fallback,width)) return 0;
@@ -188,9 +192,20 @@ static void document_revalidate(App *a)
     }
     if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] ||
                   r->doc.has_pieces || p->module==RF_FLOOR)) {
+      RFMarkdown updated={0};
+      valid=entry_document(a,&updated,&item,body,a->width,0);
+      if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
+        /* The same authorized projection can keep its exact scroll frontier.
+         * Never keep a gesture issued before revalidation. */
+        r->doc.serial=updated.serial;
+        r->doc.frame=0;
+        rf_markdown_clear(&updated);
+      } else {
+        rf_markdown_clear(&r->doc);
+        r->doc=updated;
+        r->pending_scroll=0;
+      }
       r->state=item.doc_state;
-      rf_markdown_clear(&r->doc);
-      valid=entry_document(a,&r->doc,&item,body,a->width,0);
       sqlite3_free(r->text);
       r->text=body; body=NULL;
       snprintf(r->quote,sizeof r->quote,"%s",item.reply_to);

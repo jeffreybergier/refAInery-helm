@@ -15,16 +15,18 @@ typedef struct {
   RFTextStyle style;
 } RFMarkdownRun;
 typedef struct RFDocSpan RFDocSpan;
+typedef struct RFDocFlow RFDocFlow;
 typedef struct RFMarkdown {
   char *text,*urls;
   RFBlock *blocks;
   RFDocSpan *spans;
   RFMarkdownRun *runs;
-  int rows,count,capacity,width,nblocks,nspans,used,targets;
+  RFDocFlow *flow; /* Non-NULL while the reader can extend the exact row prefix. */
+  int rows,laid,count,capacity,width,nblocks,nspans,used,targets;
   int block_cap,span_cap,text_cap,url_cap;
   unsigned serial,frame;
   SDL_Rect box,bubble; /* Text layout and optional MESS gesture bounds. */
-  int incomplete,compact,has_pieces;
+  int incomplete,compact,has_pieces,layout_failed;
 } RFMarkdown;
 
 typedef int (*RFDeclared)(void *owner,const char *id);
@@ -37,6 +39,12 @@ int rf_md_literal(RFMarkdown *d,const char *body,int width);
  * only for a structured Matrix slot. No Markdown can set it. */
 int rf_md_piece(RFMarkdown *d,const char *s,int authored,int art);
 int rf_md_chat_piece(RFMarkdown *d,const char *s,int authored,int art);
+/* Layout reads the immutable parsed arenas. Rows already exposed and their
+ * run indices remain stable until a new layout starts. */
+int rf_md_start(RFMarkdown *d,int width);
+int rf_md_extend(RFMarkdown *d,int rows);
+int rf_md_preview(RFMarkdown *d,int width,int rows);
+int rf_md_same_source(const RFMarkdown *a,const RFMarkdown *b);
 int rf_md_reflow(RFMarkdown *d,int width,int *anchor);
 int rf_md_pan(RFMarkdown *d,int block,int delta);
 int rf_md_first(const RFMarkdown *d,int row);

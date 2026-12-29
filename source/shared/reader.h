@@ -1,11 +1,12 @@
 #ifndef HELM_READER_H
 #define HELM_READER_H
 #include "markdown.h"
+#include <limits.h>
 
 typedef struct {
   char *text; /* sqlite snapshot, also the presentation lifetime token */
   RFMarkdown doc;
-  int scroll;
+  int scroll,pending_scroll;
   RFDocState state;
   char quote[RF_ID_SIZE];
   char selection[RF_ID_SIZE],source[RF_ID_SIZE];
@@ -33,20 +34,35 @@ static void reader_close(RFReader *r)
 }
 
 static size_t text_run(const char *s,size_t len,int limit,int *width);
-enum { READER_TOP=62 };
+enum { READER_TOP=62, READER_SCROLL_SLICE=8 };
 static void reader_scroll(RFReader *r,int width,int height,int delta)
 {
   int row=r->scroll/RF_MD_LINE;
   if (!r->doc.serial) {
     /* Review, drafts and local notices are literal, never authored Markdown. */
     // @relation(RF-SW-DOC-001, scope=line, role=Implementation)
-    if (!rf_md_literal(&r->doc,r->text,width)) return;
+    if (!rf_md_piece(&r->doc,r->text,0,0)) {
+      rf_markdown_clear(&r->doc);
+      return;
+    }
+    if (!rf_md_start(&r->doc,width)) return;
   } else if (r->doc.width!=width) {
-    if (!rf_md_reflow(&r->doc,width,&row)) return;
+    if (!rf_md_reflow(&r->doc,width,&row)) { r->pending_scroll=0; return; }
     r->scroll=row*RF_MD_LINE+r->scroll%RF_MD_LINE;
   }
-  int limit=r->doc.rows*RF_MD_LINE+READER_TOP+12-height;
-  r->scroll=(int)fmax(0,fmin(limit,(double)r->scroll+delta));
+  long long wanted=SDL_max(0,SDL_min(INT_MAX,(long long)r->scroll+r->pending_scroll+delta));
+  int visible=SDL_max(1,height-READER_TOP);
+  int bottom=(int)((wanted+visible+RF_MD_LINE-1)/RF_MD_LINE);
+  /* Don't synchronously chase a large wheel jump. First cover the current
+   * viewport, then advance the exact frontier in small slices as needed. */
+  int base=SDL_max(r->doc.rows,(r->scroll+visible+RF_MD_LINE-1)/RF_MD_LINE);
+  if (!rf_md_extend(&r->doc,SDL_min(bottom,base+READER_SCROLL_SLICE))) {
+    r->scroll=r->pending_scroll=0;
+    return;
+  }
+  int limit=SDL_max(0,r->doc.rows*RF_MD_LINE+READER_TOP-height+(r->doc.flow ? 0 : 12));
+  r->scroll=(int)SDL_min(limit,wanted);
+  r->pending_scroll=r->doc.flow ? (int)(wanted-r->scroll) : 0;
 }
 
 typedef struct {

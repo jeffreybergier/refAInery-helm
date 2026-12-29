@@ -1,7 +1,5 @@
 #include "session_model.h"
-
-#include <limits.h>
-#include <stdio.h>
+#include "session_catalog.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,17 +9,24 @@
  * revision, never per frame. */
 
 typedef struct {
-  RFUnit unit;
-  int session_ix; /* -1 when request-only */
-  int request_ix; /* -1 when none */
+  const char *key, *status, *agent, *run;
+  const RFCatalogSession *session;
+  const RFCatalogRequest *request;
   size_t child_count, first_child, last_child;
+  int managed, unread;
 } Item;
 
 typedef struct {
+  const RFCatalogSession *session;
   size_t next;
-  char parent[RF_OPERATION_SIZE];
-  int session_ix;
 } PendingChild;
+
+static void copy_text(char *out, size_t cap, const char *text)
+{
+  size_t n = strnlen(text, cap - 1);
+  memcpy(out, text, n);
+  out[n] = 0;
+}
 
 static int request_id_ok(const char *id)
 {
@@ -52,18 +57,18 @@ static int lower_contains(const char *hay, const char *needle)
   return 0;
 }
 
-static void update_preview(RFUnit *u, const RFSession *s)
+static void update_preview(RFUnit *u, const RFCatalogSession *s)
 {
   u->has_entries |= s->has_entries;
   const char *text = s->answer[0] ? s->answer : s->prompt;
   if (*text && (!u->preview[0] || s->modified > u->updated)) {
-    snprintf(u->preview, sizeof u->preview, "%s", text);
+    copy_text(u->preview, sizeof u->preview, text);
     for (char *ch = u->preview; *ch; ++ch) if (*ch == '\n' || *ch == '\r') *ch = ' ';
   }
   if (s->modified > u->updated) u->updated = s->modified;
 }
 
-static int match_session(const RFSession *s, const char *q)
+static int match_session(const RFCatalogSession *s, const char *q)
 {
   if (!s) return 0;
   if (!q || !*q) return 1;
@@ -74,42 +79,49 @@ static int match_session(const RFSession *s, const char *q)
 
 /* Standalone Pi rows can lack both job and digest. Match NOC's fallback
  * without recording a modification time as a known creation date. */
-static int64_t sort_time_ms(const RFUnit *unit)
+static int64_t sort_time_ms(int64_t created, const RFCatalogSession *session)
 {
-  if (unit->created_ms) return unit->created_ms;
-  return unit->updated > 0 && unit->updated <= INT64_MAX / 1000 ? unit->updated * 1000 : 0;
+  if (created) return created;
+  int64_t mod = session ? session->modified : 0;
+  return mod > 0 && mod <= INT64_MAX / 1000 ? mod * 1000 : 0;
 }
 
-static int compare_items(const Item *a, const Item *b, RFSessionSort sort)
+/* Unit identity is the first RF_OPERATION_SIZE - 1 bytes, even for a
+ * longer standalone session key. Borrow that prefix instead of copying it.
+ * Tables are at most half full; duplicate keys retain the first match. */
+static int compare_keys(const char *a, const char *b)
 {
-  int64_t x = sort_time_ms(&a->unit), y = sort_time_ms(&b->unit);
-  if (x != y) {
-    if (!x || !y) return x ? -1 : 1; /* Undated rows follow dated rows in either order. */
-    int ascending = x < y ? -1 : 1;
-    return sort == RF_SORT_OLDEST ? ascending : -ascending;
-  }
-  return strcmp(a->unit.key, b->unit.key);
+  return strncmp(a, b, RF_OPERATION_SIZE - 1);
 }
 
-/* Temporary indices borrow immutable keys for the lifetime of a build.
- * At most half full, with first-match semantics for duplicate run ids. */
 typedef struct { const char *key; int index; } Lookup;
 static Lookup *lookup(Lookup *map, size_t capacity, const char *key)
 {
   unsigned hash = 5381;
-  for (const unsigned char *p = (const unsigned char *)key; *p; ++p) hash = hash * 33u ^ *p;
+  for (size_t j = 0; j < RF_OPERATION_SIZE - 1 && key[j]; ++j)
+    hash = hash * 33u ^ (unsigned char)key[j];
   size_t i = hash % capacity;
-  while (map[i].key && strcmp(map[i].key, key)) i = (i + 1) % capacity;
+  while (map[i].key && compare_keys(map[i].key, key)) if (++i == capacity) i = 0;
   return &map[i];
 }
 
-typedef struct { Item *item; RFSessionSort sort; } Ordered;
-static int compare_order(const void *left, const void *right)
+typedef struct {
+  Item *item;
+  int64_t created, time;
+} Ordered;
+
+static int compare_order(const Ordered *a, const Ordered *b, int oldest)
 {
-  const Ordered *a = left, *b = right;
-  int cmp = compare_items(a->item, b->item, a->sort);
+  if (a->time != b->time) {
+    if (!a->time || !b->time) return a->time ? -1 : 1;
+    return (a->time < b->time) == oldest ? -1 : 1;
+  }
+  int cmp = compare_keys(a->item->key, b->item->key);
   return cmp ? cmp : (a->item > b->item) - (a->item < b->item);
 }
+
+static int compare_oldest(const void *a, const void *b) { return compare_order(a, b, 1); }
+static int compare_newest(const void *a, const void *b) { return compare_order(a, b, 0); }
 
 void rf_session_clear(RFSessionModel *model)
 {
@@ -118,34 +130,75 @@ void rf_session_clear(RFSessionModel *model)
   *model = (RFSessionModel){0};
 }
 
-int rf_session_refresh(RFStore *store, const RFSessionQuery *query, RFSessionModel *model)
+static int managed_session(const RFCatalogSession *s)
 {
-  /* Count and read under a single deferred snapshot, never a writer lock. */
-  sqlite3_stmt *q = NULL;
-  int rc = sqlite3_prepare_v2(store->db, "SELECT (SELECT count(*) FROM sessions),"
-    "(SELECT count(*) FROM requests)", -1, &q, NULL);
-  if (rc != SQLITE_OK) return rc;
-  rc = sqlite3_step(q);
-  if (rc != SQLITE_ROW) { sqlite3_finalize(q); return rc; }
-  size_t ns = (size_t)sqlite3_column_int64(q, 0), nr = (size_t)sqlite3_column_int64(q, 1);
-  RFSession *sessions = ns ? calloc(ns, sizeof *sessions) : NULL;
-  RFRequest *requests = nr ? calloc(nr, sizeof *requests) : NULL;
-  rc = (ns && !sessions) || (nr && !requests) ? SQLITE_NOMEM : SQLITE_OK;
-  if (rc == SQLITE_OK && ns) rc = rf_store_sessions_all(store, sessions, ns, &ns);
-  if (rc == SQLITE_OK && nr) rc = rf_store_requests_all(store, requests, nr, &nr);
-  sqlite3_finalize(q);
-  if (rc == SQLITE_OK) rc = rf_session_build(sessions, ns, requests, nr, query, model);
-  free(sessions);
-  free(requests);
-  return rc;
+  return s->m_kind[0] || s->m_run[0] || s->m_request[0];
 }
 
-// @relation(RF-SW-HELM-009, scope=line, role=Implementation)
-int rf_session_build(const RFSession *sessions, size_t ns,
-                     const RFRequest *requests, size_t nr,
-                     const RFSessionQuery *q, RFSessionModel *model)
+static const char *group_key(const RFCatalogSession *s, Lookup *runs, size_t capacity,
+                             const RFCatalogRequest *requests)
 {
-  if (!model || !q || nr > INT_MAX || ns > (INT_MAX - nr) / 2) return SQLITE_TOOBIG;
+  if (*s->m_request) return s->m_request;
+  if (*s->m_run) {
+    Lookup *run = lookup(runs, capacity, s->m_run);
+    return run->key ? requests[run->index].id : s->m_run;
+  }
+  return s->key;
+}
+
+static int in_scope(const Item *item, RFSessionScope scope)
+{
+  return scope == RF_SCOPE_PI ? !item->managed : scope != RF_SCOPE_MANAGED || item->managed;
+}
+
+static int64_t creation_time(const Item *it)
+{
+  int64_t created = it->request && *it->request->received ? rf_iso_ms(it->request->received) : 0;
+  if (created || !it->session) return created;
+  const RFCatalogSession *s = it->session;
+  if (*s->j_received) created = rf_iso_ms(s->j_received);
+  return created || !*s->d_first ? created : rf_iso_ms(s->d_first);
+}
+
+static void write_unit(RFUnit *u, const Ordered *order)
+{
+  const Item *it = order->item;
+  const RFCatalogSession *s = it->session;
+  const RFCatalogRequest *r = it->request;
+  const char *status = it->status, *title = r && *r->goal ? r->goal : s ? s->title : "";
+  u->created_ms = order->created;
+  u->managed = it->managed;
+  u->unread = it->unread;
+  u->has_session = !!s;
+  u->has_request = !!r;
+  copy_text(u->key, sizeof u->key, it->key);
+  copy_text(u->title, sizeof u->title, *title ? title : "(untitled)");
+  if (it->agent) copy_text(u->agent, sizeof u->agent, it->agent);
+  if (it->run) copy_text(u->run_id, sizeof u->run_id, it->run);
+  if (r || s) copy_text(u->request_id, sizeof u->request_id, r ? r->id : s->m_request);
+  if (s) {
+    update_preview(u, s);
+    copy_text(u->session_key, sizeof u->session_key, s->key);
+    copy_text(u->participant, sizeof u->participant, *s->m_kind ? s->m_kind : *s->j_root ? s->j_root : "Pi");
+    if (!r && *s->j_status) status = s->j_status;
+  } else u->updated = u->created_ms / 1000;
+  if (status) copy_text(u->status, sizeof u->status, status);
+}
+
+static void write_child(RFUnitChild *row, int parent, const RFCatalogSession *s)
+{
+  row->unit = parent;
+  row->depth = s->depth ? s->depth : 1;
+  copy_text(row->participant, sizeof row->participant, s->m_kind);
+  copy_text(row->agent, sizeof row->agent, s->m_agent);
+  copy_text(row->key, sizeof row->key, s->key);
+  copy_text(row->title, sizeof row->title, s->title);
+}
+
+static int build_catalog(const RFCatalogSession *sessions, size_t ns,
+                         const RFCatalogRequest *requests, size_t nr,
+                         const RFSessionQuery *q, RFSessionModel *model)
+{
   rf_session_clear(model);
   if (!ns && !nr) return SQLITE_OK;
   Item *items = calloc(ns + nr, sizeof *items);
@@ -154,158 +207,164 @@ int rf_session_build(const RFSession *sessions, size_t ns,
   size_t capacity_keys = 2 * (ns + nr) + 1, capacity_runs = 2 * nr + 1;
   Lookup *keys = calloc(capacity_keys, sizeof *keys);
   Lookup *runs = calloc(capacity_runs, sizeof *runs);
-  if (!items || (ns && !pending) || !order || !keys || !runs) goto nomem;
+  int rc = SQLITE_NOMEM;
+  if (!items || (ns && !pending) || !order || !keys || !runs) goto done;
   const char *query = q->search && *q->search ? q->search : NULL;
 
   size_t count = 0, children = 0;
   for (size_t i = 0; i < nr; ++i) {
-    if (!request_id_ok(requests[i].id)) continue;
-    Item *it = &items[count++];
-    memset(it, 0, sizeof *it);
-    it->session_ix = -1;
-    it->request_ix = (int)i;
-    (void)snprintf(it->unit.key, sizeof it->unit.key, "%s", requests[i].id);
-    (void)snprintf(it->unit.status, sizeof it->unit.status, "%s", requests[i].status);
-    (void)snprintf(it->unit.agent, sizeof it->unit.agent, "%s", requests[i].root);
-    it->unit.managed = 1;
-    it->unit.has_request = 1;
-    snprintf(it->unit.request_id,sizeof it->unit.request_id,"%s",requests[i].id);
-    snprintf(it->unit.run_id,sizeof it->unit.run_id,"%s",requests[i].run);
-    it->unit.created_ms = rf_iso_ms(requests[i].received);
-    it->unit.updated = it->unit.created_ms / 1000;
-    Lookup *slot = lookup(keys, capacity_keys, it->unit.key);
-    if (!slot->key) *slot = (Lookup){it->unit.key, (int)count - 1};
-    if (requests[i].run[0]) {
-      slot = lookup(runs, capacity_runs, requests[i].run);
-      if (!slot->key) *slot = (Lookup){requests[i].run, (int)i};
+    const RFCatalogRequest *r = &requests[i];
+    if (!request_id_ok(r->id)) continue;
+    Item *it = &items[count];
+    it->key = r->id;
+    it->request = r;
+    it->managed = 1;
+    it->status = r->status;
+    it->agent = r->root;
+    it->run = r->run;
+    Lookup *slot = lookup(keys, capacity_keys, it->key);
+    if (!slot->key) *slot = (Lookup){it->key, (int)count};
+    ++count;
+    if (*r->run) {
+      slot = lookup(runs, capacity_runs, r->run);
+      if (!slot->key) *slot = (Lookup){r->run, (int)i};
     }
   }
+  /* Classify groups before applying scope: an unmarked root can collide
+   * with a request or managed root, and a child can attach to a Pi unit. */
   for (size_t i = 0; i < ns; ++i) {
-    const RFSession *s = &sessions[i];
-    char key[RF_OPERATION_SIZE];
-    int managed = s->m_kind[0] || s->m_run[0] || s->m_request[0];
-    int ix = -1;
-    if (s->m_request[0]) (void)snprintf(key, sizeof key, "%s", s->m_request);
-    else if (s->m_run[0]) {
-      (void)snprintf(key, sizeof key, "%s", s->m_run);
-      Lookup *run = lookup(runs, capacity_runs, s->m_run);
-      if (run->key) (void)snprintf(key, sizeof key, "%s", requests[run->index].id);
-    } else (void)snprintf(key, sizeof key, "%s", s->key);
+    const RFCatalogSession *s = &sessions[i];
+    int managed = managed_session(s);
     if (managed && !s->is_root) {
-      PendingChild *pc = &pending[children++];
-      pc->session_ix = (int)i;
-      memcpy(pc->parent, key, strlen(key) + 1);
+      pending[children++].session = s;
       continue;
     }
+    const char *key = group_key(s, runs, capacity_runs, requests);
     Lookup *slot = lookup(keys, capacity_keys, key);
-    if (slot->key) ix = slot->index;
-    if (ix < 0) {
-      ix = (int)count++;
-      Item *it = &items[ix];
-      memset(it, 0, sizeof *it);
-      it->session_ix = -1;
-      it->request_ix = -1;
-      (void)snprintf(it->unit.key, sizeof it->unit.key, "%s", key);
-      *slot = (Lookup){it->unit.key, ix};
+    if (!slot->key) {
+      items[count].key = key;
+      *slot = (Lookup){key, (int)count};
+      ++count;
     }
-    Item *it = &items[ix];
-    it->unit.managed = it->unit.managed || managed;
-    if (it->session_ix < 0 || sessions[it->session_ix].modified < s->modified)
-      it->session_ix = (int)i;
-    if (it->session_ix == (int)i) {
-      (void)snprintf(it->unit.session_key, sizeof it->unit.session_key, "%s", s->key);
-      if (!it->unit.has_request) snprintf(it->unit.request_id,sizeof it->unit.request_id,"%s",s->m_request);
-      if (*s->m_run) snprintf(it->unit.run_id,sizeof it->unit.run_id,"%s",s->m_run);
+    Item *it = &items[slot->index];
+    it->managed |= managed;
+    if (!it->session || it->session->modified < s->modified) {
+      it->session = s;
+      if (*s->m_run) it->run = s->m_run;
+      if (managed && *s->m_agent) it->agent = s->m_agent;
     }
-    if (managed) {
-      if (!it->unit.status[0] && s->m_status[0])
-        (void)snprintf(it->unit.status, sizeof it->unit.status, "%s", s->m_status);
-      if (it->session_ix == (int)i && s->m_agent[0])
-        (void)snprintf(it->unit.agent, sizeof it->unit.agent, "%s", s->m_agent);
-    }
-    it->unit.unread = it->unit.unread || s->unread;
+    if (managed && (!it->status || !*it->status) && *s->m_status) it->status = s->m_status;
+    it->unread = it->unread || s->unread;
   }
-  /* Drop children that the query or unread filter removes. */
-  size_t kept = 0;
   for (size_t c = 0; c < children; ++c) {
-    PendingChild *pc = &pending[c];
-    /* Modified order often places a child before its parent. */
-    Lookup *slot = lookup(keys, capacity_keys, pc->parent);
+    const RFCatalogSession *s = pending[c].session;
+    const char *key = group_key(s, runs, capacity_runs, requests);
+    Lookup *slot = lookup(keys, capacity_keys, key);
     if (!slot->key) continue;
-    const RFSession *child = &sessions[pc->session_ix];
-    if (!match_session(child, query) || (q->unread && !child->unread)) continue;
     Item *parent = &items[slot->index];
-    parent->unit.unread |= child->unread;
+    if (!in_scope(parent, q->scope) || (q->unread && !s->unread) || !match_session(s, query)) continue;
+    parent->unread |= s->unread;
     if (parent->child_count++) pending[parent->last_child].next = c;
     else parent->first_child = c;
     parent->last_child = c;
-    ++kept;
   }
-  children = kept;
 
-  size_t visible = 0;
+  size_t visible = 0, kept_children = 0;
+  int sorted = 1, oldest = q->sort == RF_SORT_OLDEST;
   for (size_t i = 0; i < count; ++i) {
     Item *it = &items[i];
-    const RFSession *s = it->session_ix >= 0 ? &sessions[it->session_ix] : NULL;
-    const RFRequest *r = it->request_ix >= 0 ? &requests[it->request_ix] : NULL;
-    if (q->scope == RF_SCOPE_PI && it->unit.managed) continue;
-    if (q->scope == RF_SCOPE_MANAGED && !it->unit.managed) continue;
-    if (q->unread && !it->unit.unread) continue;
-    if (query) {
-      int hit = match_session(s, query) || lower_contains(r ? r->goal : NULL, query);
-      /* Only matching children were linked above. */
-      if (!hit && !it->child_count) continue;
-    }
-    it->unit.has_session = !!s;
-    if (s) {
-      it->unit.updated = 0;
-      update_preview(&it->unit, s);
-      snprintf(it->unit.participant, sizeof it->unit.participant, "%s",
-               s->m_kind[0] ? s->m_kind : s->j_root[0] ? s->j_root : "Pi");
-      if (!r && s->j_status[0]) snprintf(it->unit.status, sizeof it->unit.status, "%s", s->j_status);
-      if (!it->unit.created_ms) it->unit.created_ms = rf_iso_ms(s->j_received);
-      if (!it->unit.created_ms) it->unit.created_ms = rf_iso_ms(s->d_first);
-    }
-    if (r && r->goal[0])
-      (void)snprintf(it->unit.title, sizeof it->unit.title, "%s", r->goal);
-    else if (s)
-      (void)snprintf(it->unit.title, sizeof it->unit.title, "%s", s->title);
-    if (!it->unit.title[0])
-      (void)snprintf(it->unit.title, sizeof it->unit.title, "(untitled)");
-    order[visible++] = (Ordered){it, q->sort};
+    if (!in_scope(it, q->scope) || (q->unread && !it->unread)) continue;
+    if (query && !it->child_count && !match_session(it->session, query) &&
+        !lower_contains(it->request ? it->request->goal : NULL, query)) continue;
+    int64_t created = creation_time(it);
+    order[visible] = (Ordered){it, created, sort_time_ms(created, it->session)};
+    if (sorted && visible && compare_order(&order[visible-1], &order[visible], oldest) > 0) sorted = 0;
+    ++visible;
+    kept_children += it->child_count;
   }
-  qsort(order, visible, sizeof *order, compare_order);
-  if (visible) {
-    model->units = calloc(visible, sizeof *model->units);
-    if (!model->units) goto nomem;
-  }
-  if (children) {
-    model->children = calloc(children, sizeof *model->children);
-    if (!model->children) goto nomem;
-  }
+  if (!sorted) qsort(order, visible, sizeof *order, oldest ? compare_oldest : compare_newest);
+  if (visible && !(model->units = calloc(visible, sizeof *model->units))) goto done;
+  if (kept_children && !(model->children = calloc(kept_children, sizeof *model->children))) goto done;
   for (size_t u = 0; u < visible; ++u) {
-    Item *it = order[u].item;
-    size_t parent = model->count++;
-    model->units[parent] = it->unit;
-    if (!it->child_count || !model->children) continue;
+    const Item *it = order[u].item;
+    write_unit(&model->units[u], &order[u]);
     for (size_t n = 0, c = it->first_child; n < it->child_count; ++n, c = pending[c].next) {
-      RFUnitChild *row = &model->children[model->children_count++];
-      row->unit = (int)parent;
-      const RFSession *child_session = &sessions[pending[c].session_ix];
-      row->depth = child_session->depth ? child_session->depth : 1;
-      snprintf(row->participant, sizeof row->participant, "%s", child_session->m_kind);
-      snprintf(row->agent, sizeof row->agent, "%s", child_session->m_agent);
-      update_preview(&model->units[row->unit], child_session);
-      snprintf(row->key, sizeof row->key, "%s", child_session->key);
-      snprintf(row->title, sizeof row->title, "%s", child_session->title);
+      const RFCatalogSession *child = pending[c].session;
+      write_child(&model->children[model->children_count++], (int)u, child);
+      update_preview(&model->units[u], child);
     }
   }
+  model->count = visible;
+  rc = SQLITE_OK;
+done:
   free(keys); free(runs); free(order); free(pending); free(items);
+  if (rc != SQLITE_OK) rf_session_clear(model);
+  return rc;
+}
+
+int rf_session_refresh(RFStore *store, const RFSessionQuery *query, RFSessionModel *model)
+{
+  if (!query || !model) return SQLITE_TOOBIG;
+  RFSessionCatalog catalog;
+  /* Pi still needs request IDs and the run map to resolve key collisions,
+   * but can never emit the payload of a request-backed (managed) group. */
+  int rc = rf_store_session_catalog(store, query->search && *query->search,
+                                    query->scope != RF_SCOPE_PI, &catalog);
+  if (rc == SQLITE_OK) {
+    rc = build_catalog(catalog.sessions, catalog.ns, catalog.requests, catalog.nr, query, model);
+    rf_store_session_catalog_clear(&catalog);
+  }
+  return rc;
+}
+
+/* Full C rows use the same builder, without copying their text. Validate the
+ * fixed arrays before borrowing them, including for callers outside SQLite. */
+#define VIEW(field) do { \
+  if (!memchr(s->field, 0, sizeof s->field)) return SQLITE_CORRUPT; \
+  out->field = s->field; \
+} while (0)
+
+static int session_view(const RFSession *s, RFCatalogSession *out, int searching)
+{
+  VIEW(key); VIEW(title); VIEW(prompt); VIEW(answer);
+  VIEW(m_status); VIEW(m_kind); VIEW(m_agent); VIEW(m_run); VIEW(m_request);
+  VIEW(j_status); VIEW(j_root); VIEW(j_received); VIEW(d_first);
+  out->cwd = out->goal = "";
+  if (searching) { VIEW(cwd); VIEW(goal); }
+  out->modified = s->modified;
+  out->unread = s->unread;
+  out->is_root = s->is_root;
+  out->depth = s->depth;
+  out->has_entries = s->has_entries;
   return SQLITE_OK;
-nomem:
-  free(keys); free(runs); free(order); free(pending); free(items);
-  rf_session_clear(model);
-  return SQLITE_NOMEM;
+}
+
+static int request_view(const RFRequest *s, RFCatalogRequest *out)
+{
+  VIEW(id); VIEW(status); VIEW(received); VIEW(run); VIEW(goal); VIEW(root);
+  return SQLITE_OK;
+}
+#undef VIEW
+
+// @relation(RF-SW-HELM-009, scope=line, role=Implementation)
+int rf_session_build(const RFSession *sessions, size_t ns,
+                     const RFRequest *requests, size_t nr,
+                     const RFSessionQuery *q, RFSessionModel *model)
+{
+  if (!model || !q || !rf_catalog_size_ok(ns, nr)) return SQLITE_TOOBIG;
+  if ((ns && !sessions) || (nr && !requests)) return SQLITE_MISUSE;
+  RFCatalogSession *ss = ns ? malloc(ns * sizeof *ss) : NULL;
+  RFCatalogRequest *rr = nr ? malloc(nr * sizeof *rr) : NULL;
+  int rc = (ns && !ss) || (nr && !rr) ? SQLITE_NOMEM : SQLITE_OK;
+  for (size_t i = 0; rc == SQLITE_OK && i < ns; ++i)
+    rc = session_view(&sessions[i], &ss[i], q->search && *q->search);
+  for (size_t i = 0; rc == SQLITE_OK && i < nr; ++i)
+    rc = request_view(&requests[i], &rr[i]);
+  if (rc == SQLITE_OK) rc = build_catalog(ss, ns, rr, nr, q, model);
+  else if (rc == SQLITE_NOMEM) rf_session_clear(model);
+  free(ss);
+  free(rr);
+  return rc;
 }
 
 static int rf_session_cancellable_status(const char *status, int cancel)

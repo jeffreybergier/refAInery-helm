@@ -1,4 +1,5 @@
 #include "store.h"
+#include "session_catalog.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -687,6 +688,163 @@ int rf_store_requests_all(RFStore *store, RFRequest *rows, size_t limit,
     if (rc == SQLITE_OK) ++*count;
   }
   return finish(stmt, rc);
+}
+
+/* Only the catalog's variable-length text goes into this arena. Empty
+ * strings cost no space, and pointers stay valid as new chunks are added. */
+struct RFCatalogChunk {
+  struct RFCatalogChunk *next;
+  size_t used;
+  char text[16384];
+};
+
+void rf_store_session_catalog_clear(RFSessionCatalog *catalog)
+{
+  while (catalog->arena) {
+    struct RFCatalogChunk *chunk = catalog->arena;
+    catalog->arena = chunk->next;
+    free(chunk);
+  }
+  free(catalog->sessions);
+  free(catalog->requests);
+  *catalog = (RFSessionCatalog){0};
+}
+
+static int catalog_text(sqlite3_stmt *stmt, int column, size_t cap,
+                        RFSessionCatalog *catalog, const char **out)
+{
+  const unsigned char *src = sqlite3_column_text(stmt, column);
+  if (!src) return sqlite3_errcode(sqlite3_db_handle(stmt)) == SQLITE_NOMEM
+                    ? SQLITE_NOMEM : SQLITE_CORRUPT;
+  size_t n = (size_t)sqlite3_column_bytes(stmt, column);
+  if (!n) { *out = ""; return SQLITE_OK; }
+  struct RFCatalogChunk *chunk = catalog->arena;
+  if (n >= cap || n >= sizeof chunk->text || memchr(src, 0, n)) return SQLITE_CORRUPT;
+  if (!chunk || n + 1 > sizeof chunk->text - chunk->used) {
+    chunk = malloc(sizeof *chunk);
+    if (!chunk) return SQLITE_NOMEM;
+    chunk->next = catalog->arena;
+    chunk->used = 0;
+    catalog->arena = chunk;
+  }
+  *out = memcpy(chunk->text + chunk->used, src, n + 1);
+  chunk->used += n + 1;
+  return SQLITE_OK;
+}
+
+#define CATALOG_TEXT(type, field, col) do { \
+  int text_rc = catalog_text(stmt, col, sizeof ((type *)0)->field, catalog, &row->field); \
+  if (text_rc != SQLITE_OK) return text_rc; \
+} while (0)
+
+static int catalog_session(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
+                           RFCatalogSession *row, int searching)
+{
+  CATALOG_TEXT(RFSession, key, 0);
+  CATALOG_TEXT(RFSession, title, 1);
+  row->modified = sqlite3_column_int64(stmt, 2);
+  row->unread = sqlite3_column_int(stmt, 3);
+  CATALOG_TEXT(RFSession, prompt, 4);
+  CATALOG_TEXT(RFSession, answer, 5);
+  CATALOG_TEXT(RFSession, m_status, 6);
+  CATALOG_TEXT(RFSession, m_kind, 7);
+  CATALOG_TEXT(RFSession, m_agent, 8);
+  CATALOG_TEXT(RFSession, m_run, 9);
+  CATALOG_TEXT(RFSession, m_request, 10);
+  row->is_root = sqlite3_column_int(stmt, 11);
+  row->depth = sqlite3_column_int(stmt, 12);
+  CATALOG_TEXT(RFSession, j_status, 13);
+  CATALOG_TEXT(RFSession, j_root, 14);
+  CATALOG_TEXT(RFSession, j_received, 15);
+  CATALOG_TEXT(RFSession, d_first, 16);
+  row->has_entries = sqlite3_column_int(stmt, 17);
+  row->cwd = row->goal = "";
+  if (searching) {
+    CATALOG_TEXT(RFSession, cwd, 18);
+    CATALOG_TEXT(RFSession, goal, 19);
+  }
+  return SQLITE_OK;
+}
+
+static int catalog_request(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
+                           RFCatalogRequest *row, int details)
+{
+  CATALOG_TEXT(RFRequest, id, 0);
+  CATALOG_TEXT(RFRequest, run, 1);
+  row->status = row->received = row->goal = row->root = "";
+  if (details) {
+    CATALOG_TEXT(RFRequest, status, 2);
+    CATALOG_TEXT(RFRequest, received, 3);
+    CATALOG_TEXT(RFRequest, goal, 4);
+    CATALOG_TEXT(RFRequest, root, 5);
+  }
+  return SQLITE_OK;
+}
+#undef CATALOG_TEXT
+
+#define CATALOG_SESSIONS "SELECT key,title,modified,unread,prompt,answer,m_status,m_kind," \
+  "m_agent,m_run,m_request,is_root,depth,j_status,j_root,j_received,d_first," \
+  "EXISTS(SELECT 1 FROM entries WHERE module=2 AND thread=sessions.key)"
+#define CATALOG_ORDER " FROM sessions ORDER BY modified DESC,key"
+
+static int catalog_read(RFStore *store, int searching, int request_details, RFSessionCatalog *catalog)
+{
+  sqlite3_stmt *stmt = NULL;
+  int rc = SQLITE_OK;
+  if (catalog->ns) {
+    rc = sqlite3_prepare_v2(store->db, searching ? CATALOG_SESSIONS ",cwd,goal" CATALOG_ORDER
+                                               : CATALOG_SESSIONS CATALOG_ORDER, -1, &stmt, NULL);
+    size_t i = 0;
+    while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+      if (i == catalog->ns) { rc = SQLITE_CORRUPT; break; }
+      rc = catalog_session(stmt, catalog, &catalog->sessions[i++], searching);
+    }
+    if (rc == SQLITE_DONE && i != catalog->ns) rc = SQLITE_CORRUPT;
+    rc = finish(stmt, rc);
+  }
+  if (rc == SQLITE_OK && catalog->nr) {
+    rc = sqlite3_prepare_v2(store->db, request_details ?
+      "SELECT id,run,status,received,goal,root FROM requests ORDER BY id" :
+      "SELECT id,run FROM requests ORDER BY id", -1, &stmt, NULL);
+    size_t i = 0;
+    while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+      if (i == catalog->nr) { rc = SQLITE_CORRUPT; break; }
+      rc = catalog_request(stmt, catalog, &catalog->requests[i++], request_details);
+    }
+    if (rc == SQLITE_DONE && i != catalog->nr) rc = SQLITE_CORRUPT;
+    rc = finish(stmt, rc);
+  }
+  return rc;
+}
+#undef CATALOG_ORDER
+#undef CATALOG_SESSIONS
+
+int rf_store_session_catalog(RFStore *store, int searching, int request_details,
+                             RFSessionCatalog *catalog)
+{
+  *catalog = (RFSessionCatalog){0};
+  /* Keep the count statement open through both reads to hold one deferred
+   * snapshot, including when called inside an existing transaction. */
+  sqlite3_stmt *count = NULL;
+  int rc = sqlite3_prepare_v2(store->db, "SELECT (SELECT count(*) FROM sessions),"
+    "(SELECT count(*) FROM requests)", -1, &count, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_step(count);
+  if (rc == SQLITE_ROW) {
+    uint64_t ns = (uint64_t)sqlite3_column_int64(count, 0);
+    uint64_t nr = (uint64_t)sqlite3_column_int64(count, 1);
+    if (!rf_catalog_size_ok(ns, nr)) rc = SQLITE_TOOBIG;
+    else {
+      catalog->ns = (size_t)ns;
+      catalog->nr = (size_t)nr;
+      if (ns) catalog->sessions = malloc((size_t)ns * sizeof *catalog->sessions);
+      if (nr) catalog->requests = malloc((size_t)nr * sizeof *catalog->requests);
+      if ((ns && !catalog->sessions) || (nr && !catalog->requests)) rc = SQLITE_NOMEM;
+      else rc = catalog_read(store, searching, request_details, catalog);
+    }
+  } else if (rc == SQLITE_DONE) rc = SQLITE_CORRUPT;
+  rc = finish(count, rc);
+  if (rc != SQLITE_OK) rf_store_session_catalog_clear(catalog);
+  return rc;
 }
 
 int rf_store_entry_meta(RFStore *store, RFModule module, const char *thread,

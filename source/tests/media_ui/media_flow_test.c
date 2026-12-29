@@ -699,12 +699,20 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
     assert(!app_layer(app) && app->leaf==depth);
   }
   activate_control(app,ELEM_MEDIA_NOW);
+  app->media_next_poll=SDL_GetTicks();
+  media_update(app);
+  const int64_t paused_at=view.position_ms;
   const double steps[]={1.25,1.5,1.75,2.,2.25,2.5,2.75,3.,.5,.75,1.,1.25,1.5,1.75,2.};
   for (size_t i=0;i<SDL_arraysize(steps);++i) {
     tap_player_control(app,ELEM_PLAYER_RATE);
+    app->dirty=0; /* The tap has already been painted before acknowledgement. */
     rf_media_host_pump(0);
     rf_media_session_view(session,&view);
     assert(view.rate==steps[i]);
+    assert(view.state==RF_MEDIA_SESSION_PAUSED && view.position_ms==paused_at);
+    app->media_next_poll=SDL_GetTicks();
+    media_update(app);
+    assert(app->dirty); /* A rate-only acknowledgement must repaint the label. */
   }
   reject_fast_rate=RF_MEDIA_DENIED;
   tap_player_control(app,ELEM_PLAYER_RATE);

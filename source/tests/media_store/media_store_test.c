@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Test double for opaque, independently durable platform records. Deliberately
@@ -257,6 +259,13 @@ static void large_playlist_reads_stay_indexed(RFMediaStore *writer, RFMediaStore
 
   int work=0, count=0;
   RFMediaRow projected;
+  /* Cache the legacy query first. An already open reader must switch plans
+   * when the other connection publishes the complete set. */
+  assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK && !projected.device_count);
+  assert(rf_media_store_video_count(reader,&playlist.key,&count)==RF_MEDIA_OK && count==MEMBERS-MEMBERS/20);
+  assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
+  /* Exclude SQLite's one-time schema reload from steady-state work bounds. */
+  assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK && !projected.device_count);
   sqlite3_progress_handler(db,1,count_step,&work);
   assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&projected)==RF_MEDIA_OK && !projected.device_count);
   assert(work<250); /* No local copies: don't touch the membership range. */
@@ -403,8 +412,89 @@ static void recover_after_projection_loss(RFMediaDisk *disk)
 }
 // @relation(RF-SWT-MEDIA-HELM-007, RF-SWT-MEDIA-HELM-009, RF-SWT-MEDIA-HELM-010, RF-SWT-MEDIA-HELM-013, RF-SWT-MEDIA-HELM-029, scope=range_end)
 
-int main(void)
+static void legacy_catalog_reads_during_writer_lock(RFMediaDisk *disk)
 {
+  char path[] = "/tmp/helm-media-upgrade-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && close(fd)==0);
+  RFStore db, ui, peer;
+  RFMediaStore *writer=NULL, *reader=NULL;
+  assert(rf_store_open(&db,path)==SQLITE_OK);
+  assert(rf_media_store_open(&writer,&db,disk)==RF_MEDIA_OK);
+  /* cffe061 has the same payload/checkpoint schema and only the two full
+   * indexes. Remove the three optional indexes before seeding real rows. */
+  assert(sqlite3_exec(db.db,"DROP INDEX IF EXISTS media_video_seek_v1;"
+    "DROP INDEX IF EXISTS media_video_item_v1; DROP INDEX IF EXISTS media_playable_v1;",
+    NULL,NULL,NULL)==SQLITE_OK);
+  RFMediaRow playlist={.key={"rec","queue"}};
+  RFMediaRow item={.key={"rec","video"}};
+  RFMediaRow first={.key={"rec","first"},.playlist=playlist.key,.entry.label.item=item.key};
+  RFMediaRow second=first;
+  second.key=key("rec","second");
+  second.ordinal=2;
+  RFMediaRow placeholder={.key={"rec","placeholder"},.playlist=playlist.key,.ordinal=1};
+  RFMediaRow copy={.key=item.key,.device_playable=1,.entry.copy={.item=item.key,
+    .representation={"rec","file"},.revision="old-local",.mime="video/mp4",.bytes=400}};
+  RFMediaChange rows[]={put(RF_MEDIA_PLAYLISTS,&playlist),put(RF_MEDIA_ITEMS,&item),
+    put(RF_MEDIA_OCCURRENCES,&first),put(RF_MEDIA_OCCURRENCES,&second),
+    put(RF_MEDIA_OCCURRENCES,&placeholder),put(RF_MEDIA_DEVICE_COPIES,&copy)};
+  assert(rf_media_store_apply(writer,rows,sizeof rows/sizeof *rows,"legacy-checkpoint")==RF_MEDIA_OK);
+  rf_media_store_close(writer);
+  rf_store_close(&db);
+
+  assert(rf_store_open(&ui,path)==SQLITE_OK);
+  assert(rf_store_open(&db,path)==SQLITE_OK);
+  assert(rf_store_open(&peer,path)==SQLITE_OK);
+  assert(sqlite3_exec(peer.db,"BEGIN IMMEDIATE",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_media_store_open(&writer,&db,disk)==RF_MEDIA_OK);
+  assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_BUSY);
+  RFMediaResult rc=rf_media_store_open(&reader,&ui,NULL);
+  if (rc!=RF_MEDIA_OK) fprintf(stderr,"legacy reader open while writer holds WAL: %d\n",rc);
+  assert(rc==RF_MEDIA_OK && reader);
+  for (int i=0;i<4;++i) {
+    RFMediaQuery q={.table=RF_MEDIA_PLAYLISTS};
+    RFMediaCursor cursor={0};
+    RFMediaRow row;
+    size_t count=0;
+    assert(rf_media_store_page(reader,&q,NULL,&row,1,&count,&cursor)==RF_MEDIA_OK && count==1);
+    assert(!strcmp(row.key.id,"queue") && row.device_count==2);
+    assert(rf_media_store_get(reader,RF_MEDIA_PLAYLISTS,&playlist.key,&row)==RF_MEDIA_OK && row.device_count==2);
+    int total=0, loaded=0;
+    RFMediaVideo video;
+    assert(rf_media_store_video_count(reader,&playlist.key,&total)==RF_MEDIA_OK && total==2);
+    assert(rf_media_store_video_window(reader,&playlist.key,NULL,1,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
+    assert(video.playable && !strcmp(video.occurrence.id,"second"));
+    if (i==0) {
+      assert(sqlite3_exec(peer.db,"COMMIT; CREATE INDEX media_video_seek_v1 ON "
+        "media_rows_v1(parent_scope,parent_id,seek,item_id) WHERE kind=1 AND item_id<>'';",
+        NULL,NULL,NULL)==SQLITE_OK); /* partially upgraded */
+    } else if (i==1) {
+      assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
+      assert(rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK);
+    } else if (i==2) {
+      assert(sqlite3_exec(peer.db,"DROP INDEX media_playable_v1",NULL,NULL,NULL)==SQLITE_OK);
+    }
+  }
+  sqlite3_stmt *checkpoint=NULL;
+  assert(sqlite3_prepare_v2(peer.db,"SELECT token FROM media_checkpoint_v1 WHERE slot=1",-1,&checkpoint,NULL)==SQLITE_OK);
+  assert(sqlite3_step(checkpoint)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(checkpoint,0),"legacy-checkpoint"));
+  sqlite3_finalize(checkpoint);
+  rf_media_store_close(reader);
+  rf_media_store_close(writer);
+  rf_store_close(&db);
+  rf_store_close(&peer);
+  rf_store_close(&ui);
+  assert(unlink(path)==0);
+}
+
+#include "media_open_bench.h"
+
+int main(int argc,char **argv)
+{
+  if (argc==2 && !strcmp(argv[1],"--bench-open")) { bench_media_open(); return 0; }
+  assert(argc==1);
+  RFMediaDisk disk = {0};
+  legacy_catalog_reads_during_writer_lock(&disk);
   char path[] = "/tmp/helm-media-store-XXXXXX";
   int fd = mkstemp(path);
   assert(fd >= 0 && close(fd) == 0);
@@ -412,9 +502,9 @@ int main(void)
   assert(rf_store_open(&writer_db, path) == SQLITE_OK);
   assert(rf_store_open(&reader_db, path) == SQLITE_OK);
   RFMediaStore *writer = NULL, *reader = NULL;
-  RFMediaDisk disk = {0};
-  assert(rf_media_store_open(&reader, &reader_db, NULL) == RF_MEDIA_OK);
+  assert(rf_media_store_open(&reader, &reader_db, NULL) == RF_MEDIA_MISSING && !reader);
   assert(rf_media_store_open(&writer, &writer_db, &disk) == RF_MEDIA_OK);
+  assert(rf_media_store_open(&reader, &reader_db, NULL) == RF_MEDIA_OK);
   snapshots_are_atomic_and_leave_device_state(writer, reader, &disk);
   keyset_uses_complete_key_for_ties(writer);
   queue_joins_local_revision_and_projected_view(writer, reader);

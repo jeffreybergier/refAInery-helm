@@ -1106,6 +1106,63 @@ static void podcast_play_and_rejection(App *app,const char *dbpath)
   sqlite3_finalize(s);
 }
 
+static void catalog_attach_respects_cached_denial(const char *state,int lock_reader)
+{
+  App *app=calloc(1,sizeof *app);
+  assert(app);
+  RFNocProfile profile={0};
+  assert(snprintf(profile.db,sizeof profile.db,"%s/startup-%d.sqlite",state,lock_reader)<(int)sizeof profile.db);
+  assert(rf_store_open(&app->store,profile.db)==SQLITE_OK);
+  RFMediaDisk *disk=NULL;
+  RFMediaStore *writer=NULL;
+  assert(rf_media_disk_open(&disk,"startup-ui")==RF_MEDIA_OK);
+  assert(rf_media_store_open(&writer,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaRow playlist={.key={"rec","ytp_denied"},.entry.label.title="Not visible after rejection"};
+  RFMediaChange change={RF_MEDIA_PLAYLISTS,playlist.key,0,&playlist};
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  rf_media_store_close(writer);
+  rf_media_disk_close(disk);
+  assert(rf_store_pref_set(&app->store,"media-auth-v1","none")==SQLITE_OK);
+  if (lock_reader) assert(sqlite3_exec(app->store.db,"PRAGMA journal_mode=DELETE",NULL,NULL,NULL)==SQLITE_OK);
+  RFStore peer={0};
+  assert(rf_store_connect(&peer,profile.db)==SQLITE_OK);
+  if (!lock_reader) assert(sqlite3_exec(peer.db,"BEGIN IMMEDIATE",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_media_worker_open(&app->media_worker,&profile,"startup-ui")==RF_MEDIA_OK);
+  rf_media_worker_foreground(app->media_worker,0);
+  if (lock_reader) {
+    /* An exclusive rollback-journal lock also blocks reads. Take it after
+     * the worker publishes readiness but before the UI's first poll. */
+    for (int n=0;n<300 && !rf_media_worker_status(app->media_worker).catalog_ready;++n) SDL_Delay(10);
+    assert(rf_media_worker_status(app->media_worker).catalog_ready);
+    assert(sqlite3_exec(peer.db,"BEGIN EXCLUSIVE",NULL,NULL,NULL)==SQLITE_OK);
+    media_update(app);
+    assert(!app->media_store && app->media_open_error==RF_MEDIA_BUSY);
+    assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
+  }
+  RFMediaPane *view=calloc(1,sizeof *view);
+  assert(view);
+  view->table=RF_MEDIA_PLAYLISTS;
+  for (int n=0;n<300 && !app->media_store;++n) {
+    media_update(app);
+    media_rows_read(app,&app->panes[LIST],view);
+    assert(!view->count); /* No intermediate frame exposes the cached title. */
+    if (!app->media_store) SDL_Delay(10);
+  }
+  assert(app->media_store && app->media_status.access==RF_ACCESS_REJECTED);
+  RFMediaRow stored={0};
+  assert(rf_media_store_get(app->media_store,RF_MEDIA_PLAYLISTS,&playlist.key,&stored)==RF_MEDIA_OK);
+  assert(!strcmp(playlist.entry.label.title,stored.entry.label.title));
+  if (!lock_reader) assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
+  rf_store_close(&peer);
+  media_stop(app);
+  int drained=0;
+  for (int n=0;n<300 && !(drained=media_drain(app));++n) SDL_Delay(10);
+  assert(drained);
+  rf_store_close(&app->store);
+  free(view);
+  free(app);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
@@ -1129,6 +1186,8 @@ int main(int argc,char **argv)
   char dbpath[1024];
   assert(snprintf(dbpath,sizeof dbpath,"%s/cache.sqlite",state)<(int)sizeof dbpath);
   assert(mkdir(state,0700)==0);
+  catalog_attach_respects_cached_denial(state,0);
+  catalog_attach_respects_cached_denial(state,1);
   assert(rf_store_open(&app->store,dbpath)==SQLITE_OK);
   assert(rf_media_disk_open(&disk,"ui-fixture")==RF_MEDIA_OK);
   assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);

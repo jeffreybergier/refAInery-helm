@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define RF_STORE_BUSY_MS 500
 #define RF_ID_SIZE 1025
 #define RF_SMALL_SIZE 65
 #define RF_TITLE_SIZE 513
@@ -181,6 +182,9 @@ typedef struct {
 /* Optional stage tracer for boot diagnostics; NULL in normal runs. */
 extern void (*rf_store_trace)(const char *stage);
 int rf_store_open(RFStore *store, const char *path);
+/* Open a secondary connection after the owner initialized the core schema.
+ * Uses the existing journal mode and never runs schema setup or migrations. */
+int rf_store_connect(RFStore *store,const char *path);
 void rf_store_close(RFStore *store);
 int rf_store_begin(RFStore *store);
 int rf_store_commit(RFStore *store);

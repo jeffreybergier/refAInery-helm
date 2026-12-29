@@ -53,6 +53,14 @@ static const char *media_connection(const App *app)
   }
 }
 
+static const char *media_catalog_message(const App *app)
+{
+  if (app->media_worker && (app->media_open_error==RF_MEDIA_BUSY ||
+      (!app->media_open_error && (app->media_status.catalog_ready ||
+        app->media_status.connection==RF_MEDIA_CONNECTING)))) return "Loading media catalog…";
+  return "Media catalog unavailable";
+}
+
 // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static const struct { RFDestination route; const char *title; } media_menu[]={
   {LINK_REC_NEWS,"News"}, {LINK_REC_PODCASTS,"Podcasts"}, {LINK_REC_YOUTUBE,"YouTube"},
@@ -314,7 +322,7 @@ static void media_rows_read(App *app,Pane *p,RFMediaPane *v)
       v->resolved==RF_MEDIA_PENDING ? NULL : media_error(v->resolved));
     return;
   }
-  if (!app->media_store) { media_info(v,"Media catalog unavailable",media_connection(app)); return; }
+  if (!app->media_store) { media_info(v,media_catalog_message(app),media_connection(app)); return; }
   int denied=app->media_status.access==RF_ACCESS_REJECTED;
   if (denied && v->table!=RF_MEDIA_DEVICE_COPIES && v->table!=RF_MEDIA_DEVICE_JOBS && v->table!=RF_MEDIA_ITEMS)
     return;
@@ -838,7 +846,6 @@ static void media_start(App *app)
 #endif
   app->media_mounted=app->media_player_error==RF_MEDIA_OK;
 #endif
-  (void)rf_media_store_open(&app->media_store,&app->store,NULL);
   (void)rf_media_worker_open(&app->media_worker,profile,name);
   if (app->media_mounted) {
     app->media_player_error=rf_media_session_open(&app->media_session,media_observe,app);
@@ -888,6 +895,13 @@ static void media_update(App *app)
     RFMediaWorkerStatus status=rf_media_worker_status(app->media_worker);
     RFMediaWorkerStatus old=app->media_status;
     app->media_status=status;
+    /* Readiness and persisted access arrive in the same worker snapshot.
+     * Never attach a cached catalog before we know whether it was denied. */
+    if (!app->media_store && !app->background && status.catalog_ready &&
+        (app->media_open_error==RF_MEDIA_OK || app->media_open_error==RF_MEDIA_BUSY)) {
+      app->media_open_error=rf_media_store_open(&app->media_store,&app->store,NULL);
+      if (app->media_open_error!=RF_MEDIA_BUSY) media_invalidate(app);
+    }
     if (status.access==RF_ACCESS_REJECTED && old.access!=RF_ACCESS_REJECTED) media_forget_art(app);
     if (status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) {
       for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {

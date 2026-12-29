@@ -39,6 +39,21 @@ static void player_tap(App *app,int x,int y)
   route_pointer(app,2,x,y,1);
 }
 
+static void check_now_playing_icon(App *app,RFIcon expected)
+{
+  assert(app->media_recent);
+  SDL_Color accent=app->theme->brass;
+  for (int hover=0;hover<=1;hover++) {
+    /* Reset the cached tint so a previous player draw cannot satisfy this check. */
+    if (app->ui.icons[expected]) SDL_SetTextureColorMod(app->ui.icons[expected],0,0,0);
+    RFControls pass={.paint=&app->ui,.hover=hover ? ELEM_MEDIA_NOW : 0};
+    header_button(app,&pass,1,ELEM_MEDIA_NOW,"Now Playing");
+    Uint8 r,g,b;
+    assert(app->ui.icons[expected] && !SDL_GetTextureColorMod(app->ui.icons[expected],&r,&g,&b));
+    assert(r==accent.r && g==accent.g && b==accent.b);
+  }
+}
+
 static Uint8 player_bar_alpha(App *app)
 {
   draw(app);
@@ -441,6 +456,8 @@ static void navigate_and_play(App *app)
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
   assert(current.index==1 && current.count==2);
+  app->media_next_poll=SDL_GetTicks(); media_update(app);
+  check_now_playing_icon(app,RF_ICON_PLAY);
   advance_effects(app,SDL_GetTicks());
   app->animate_feedback=1;
   activate_control(app,ELEM_MEDIA_NOW);
@@ -470,6 +487,7 @@ static void navigate_and_play(App *app)
   assert(!media_recent(&current,current.recent_until));
   assert(current.recent_until-time(NULL)<=3600 && current.recent_until-time(NULL)>3590);
   app->media_next_poll=SDL_GetTicks(); media_update(app);
+  check_now_playing_icon(app,RF_ICON_PAUSE);
   RFControls rate={.find_id=ELEM_PLAYER_RATE};
   activate_control(app,ELEM_MEDIA_NOW);
   player_controls(app,&rate);
@@ -796,6 +814,7 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   media_update(app);
   rf_media_session_view(session,&view);
   assert(view.podcast && view.state==RF_MEDIA_SESSION_PAUSED);
+  check_now_playing_icon(app,RF_ICON_PAUSE);
   const RFMediaEntry *same_entry=view.entry;
   for (int i=0;i<3;++i) {
     const int modules[]={ELEM_MESS,ELEM_FLOOR,ELEM_REC};

@@ -69,10 +69,14 @@ static void header_button(App *app, RFControls *pass, int slot, int id, const ch
   int x = box.x+22+pass->dx, y = box.y+22;
   const RFTheme *t = app->theme;
   SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
-  SDL_Color ink = id == ELEM_FINISH || state != RF_STATE_NORMAL ? t->brass : t->dim;
+  SDL_Color ink = id == ELEM_BACK && state == RF_STATE_NORMAL ? t->dim : t->brass;
   if (state != RF_STATE_NORMAL) rf_icon(&app->ui,RF_ICON_DISC,x,y,bg);
-  RFIcon icon = id == ELEM_MEDIA_NOW ? RF_ICON_PLAY : id != ELEM_FINISH ? RF_ICON_CLOSE :
-                t == &rf_cleanroom ? RF_ICON_MOON : RF_ICON_SUN;
+  RFIcon icon = RF_ICON_CLOSE;
+  if (id == ELEM_FINISH) icon = t == &rf_cleanroom ? RF_ICON_MOON : RF_ICON_SUN;
+#ifdef RF_HELM_MEDIA
+  if (id == ELEM_MEDIA_NOW)
+    icon = app->media_state == RF_MEDIA_SESSION_PAUSED ? RF_ICON_PAUSE : RF_ICON_PLAY;
+#endif
   rf_icon(&app->ui,icon,x,y,ink);
 }
 

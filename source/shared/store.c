@@ -29,9 +29,9 @@
 #define ENTRY_COLUMNS2 \
   "m.media_kind,m.media_name,m.media_available,m.parts,m.reply_to,e.from_me," \
   "e.card,e.context,e.occurred_ms,e.failed FROM entries e"
-#define ENTRY_COLUMNS3 \
-  " LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread " \
-  "AND m.id=e.id WHERE e.module=?1 AND e.thread=?2"
+#define ENTRY_META \
+  " LEFT JOIN entry_meta m ON m.module=e.module AND m.thread=e.thread AND m.id=e.id"
+#define ENTRY_SCOPE " WHERE e.module=?1 AND e.thread=?2"
 
 static const char *const schema =
   "BEGIN;"
@@ -224,6 +224,26 @@ void rf_store_close(RFStore *store)
   store->db = NULL;
 }
 
+RFStoreVersion rf_store_version(RFStore *store)
+{
+  RFStoreVersion v={0};
+  sqlite3_stmt *q=NULL;
+  if (sqlite3_get_autocommit(store->db) &&
+      sqlite3_prepare_v2(store->db,"PRAGMA main.data_version",-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_step(q)==SQLITE_ROW) {
+    v.external=sqlite3_column_int64(q,0);
+    v.local=sqlite3_total_changes(store->db);
+    v.valid=1;
+  }
+  sqlite3_finalize(q);
+  return v;
+}
+
+int rf_store_same_version(RFStoreVersion a, RFStoreVersion b)
+{
+  return a.valid && b.valid && a.external==b.external && a.local==b.local;
+}
+
 int rf_store_begin(RFStore *store) { return exec(store, "BEGIN IMMEDIATE"); }
 int rf_store_commit(RFStore *store) { return exec(store, "COMMIT"); }
 int rf_store_rollback(RFStore *store) { return exec(store, "ROLLBACK"); }
@@ -361,17 +381,30 @@ static sqlite3_stmt *entry_lookup(RFStore *store, RFModule module, const char *t
   return q;
 }
 
-char *rf_store_body(RFStore *store, RFModule module, const char *thread,
-                    const char *root, const char *id)
+static char *store_body(RFStore *store,RFModule module,const char *thread,
+                        const char *root,const char *id,int reader)
 {
   sqlite3_stmt *q = entry_lookup(store, module, thread, root, id, 0);
   if (!q) return NULL;
   sqlite3_stmt *doc=doc_lookup(store,module,thread,id,module==RF_FLOOR ? 0 : -1,0);
-  const unsigned char *body = doc ? sqlite3_column_text(doc,1) : sqlite3_column_text(q,0);
-  char *copy = body ? sqlite3_mprintf("%s", body) : NULL;
+  /* An authorized structured FLOOR slot has no text. Distinguish it
+   * from a missing or redacted entry before handing a modal its token. */
+  int image=reader && module==RF_FLOOR && doc && sqlite3_column_type(doc,1)==SQLITE_NULL;
+  const unsigned char *body=doc ? sqlite3_column_text(doc,1) : sqlite3_column_text(q,0);
+  char *copy=image ? sqlite3_mprintf("%s","") : body ? sqlite3_mprintf("%s",body) : NULL;
   sqlite3_finalize(doc);
   sqlite3_finalize(q);
   return copy;
+}
+
+char *rf_store_body(RFStore *store,RFModule module,const char *thread,const char *root,const char *id)
+{
+  return store_body(store,module,thread,root,id,0);
+}
+
+char *rf_store_reader_body(RFStore *store,RFModule module,const char *thread,const char *root,const char *id)
+{
+  return store_body(store,module,thread,root,id,1);
 }
 
 long rf_store_position(RFStore *store, RFModule module, const char *thread,
@@ -1324,10 +1357,19 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
    * the sequence of cards within a single transcript line. */
   sqlite3_stmt *stmt = NULL;
   *count = 0;
-  const char *query = newest ? ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3
+  /* Skip deep FLOOR offsets in the covering order index. Joining entry
+   * metadata before OFFSET otherwise probes it for every skipped card. */
+  #define FLOOR_PAGE(order) \
+    "WITH page AS (SELECT rowid FROM entries e WHERE e.module=2 AND e.module=?1 AND e.thread=?2" \
+    " ORDER BY " order " LIMIT ?4 OFFSET ?3) " \
+    ENTRY_COLUMNS ENTRY_COLUMNS2 " JOIN page ON page.rowid=e.rowid" ENTRY_META " ORDER BY " order
+  const char *query;
+  if (offset>=RF_PAGE_MAX && (module==RF_FLOOR || newest))
+    query=newest ? FLOOR_PAGE("e.time ASC,e.id DESC") : FLOOR_PAGE("e.time DESC,e.id DESC");
+  else query=newest ? ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_META ENTRY_SCOPE
     " AND e.module=2 ORDER BY e.time ASC,e.id DESC LIMIT ?4 OFFSET ?3" :
-    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3
-    " ORDER BY e.time DESC,e.id DESC LIMIT ?4 OFFSET ?3";
+    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_META ENTRY_SCOPE " ORDER BY e.time DESC,e.id DESC LIMIT ?4 OFFSET ?3";
+  #undef FLOOR_PAGE
   int rc = window(store, query, module, thread, offset, limit, &stmt);
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFEntry *row = &rows[*count];
@@ -1537,7 +1579,7 @@ int rf_store_entry_get(RFStore *store, RFModule module, const char *thread,
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_COLUMNS3 " AND e.id=?3",
+    ENTRY_COLUMNS ENTRY_COLUMNS2 ENTRY_META ENTRY_SCOPE " AND e.id=?3",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 1, module);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, thread);

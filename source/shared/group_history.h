@@ -57,8 +57,10 @@ long rf_group_position(RFStore *store, const char *thread, int tier, const char 
 
 /* Sort keys before fetching bodies. Never sort the text of a long transcript. */
 #define GROUP_PAGE GROUP_CARDS ", page AS (SELECT * FROM cards ORDER BY "
-#define GROUP_BODY " LIMIT ?3 OFFSET ?4) SELECT p.time,p.uid,e.author,e.body,e.card,e.context,e.occurred_ms,e.failed," \
-  "p.thread,s.m_kind,s.m_agent FROM page p JOIN entries e ON e.rowid=p.rid LEFT JOIN sessions s ON s.key=p.thread ORDER BY "
+#define GROUP_BODY " LIMIT ?3 OFFSET ?4) SELECT p.time,p.uid,e.author," \
+  "CASE WHEN m.redacted THEN '[Message redacted]' ELSE e.body END,e.card,e.context,e.occurred_ms,e.failed," \
+  "p.thread,s.m_kind,s.m_agent,m.redacted FROM page p JOIN entries e ON e.rowid=p.rid" \
+  ENTRY_META " LEFT JOIN sessions s ON s.key=p.thread ORDER BY "
 int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
                     long offset, RFEntry *rows, size_t limit, size_t *count)
 {
@@ -75,7 +77,8 @@ int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
     memset(e,0,sizeof *e);
     rc = key(q,&e->key,e->id);
     if (rc==SQLITE_OK) rc = copy_column(q,2,e->author,sizeof e->author);
-    if (rc==SQLITE_OK) rc = preview(q,e);
+    e->redacted=sqlite3_column_int(q,11);
+    if (rc==SQLITE_OK) rc=e->redacted ? entry_preview(q,e) : preview(q,e);
     if (rc==SQLITE_OK) rc = copy_column(q,4,e->card,sizeof e->card);
     if (rc==SQLITE_OK) rc = copy_column(q,5,e->context,sizeof e->context);
     e->occurred_ms = sqlite3_column_int64(q,6);

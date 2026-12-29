@@ -1,36 +1,54 @@
-#include "text.h"
+#include "text_pixels.h"
+#include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 
-static CTTypesetterRef typesetter(const char *text, int size, int bold)
+static CFDictionaryRef font_attributes(int size, int face)
+{
+  /* Render thread only. Retain a bounded set of immutable face/size
+   * dictionaries, never a shaped line or user text. Measurement and paint
+   * still use exactly the same typesetter, fallback, and rounding as before. */
+  enum { SLOTS = 24 };
+  static struct { int size,face; CFDictionaryRef attrs; } cache[SLOTS];
+  static unsigned next;
+  face &= face & 4 ? 5 : 3;
+  for (unsigned i = 0; i < SLOTS; ++i)
+    if (cache[i].attrs && cache[i].size == size && cache[i].face == face) return cache[i].attrs;
+
+  CFStringRef name = face & 4 ? (face & 1 ? CFSTR("Courier-Bold") : CFSTR("Courier")) :
+    face & 2 ? (face & 1 ? CFSTR("HelveticaNeue-BoldItalic") : CFSTR("HelveticaNeue-Italic")) :
+    face & 1 ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue");
+  CTFontRef font = CTFontCreateWithName(name, (CGFloat)size, NULL);
+  if (!font) return NULL;
+  const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
+  const void *values[] = { font, kCFBooleanTrue };
+  CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 2,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFRelease(font);
+  if (!attrs) return NULL;
+  if (cache[next].attrs) CFRelease(cache[next].attrs);
+  cache[next].size = size;
+  cache[next].face = face;
+  cache[next].attrs = attrs;
+  next = (next + 1) % SLOTS;
+  return attrs;
+}
+
+static CTTypesetterRef typesetter(const char *text, int size, int face)
 {
   CFStringRef string = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
   if (!string) return NULL;
-  CFStringRef name = bold & 4 ? (bold & 1 ? CFSTR("Courier-Bold") : CFSTR("Courier")) :
-    bold & 2 ? (bold & 1 ? CFSTR("HelveticaNeue-BoldItalic") : CFSTR("HelveticaNeue-Italic")) :
-    bold & 1 ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue");
-  CTFontRef font = CTFontCreateWithName(name, (CGFloat)size, NULL);
-  CTTypesetterRef result = NULL;
-  if (font) {
-    const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
-    const void *values[] = { font, kCFBooleanTrue };
-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 2,
-      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (attrs) {
-      CFAttributedStringRef attributed = CFAttributedStringCreate(NULL, string, attrs);
-      if (attributed) {
-        result = CTTypesetterCreateWithAttributedString(attributed);
-        CFRelease(attributed);
-      }
-      CFRelease(attrs);
-    }
-    CFRelease(font);
-  }
+  CFDictionaryRef attrs = font_attributes(size, face);
+  CFAttributedStringRef attributed = attrs ? CFAttributedStringCreate(NULL, string, attrs) : NULL;
   CFRelease(string);
-  return result;
+  if (!attributed) return NULL;
+  CTTypesetterRef type = CTTypesetterCreateWithAttributedString(attributed);
+  CFRelease(attributed);
+  return type;
 }
 
 int rf_text_measure(const char *text, int size, int face)
@@ -77,38 +95,30 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   int height = step * lines + 2 * pad;
   width = rf_text_px(width, scale);
   size = rf_text_px(size, scale);
+  if (width <= 0 || height <= 0 || width > INT_MAX / (int)sizeof(Uint32)) return NULL;
+  int pitch = width * (int)sizeof(Uint32);
+  if (height > INT_MAX / pitch) return NULL;
   CTTypesetterRef type = typesetter(text, size, bold);
   if (!type) return NULL;
-  SDL_Surface *surface = SDL_CreateRGBSurface(0, width, height, 32,
-    0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
+  /* The zeroed raster already starts transparent. Keep the old Quartz
+   * bitmap layout and row pitch, with no extra clear or SDL surface. */
+  Uint32 *pixels = calloc((size_t)height, (size_t)pitch);
   SDL_Texture *texture = NULL;
-  if (surface && SDL_LockSurface(surface) == 0) {
+  if (pixels) {
     CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
     if (color) {
-      CGContextRef context = CGBitmapContextCreate(surface->pixels,
-        (size_t)width, (size_t)height, 8, (size_t)surface->pitch, color,
+      CGContextRef context = CGBitmapContextCreate(pixels,
+        (size_t)width, (size_t)height, 8, (size_t)pitch, color,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
       if (context) {
-        CGContextClearRect(context, CGRectMake(0, 0, width, height));
         paint(context, type, size, width, lines, height, step, pad, ink);
         CGContextRelease(context);
-        for (int y = 0; y < height; ++y) {
-          Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
-          for (int x = 0; x < width; ++x) line[x] = rf_straight_argb(line[x]);
-        }
-        rf_ink_bounds(bounds,surface->pixels,surface->pitch,width,height);
-        SDL_UnlockSurface(surface);
-        texture = SDL_CreateTextureFromSurface(renderer, surface);
-      } else {
-        SDL_UnlockSurface(surface);
+        texture = rf_text_upload(renderer, pixels, pitch, width, height, bounds);
       }
       CGColorSpaceRelease(color);
-    } else {
-      SDL_UnlockSurface(surface);
     }
+    free(pixels);
   }
-  SDL_FreeSurface(surface);
   CFRelease(type);
-  if (texture) (void)SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
   return texture;
 }

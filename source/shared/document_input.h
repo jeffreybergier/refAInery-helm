@@ -151,6 +151,10 @@ static void document_tick(App *app,Uint32 now)
   if (!d || d->serial!=tap.serial || app_layer(app) || app->background ||
       (*p->tap_event && !SDL_RectEquals(&p->tap_box,&d->box)) ||
       tap.id!=hit(app,tap.x,tap.y)) return;
+  /* A pinned layout can survive a vertical scroll or horizontal pan. The
+   * original run must still be under the pointer, not just in the arena. */
+  RFDocTap current=document_target(app,tap.x,tap.y,tap.id);
+  if (current.block!=tap.block || current.run!=tap.run || !current.serial) return;
   if (tap.run>=0 && d->runs[tap.run].url) {
     open_document_url(app,d->runs[tap.run].url);
   } else if (p->screen==DETAIL && tap.id>=ELEM_ROWS && !pane_layer(p)) {

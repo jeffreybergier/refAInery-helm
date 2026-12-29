@@ -142,8 +142,16 @@ static void check_podcast_routes(void)
 }
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
 
-int main(void)
+#include "reader_benchmark.h"
+#include "reader_layout_test.h"
+#include "floor_load_test.h"
+
+int main(int argc, char **argv)
 {
+  int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
+  int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
+  if (!reader_only && !(argc==2 && !strcmp(argv[1],"--reader-benchmark"))) check_floor_load(profile);
+  if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_routes();
   check_podcast_routes();
   RFRoute rec_route;
@@ -177,6 +185,27 @@ int main(void)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_after_hours;
+  if (argc==2 && !strcmp(argv[1],"--reader-benchmark")) {
+    reader_benchmark(app);
+    SDL_DestroyRenderer(app->renderer);
+    SDL_DestroyWindow(app->window);
+    free(app);
+    SDL_Quit();
+    return 0;
+  }
+  check_reader_layout(app);
+  check_reader_jump_and_failure(app);
+  const char *probe=reader_only && argc>2 ? argv[2] : NULL;
+  if (!probe || !strcmp(probe,"tap")) check_reader_scrolled_tap(app);
+  if (!probe || !strcmp(probe,"resize")) check_reader_resize_frontier();
+  if (!probe || !strcmp(probe,"blocks")) check_reader_large_blocks();
+  if (reader_only) {
+    SDL_DestroyRenderer(app->renderer);
+    SDL_DestroyWindow(app->window);
+    free(app);
+    SDL_Quit();
+    return 0;
+  }
   check_sliding_layer(app);
   /* A mixed label must not reuse a differently colored text texture. */
   rf_ui_begin(&app->ui, app->renderer, app->theme, 0, 3);
@@ -1361,14 +1390,27 @@ int main(void)
   RFMarkdown *card=&app->pane->reader.doc;
   CHECK(card->nblocks==3 && !strcmp(rf_md_copy(card,1),"Answer"));
   CHECK(card->blocks[2].code && !strcmp(rf_md_copy(card,2),"**literal**"));
+  reader_scroll(&app->pane->reader,app->width,app->height,0);
+  int card_runs=card->count;
+  unsigned card_serial=card->serial;
+  CHECK(card_runs>0);
   refresh_visible_detail(app);
-  CHECK(app->pane->reader.text && card->nblocks==3);
+  CHECK(app->pane->reader.text && card->nblocks==3 && card->count==card_runs && card->serial!=card_serial);
+  CHECK(!sqlite3_exec(app->store.db,
+    "UPDATE documents SET markdown='[Answer](https://example.invalid/updated)' "
+    "WHERE module=2 AND owner='root' AND id='a' AND slot=1",NULL,NULL,NULL));
+  refresh_visible_detail(app);
+  CHECK(app->pane->reader.text && !card->count && !strcmp(rf_md_copy(card,1),"Answer"));
+  reader_scroll(&app->pane->reader,app->width,app->height,0);
+  RFMarkdownRun *updated=card->runs+rf_md_first(card,card->blocks[1].row);
+  CHECK(updated->url && !strcmp(updated->url,"https://example.invalid/updated"));
   activate_control(app,ELEM_CLOSE_TEXT);
   // @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-007, scope=range_end)
   job.cancel = 1;
   CHECK(rf_store_request(&app->store, &job) == SQLITE_OK);
   refresh_visible_detail(app);
   CHECK(!app->pane->can_cancel && !app->pane->can_wrap);
+  for (int i=LIST;i<=LAST_DEPTH;i++) chat_clear(&app->panes[i]);
   rf_session_clear(&app->panes[LIST].smodel);
   rf_store_close(&app->store);
   rf_factory_clear(&app->factory);

@@ -87,7 +87,8 @@ build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
 build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
-build/render-loop-test: source/tests/render_loop_test.c $(GUI) $(HEADERS) | build
+build/render-loop-test: source/tests/render_loop_test.c source/tests/reader_benchmark.h \
+  source/tests/reader_layout_test.h source/tests/floor_load_test.h $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build
@@ -142,6 +143,9 @@ build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STO
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=rf_media_disk_stat,--wrap=rf_media_disk_discard $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
+build/text-ios-pixels-test: source/iOS/tests/text_pixels_test.c source/shared/text.h source/iOS/text_pixels.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $< $(LDFLAGS) $(SDL_LIBS) -o $@
+
 build/media-ios-sample-test: source/iOS/tests/playback_sample_test.c source/iOS/media_sample.h source/iOS/media_audio_lifetime.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/iOS $< $(LDFLAGS) -lm -o $@
 
@@ -195,9 +199,10 @@ build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text
 build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all test-media build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
+	build/text-ios-pixels-test
 	build/document-test
 	build/document-store-test
 	build/noc-probe
@@ -250,6 +255,8 @@ analyze: | build
 	done
 	$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) -Isource/iOS \
 	  source/iOS/tests/playback_sample_test.c -o build/media-ios-sample.plist
+	$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) \
+	  source/iOS/tests/text_pixels_test.c -o build/text-ios-pixels.plist
 
 clean:
 	rm -rf build

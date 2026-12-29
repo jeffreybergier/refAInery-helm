@@ -5,13 +5,13 @@
  * No rasters or navigation callbacks are kept by the document. */
 static int document_block(const RFMarkdown *d,int row)
 {
-  int lo=0,hi=d->nblocks;
+  int lo=0,hi=d->laid;
   while (lo<hi) {
     int m=(lo+hi)/2;
     if (d->blocks[m].bottom<=row) lo=m+1;
     else hi=m;
   }
-  return lo<d->nblocks && row>=d->blocks[lo].row ? lo : -1;
+  return lo<d->laid && row>=d->blocks[lo].row ? lo : -1;
 }
 
 static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
@@ -71,7 +71,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
     if (r->strike) rf_fill(a->renderer,(SDL_Rect){at,y+11,r->w,1},ink);
     if (r->url) rf_fill(a->renderer,(SDL_Rect){at,y+20,r->w,1},ink);
   }
-  if (b->overflow && row==b->bottom-1) {
+  if (b->overflow && !b->partial && row==b->bottom-1) {
     int thumb=width*width/(width+b->overflow);
     int offset=(int)((double)b->pan*(width-thumb)/b->overflow);
     rf_fill(a->renderer,(SDL_Rect){x+offset,y+22,thumb,2},t->signal);
@@ -82,8 +82,9 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
 static void reader_draw(App *a,RFReader *r,int width,int height)
 {
   reader_scroll(r,width,height,0);
-  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial ? "Empty body" : "Document unavailable",
-                              20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+  if (r->pending_scroll) a->ui.next_frame=1;
+  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial && !r->doc.layout_failed ?
+                              "Empty body" : "Document unavailable",20,READER_TOP,width-40,1,RF_NOTE_MUTED);
   int y=READER_TOP-r->scroll%RF_MD_LINE;
   for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<height;i++,y+=RF_MD_LINE)
     document_row(a,&r->doc,i,20,y,width-40,r->source,r->selection);
@@ -98,22 +99,35 @@ static int artwork_slot(const RFPart *part,void *context)
   slots->slots[slots->index++]=*part;
   return 0;
 }
+typedef struct { RFMarkdown *doc; size_t left; } FloorDocument;
+static int floor_document_piece(void *context,RFDocState state,const char *value)
+{
+  FloorDocument *d=context;
+  int authored=value && state==RF_DOC_READY;
+  const char *text=!value ? "[Image]" : authored ? value : document_state(state);
+  size_t len=strlen(text);
+  if (len>d->left || !rf_md_piece(d->doc,text,authored,0)) return 0;
+  d->left-=len;
+  return 1;
+}
+
 /* Use only the authorized piece sequence, or the total body if there are
  * no pieces. Never concatenate Markdown across independent parser contexts. */
-static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
-                           int width,int compact)
+static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                             const char *thread,const char *id,int width,int compact)
 {
   Pane *p=a->pane;
   int floor=p->module==RF_FLOOR;
-  const char *slash=floor && *e->origin ? strchr(e->id,'/') : NULL;
-  const char *thread=slash ? e->origin : p->thread,*id=slash ? slash+1 : e->id;
   int limit=compact ? 8192 : RF_MD_BYTES;
   d->compact=compact;
   int pieces=0,ok=1;
   ArtSlots art={0};
   if (!floor && *e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
   // @relation(RF-SW-DOC-001, scope=range_start, role=Implementation)
-  if (e->doc_state!=RF_DOC_STALE) {
+  if (e->doc_state!=RF_DOC_STALE && floor) {
+    FloorDocument build={d,(size_t)limit};
+    ok=rf_doc_floor_pieces(&a->store,thread,id,floor_document_piece,&build,&pieces);
+  } else if (e->doc_state!=RF_DOC_STALE) {
     for (;pieces<1024;pieces++) {
       char *value=NULL;
       RFDocState state;
@@ -131,8 +145,7 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
       const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
       size_t len=strlen(text);
       int authored=!emoji && value && state==RF_DOC_READY;
-      ok=len<=(size_t)limit && (floor ? rf_md_piece(d,text,authored,0) :
-                                      rf_md_chat_piece(d,text,authored,slot));
+      ok=len<=(size_t)limit && rf_md_chat_piece(d,text,authored,slot);
       sqlite3_free(value);
       if (!ok) break;
       limit-=(int)len;
@@ -147,13 +160,24 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   }
   // @relation(RF-SW-DOC-001, scope=range_end)
   d->has_pieces=pieces>0;
-  if (ok && pieces<1024 && rf_md_reflow(d,width,NULL)) return 1;
+  /* The compact view paints 4 FLOOR / 8 MESS rows. One more preserves
+   * its overflow affordance, without needing the tail's run geometry. */
+  if (ok && pieces<1024 && (compact ? rf_md_preview(d,width,floor ? 5 : 9) : rf_md_start(d,width)))
+    return 1;
   rf_markdown_clear(d);
   const char *fallback=compact ? (*e->preview ? e->preview : "Open full document") : "Document unavailable";
   if (!rf_md_literal(d,fallback,width)) return 0;
   d->incomplete=1;
   return 1;
 }
+static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
+                          int width,int compact)
+{
+  Pane *p=a->pane;
+  const char *slash=p->module==RF_FLOOR && *e->origin ? strchr(e->id,'/') : NULL;
+  return entry_document_at(a,d,e,body,slash ? e->origin : p->thread,slash ? slash+1 : e->id,width,compact);
+}
+
 /* The modal owns its layout but not its authority. An edit, redaction or
  * tier change can invalidate it even when the row is no longer visible. */
 static void document_revalidate(App *a)
@@ -163,7 +187,7 @@ static void document_revalidate(App *a)
   if (!r->text || !*r->selection) return;
   RFEntry item={0};
   int found=0;
-  char *body=rf_store_body(&a->store,p->module,r->source,p->view_root,r->selection);
+  char *body=rf_store_reader_body(&a->store,p->module,r->source,p->view_root,r->selection);
   int valid=body!=NULL;
   if (*p->view_root) {
     /* Thread replies live outside the main entries table. */
@@ -171,26 +195,34 @@ static void document_revalidate(App *a)
   } else {
     valid=rf_store_entry_get(&a->store,p->module,r->source,r->selection,&found,&item)==SQLITE_OK &&
       found && !item.redacted && !(r->state!=RF_DOC_STALE && item.doc_state==RF_DOC_STALE);
-    /* A leading FLOOR image deliberately has no textual snapshot. */
-    if (valid && !body && p->module==RF_FLOOR && item.doc_state==RF_DOC_READY)
-      body=sqlite3_mprintf("%s","");
     valid=valid && body!=NULL;
     if (valid && p->module==RF_FLOOR) {
 #ifdef RF_NOC_CLIENT
       if (a->networked && rf_noc_tier(&a->store,r->source)!=r->source_tier) valid=0;
 #endif
-      if (group_view(p)) {
+      if (valid && strcmp(p->thread,r->source)) {
         char key[RF_ID_SIZE];
         int n=snprintf(key,sizeof key,"%s/%s",r->source,r->selection);
-        if (n<0 || n>=(int)sizeof key || rf_group_position(&a->store,p->thread,p->tier,key,p->newest)<0)
-          valid=0;
+        valid=group_view(p) && n>=0 && n<(int)sizeof key &&
+          rf_group_position(&a->store,p->thread,p->tier,key,p->newest)>=0;
       }
     }
     if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] ||
                   r->doc.has_pieces || p->module==RF_FLOOR)) {
+      RFMarkdown updated={0};
+      valid=entry_document_at(a,&updated,&item,body,r->source,r->selection,a->width,0);
+      if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
+        /* The same authorized projection can keep its exact scroll frontier.
+         * Never keep a gesture issued before revalidation. */
+        r->doc.serial=updated.serial;
+        r->doc.frame=0;
+        rf_markdown_clear(&updated);
+      } else {
+        rf_markdown_clear(&r->doc);
+        r->doc=updated;
+        r->pending_scroll=0;
+      }
       r->state=item.doc_state;
-      rf_markdown_clear(&r->doc);
-      valid=entry_document(a,&r->doc,&item,body,a->width,0);
       sqlite3_free(r->text);
       r->text=body; body=NULL;
       snprintf(r->quote,sizeof r->quote,"%s",item.reply_to);

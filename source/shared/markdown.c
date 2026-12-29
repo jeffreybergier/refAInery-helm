@@ -5,6 +5,7 @@
 #include "../deps/md4c/md4c.h"
 #include "../deps/md4c/entity.h"
 #include <stdlib.h>
+#include <limits.h>
 #include <ctype.h>
 #include <string.h>
 
@@ -38,9 +39,28 @@ int rf_md_same_preview(const RFMarkdown *a,const RFMarkdown *b)
     !memcmp(a->spans,b->spans,(size_t)a->nspans*sizeof *a->spans);
 }
 
+/* Compare the authorized parser output, not the body snapshot (which does
+ * not identify the individual FLOOR pieces), or the mutable run geometry. */
+int rf_md_same_source(const RFMarkdown *a,const RFMarkdown *b)
+{
+  if (a->layout_failed || b->layout_failed || a->incomplete!=b->incomplete ||
+      a->has_pieces!=b->has_pieces || a->used!=b->used || a->targets!=b->targets ||
+      a->nblocks!=b->nblocks || a->nspans!=b->nspans ||
+      (a->used && memcmp(a->text,b->text,(size_t)a->used)) ||
+      (a->targets && memcmp(a->urls,b->urls,(size_t)a->targets)) ||
+      (a->nspans && memcmp(a->spans,b->spans,(size_t)a->nspans*sizeof *a->spans))) return 0;
+  for (int i=0;i<a->nblocks;i++) {
+    const RFBlock *x=a->blocks+i,*y=b->blocks+i;
+    if (x->start!=y->start || x->end!=y->end || x->first!=y->first || x->limit!=y->limit ||
+        x->quote!=y->quote || x->level!=y->level || x->heading!=y->heading || x->task!=y->task ||
+        x->code!=y->code || x->rule!=y->rule || x->cols!=y->cols || strcmp(x->marker,y->marker)) return 0;
+  }
+  return 1;
+}
+
 void rf_markdown_clear(RFMarkdown *d)
 {
-  free(d->text); free(d->urls); free(d->blocks); free(d->spans); free(d->runs);
+  free(d->text); free(d->urls); free(d->blocks); free(d->spans); free(d->runs); free(d->flow);
   *d=(RFMarkdown){0};
 }
 
@@ -355,7 +375,7 @@ static int parse(Parser *p,const char *s,size_t len)
 // @relation(RF-SW-HELM-DOC-008, scope=range_start, role=Implementation)
 const char *rf_md_copy(const RFMarkdown *d,int block)
 {
-  return d->incomplete || block<0 || block>=d->nblocks || d->blocks[block].rule ?
+  return d->incomplete || d->layout_failed || block<0 || block>=d->nblocks || d->blocks[block].rule ?
     NULL : d->text+d->blocks[block].start;
 }
 // @relation(RF-SW-HELM-DOC-008, scope=range_end)
@@ -421,13 +441,14 @@ int rf_md_literal(RFMarkdown *d,const char *body,int width)
 }
 
 // @relation(RF-SW-HELM-DOC-002, RF-SW-HELM-DOC-003, scope=range_start, role=Implementation)
-/* Measure exactly the font used for painting. Cache a small working set
- * during a layout, not across font changes or user sessions. */
-typedef struct { int size,face,width,n; char text[RF_MD_RUN]; } Measure;
-typedef struct {
+/* The exact-measurement cache borrows bytes only during one layout call.
+ * Keep the resumable cursor small; it owns no text or font objects. */
+typedef struct { const char *text; int size,face,width,n; } Measure;
+typedef struct RFDocFlow {
   RFMarkdown *d;
-  Measure cache[32];
+  Measure *cache;
   int block,row,x,left,right,high,col,cell_row;
+  int first,table_first,span,at,end,carry,indent;
 } Flow;
 
 static int measure(Flow *f,const char *s,int n,int size,int face)
@@ -442,10 +463,10 @@ static int measure(Flow *f,const char *s,int n,int size,int face)
     if (slot->size==size && slot->face==face && slot->n==n && !memcmp(slot->text,s,(size_t)n))
       return slot->width;
   }
-  memcpy(m->text,s,(size_t)n);
-  m->text[n]=0;
-  m->size=size; m->face=face; m->n=n;
-  m->width=rf_text_measure(m->text,size,face);
+  char line[RF_MD_RUN];
+  memcpy(line,s,(size_t)n);
+  line[n]=0;
+  *m=(Measure){.text=s,.size=size,.face=face,.n=n,.width=rf_text_measure(line,size,face)};
   return m->width;
 }
 
@@ -526,36 +547,53 @@ static int compare_run(const void *a,const void *b)
   return x->row!=y->row ? x->row-y->row : x->x-y->x;
 }
 
-static int layout_block(Flow *f,int index)
+static void start_block(Flow *f,RFBlock *b)
 {
   RFMarkdown *d=f->d;
-  RFBlock *b=d->blocks+index;
-  f->block=index;
-  int first=d->count;
   int width=SDL_max(40,d->width-40);
   int indent=SDL_min(width/3,b->quote*9+b->level*24);
   if (b->marker[0]) indent=SDL_max(indent,measure(f,b->marker,(int)strlen(b->marker),14,BOLD)+4);
   b->row=f->row=f->high=f->cell_row=d->rows;
-  f->left=f->x=indent; f->right=width; f->col=0;
-  b->overflow=0;
+  f->indent=f->left=f->x=indent; f->right=width; f->col=0;
+  f->first=f->table_first=d->count; f->span=b->first; f->at=-1; f->carry=0;
+  b->overflow=b->partial=0;
   if (b->cols) {
     b->cell=SDL_max(112,(width-indent)/b->cols);
     b->overflow=SDL_max(0,indent+b->cell*b->cols-width);
     f->left=f->x=indent+5; f->right=indent+b->cell-5;
   }
-  int carry=0;
-  for (int i=b->first;i<b->limit;i++) {
-    RFDocSpan *s=d->spans+i;
+}
+
+static int layout_block(Flow *f,int rows)
+{
+  RFMarkdown *d=f->d;
+  RFBlock *b=d->blocks+f->block;
+  if (d->laid==f->block) {
+    start_block(f,b);
+    d->laid++;
+  }
+  /* Code discovers wider lines as they are laid out without moving the
+   * current pan. Tables publish only complete logical rows: the cells
+   * within one row can wrap independently and produce out-of-order runs. */
+  for (;f->span<b->limit;f->span++,f->at=-1) {
+    RFDocSpan *s=d->spans+f->span;
     int flags=s->flags;
     if (flags&CELL) {
       f->high=SDL_max(f->high,f->row);
       if (++f->col==b->cols) {
         f->row=f->high;
         if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
+        qsort(d->runs+f->table_first,(size_t)(d->count-f->table_first),sizeof *d->runs,compare_run);
+        f->table_first=d->count;
         f->col=0; f->cell_row=f->high+1;
       }
       f->row=f->cell_row;
-      f->left=f->x=indent+5+f->col*b->cell; f->right=f->left+b->cell-10;
+      f->left=f->x=f->indent+5+f->col*b->cell; f->right=f->left+b->cell-10;
+      if (!f->col && f->row>=rows) {
+        ++f->span;
+        f->at=-1;
+        goto frontier;
+      }
       continue;
     }
     RFMarkdownRun r={.face=(flags&7)|(b->heading ? BOLD : 0)|(b->code ? MONO : 0),
@@ -575,41 +613,53 @@ static int layout_block(Flow *f,int index)
       if (!push(f,r)) return 0;
       continue;
     }
-    int at=SDL_max(carry,s->start),end=s->end;
-    /* An entity or formatting delimiter can fall inside a grapheme.
-     * Assign the whole cluster to its first style. */
-    if (end>at && end<b->end && (unsigned char)d->text[end]>=128) {
-      int pos=at;
-      while (pos<end) pos+=(int)text_cluster(d->text+pos,(size_t)(b->end-pos));
-      end=carry=pos;
+    if (f->at<0) {
+      f->at=SDL_max(f->carry,s->start); f->end=s->end;
+      /* An entity or formatting delimiter can fall inside a grapheme.
+       * Assign the whole cluster to its first style. */
+      if (f->end>f->at && f->end<b->end && (unsigned char)d->text[f->end]>=128) {
+        int pos=f->at;
+        while (pos<f->end) pos+=(int)text_cluster(d->text+pos,(size_t)(b->end-pos));
+        f->end=f->carry=pos;
+      }
     }
-    while (at<end) {
-      r.text=d->text+at; r.n=end-at;
-      if (*r.text=='\n') { newline(f); ++at; continue; }
+    while (f->at<f->end) {
+      if (!b->cols && f->row>=rows) goto frontier;
+      r.text=d->text+f->at; r.n=f->end-f->at;
+      if (*r.text=='\n') { newline(f); f->at++; continue; }
       if (*r.text=='\t') {
         int tab=4*SDL_max(1,measure(f," ",1,r.size,r.face));
         int advance=tab-(f->x-f->left)%tab;
         if (!b->code && f->x+advance>f->right) newline(f);
         r.n=0; r.w=advance;
         if (!push(f,r)) return 0;
-        ++at; continue;
+        f->at++; continue;
       }
       int n=fragment(f,r,SDL_max(0,f->right-f->x),b->code);
       if (n<0) return 0;
       if (!n) newline(f);
-      at+=n;
+      f->at+=n;
     }
   }
-  if (first==d->count && !push(f,(RFMarkdownRun){.rule=b->rule})) return 0;
+  if (f->first==d->count && !push(f,(RFMarkdownRun){.rule=b->rule})) return 0;
   if (b->cols) {
     f->row=SDL_max(f->high,f->row);
     if (!push(f,(RFMarkdownRun){.grid=1})) return 0;
-    qsort(d->runs+first,(size_t)(d->count-first),sizeof *d->runs,compare_run);
+    qsort(d->runs+f->table_first,(size_t)(d->count-f->table_first),sizeof *d->runs,compare_run);
   }
   b->bottom=SDL_max(f->high,f->row)+1;
+  b->partial=0;
   b->pan=SDL_min(b->pan,b->overflow);
   d->rows=b->bottom;
-  if (!b->level && index+1<d->nblocks) d->rows++;
+  if (!b->level && f->block+1<d->nblocks) d->rows++;
+  f->block++;
+  return 1;
+
+frontier:
+  b->partial=1;
+  d->rows=b->bottom=f->row;
+  /* Clamp a retained pan after reflow before painting the new prefix. */
+  b->pan=SDL_min(b->pan,b->overflow);
   return 1;
 }
 
@@ -643,36 +693,94 @@ int rf_md_hit(const RFMarkdown *d,int row,int x)
   return -1;
 }
 
-// @relation(RF-SW-HELM-DOC-012, scope=range_start, role=Implementation)
-int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
+static void stop_flow(RFMarkdown *d)
+{
+  free(d->flow);
+  d->flow=NULL;
+}
+
+int rf_md_start(RFMarkdown *d,int width)
 {
   static unsigned serial;
+  stop_flow(d);
+  d->rows=d->laid=d->count=0;
+  d->width=width;
+  if (!++serial) ++serial;
+  d->serial=serial;
+  d->frame=0;
+  if (d->nblocks) d->flow=calloc(1,sizeof *d->flow);
+  d->layout_failed=d->nblocks && !d->flow;
+  return !d->layout_failed;
+}
+
+int rf_md_extend(RFMarkdown *d,int rows)
+{
+  Flow *f=d->flow;
+  if (!f || d->rows>=rows) return !d->layout_failed;
+  Measure cache[32]={0};
+  f->d=d; f->cache=cache;
+  while (f->block<d->nblocks && d->rows<rows) {
+    if (!layout_block(f,rows)) {
+      stop_flow(d);
+      d->rows=d->laid=d->count=0;
+      d->frame=0;
+      d->layout_failed=1;
+      return 0;
+    }
+  }
+  f->d=NULL; f->cache=NULL;
+  if (f->block==d->nblocks) stop_flow(d);
+  return 1;
+}
+
+int rf_md_preview(RFMarkdown *d,int width,int rows)
+{
+  int ok=rf_md_start(d,width) && rf_md_extend(d,rows);
+  stop_flow(d);
+  return ok;
+}
+
+// @relation(RF-SW-HELM-DOC-012, scope=range_start, role=Implementation)
+static int reflow(RFMarkdown *d,int width,int *anchor,int eager)
+{
   int block=-1,offset=-1;
   if (anchor && *anchor>=0 && d->count) {
     int i=SDL_min(d->count-1,rf_md_first(d,*anchor));
     block=d->runs[i].block;
     if (d->runs[i].text) offset=(int)(d->runs[i].text-d->text);
   }
-  d->rows=d->count=0;
-  d->width=width;
-  d->serial=++serial;
-  d->frame=0;
-  Flow *f=calloc(1,sizeof *f);
-  if (!f) return 0;
-  f->d=d;
-  int ok=1;
-  for (int i=0;i<d->nblocks;i++) if (!layout_block(f,i)) { ok=0; break; }
-  free(f);
-  if (!ok) { d->count=d->rows=0; return 0; }
-  if (block>=0) {
-    *anchor=d->blocks[block].row;
-    for (int i=rf_md_first(d,*anchor);i<d->count && d->runs[i].block==block;i++) {
-      RFMarkdownRun *r=d->runs+i;
-      if (r->text && r->text-d->text<=offset && offset<r->text-d->text+r->n) {
-        *anchor=r->row; break;
+  if (!rf_md_start(d,width) || (eager && !rf_md_extend(d,INT_MAX))) return 0;
+  if (block<0) return 1;
+  /* An unmeasured tail cannot contain an anchor from the old viewport.
+   * Rebuild only through the anchor in a lazy reader, not to the end. */
+  int first=0;
+  do {
+    if (d->laid>block) {
+      *anchor=d->blocks[block].row;
+      if (offset<0) return 1;
+      first=SDL_max(first,rf_md_first(d,*anchor));
+      /* Skip any runs whose rows have not yet been published. */
+      for (;first<d->count && d->runs[first].row<d->rows && d->runs[first].block==block;first++) {
+        RFMarkdownRun *r=d->runs+first;
+        if (r->text && r->text-d->text<=offset && offset<r->text-d->text+r->n) {
+          *anchor=r->row;
+          return 1;
+        }
       }
     }
-  }
+    if (!d->flow || d->flow->block>block) break;
+    if (!rf_md_extend(d,d->rows+32)) return 0;
+  } while (1);
   return 1;
+}
+
+int rf_md_reflow(RFMarkdown *d,int width,int *anchor)
+{
+  return reflow(d,width,anchor,1);
+}
+
+int rf_md_reflow_reader(RFMarkdown *d,int width,int *anchor)
+{
+  return reflow(d,width,anchor,0);
 }
 // @relation(RF-SW-HELM-DOC-012, scope=range_end)

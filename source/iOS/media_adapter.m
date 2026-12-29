@@ -569,6 +569,11 @@ RFMediaResult rf_media_player_control(RFMediaPlayer *player, uint64_t loadID,
   return RF_MEDIA_OK;
 }
 
+void rf_ios_media_ui_yield(void)
+{
+  if (activePlayer) [activePlayer->bridge->load uiDidYield];
+}
+
 void rf_media_player_surface(RFMediaPlayer *player, const RFMediaSurface *surface)
 {
   RFIOSMediaBridge *bridge = player->bridge;

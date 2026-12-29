@@ -21,6 +21,8 @@
 - (void)invalidate;
 - (uint64_t)loadID;
 - (AVPlayer *)player;
+/* Main thread, after the SDL iteration had its chance to present. */
+- (void)uiDidYield;
 - (RFMediaResult)control:(const RFMediaCommand *)command serial:(uint64_t)serial
                    audio:(RFIOSMediaAudioLifetime *)audio;
 @end

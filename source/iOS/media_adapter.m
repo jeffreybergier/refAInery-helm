@@ -261,8 +261,10 @@ RF_SYSTEM_COMMANDS(HANDLER)
     else if (!renderer || (SDL_GetRendererOutputSize(renderer, &w, &h) == 0 && w > 0 && h > 0)) {
       CGFloat sx = renderer ? CGRectGetWidth(bounds) / w : 1;
       CGFloat sy = renderer ? CGRectGetHeight(bounds) / h : 1;
-      frame = CGRectIntersection(bounds, CGRectMake(CGRectGetMinX(bounds) + surface.x * sx,
-                                 CGRectGetMinY(bounds) + surface.y * sy, surface.w * sx, surface.h * sy));
+      /* Translate the full image during presentation; clipping the rectangle
+       * before layout would recompute aspect fit on every animation frame. */
+      frame = CGRectMake(CGRectGetMinX(bounds) + surface.x * sx,
+                         CGRectGetMinY(bounds) + surface.y * sy, surface.w * sx, surface.h * sy);
     }
   }
   if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) {
@@ -281,8 +283,17 @@ RF_SYSTEM_COMMANDS(HANDLER)
     [done addTarget:self action:@selector(dismissFullscreen:) forControlEvents:UIControlEventTouchUpInside];
     [video addSubview:done];
   }
-  if ([video superview] != host) [host addSubview:video];
-  [video setFrame:frame];
+  if (renderer && !fullscreen && [host superview]) {
+    UIView *parent = [host superview];
+    if ([video superview] != parent) [parent insertSubview:video belowSubview:host];
+    [video setBounds:CGRectMake(0, 0, CGRectGetWidth(frame), CGRectGetHeight(frame))];
+    [video setTransform:[host transform]];
+    [video setCenter:[host convertPoint:CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)) toView:parent]];
+  } else {
+    if ([video superview] != host) [host addSubview:video];
+    [video setTransform:CGAffineTransformIdentity];
+    [video setFrame:frame];
+  }
   [video setUserInteractionEnabled:fullscreen];
   [done setHidden:!fullscreen];
   [done setFrame:CGRectMake(MAX(0, CGRectGetWidth(frame) - 88), 8, 80, 44)];

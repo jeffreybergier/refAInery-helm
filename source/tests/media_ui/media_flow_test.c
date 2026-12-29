@@ -29,6 +29,29 @@ static void player_tap(App *app,int x,int y)
   route_pointer(app,2,x,y,1);
 }
 
+static void check_player_alpha(App *app)
+{
+  SDL_Texture *rgba=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,
+                                     app->viewport_w,app->height);
+  assert(rgba && SDL_SetRenderTarget(app->renderer,rgba)==0);
+  const RFTheme *saved=app->theme;
+  for (int light=0;light<=1;light++) {
+    app->theme=light ? &rf_cleanroom : &rf_after_hours;
+    draw(app);
+    int ys[]={8,app->height/2,app->height-8};
+    for (size_t i=0;i<SDL_arraysize(ys);i++) {
+      SDL_Rect pixel={2,ys[i],1,1};
+      Uint32 rgba_pixel;
+      assert(!SDL_RenderReadPixels(app->renderer,&pixel,SDL_PIXELFORMAT_RGBA8888,&rgba_pixel,4));
+      if (i==1) assert(rgba_pixel==0);
+      else assert(rgba_pixel>0 && rgba_pixel<255); /* translucent black, not opaque or theme-colored */
+    }
+  }
+  app->theme=saved;
+  assert(!SDL_SetRenderTarget(app->renderer,NULL));
+  SDL_DestroyTexture(rgba);
+}
+
 static void close_player(App *app)
 {
   RFMediaSessionView v;
@@ -245,7 +268,14 @@ static void navigate_and_play(App *app)
   media_place_surface(app);
   assert(app->multi && app->width<app->viewport_w);
   assert(app->media_surface.x==0 && app->media_surface.w==1024);
-  assert(app->media_surface.y==PLAYER_BAR && app->media_surface.h==600-2*PLAYER_BAR);
+  assert(app->media_surface.y==0 && app->media_surface.h==600);
+  check_player_alpha(app);
+  player_tap(app,72,24);
+  rf_media_session_view(app->media_session,&current);
+  assert(current.fill && !current.audio_only && current.index==1);
+  player_tap(app,72,24);
+  rf_media_session_view(app->media_session,&current);
+  assert(!current.fill);
   draw(app);
   assert(app->ui.icons[RF_ICON_HEADPHONES] && app->ui.icons[RF_ICON_PAUSE]);
   player_tick(app,&current,app->player.hide_at);
@@ -269,8 +299,27 @@ static void navigate_and_play(App *app)
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
   assert(current.index==1 && current.count==2);
+  app->animate_feedback=1;
   activate_control(app,ELEM_MEDIA_NOW);
   address(app,"/rec/now-playing");
+  Uint32 start=SDL_GetTicks();
+  advance_effects(app,start);
+  advance_effects(app,start+PRESENT_MS/2);
+  media_place_surface(app);
+  assert(app->overlay.moving && app->media_surface.y>0 && app->media_surface.h==600);
+  advance_effects(app,start+PRESENT_MS);
+  media_place_surface(app);
+  assert(!app->overlay.moving && app->media_surface.y==0);
+  player_tap(app,app->viewport_w-24,22);
+  assert(app->overlay.moving && app_layer(app));
+  start=app->overlay.start;
+  advance_effects(app,start+PRESENT_MS/2);
+  media_place_surface(app);
+  assert(app->media_surface.y>0 && app->media_surface.h==600);
+  advance_effects(app,start+PRESENT_MS);
+  assert(!app_layer(app) && !app->media_surface.visible);
+  app->animate_feedback=0;
+  activate_control(app,ELEM_MEDIA_NOW);
   close_player(app);
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);

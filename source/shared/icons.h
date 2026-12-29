@@ -18,6 +18,7 @@
 #include "rec_icon_paths.h"
 #include "video_icon_paths.h"
 #include "player_icon_paths.h"
+#include "scale_icon_paths.h"
 
 /* Original cell symbols, 24-unit grid, y up. */
 #define M(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
@@ -48,6 +49,8 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_ROBOT] = GLYPH(robot, 24, 320, 224, 640),
   [RF_ICON_VIDEO_SLASH] = GLYPH(video_slash, 22, 288, 192, 582),
   [RF_ICON_HEADPHONES] = GLYPH(headphones, 22, 224, 208, 480),
+  [RF_ICON_SCALE_FILL] = GLYPH(up_right_and_down_left_from_center, 20, 256, 192, 512),
+  [RF_ICON_SCALE_FIT] = GLYPH(down_left_and_up_right_to_center, 20, 256, 192, 518),
   [RF_ICON_BACKWARD_FAST] = GLYPH(backward_fast, 22, 256, 192, 512),
   [RF_ICON_FORWARD_FAST] = GLYPH(forward_fast, 22, 256, 192, 512),
   [RF_ICON_PLAY] = GLYPH(play, 20, 210, 192, 480),

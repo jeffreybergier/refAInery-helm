@@ -256,7 +256,7 @@ static int navigation_continue(App *app,const RFRoute *r)
 static int navigation_visible_url(App *app,char *url)
 {
 #ifdef RF_HELM_MEDIA
-  if (app->player.open) return rf_route_format(&(RFRoute){.kind=LINK_REC_NOW},url);
+  if (app->player.open && !app->overlay.dismiss) return rf_route_format(&(RFRoute){.kind=LINK_REC_NOW},url);
 #endif
   return navigation_url(&app->panes[app->leaf],url);
 }
@@ -310,12 +310,13 @@ static void navigation_tick(App *app)
         (!rf_route_media(r->kind) && rf_noc_worker_busy(app->noc))) return;
 #ifdef RF_HELM_MEDIA
     if (app->player.open) {
-      player_done(app);
       /* Browser Back to the presenting route preserves its scroll position. */
-      if (incoming && !result && navigation_url(&app->panes[app->leaf],current) && !strcmp(current,url)) {
+      if (!result && navigation_url(&app->panes[app->leaf],current) && !strcmp(current,url)) {
         app->navigation.pending=0;
+        dismiss_presentation(app,ELEM_PLAYER_DONE,SDL_GetTicks());
         return;
       }
+      player_done(app);
     }
 #endif
     if (app->leaf!=HOME && !go(app,HOME)) {

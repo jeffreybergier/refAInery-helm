@@ -930,7 +930,7 @@ typedef enum {
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
-  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_DONE,
+  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -1556,26 +1556,8 @@ static int box_for(App *app, int id, SDL_Rect *out)
 #endif
 #include "views.h"
 
-static void draw(App *app)
+static void draw_panes(App *app)
 {
-  ++app->frame;
-#ifdef RF_SYSTEM_TEST
-  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
-#endif
-  rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
-  /* Clear the entire backbuffer, including pixels outside the viewport. */
-  SDL_Color bg = app->theme->soot;
-  (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
-  (void)SDL_RenderClear(app->renderer);
-#ifdef RF_HELM_MEDIA
-  if (app->player.open) {
-#ifdef RF_SYSTEM_TEST
-    rf_observe_overlay();
-#endif
-    RFControls pass={.paint=&app->ui,.pressed=app->player.pressed};
-    player_controls(app,&pass);
-  } else
-#endif
   if (app->multi) {
     SDL_Rect surface = { 0, app->viewport_top, app->viewport_w, app->height };
     for (int i = HOME; i <= (int)app->leaf; ++i) {
@@ -1598,13 +1580,38 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
-  if (app_layer(app)==PRESENT_SYNC) {
+}
+
+static void draw(App *app)
+{
+  ++app->frame;
+#ifdef RF_SYSTEM_TEST
+  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
+#endif
+  rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
+  /* Clear the entire backbuffer, including pixels outside the viewport. */
+  SDL_Color bg = app->theme->soot;
+  (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
+  (void)SDL_RenderClear(app->renderer);
+  int covered=app_layer(app)==PRESENT_PLAYER && !app->overlay.offset;
+  if (!covered) draw_panes(app);
+  if (app_layer(app)) {
 #ifdef RF_SYSTEM_TEST
     rf_observe_overlay();
 #endif
-    SDL_Rect previous=layer_begin(app,&app->overlay,1);
-    RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
-    sync_dialog(app,&dialog);
+    SDL_Rect previous=layer_begin(app,&app->overlay,!covered);
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) {
+      RFControls pass={.paint=&app->ui,.pressed=app->player.pressed};
+      app->ui.theme=&rf_after_hours;
+      player_controls(app,&pass);
+      app->ui.theme=app->theme;
+    } else
+#endif
+    {
+      RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
+      sync_dialog(app,&dialog);
+    }
     SDL_RenderSetViewport(app->renderer,&previous);
   }
 #ifdef RF_BENCHMARK
@@ -2144,6 +2151,7 @@ static void activate_control(App *app, int id)
   if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
+  if (id==ELEM_PLAYER_DONE) { player_done(app); return; }
   if (id==ELEM_MEDIA_NOW) {
     if (app->media_count) player_present(app);
     return;
@@ -2738,7 +2746,10 @@ static void cancel_pointer(App *app)
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
 #ifdef RF_HELM_MEDIA
-  if (app->player.open) { player_pointer(app,event,x,y); return; }
+  if (app->player.open) {
+    if (!app->overlay.moving) player_pointer(app,event,x,y);
+    return;
+  }
 #endif
   if (app_layer(app)) {
     if (app->overlay.moving) return;
@@ -2935,7 +2946,8 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     Pane *leaf=&app->panes[app->leaf];
 #ifdef RF_HELM_MEDIA
     if (app->player.open) {
-      if (event->type==SDL_KEYDOWN && !event->key.repeat) player_key(app,event->key.keysym.sym);
+      if (!app->overlay.moving && event->type==SDL_KEYDOWN && !event->key.repeat)
+        player_key(app,event->key.keysym.sym);
       return 1;
     }
 #endif
@@ -3200,7 +3212,7 @@ static void advance_effects(App *app, Uint32 now)
     tick_presentation(app,&pane->presentation,pane_layer(pane),now);
   }
   app->pane=&app->panes[app->leaf];
-  tick_presentation(app,&app->overlay,app_layer(app)==PRESENT_SYNC ? PRESENT_SYNC : PRESENT_NONE,now);
+  tick_presentation(app,&app->overlay,app_layer(app),now);
   Pane *editor=app->resume_editor;
   if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
     app->resume_editor=NULL;
@@ -3821,6 +3833,13 @@ int main(int argc, char **argv)
   (void)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
 #if defined(__IPHONEOS__)
   (void)SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+#endif
+#ifdef RF_HELM_MEDIA
+  /* The platform video layer is below the SDL drawable. */
+  SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,8);
 #endif
   boot("boot: sdl-init-ok\n");
   SDL_Window *window = SDL_CreateWindow("refAInery", SDL_WINDOWPOS_CENTERED,

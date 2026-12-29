@@ -91,6 +91,9 @@ def prepare_sdl():
         data->glScissor(x, top - rect->y - rect->h, rect->w, rect->h);''')
     change(source, 'src/video/uikit/SDL_uikitopenglview.m',
            '            return NO;', '            return nil;')
+    # Honor the RGBA drawable requested for SDL controls above AVPlayerLayer.
+    change(source, 'src/video/uikit/SDL_uikitopenglview.m',
+           '        eaglLayer.opaque = YES;', '        eaglLayer.opaque = (aBits == 0);')
     change(source, 'src/video/uikit/SDL_uikitopengles.m',
            'static int UIKit_GL_Initialize(_THIS);\n', '')
     change(source, 'src/video/uikit/SDL_uikitwindow.m',

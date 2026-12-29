@@ -3,8 +3,9 @@
 #include <unistd.h>
 
 typedef struct {
-  unsigned sessions, documents, bodies;
+  unsigned sessions, pages, documents, bodies;
   int entry_page_steps;
+  sqlite3 *redact_during_refill;
 } FloorWork;
 
 static int floor_trace(unsigned event, void *context, void *stmt, void *sql)
@@ -18,7 +19,18 @@ static int floor_trace(unsigned event, void *context, void *stmt, void *sql)
     return 0;
   }
   if (strstr(query,"FROM sessions ORDER BY modified DESC")) ++work->sessions;
-  if (strstr(query,"FROM documents WHERE module=")) ++work->documents;
+  if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") &&
+      (strstr(query,"LIMIT ?4 OFFSET ?3") || strstr(query,"FROM page p JOIN entries"))) ++work->pages;
+  if (strstr(query,"FROM documents WHERE module=") || strstr(query,"CROSS JOIN documents d")) {
+    ++work->documents;
+    if (work->redact_during_refill && strstr(query,"d.slot BETWEEN")) {
+      /* Commit after the window's entries have been read, before it can
+       * publish layouts. A cached ready card must not survive this refill. */
+      RFStore writer={work->redact_during_refill};
+      work->redact_during_refill=NULL;
+      CHECK(rf_store_entry_meta(&writer,RF_FLOOR,"root-0001","003599",0,1,"","","",0,"","")==SQLITE_OK);
+    }
+  }
   if (strstr(query,"SELECT e.body FROM entries")) ++work->bodies;
   return 0;
 }
@@ -47,7 +59,12 @@ static void floor_fixture(RFStore *store)
     "INSERT INTO documents(module,owner,id,box,slot,profile,ref,state,revision,bytes,markdown,assets,title,subtitle) "
     "SELECT 2,thread,entries.id,'',p.slot,'rf-md-1','desc:'||tier,1,'fixture',0,"
     "CASE WHEN p.slot=0 THEN printf('**Card %s**: progress report with [guide](https://example.invalid/guide).',entries.id) "
-    "||CASE WHEN time%10=1 THEN replace(hex(zeroblob(1600)),'00','note ') ELSE '' END "
+    "||CASE time%10 WHEN 1 THEN printf('\n\n## 観測記録 %d — سجل المحطة\n\n"
+    "Ridge %d: **雨が降った**; révision %d. 👩🏽‍🔬 é, नमस्ते, Καλημέρα.\n\n"
+    "> تقرير %d: compare samples `B-%04d` before closing.\n\n',time,time*3,time*7,time*11,time) "
+    "||replace(hex(zeroblob(480)), '00', printf('標本%d ',time%97)) "
+    "WHEN 2 THEN printf(' — 日本語の測定値は%d。 **التقرير** %d. Проверка %d.',time,time*3,time*5) "
+    "ELSE '' END "
     "ELSE '```\nresult = synthetic_check();\n```' END,'[]','','' "
     "FROM entries JOIN noc_transcripts ON noc_transcripts.id=thread CROSS JOIN (SELECT 0 AS slot UNION ALL SELECT 1) p;"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<720) "
@@ -168,6 +185,60 @@ static void floor_failed_refill(App *app)
   CHECK(p->win_n>0 && p->documents[0].serial);
 }
 
+/* Compare the batch to the single-card path on real layout, with a
+ * foreign owner, an authorization gap, an image slot and byte boundaries. */
+static void floor_preview_limits(App *app,sqlite3 *writer)
+{
+  CHECK(!sqlite3_exec(writer,
+    "BEGIN; DELETE FROM entry_meta WHERE module=2 AND thread='pi-0001';"
+    "INSERT INTO noc_transcripts VALUES('pi-0001',2);"
+    "INSERT INTO documents VALUES"
+    "(2,'pi-0001','000720','',0,'rf-md-1','desc:2',1,'',0,'## 観測 é 👩🏽‍🔬\n\n```\n'"
+    "||'sample marker | stations 1, 2, 3, 4, 5, 6 | source: observatory survey' || '\n```','[]','',''),"
+    "(2,'pi-0001','000720','',1,'rf-md-1','desc:2',1,'',0,NULL,'[]','',''),"
+    "(2,'pi-0001','000720','',2,'rf-md-1','desc:3',1,'',0,'wrong tier','[]','',''),"
+    "(2,'pi-0001','000720','',3,'rf-md-1','desc:2',1,'',0,'past the gap','[]','',''),"
+    "(2,'root-0001','000720','',0,'rf-md-1','desc:2',1,'',0,'wrong owner','[]','',''),"
+    "(2,'pi-0001','000719','',0,'rf-md-1','desc:2',1,'',0,'é'||replace(hex(zeroblob(2730)),'00','日'),'[]','',''),"
+    "(2,'pi-0001','000718','',0,'rf-md-1','desc:2',1,'',0,replace(hex(zeroblob(2730)),'00','日')||'abc','[]','',''),"
+    "(2,'pi-0001','000717','',0,'rf-md-1','desc:2',1,'',0,replace(hex(zeroblob(2730)),'00','日'),'[]','',''),"
+    "(2,'pi-0001','000717','',1,'rf-md-1','desc:2',1,'',0,'最終','[]','',''),"
+    "(2,'pi-0001','000716','private',0,'rf-md-1','desc:2',1,'',0,'wrong box','[]','',''),"
+    "(2,'pi-0001','000716','',0,'other','desc:2',1,'',0,'wrong profile','[]','',''); COMMIT;",NULL,NULL,NULL));
+  Pane *p=app->pane;
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  for (int i=0;i<5;i++) {
+    char id[16];
+    snprintf(id,sizeof id,"%06d",720-i);
+    int slot=floor_doc_slot(p,id);
+    CHECK(slot>=0);
+    RFEntry *e=p->win_entries+slot;
+    RFMarkdown *batched=p->documents+slot, reference={0};
+    CHECK(entry_document_at(app,&reference,e,e->text,p->thread,id,batched->width,1));
+    CHECK(rf_md_same_source(batched,&reference) && batched->rows==reference.rows && batched->count==reference.count);
+    for (int j=0;j<reference.count;j++) {
+      RFMarkdownRun *actual=batched->runs+j,*expected=reference.runs+j;
+      CHECK(actual->row==expected->row && actual->x==expected->x && actual->w==expected->w &&
+            actual->n==expected->n && (!actual->n || !memcmp(actual->text,expected->text,(size_t)actual->n)));
+    }
+    if (i==0) {
+      const char *image=rf_md_copy(batched,2),*code=rf_md_copy(batched,1);
+      CHECK(batched->nblocks==3 && image && !strcmp(image,"[Image]"));
+      CHECK(code && strstr(code,"observatory survey") && rf_md_pan(batched,1,35));
+      prepare_rows(app);
+      CHECK(batched->blocks[1].pan==35 && rf_md_copy(batched,1)==code);
+    }
+    if (i==1) {
+      const char *text=rf_md_copy(batched,0);
+      CHECK(text && strlen(text)==8192 && strlen(e->text)==3071);
+    }
+    if (i==2 || i==3) CHECK(batched->incomplete && !rf_md_copy(batched,0));
+    if (i==4) CHECK(e->doc_state==RF_DOC_STALE && !strcmp(rf_md_copy(batched,0),"Short"));
+    rf_markdown_clear(&reference);
+  }
+}
+
 static void check_floor_load(int profile)
 {
   App *app=calloc(1,sizeof *app);
@@ -248,21 +319,44 @@ static void check_floor_load(int profile)
   if (profile) printf("Goal open + first prepare: %.2f ms, %u docs queries, %u full body reads, %d rows\n",
                       open,work.documents-before.documents,work.bodies-before.bodies,pane->win_n);
   else {
-    CHECK(pane->win_n<=28);
+    CHECK(pane->win_n<=area_height(app)/CHAT_ESTIMATE+2);
+    RFRange visible=rf_list_range(&pane->lv,area_height(app),CHAT_ESTIMATE,total_rows(app));
+    CHECK((long)visible.first>=pane->lv.first && (long)visible.end==pane->count);
     CHECK(work.bodies==before.bodies);
-    CHECK(work.documents-before.documents<=2u*(unsigned)pane->win_n);
+    CHECK(work.documents-before.documents<=2);
+    /* A warm frame neither rereads pieces nor relays out a preview. */
+    FloorWork warmed=work;
+    unsigned serial=pane->documents[k].serial;
+    prepare_rows(app);
+    CHECK(work.documents==warmed.documents && work.bodies==warmed.bodies && pane->documents[k].serial==serial);
+    work.redact_during_refill=writer;
+    /* Just above the tight window, so the refill still overlaps 003599. */
+    pane->lv.pos=rf_list_y(&pane->lv,pane->lv.first,CHAT_ESTIMATE)-1;
+    prepare_rows(app);
+    k=floor_doc_slot(pane,"003599");
+    CHECK(!work.redact_during_refill && k>=0 && pane->win_entries[k].redacted && !pane->documents[k].serial);
+    RFStore external={writer};
+    CHECK(rf_store_entry_meta(&external,RF_FLOOR,"root-0001","003599",0,0,"","","",0,"","")==SQLITE_OK);
+    refresh_visible_detail(app);
+    prepare_rows(app);
   }
   app->slide=app->entering=0;
   before=work;
   floor_scroll_profile(app,profile,"Single-session scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
   else {
-    CHECK(work.documents-before.documents<140);
+    CHECK(work.pages>before.pages && work.documents-before.documents<=2*(work.pages-before.pages));
     RFReading middle={.id="001801"};
     CHECK(restore_reading(app,&middle));
     floor_overlap(app,NULL);
     floor_overlap(app,writer);
   }
+  if (!profile) CHECK(!sqlite3_exec(writer,
+    "BEGIN; INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
+    "SELECT 2,'child-0001',id,time,author,'Child literal',card,occurred_ms FROM entries "
+    "WHERE module=2 AND thread='root-0001' AND id='003599';"
+    "INSERT INTO documents VALUES(2,'child-0001','003599','',0,'rf-md-1','desc:3',1,'',0,"
+    "'Separate child document','[]','',''); COMMIT;",NULL,NULL,NULL));
   pane->tier=3;
   rf_list_reset(&pane->lv);
   refresh_visible_detail(app);
@@ -275,11 +369,19 @@ static void check_floor_load(int profile)
   CHECK(k>=0 && !strcmp(pane->win_entries[k].origin,"child-0001"));
   const char *child_text=rf_md_copy(pane->documents+k,0);
   CHECK(child_text && strstr(child_text,"Card 003600"));
+  if (!profile) {
+    int local=floor_doc_slot(pane,"003599"), child=floor_doc_slot(pane,"child-0001/003599");
+    CHECK(local>=0 && child>=0);
+    const char *same_id_root=rf_md_copy(pane->documents+local,0);
+    const char *same_id_child=rf_md_copy(pane->documents+child,0);
+    CHECK(same_id_root && strstr(same_id_root,"Card 003599") &&
+          same_id_child && !strcmp(same_id_child,"Separate child document"));
+  }
   before=work;
   floor_scroll_profile(app,profile,"Grouped scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
   else {
-    CHECK(work.documents-before.documents<140);
+    CHECK(work.pages>before.pages && work.documents-before.documents<=2*(work.pages-before.pages));
     RFReading grouped_root={.id="003599"};
     CHECK(restore_reading(app,&grouped_root));
     long root=reading_position(app,grouped_root.id);
@@ -354,7 +456,23 @@ static void check_floor_load(int profile)
   activate_control(app,ELEM_ROWS+719);
   CHECK(pane->reader.text && strlen(pane->reader.text)==5600);
   reader_close(&pane->reader);
-  if (!profile) floor_failed_refill(app);
+  if (!profile) {
+    floor_failed_refill(app);
+    /* Compact redacted results need the wider same-frame refill. */
+    CHECK(!sqlite3_exec(writer,"BEGIN; UPDATE entries SET card='result',body='Short' WHERE thread='pi-0001' AND time>700;"
+      "INSERT INTO entry_meta(module,thread,id,redacted) SELECT module,thread,id,1 FROM entries "
+      "WHERE thread='pi-0001' AND time>700; COMMIT;",NULL,NULL,NULL));
+    rf_list_reset(&pane->lv);
+    refresh_visible_detail(app);
+    RowCtx rc={.app=app};
+    RFListModel model=make_model(&rc);
+    int area=area_height(app);
+    rf_list_scroll_to(&pane->lv,&model,area,INT_MAX);
+    prepare_rows(app);
+    RFRange visible=rf_list_range(&pane->lv,area,CHAT_ESTIMATE,total_rows(app));
+    CHECK(pane->win_n>area/CHAT_ESTIMATE+2 && (long)visible.first>pane->lv.first && (long)visible.end==pane->count);
+    floor_preview_limits(app,writer);
+  }
   chat_clear(pane);
   rf_session_clear(&app->panes[LIST].smodel);
   CHECK(sqlite3_close(writer)==SQLITE_OK);

@@ -93,6 +93,12 @@ typedef struct {
   char parts[RF_TEXT_SIZE];
   char reply_to[RF_ID_SIZE];
 } RFEntry;
+/* Compact FLOOR pages: visit contiguous authorized slots for the selected
+ * rows. Text is borrowed; a rejected piece stops only its own card. */
+#define RF_FLOOR_PREVIEW_BYTES 8192
+typedef int (*RFFloorPreviewPiece)(void *, size_t row, RFDocState, const char *);
+int rf_doc_floor_window(RFStore *, const char *thread, const RFEntry *, size_t count,
+                        const unsigned char *wanted, RFFloorPreviewPiece, void *);
 /* One MESS reaction on a message (NOC mess.relations, kind 'reactions').
  * The worker fetches these off-thread and stages them with history; views
  * read them back from committed SQLite state only. */

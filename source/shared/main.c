@@ -1066,19 +1066,22 @@ static void prepare_window(App *app)
   if (app->pane->module==RF_BUNK) { bunk_prepare(app); return; }
   if (app->pane->module==RF_REC && app->pane->screen==LIST) { rec_prepare(app); return; }
 #endif
-  RFRowSource source = row_source(app);
+  int tail_need=0,retry=1;
+  RFRowSource source;
+refill:
+  source = row_source(app);
   if (source.kind != RF_ROWS_THREADS && source.kind != RF_ROWS_ENTRIES) return;
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
   Pane *p=app->pane;
   int chat = source.kind == RF_ROWS_ENTRIES && (p->module == RF_MESS || p->session_detail);
-  int mess=chat && p->module==RF_MESS;
+  int mess=chat && p->module==RF_MESS, floor=chat && p->module==RF_FLOOR;
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
 #ifdef RF_NOC_CLIENT
   if (source.kind==RF_ROWS_THREADS && app->pane->module==RF_MESS && prefetch_page(app,span,0)) return;
 #endif
   if (chat && span.first >= span.end) span = (RFRange){0, app->pane->count ? 1 : 0};
-  if (span.first >= span.end || (rf_rows_slot(source, (long)span.first) >= 0 &&
+  if (span.first >= span.end || (!tail_need && rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) {
     if (chat && (p->chat_width != app->width || (!p->win_n && p->lv.measured != (int)p->pending_n))) {
       p->chat_version=(RFStoreVersion){0};
@@ -1092,8 +1095,18 @@ static void prepare_window(App *app)
   int max_over=chat ? SDL_min(WIN_OVER,SDL_max(6,extra)) : WIN_OVER;
   int visible_rows = (int)(span.end - span.first);
   int over = visible_rows >= WIN_ROWS ? 0 : SDL_min(max_over,(WIN_ROWS-visible_rows)/2);
-  long want = span.first > (size_t)over ? (long)span.first - over : 0;
-  int need = visible_rows + 2 * over;
+  /* Authored FLOOR cards often fill the viewport in fewer rows than the
+   * scroll estimate. Try a short tail (including a predecessor) only at
+   * the cold pinned edge; exact measured geometry decides if it fits. */
+  int tight=floor && !tail_need && !p->lv.measured && !p->down && !p->reader.text &&
+    !p->pending_n && !span.first && span.end<(size_t)p->count &&
+    p->lv.pos>=rf_list_y(&p->lv,p->count,CHAT_ESTIMATE)-area-2;
+  long want = !tail_need && span.first > (size_t)over ? (long)span.first - over : 0;
+  /* Do not move discarded newer-side padding to the older edge on the
+   * first scroll out of a tight FLOOR tail. */
+  int padding=floor ? over+(int)(span.first-(size_t)want) : 2*over;
+  int need = tail_need ? tail_need : tight ? SDL_min(visible_rows,area/(CHAT_ESTIMATE+RF_MD_LINE)+2) :
+    visible_rows + padding;
   if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
   size_t got = 0;
   int older=0;
@@ -1129,7 +1142,27 @@ static void prepare_window(App *app)
       if (mess && !p->view_root[0])
         rf_store_mess_reactions(&app->store,p->thread,p->win_entries,got,p->reactions);
       else memset(p->reactions,0,got*sizeof *p->reactions);
+      RFListView prior;
+      if (floor) prior=p->lv;
       chat_measure(app, area, kept);
+      if (floor && version.valid && !rf_store_same_version(version,rf_store_version(&app->store))) {
+        /* Entries, piece sets and carried layouts must describe the same
+         * projection. A worker commit can land between those reads. */
+        p->lv=prior;
+        p->win_n=p->win_older=0;
+        p->chat_version=(RFStoreVersion){0};
+        chat_clear(p);
+        tail_need=0;
+        if (retry--) goto refill;
+        p->notice=window_error;
+      } else if (tight && p->lv.first>0 && p->lv.measured &&
+                 rf_list_range(&p->lv,area,CHAT_ESTIMATE,total_rows(app)).first <= (size_t)p->lv.first) {
+        /* Cover the unmeasured pixels at the minimum possible row height,
+         * plus a predecessor for the first visible card's date. */
+        int missing=SDL_max(0,area-p->lv.offset[p->lv.measured]);
+        tail_need=p->win_n+1+(missing+CHAT_MIN_HEIGHT-1)/CHAT_MIN_HEIGHT;
+        goto refill;
+      }
     }
   } else {
     p->chat_version=(RFStoreVersion){0};

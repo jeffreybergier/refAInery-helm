@@ -150,6 +150,79 @@ static void doc_preview_columns(sqlite3_stmt *q,int state,RFEntry *row)
   doc_copy(row->text,sizeof row->text,value ? value : "[Image]");
 }
 
+/* With no mask, project just slot 0 for the entry page. With a mask, fetch
+ * compact pieces only for cards whose layouts are not already retained.
+ * Resolve every scope by the actual owner, never the group root's tier. */
+static int floor_window_docs(RFStore *store,const char *thread,const RFEntry *rows,size_t n,
+                             const unsigned char *wanted,sqlite3_stmt **q)
+{
+  if (n>RF_PAGE_MAX) return SQLITE_RANGE;
+  sqlite3_str *sql=sqlite3_str_new(store->db);
+  sqlite3_str_appendall(sql,"WITH page(i,owner,id) AS (VALUES ");
+  int keys=0;
+  for (size_t i=0;i<n;i++) if (!rows[i].redacted && (!wanted || wanted[i])) {
+    sqlite3_str_appendf(sql,"%s(%d,?%d,?%d)",keys ? "," : "",(int)i,2+2*keys,3+2*keys);
+    ++keys;
+  }
+  sqlite3_str_appendall(sql,
+    ") SELECT p.i,d.slot,d.state,substr(CAST(d.markdown AS BLOB),1,?1) "
+    "FROM page p CROSS JOIN noc_transcripts t ON t.id=p.owner "
+    "CROSS JOIN documents d ON d.module=2 AND d.owner=p.owner AND d.id=p.id "
+    "AND d.box='' AND d.profile='rf-md-1' AND d.ref='desc:'||t.tier "
+    "LEFT JOIN entry_meta m ON m.module=2 AND m.thread=p.owner AND m.id=p.id "
+    "WHERE NOT coalesce(m.redacted,0) AND ");
+  sqlite3_str_appendall(sql,wanted ? "d.slot BETWEEN 0 AND 1023 ORDER BY p.i,d.slot" : "d.slot=0");
+  char *query=sqlite3_str_finish(sql);
+  if (!keys) { sqlite3_free(query); return SQLITE_DONE; }
+  if (!query) return SQLITE_NOMEM;
+  int rc=sqlite3_prepare_v2(store->db,query,-1,q,NULL);
+  sqlite3_free(query);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(*q,1,wanted ? RF_FLOOR_PREVIEW_BYTES+1 : RF_TEXT_SIZE);
+  int bind=2;
+  for (size_t i=0;rc==SQLITE_OK && i<n;i++) if (!rows[i].redacted && (!wanted || wanted[i])) {
+    const char *child=*rows[i].origin ? strchr(rows[i].id,'/') : NULL;
+    rc=BIND_TEXT(*q,bind++,child ? rows[i].origin : thread);
+    if (rc==SQLITE_OK) rc=BIND_TEXT(*q,bind++,child ? child+1 : rows[i].id);
+  }
+  return rc;
+}
+
+static int floor_preview_page(RFStore *store,const char *thread,RFEntry *rows,size_t n)
+{
+  sqlite3_stmt *q=NULL;
+  int rc=floor_window_docs(store,thread,rows,n,NULL,&q);
+  /* Standalone stores have no NOC transcript authority. Keep literal rows. */
+  if (rc==SQLITE_ERROR && !q) return SQLITE_OK;
+  while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
+    doc_preview_columns(q,2,rows+sqlite3_column_int(q,0));
+    rc=SQLITE_OK;
+  }
+  sqlite3_finalize(q);
+  return rc==SQLITE_DONE ? SQLITE_OK : rc;
+}
+
+int rf_doc_floor_window(RFStore *store,const char *thread,const RFEntry *rows,size_t n,
+                        const unsigned char *wanted,RFFloorPreviewPiece piece,void *context)
+{
+  if (!wanted) return 0;
+  sqlite3_stmt *q=NULL;
+  int rc=floor_window_docs(store,thread,rows,n,wanted,&q),previous=-1,next=0;
+  while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
+    int row=sqlite3_column_int(q,0);
+    if (row!=previous) { previous=row; next=0; }
+    if (sqlite3_column_int(q,1)==next) {
+      int image=sqlite3_column_type(q,3)==SQLITE_NULL;
+      const char *text=(const char *)sqlite3_column_text(q,3);
+      if (!text && !image) { rc=SQLITE_NOMEM; break; }
+      if (piece(context,(size_t)row,(RFDocState)sqlite3_column_int(q,2),text)) ++next;
+      else next=-1;
+    }
+    rc=SQLITE_OK;
+  }
+  sqlite3_finalize(q);
+  return rc==SQLITE_DONE;
+}
+
 static void doc_preview(RFStore *store,RFModule module,const char *thread,const char *id,RFEntry *row)
 {
   sqlite3_stmt *q=doc_lookup(store,module,thread,id,module==RF_FLOOR ? 0 : -1,1);

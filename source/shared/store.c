@@ -1569,17 +1569,6 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
   return finish(stmt, rc);
 }
 
-/* Group windows use a synthetic session/card uid and carry the real
- * session in column 8. Never resolve a child in its parent's scope. */
-static int preview(sqlite3_stmt *stmt,RFEntry *row)
-{
-  int rc=entry_preview(stmt,row);
-  if (rc!=SQLITE_OK) return rc;
-  RFStore store={sqlite3_db_handle(stmt)};
-  const char *id=strchr(row->id,'/');
-  doc_preview(&store,RF_FLOOR,(const char *)sqlite3_column_text(stmt,8),id?id+1:row->id,row);
-  return SQLITE_OK;
-}
 #include "group_history.h"
 
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
@@ -1636,7 +1625,7 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->author, sizeof row->author);
     if (rc == SQLITE_OK) rc = entry_preview(stmt, row);
     if (rc == SQLITE_OK && module==RF_MESS && !newest) doc_preview_columns(stmt,17,row);
-    else if (rc == SQLITE_OK) doc_preview(store,module,thread,row->id,row);
+    else if (rc == SQLITE_OK && module!=RF_FLOOR) doc_preview(store,module,thread,row->id,row);
     if (rc == SQLITE_OK) row->edited = sqlite3_column_int(stmt, 4);
     if (rc == SQLITE_OK) row->redacted = sqlite3_column_int(stmt, 5);
     if (rc == SQLITE_OK) rc = copy_opt_column(stmt, 6, row->thread_root, sizeof row->thread_root);
@@ -1648,7 +1637,8 @@ int rf_store_entries_ordered(RFStore *store, RFModule module, const char *thread
     if (rc == SQLITE_OK) rc = card_columns(stmt, row);
     if (rc == SQLITE_OK) ++*count;
   }
-  return finish(stmt, rc);
+  rc=finish(stmt,rc);
+  return rc==SQLITE_OK && module==RF_FLOOR ? floor_preview_page(store,thread,rows,*count) : rc;
 }
 
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out)

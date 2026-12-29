@@ -78,12 +78,14 @@ int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
     rc = key(q,&e->key,e->id);
     if (rc==SQLITE_OK) rc = copy_column(q,2,e->author,sizeof e->author);
     e->redacted=sqlite3_column_int(q,11);
-    if (rc==SQLITE_OK) rc=e->redacted ? entry_preview(q,e) : preview(q,e);
+    if (rc==SQLITE_OK) rc=entry_preview(q,e);
     if (rc==SQLITE_OK) rc = copy_column(q,4,e->card,sizeof e->card);
     if (rc==SQLITE_OK) rc = copy_column(q,5,e->context,sizeof e->context);
     e->occurred_ms = sqlite3_column_int64(q,6);
     e->failed = sqlite3_column_int(q,7);
-    if (rc==SQLITE_OK && strchr(e->id,'/')) {
+    const char *owner=(const char *)sqlite3_column_text(q,8);
+    if (!owner) { rc=SQLITE_NOMEM; break; }
+    if (rc==SQLITE_OK && strcmp(owner,thread)) {
       char kind[RF_SMALL_SIZE], agent[RF_SMALL_SIZE];
       rc = copy_column(q,8,e->origin,sizeof e->origin);
       if (rc==SQLITE_OK) rc = copy_column(q,9,kind,sizeof kind);
@@ -92,6 +94,7 @@ int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
     }
     if (rc==SQLITE_OK) ++*count;
   }
-  return finish(q,rc);
+  rc=finish(q,rc);
+  return rc==SQLITE_OK ? floor_preview_page(store,thread,rows,*count) : rc;
 }
 #endif

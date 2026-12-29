@@ -210,6 +210,30 @@ static int compact_card(const RFEntry *e)
     !strcmp(e->card,"spawn") || !strcmp(e->card,"activity") || !strcmp(e->card,"usage"));
 }
 
+static int chat_has_document(const RFEntry *e,int art)
+{
+  return e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
+    (!art || (*e->text && strcmp(e->text,e->media_name)));
+}
+
+static int floor_preview_pieces(App *app,FloorDocument *build)
+{
+  Pane *p=app->pane;
+  unsigned char wanted[WIN_ROWS]={0};
+  int any=0;
+  for (int i=0;i<p->win_n;i++) {
+    RFEntry *e=p->win_entries+i;
+    RFMarkdown *doc=p->documents+i;
+    if (!doc->serial && e->doc_state!=RF_DOC_STALE && chat_has_document(e,chat_art(e))) {
+      any=wanted[i]=1;
+      doc->compact=1;
+      build[i]=(FloorDocument){.doc=doc,.left=RF_FLOOR_PREVIEW_BYTES};
+    }
+  }
+  return !any || rf_doc_floor_window(&app->store,p->thread,p->win_entries,(size_t)p->win_n,
+                                     wanted,floor_window_piece,build);
+}
+
 static void chat_measure(App *app, int area, int kept)
 {
   Pane *p = app->pane;
@@ -236,6 +260,8 @@ static void chat_measure(App *app, int area, int kept)
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
   p->chat_width = app->width;
   int floor = p->module == RF_FLOOR;
+  FloorDocument pieces[WIN_ROWS]={0};
+  int pieces_ok=!floor || floor_preview_pieces(app,pieces);
   int limit = app->width * 4 / 5 - 24;
   if (limit < 24) limit = 24;
   for (int i = 0; i < v->measured; ++i) {
@@ -244,8 +270,7 @@ static void chat_measure(App *app, int area, int kept)
     RFSend *send = e ? NULL : &p->win_pending[(int)p->pending_n + k];
     const char *text = e ? e->text : send->text;
     int art = chat_art_height(e, send);
-    RFMarkdown *doc=e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
-      (!art || (*text && strcmp(text,e->media_name))) ? p->documents+k : NULL;
+    RFMarkdown *doc=chat_has_document(e,art) ? p->documents+k : NULL;
     ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 8};
     if (doc && !doc->serial) {
       char *full=NULL;
@@ -256,8 +281,10 @@ static void chat_measure(App *app, int area, int kept)
       int uses_body=!floor || e->doc_state==RF_DOC_STALE;
       if (truncated && uses_body && !grouped)
         full=rf_store_body(&app->store,p->module,p->thread,p->view_root,e->id);
-      if (!entry_document(app,doc,e,full ? full : text,limit+40,1))
-        p->notice="Document unavailable";
+      int ok=pieces[k].doc ? entry_document_finish(doc,e,text,limit+40,1,pieces[k].pieces,
+                                                   pieces_ok && !pieces[k].failed) :
+        entry_document(app,doc,e,full ? full : text,limit+40,1);
+      if (!ok) p->notice="Document unavailable";
       if (truncated && !full && (uses_body || grouped)) doc->incomplete=1;
       sqlite3_free(full);
       if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id) &&

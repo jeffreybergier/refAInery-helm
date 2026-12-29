@@ -166,6 +166,12 @@ static struct tm chat_time(int64_t stamp)
   return tm;
 }
 
+static int chat_day(int64_t stamp)
+{
+  struct tm tm=chat_time(stamp);
+  return (tm.tm_year%1000000)*366+tm.tm_yday;
+}
+
 static void chat_clear(Pane *p)
 {
   for (size_t i = 0; i < WIN_ROWS; ++i) {
@@ -187,6 +193,8 @@ static int chat_keep_overlap(Pane *p, int first, int n)
   memmove(docs+to,docs+from,(size_t)count*sizeof *docs);
   memset(docs,0,(size_t)to*sizeof *docs);
   memset(docs+to+count,0,(size_t)(WIN_ROWS-to-count)*sizeof *docs);
+  if (p->module==RF_MESS)
+    for (int i=to;i<to+count;i++) docs[i].frame=0;
   return 1;
 }
 
@@ -215,7 +223,7 @@ static void chat_measure(App *app, int area, int kept)
    * interval. Hold at most the tapped preview until its replacement is known. */
   RFMarkdown tapped={0};
   unsigned serial=p->down && !p->dragged ? p->press.serial : p->tap.serial;
-  if (serial && *p->tap_event && p->module==RF_MESS &&
+  if (!kept && serial && *p->tap_event && p->module==RF_MESS &&
       !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root)) {
     for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==serial) {
       tapped=p->documents[i];
@@ -235,11 +243,6 @@ static void chat_measure(App *app, int area, int kept)
     RFEntry *e = k >= 0 ? &p->win_entries[k] : NULL;
     RFSend *send = e ? NULL : &p->win_pending[(int)p->pending_n + k];
     const char *text = e ? e->text : send->text;
-    if (e) {
-      p->reactions[k][0] = 0;
-      if (!floor && !e->redacted && !p->view_root[0])
-        (void)reactions_summary(&app->store, RF_MESS, p->thread, e->id, p->reactions[k], sizeof p->reactions[k]);
-    }
     int art = chat_art_height(e, send);
     RFMarkdown *doc=e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
       (!art || (*text && strcmp(text,e->media_name))) ? p->documents+k : NULL;
@@ -277,13 +280,13 @@ static void chat_measure(App *app, int area, int kept)
     if (w > limit) w = limit;
     v->bubble[i] = w + 24;
     int64_t stamp = e ? (floor ? e->occurred_ms : e->key.time) : send->created;
-    struct tm tm = chat_time(stamp);
-    int day = (tm.tm_year % 1000000) * 366 + tm.tm_yday;
-    v->date[i] = (!floor || stamp) && ((!i && !v->first) || (i && day != v->day[i-1]));
-    v->day[i] = day;
-    v->name[i] = e && !e->from_me && (!i || v->date[i] || p->win_entries[k+1].from_me ||
-      strcmp(e->author, p->win_entries[k+1].author));
-    if (floor) v->name[i] = e && (!compact_card(e) || doc) && (!floor_mine(e) || !strcmp(e->card, "steering"));
+    int day=chat_day(stamp);
+    const RFEntry *previous=e && (i || p->win_older) ? &p->win_entries[k+1] : NULL;
+    v->date[i]=(!floor || stamp) && (i ? day!=v->day[i-1] :
+      previous ? day!=chat_day(previous->key.time) : !v->first);
+    v->day[i]=day;
+    v->name[i]=floor ? e && (!compact_card(e) || doc) && (!floor_mine(e) || !strcmp(e->card,"steering")) :
+      e && !e->from_me && (!previous || v->date[i] || previous->from_me || strcmp(e->author,previous->author));
     int lines = f.clipped ? f.max_lines : f.line + (f.used || !art);
     int h = CHAT_MIN_HEIGHT + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
     if (doc) h=CHAT_MIN_HEIGHT+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;

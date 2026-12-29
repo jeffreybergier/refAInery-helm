@@ -165,7 +165,8 @@ typedef struct {
   unsigned generation;
   size_t pending_n;
   RFThread win_threads[WIN_ROWS];
-  RFEntry win_entries[WIN_ROWS];
+  RFEntry win_entries[WIN_ROWS+1]; /* Optional older MESS neighbor, not a visible row. */
+  int win_older;
   RFMarkdown documents[WIN_ROWS];
   RFDocTap tap,press;
   char tap_room[RF_ID_SIZE],tap_root[RF_ID_SIZE],tap_event[RF_ID_SIZE];
@@ -174,7 +175,7 @@ typedef struct {
   Uint32 copy_until;
   unsigned copy_token;
   int open_body;
-  char reactions[WIN_ROWS][128];
+  char reactions[WIN_ROWS][RF_REACTION_LABEL];
   int chat_width;
   RFStoreVersion chat_version;
   RFReading reading;
@@ -1030,6 +1031,34 @@ typedef struct RFListLoader RFListLoader;
 #include "list_prefetch.h"
 #endif
 
+static int entry_page(App *app,long first,RFEntry *rows,size_t limit,size_t *got)
+{
+  Pane *p=app->pane;
+  if (p->view_root[0])
+    return rf_store_thread_replies_at(&app->store,p->module,p->thread,p->view_root,first,rows,limit,got);
+  if (group_view(p))
+    return rf_group_window(&app->store,p->thread,p->tier,p->newest,first,rows,limit,got);
+  return rf_store_entries_ordered(&app->store,p->module,p->thread,first,rows,limit,got,p->newest);
+}
+
+/* The older neighbor supplies the day and sender at the page edge, but
+ * doesn't need a layout, reaction lookup, media prefetch or hit target. */
+static int chat_page(App *app,long first,int need,int mess,size_t *got,int *older)
+{
+  Pane *p=app->pane;
+  int rc=entry_page(app,first,p->win_entries,(size_t)(need+(mess && need<WIN_ROWS)),got);
+  if (rc!=SQLITE_OK || !mess) return rc;
+  if (*got>(size_t)need) {
+    --*got;
+    *older=1;
+  } else if (*got==WIN_ROWS && first+need<p->count) {
+    size_t n=0;
+    rc=entry_page(app,first+need,p->win_entries+need,1,&n);
+    *older=n>0;
+  }
+  return rc;
+}
+
 /* Preparation runs after input and physics, never during a draw. */
 static void prepare_window(App *app)
 {
@@ -1042,7 +1071,7 @@ static void prepare_window(App *app)
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
   Pane *p=app->pane;
   int chat = source.kind == RF_ROWS_ENTRIES && (p->module == RF_MESS || p->session_detail);
-  int floor=chat && p->module==RF_FLOOR;
+  int mess=chat && p->module==RF_MESS;
   RFRange visible = rf_list_range(&app->pane->lv, area, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(source.kind, (size_t)app->pane->count, visible);
 #ifdef RF_NOC_CLIENT
@@ -1057,17 +1086,18 @@ static void prepare_window(App *app)
     }
     return;
   }
-  /* Keep enough FLOOR overscan for an estimated viewport to resolve to
-   * short cards, but don't eagerly shape two dozen extra cards per edge. */
+  /* Leave room for estimated rows to resolve to short bubbles without
+   * eagerly shaping two dozen extra documents per edge. */
   int extra=area/CHAT_MIN_HEIGHT-area/CHAT_ESTIMATE+3;
-  int max_over=floor ? SDL_min(WIN_OVER,SDL_max(6,extra)) : WIN_OVER;
+  int max_over=chat ? SDL_min(WIN_OVER,SDL_max(6,extra)) : WIN_OVER;
   int visible_rows = (int)(span.end - span.first);
   int over = visible_rows >= WIN_ROWS ? 0 : SDL_min(max_over,(WIN_ROWS-visible_rows)/2);
   long want = span.first > (size_t)over ? (long)span.first - over : 0;
   int need = visible_rows + 2 * over;
   if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
   size_t got = 0;
-  RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
+  int older=0;
+  RFStoreVersion version=chat ? rf_store_version(&app->store) : (RFStoreVersion){0};
 #ifdef RF_BENCHMARK
   Uint64 began = SDL_GetPerformanceCounter();
 #endif
@@ -1077,15 +1107,7 @@ static void prepare_window(App *app)
                                   app->pane->win_threads, (size_t)need, &got) :
       rf_store_threads_at(&app->store, app->pane->module, want,
                           app->pane->win_threads, (size_t)need, &got)) :
-    app->pane->view_root[0] ?
-      rf_store_thread_replies_at(&app->store, app->pane->module, app->pane->thread,
-                                 app->pane->view_root, want, app->pane->win_entries,
-                                 (size_t)need, &got) :
-    group_view(app->pane) ?
-      rf_group_window(&app->store,app->pane->thread,app->pane->tier,app->pane->newest,
-                      want,app->pane->win_entries,(size_t)need,&got) :
-      rf_store_entries_ordered(&app->store, app->pane->module, app->pane->thread, want,
-                               app->pane->win_entries, (size_t)need, &got, app->pane->newest);
+    chat_page(app,want,need,mess,&got,&older);
 #ifdef RF_BENCHMARK
   app->bench.sql += SDL_GetPerformanceCounter() - began;
   ++app->bench.fetches;
@@ -1095,20 +1117,26 @@ static void prepare_window(App *app)
     if (p->notice==window_error) p->notice=NULL;
     /* A worker can commit while the page is being fetched. Check the
      * connection on both sides before carrying old layouts to new slots. */
-    int kept=floor && p->win_n && p->chat_width==app->width &&
+    int kept=chat && p->win_n && p->chat_width==app->width &&
       rf_store_same_version(p->chat_version,version) &&
       rf_store_same_version(version,rf_store_version(&app->store)) &&
       chat_keep_overlap(p,(int)want,(int)got);
     p->win_first=(int)want;
     p->win_n=(int)got;
+    p->win_older=older;
     p->chat_version=version;
-    if (chat) chat_measure(app, area, kept);
+    if (chat) {
+      if (mess && !p->view_root[0])
+        rf_store_mess_reactions(&app->store,p->thread,p->win_entries,got,p->reactions);
+      else memset(p->reactions,0,got*sizeof *p->reactions);
+      chat_measure(app, area, kept);
+    }
   } else {
     p->chat_version=(RFStoreVersion){0};
-    if (floor) {
+    if (chat) {
       /* Fetch writes in place, even when a later row fails. Don't keep
        * old hit targets or expose a partially updated page. */
-      p->win_n=0;
+      p->win_n=p->win_older=0;
       chat_clear(p);
     }
     p->notice=window_error;
@@ -1128,40 +1156,6 @@ static RFState row_state(void *ctx, int row)
 {
   const RowCtx *rc = ctx;
   return rc->outgoing ? RF_STATE_NORMAL : state_for(rc->app, ELEM_ROWS + row);
-}
-
-/* Reactions summary for one message, built only from committed SQLite state.
- * The render loop never fetches, decodes or parses reactions; this is a small
- * index-local read. Reaction keys are grouped and rendered as key×count.
- * The bound matches the worker's per-message reaction budget. */
-#define REACTION_SUMMARY_MAX 16
-
-static int reactions_summary(RFStore *store, RFModule module,
-                             const char *thread, const char *entry,
-                             char *out, size_t cap)
-{
-  RFReaction rows[REACTION_SUMMARY_MAX];
-  size_t n = 0, used = 0;
-  out[0] = 0;
-  if (rf_store_reactions_at(store, module, thread, entry, rows,
-                            REACTION_SUMMARY_MAX, &n) != SQLITE_OK)
-    return 0;
-  for (size_t i = 0; i < n; ++i) {
-    int seen = 0, count = 0;
-    for (size_t j = 0; j < n; ++j) {
-      if (strcmp(rows[j].key, rows[i].key)) continue;
-      ++count;
-      if (j < i) seen = 1;
-    }
-    if (seen) continue;
-    int wrote = count > 1
-      ? snprintf(out + used, cap - used, "%s%s×%d",
-                 used ? " " : "", rows[i].key, count)
-      : snprintf(out + used, cap - used, "%s%s", used ? " " : "", rows[i].key);
-    if (wrote < 0 || (size_t)wrote >= cap - used) break;
-    used += (size_t)wrote;
-  }
-  return (int)used;
 }
 
 /* UI labels for the durable outbox states. SPEC: preserve the canonical
@@ -1850,7 +1844,7 @@ static void refresh_detail(App *app)
   refresh_pending(app);
   app->pane->chat_width = 0;
   app->pane->win_first = 0;
-  app->pane->win_n = 0;
+  app->pane->win_n = app->pane->win_older = 0;
   app->dirty = 1;
 }
 

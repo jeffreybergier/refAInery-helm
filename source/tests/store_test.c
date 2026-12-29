@@ -98,8 +98,9 @@ static void test_windows(RFStore *store)
   OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
   assert(n == 2 && !strcmp(entries[0].id, "event-00002"));
   assert(!strcmp(entries[1].id, "event-00001"));
-  /* Deep windows walk the index directly: no table scan, no sort. */
-  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  /* Seek through the covering index before probing document and entry
+   * metadata. The budget leaves room for SQLite version differences. */
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0 && plan.steps < 60000);
 }
 
 static void test_cursor(RFStore *store)
@@ -478,7 +479,7 @@ static void test_thread_replies(RFStore *store)
   OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
   assert(n == 2 && !strcmp(rows[0].id, "$deep-0001") &&
          !strcmp(rows[1].id, "$deep-0000"));
-  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0 && plan.steps < 3000);
   /* Clearing removes every reply for that root only. */
   OK(rf_store_thread_replies_clear(store, RF_MESS, "b", "$root"));
   OK(rf_store_thread_reply_count(store, RF_MESS, "b", "$root", &count));

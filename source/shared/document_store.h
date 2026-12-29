@@ -51,14 +51,17 @@ int rf_doc_piece(RFStore *db,RFModule module,const char *thread,const char *id,i
   return art || *text!=NULL;
 }
 
-int rf_doc_floor_pieces(RFStore *store,const char *thread,const char *id,
-                        RFFloorPiece piece,void *context,int *count)
+static int doc_pieces(RFStore *store,RFModule module,const char *thread,const char *id,
+                      RFDocPiece piece,void *context,int *count)
 {
   *count=0;
   sqlite3_stmt *q=NULL;
-  int rc=sqlite3_prepare_v2(store->db,"SELECT slot,state,markdown" DOC_OWNER DOC_FLOOR_TIER
-    " AND slot BETWEEN 0 AND 1023 ORDER BY slot",-1,&q,NULL);
-  if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,1,RF_FLOOR);
+  #define PIECES " AND slot BETWEEN 0 AND 1023 ORDER BY slot"
+  const char *query=module==RF_FLOOR ? "SELECT slot,state,markdown" DOC_OWNER DOC_FLOOR_TIER PIECES :
+    "SELECT slot,state,markdown" DOC_OWNER PIECES;
+  #undef PIECES
+  int rc=sqlite3_prepare_v2(store->db,query,-1,&q,NULL);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,1,module);
   if (rc==SQLITE_OK) rc=BIND_TEXT(q,2,thread);
   if (rc==SQLITE_OK) rc=BIND_TEXT(q,3,id);
   while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
@@ -73,6 +76,18 @@ int rf_doc_floor_pieces(RFStore *store,const char *thread,const char *id,
   /* Match the original slot loop: a gap ends the sequence, an exhausted
    * bound or rejected piece uses the reader/preview fallback. */
   return (rc==SQLITE_OK || rc==SQLITE_DONE) && *count<1024;
+}
+
+int rf_doc_floor_pieces(RFStore *store,const char *thread,const char *id,
+                        RFDocPiece piece,void *context,int *count)
+{
+  return doc_pieces(store,RF_FLOOR,thread,id,piece,context,count);
+}
+
+int rf_doc_mess_pieces(RFStore *store,const char *thread,const char *id,
+                       RFDocPiece piece,void *context,int *count)
+{
+  return doc_pieces(store,RF_MESS,thread,id,piece,context,count);
 }
 #undef DOC_OWNER
 #undef DOC_FLOOR_TIER
@@ -127,13 +142,19 @@ static void doc_copy(char *out,size_t cap,const char *src)
   out[n]=0;
 }
 
+static void doc_preview_columns(sqlite3_stmt *q,int state,RFEntry *row)
+{
+  if (sqlite3_column_type(q,state)==SQLITE_NULL) return;
+  const char *value=(const char *)sqlite3_column_text(q,state+1);
+  row->doc_state=(RFDocState)sqlite3_column_int(q,state);
+  doc_copy(row->text,sizeof row->text,value ? value : "[Image]");
+}
+
 static void doc_preview(RFStore *store,RFModule module,const char *thread,const char *id,RFEntry *row)
 {
   sqlite3_stmt *q=doc_lookup(store,module,thread,id,module==RF_FLOOR ? 0 : -1,1);
   if (q) {
-    const char *value=(const char *)sqlite3_column_text(q,1);
-    row->doc_state=(RFDocState)sqlite3_column_int(q,0);
-    doc_copy(row->text,sizeof row->text,value ? value : "[Image]");
+    doc_preview_columns(q,0,row);
     sqlite3_finalize(q);
   }
 }

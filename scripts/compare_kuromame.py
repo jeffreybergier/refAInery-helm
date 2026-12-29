@@ -26,7 +26,8 @@ def device_identity(directory):
     lines = [line.strip() for line in lines if line.strip()]
     ipa_paths = ('build/ios-bench/HELMbench.ipa', 'build/ios-bench-deep/HELMbench.ipa')
     ipa = next((i for i, line in enumerate(lines)
-                if len(parts := line.split()) == 2 and parts[1] in ipa_paths), None)
+                if len(parts := line.split(maxsplit=1)) == 2 and
+                any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)
     device = lines[ipa + 1:] if ipa is not None else []
     version = next((value for key, value in zip(device, device[1:]) if key == '<key>ProductVersion</key>'), '')
     if len(device) < 2 or not (version.startswith('<string>') and version.endswith('</string>')):

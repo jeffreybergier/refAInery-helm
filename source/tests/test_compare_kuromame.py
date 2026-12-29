@@ -182,6 +182,16 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         standard = self.dir_with('standard', trace())
         self.assertNotIn('missing_content', self.report(standard, standard)[1])
 
+    def test_target_accepts_prefixed_ipa_paths_for_both_variants(self):
+        for label, metadata, data in (
+            ('standard', TARGET, trace()),
+            ('deep', DEEP_TARGET, trace(DEEP, CONTROLS, header=DEEP_HEADER)),
+        ):
+            with self.subTest(label=label):
+                target = metadata.replace('  build/', '  /old checkout/build/')
+                directory = self.dir_with(label, data, target=target)
+                self.assertTrue(self.report(directory, directory)[0])
+
     def test_deep_rejects_different_fixture_variant_or_leg_contract(self):
         good = trace(DEEP, CONTROLS, header=DEEP_HEADER)
         a = self.dir_with('a', good, target=DEEP_TARGET)

@@ -93,13 +93,30 @@ existing 6,144-row VM-step limits (170 / 235 / 850 steps per row for mark,
 reject and publish) and the 500 ms writer busy timeout still apply.
 
 A page worker reads the token before using a seek anchor, in the same WAL
-snapshot as its rows. The UI checks it again at handoff. A local mark can
-invalidate News without invalidating Up Next, and an unchanged wire cursor
-can still publish a new local generation. Pending notices can update without
-reranking a page. On the 50,000-episode fixture, READY validation read one
-105-step statement on the host under a concurrent WAL writer; page and rank
-queries stay off that path. A canceled Play exits between statements or at a
-SQLite VM progress checkpoint and does not interrupt the next page request.
+snapshot as its rows. Pane generation, collection and scope must also match
+at handoff. A local mark can invalidate News without invalidating Up Next,
+and an unchanged wire cursor can still publish a new local generation.
+Pending notices can update without reranking a page. On the 50,000-episode
+fixture, READY validation at rest read one 105-step statement on the host
+under a concurrent WAL writer; page and rank queries stay off that path.
+
+A read snapshot alone cannot exclude a commit between READY and consumption.
+During list motion the worker can certify a finished page with a second
+scoped read under a non-waiting SQLite writer reservation. It never writes
+and never ranks/fetches under the reservation. The UI consumes a certified
+page in memory and releases the reservation through the mailbox; if unused,
+the certificate expires after 40 ms and the worker rolls back. This can
+briefly delay other writers while a page is offered. A busy writer, expired
+certificate or newly moving viewport without a certificate leaves the old
+window in place and defers the READY check to rest. During prolonged write
+contention a viewport can outrun that window. The settling frame also checks
+a moving window even when there is no READY result or sync notification.
+An explicit row activation revalidates a changed target before opening it.
+
+Play results wait for rest, then match the current playlist projection
+before playback; a stale result is discarded and requested again. A canceled
+Play exits between statements or at a SQLite VM progress checkpoint and does
+not interrupt the next page request.
 
 Device cache clocks distinguish settings, file labels/verification, and
 Downloaded membership. The media lane waits for core REC tables before

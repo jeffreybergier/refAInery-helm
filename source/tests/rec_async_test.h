@@ -7,7 +7,7 @@
 typedef struct {
   SDL_sem *entered,*release;
   const char *pause_sql;
-  int pause_begin;
+  int pause_begin,skip_matches;
   int slots,pages;
 } RecReadBarrier;
 
@@ -54,8 +54,11 @@ static int async_trace(unsigned event,void *context,void *statement,void *unused
   /* When the token returns its row, SQLite has pinned the WAL snapshot.
    * For cancellation tests this can also stop inside the playlist VM. */
   if (event==SQLITE_TRACE_ROW && b->pause_sql && strstr(sql,b->pause_sql)) {
-    b->pause_sql=NULL;
-    async_pause(b);
+    if (b->skip_matches) --b->skip_matches;
+    else {
+      b->pause_sql=NULL;
+      async_pause(b);
+    }
   }
   return 0;
 }
@@ -245,6 +248,160 @@ static void check_rec_prefetch_snapshot(void)
   }
 }
 
+/* A SELECT on an already pinned UI transaction cannot certify READY. */
+static void check_rec_pinned_ui(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  async_window(a,0);
+  RFRange range={56,63};
+  assert(prefetch_page(a,range,2)==1);
+  async_wait_ready(a->loader,0);
+  async_sql(&a->store,"BEGIN");
+  RFRecSnapshot pinned;
+  assert(rec_snapshot_read(&a->store,&pinned));
+  async_sql(&f.writer,"UPDATE cursors SET cursor=cursor WHERE module=3");
+  assert(prefetch_page(a,range,2)==1 && p->rec.first==0);
+  async_sql(&a->store,"ROLLBACK");
+  async_fixture_close(&f);
+}
+
+/* The worker can publish a perfectly matching old snapshot before a wheel
+ * starts. A late local overlay/replica write must not sneak it into motion. */
+static void check_rec_published_in_motion(void)
+{
+  for (int race=0;race<3;++race) {
+    RecAsyncFixture f={0};
+    async_fixture_open(&f,200);
+    App *a=f.app;
+    Pane *p=a->pane;
+    a->height=600; a->width=360; a->networked=1;
+    async_window(a,0);
+    RFRange range={56,63};
+    if (race) p->lv.bar=1;
+    if (race==1) async_sql(&f.writer,"BEGIN IMMEDIATE");
+    if (race==2) {
+      f.barrier.pause_sql=ASYNC_VERSION_SQL;
+      f.barrier.skip_matches=1; /* The second read is under the WAL reservation. */
+    }
+    assert(prefetch_page(a,range,2)==1);
+    if (race==2) {
+      assert(SDL_SemWaitTimeout(f.barrier.entered,5000)==0);
+      assert(sqlite3_busy_timeout(f.writer.db,0)==SQLITE_OK);
+      assert(rf_store_begin(&f.writer)==SQLITE_BUSY);
+      assert(sqlite3_busy_timeout(f.writer.db,5000)==SQLITE_OK);
+      assert(SDL_SemPost(f.barrier.release)==0);
+    }
+    async_wait_ready(a->loader,0);
+    if (race!=1) {
+      /* In the fenced case, only expiry (not UI consumption) can let this
+       * writer in. The resulting READY is no longer safe during motion. */
+      async_sql(&f.writer,"BEGIN IMMEDIATE");
+      p->lv.bar=1;
+    }
+    async_sql(&f.writer,"UPDATE rec_items SET title='After READY' WHERE source='show';"
+      "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT");
+    RecUIWork work={0};
+    assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+    p->lv.pos=(double)range.first*RF_CELL_HEIGHT;
+    rec_prepare(a);
+    assert(work.statements==0 && p->rec.first==0 && !strcmp(p->rec.rows[0].title,"Episode"));
+    p->lv.bar=0;
+    /* The first resting preparation must reject the held result and rebuild
+     * even though no NOC revision was posted. */
+    rec_prepare(a);
+    assert(p->rec.first>0 && !strcmp(p->rec.rows[0].title,"After READY"));
+    assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+    async_fixture_close(&f);
+  }
+}
+
+static void check_rec_motion_without_ready(void)
+{
+  for (int fallback=0;fallback<2;++fallback) {
+    RecAsyncFixture f={0};
+    async_fixture_open(&f,200);
+    App *a=f.app;
+    RFListLoader *loader=a->loader;
+    Pane *p=a->pane;
+    a->height=600; a->width=360; a->networked=1;
+    async_window(a,0);
+    if (fallback) {
+      a->loader=NULL; /* Failed to open the secondary connection. */
+      p->lv.pos=144*RF_CELL_HEIGHT;
+    }
+    p->lv.bar=1;
+    RecUIWork work={0};
+    assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+    rec_prepare(a);
+    async_sql(&f.writer,"BEGIN; UPDATE rec_items SET title='At rest' WHERE source='show';"
+      "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT;");
+    rec_prepare(a);
+    assert(work.statements==0 && !strcmp(p->rec.rows[0].title,"Episode"));
+    p->lv.bar=0;
+    rec_prepare(a);
+    assert(p->rec.n>0 && !strcmp(p->rec.rows[0].title,"At rest"));
+    if (fallback) assert(p->rec.first>0);
+    assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+    a->loader=loader;
+    async_fixture_close(&f);
+  }
+}
+
+static void check_rec_wheel_bursts(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,360);
+  App *a=f.app;
+  Pane *p=a->pane;
+  a->height=a->viewport_h=568;
+  a->width=a->viewport_w=320;
+  a->networked=1;
+  async_window(a,0);
+  RecUIWork work={0};
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+  for (int direction=-1;direction<=1;direction+=2) {
+    for (int step=0;step<86;++step) {
+      wheel_at(a,100,0,direction);
+      rec_prepare(a);
+      SDL_LockMutex(a->loader->lock);
+      int pending=a->loader->state!=PAGE_IDLE;
+      SDL_UnlockMutex(a->loader->lock);
+      if (pending) {
+        async_wait_ready(a->loader,0);
+        rec_prepare(a);
+      }
+      RFRange visible=rf_list_range(&p->lv,list_height(a),pane_row_height(p),total_rows(a));
+      assert(p->lv.bar && visible.first<visible.end && visible.first>=(size_t)p->rec.first &&
+        visible.end<=(size_t)(p->rec.first+p->rec.n));
+    }
+    if (direction<0) assert(p->lv.pos>60*RF_CELL_HEIGHT && p->rec.first>0);
+    else assert(p->lv.pos==0 && p->rec.first==0);
+  }
+  assert(work.statements==0);
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  async_fixture_close(&f);
+}
+
+static void check_rec_stale_row_action(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  a->height=600; a->width=360; a->networked=1;
+  async_window(a,0);
+  async_sql(&f.writer,"BEGIN; UPDATE rec_shows SET active=0,known=0 WHERE id='show';"
+    "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT");
+  rec_activate(a,ELEM_ROWS);
+  assert(a->pane==p && a->leaf==LIST);
+  rec_prepare(a);
+  assert(p->count==0 && !p->rec.n);
+  async_fixture_close(&f);
+}
+
 #ifdef RF_HELM_MEDIA
 #include "../native/podcast_snapshot_schema.h"
 
@@ -303,6 +460,16 @@ static void check_downloaded_snapshot(void)
   assert(rec_snapshot_read(&a->store,&after));
   assert(!rec_same_playlist(&before,&after,"downloaded") && rec_same_playlist(&before,&after,"up-next"));
   assert(prefetch_page(a,reverse,2)==-1 && p->rec.first==56-WIN_OVER);
+  p->lv.bar=1;
+  RecUIWork motion={0};
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&motion));
+  podcast_publish_load(a);
+  assert(motion.statements==0 && a->podcast_loading && !a->player.open);
+  SDL_LockMutex(a->loader->lock);
+  assert(a->loader->podcast.state==POD_LOAD_READY && a->loader->podcast.value.count==200);
+  SDL_UnlockMutex(a->loader->lock);
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  p->lv.bar=0;
   podcast_publish_load(a);
   assert(a->podcast_loading); /* Refresh before handing any list to playback. */
   async_wait_ready(a->loader,1);

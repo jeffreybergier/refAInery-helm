@@ -141,6 +141,7 @@ typedef struct {
   RFListView lv;
   char title[RF_TITLE_SIZE], thread[RF_ID_SIZE];
   RFFrozenRows rows;
+  RFStoreVersion floor_version;
 } Ghost;
 
 typedef struct {
@@ -171,6 +172,7 @@ typedef struct {
   RFDocTap tap,press;
   char tap_room[RF_ID_SIZE],tap_root[RF_ID_SIZE],tap_event[RF_ID_SIZE];
   SDL_Rect tap_box;
+  int tap_tier;
   const char *copy_result;
   Uint32 copy_until;
   unsigned copy_token;
@@ -1024,7 +1026,7 @@ static void chat_clear(Pane *p);
 static void chat_measure(App *app, int area, int kept);
 static int chat_keep_overlap(Pane *p, int first, int n);
 static void refresh_visible_detail(App *app);
-static void document_revalidate(App *app);
+static int document_revalidate(App *app);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
 static void bunk_prepare(App *app);
@@ -2110,6 +2112,7 @@ static void freeze_outgoing(App *app)
 {
   Ghost *g = &app->ghost;
   g->view = live_view(app);
+  g->floor_version=app->pane->chat_version;
   RFRange visible = rf_list_range(&app->pane->lv, g->view.height, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(g->view.rows.kind, (size_t)g->view.count, visible);
   g->view.rows = rf_rows_freeze(&g->rows, g->view.rows, span);
@@ -3508,11 +3511,7 @@ static int advance(App *app, int snapshot_chat)
   /* Keep the published revision pending through pointer release, momentum
    * and the indicator fade (including wheel bursts). The final fade tick
    * must also process deferred updates before the native loop sleeps. */
-  int scrolling=0;
-  for (int i=LIST;i<=app->leaf;i++) {
-    const Pane *p=&app->panes[i];
-    if (p->screen==LIST && (p->down || p->lv.fling || p->lv.bar)) scrolling=1;
-  }
+  int scrolling=lists_moving(app);
   if (app->networked && !scrolling) {
     RFSyncStatus old=app->sync;
     app->sync=rf_noc_status(app->noc);
@@ -3609,7 +3608,7 @@ static int advance(App *app, int snapshot_chat)
   media_update(app);
   podcast_publish_load(app);
 #endif
-  rec_poll_ui(app);
+  if (!scrolling) rec_poll_ui(app);
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
 #endif
@@ -3718,6 +3717,7 @@ static void benchmark_step(App *app, Uint32 now)
 /* Draw once. Snapshots read the backbuffer before SDL presents it. */
 static int render_frame(App *app, const char *snapshot)
 {
+  int retry=floor_frame_authority(app);
 #ifdef RF_SYSTEM_TEST
   prepared_sql=ui_sql;
 #endif
@@ -3725,6 +3725,7 @@ static int render_frame(App *app, const char *snapshot)
   Uint64 drawing = SDL_GetPerformanceCounter();
 #endif
   draw(app);
+  if (retry) app->dirty=1;
   if (snapshot && !app->dirty && !animating(app))
     return save_frame(app, snapshot) < 0 ? -1 : 1;
 #if defined(RF_BENCHMARK) || defined(RF_REC_BENCHMARK)

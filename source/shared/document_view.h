@@ -204,14 +204,27 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   return entry_document_at(a,d,e,body,slash ? e->origin : p->thread,slash ? slash+1 : e->id,width,compact);
 }
 
+static void document_carry_reader_taps(Pane *p,unsigned serial)
+{
+  RFMarkdown *doc=&p->reader.doc;
+  RFDocTap *gesture[]={&p->press,&p->tap};
+  for (size_t i=0;i<SDL_arraysize(gesture);i++) {
+    RFDocTap *g=gesture[i];
+    if (g->serial==doc->serial &&
+        (g->run<0 || (g->run<doc->count && !doc->runs[g->run].url)))
+      g->serial=serial;
+  }
+}
+
 /* The modal owns its layout but not its authority. An edit, redaction or
- * tier change can invalidate it even when the row is no longer visible. */
-static void document_revalidate(App *a)
+ * tier change can invalidate it even when the row is no longer visible.
+ * Return whether the exact FLOOR layout survived a fresh authority check. */
+static int document_revalidate(App *a)
 {
   Pane *p=a->pane;
   RFReader *r=&p->reader;
-  if (!r->text || !*r->selection) return;
-  int floor=p->module==RF_FLOOR;
+  if (!r->text || !*r->selection) return 0;
+  int floor=p->module==RF_FLOOR, retained=0;
   RFStoreVersion version=floor ? rf_store_version(&a->store) : (RFStoreVersion){0};
   RFEntry item={0};
   int found=0;
@@ -240,8 +253,10 @@ static void document_revalidate(App *a)
       RFMarkdown updated={0};
       valid=entry_document_at(a,&updated,&item,body,r->source,r->selection,a->width,0);
       if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
-        /* The same authorized projection can keep its exact scroll frontier.
-         * Never keep a gesture issued before revalidation. */
+        /* Keep the scroll frontier. Only carry non-link gestures into an
+         * exact FLOOR layout; a cached link tap never survives revalidation. */
+        retained=floor && r->doc.width==updated.width;
+        if (retained) document_carry_reader_taps(p,updated.serial);
         r->doc.serial=updated.serial;
         r->doc.frame=0;
         rf_markdown_clear(&updated);
@@ -263,6 +278,63 @@ static void document_revalidate(App *a)
     reader_close(r);
     p->notice="Message no longer available";
   }
+  return valid && retained;
 }
 // @relation(RF-SW-HELM-DOC-007, RF-SW-HELM-DOC-011, scope=range_end)
+
+/* A FLOOR snapshot can become stale after advance(), including a frozen
+ * outgoing slide. Check the committed version at the presentation boundary,
+ * not inside row drawing. Repair once; if another commit raced the repair,
+ * do not paint layouts from the now-unproven snapshot. */
+static int floor_frame_authority(App *app)
+{
+  Pane *active=app->pane;
+  Ghost *g=&app->ghost;
+  int frozen=app->slide && g->view.module==RF_FLOOR && g->view.rows.kind==RF_ROWS_ENTRIES;
+  unsigned panes=0;
+  for (int i=LIST;i<=app->leaf;++i) {
+    Pane *p=&app->panes[i];
+    if (p->screen!=DETAIL || p->module!=RF_FLOOR ||
+        (!p->win_n && !p->reader.selection[0] && !p->reply_open)) continue;
+    int x=pane_x(app,i);
+    if (app->multi ? x<app->viewport_w && x+app->width>0 : i==app->leaf) panes|=1u<<i;
+  }
+  if (!panes && !frozen) return 0;
+
+  RFStoreVersion current=rf_store_version(&app->store);
+  int repaired=0;
+  for (int i=LIST;i<=app->leaf;++i) if (panes&(1u<<i)) {
+    Pane *p=app->pane=&app->panes[i];
+    if (((p->win_n || p->reply_open) && !rf_store_same_version(p->chat_version,current)) ||
+        (p->reader.selection[0] && !rf_store_same_version(p->reader.version,current))) {
+      if (p->reply_open && !p->win_n) refresh_visible_detail(app);
+      prepare_rows(app);
+      repaired=1;
+    }
+  }
+  if (repaired) current=rf_store_version(&app->store);
+  int retry=0;
+  for (int i=LIST;i<=app->leaf;++i) if (panes&(1u<<i)) {
+    Pane *p=&app->panes[i];
+    if ((p->win_n || p->reply_open) && !rf_store_same_version(p->chat_version,current)) {
+      chat_clear(p);
+      p->win_n=p->win_older=p->reply_open=0;
+      p->chat_version=(RFStoreVersion){0};
+      p->tap=p->press=(RFDocTap){0};
+      retry=1;
+    }
+    if (p->reader.selection[0] && !rf_store_same_version(p->reader.version,current)) {
+      reader_close(&p->reader);
+      p->notice="Message no longer available";
+    }
+  }
+  if (frozen && !rf_store_same_version(g->floor_version,current)) {
+    g->view.rows=(RFRowSource){0};
+    g->view.count=0;
+    g->title[0]=0;
+    g->view.empty_message="Transcript changed";
+  }
+  app->pane=active;
+  return retry && current.valid;
+}
 #endif

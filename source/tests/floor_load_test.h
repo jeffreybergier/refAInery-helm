@@ -280,6 +280,182 @@ static void floor_cached_authority(App *app, sqlite3 *writer)
   p->lv.velocity=0;
 }
 
+static void floor_copy_across_commit(App *app,RFStore *writer,int repaint)
+{
+  Pane *p=app->pane;
+  draw(app);
+  RFMarkdown *doc=&p->reader.doc;
+  int x=doc->box.x+2,y=doc->box.y+2;
+  int id=hit(app,x,y);
+  CHECK(document_at(app,x,y)==doc);
+  CHECK(!SDL_SetClipboardText("unchanged"));
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id) && p->tap.serial);
+  CHECK(rf_store_cursor_set(writer,RF_MESS,repaint ? "between-copy-taps" : "at-copy-dispatch")==SQLITE_OK);
+  if (repaint) { prepare_rows(app); draw(app); }
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id));
+  char *clipboard=SDL_GetClipboardText();
+  CHECK(clipboard && strstr(clipboard,"Card 003599: progress report"));
+  SDL_free(clipboard);
+}
+
+static void floor_tap_across_commit(App *app,sqlite3 *writer)
+{
+  Pane *p=app->pane;
+  const char *event="003599";
+  RFStore external={writer};
+  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=markdown||"
+    "replace(hex(zeroblob(8)),'00',char(10)||char(10)||'Extra paragraph.') "
+    "WHERE module=2 AND owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
+  RowCtx context={.app=app};
+  RFListModel model=make_model(&context);
+  rf_list_scroll_to(&p->lv,&model,area_height(app),INT_MAX);
+  for (int change=0;change<4;change++) {
+    prepare_rows(app);
+    draw(app);
+    int slot=floor_doc_slot(p,event);
+    CHECK(slot>=0 && p->win_entries[slot].doc_state==RF_DOC_READY);
+    RFMarkdown *doc=p->documents+slot;
+    int more=change==1;
+    int x=doc->box.x+2,y=doc->box.y+(more ? doc->box.h+9 : 2),id=hit(app,x,y);
+    CHECK(id>=ELEM_ROWS && doc->targets && document_at(app,x,y)==doc);
+    document_press(app,x,y,id);
+    if (more) CHECK(rf_store_cursor_set(&external,RF_MESS,"unrelated-before-release")==SQLITE_OK);
+    CHECK(document_release(app,x,y,id) && p->tap.serial);
+    if (change==0) CHECK(rf_store_cursor_set(&external,RF_MESS,"unrelated-after-release")==SQLITE_OK);
+    if (change==2) CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=replace(markdown,'progress','changed progress') "
+      "WHERE module=2 AND owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
+    if (change==3) CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,event,0,1,"","","",0,"","")==SQLITE_OK);
+    Uint32 due=SDL_GetTicks()+DOCUMENT_DOUBLE_MS+1;
+    document_tick(app,due);
+    CHECK(!p->reader.text && p->tap.serial); /* Repaint before dispatch. */
+    prepare_rows(app);
+    draw(app);
+    document_tick(app,due+1);
+    if (change>=2) CHECK(!p->reader.text);
+    else {
+      CHECK(p->reader.text && !strcmp(p->reader.selection,event));
+      floor_copy_across_commit(app,&external,change==0);
+    }
+    reader_close(&p->reader);
+  }
+  CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,event,0,0,"","","",0,"","")==SQLITE_OK);
+  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=replace("
+    "substr(markdown,1,instr(markdown,char(10)||char(10)||'Extra paragraph.')-1),'changed progress','progress') "
+    "WHERE module=2 AND owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
+  prepare_rows(app);
+}
+
+/* A backfill repaint can retain the press without retaining its cached
+ * layout. Releasing over a different link in that same block must not
+ * dispatch the new link (or reinterpret the gesture as a body open). */
+static void floor_release_other_link(App *app,sqlite3 *writer)
+{
+  Pane *p=app->pane;
+  const char *event="003599";
+  RFStore external={writer};
+  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown="
+    "'[a](https://example.invalid/guide) [b](https://example.invalid/other)' "
+    "WHERE owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
+  RowCtx context={.app=app};
+  RFListModel model=make_model(&context);
+  rf_list_scroll_to(&p->lv,&model,area_height(app),INT_MAX);
+  prepare_rows(app);
+  draw(app);
+  int slot=floor_doc_slot(p,event);
+  CHECK(slot>=0);
+  RFMarkdown *d=&p->documents[slot];
+  int first=-1,second=-1;
+  for (int i=0;i<d->count;++i) if (d->runs[i].url) {
+    if (first<0) first=i;
+    else { second=i; break; }
+  }
+  CHECK(first>=0 && second>=0 && d->runs[first].row==d->runs[second].row);
+  int x=d->box.x+d->runs[first].x+1, y=d->box.y+d->runs[first].row*RF_MD_LINE+1;
+  int id=hit(app,x,y);
+  p->down=1;
+  document_press(app,x,y,id);
+  CHECK(p->press.serial==d->serial && p->press.run==first);
+  CHECK(rf_store_cursor_set(&external,RF_MESS,"backfill-between-links")==SQLITE_OK);
+  prepare_rows(app);
+  draw(app);
+  slot=floor_doc_slot(p,event);
+  CHECK(slot>=0);
+  d=&p->documents[slot];
+  CHECK(d->serial==p->press.serial && d->count>second && d->runs[second].url);
+  x=d->box.x+d->runs[second].x+1;
+  y=d->box.y+d->runs[second].row*RF_MD_LINE+1;
+  p->down=0;
+  CHECK(document_release(app,x,y,hit(app,x,y)) && !p->tap.serial && !p->reader.text);
+
+  x=d->box.x+d->runs[first].x+1;
+  y=d->box.y+d->runs[first].row*RF_MD_LINE+1;
+  id=hit(app,x,y);
+  int urls=opened;
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id) && p->tap.serial);
+  document_tick(app,SDL_GetTicks()+DOCUMENT_DOUBLE_MS+1);
+  CHECK(opened==urls+1 && !p->reader.text);
+  opened=urls; /* The later wrapped-link fixture counts its own opens. */
+
+  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=printf("
+    "'**Card %s**: progress report with [guide](https://example.invalid/guide).',id) "
+    "WHERE owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
+  prepare_rows(app);
+}
+
+static int floor_revoke_on_worker(void *context)
+{
+  RFStore store;
+  CHECK(rf_store_open(&store,context)==SQLITE_OK);
+  CHECK(rf_store_entry_meta(&store,RF_FLOOR,"root-0001","003599",0,1,"","","",0,"","")==SQLITE_OK);
+  rf_store_close(&store);
+  return 0;
+}
+
+/* A separate connection can commit after preparation and before the
+ * actual present, without ever posting a worker revision or wake event. */
+static void floor_before_present(App *app,sqlite3 *writer)
+{
+  unsigned prior_presents=presents;
+  Pane *p=app->pane;
+  RFStore external={writer};
+  RowCtx context={.app=app};
+  RFListModel model=make_model(&context);
+  for (int ghost=0;ghost<2;++ghost) {
+    app->slide=app->entering=0;
+    rf_list_scroll_to(&p->lv,&model,area_height(app),INT_MAX);
+    prepare_rows(app);
+    int slot=floor_doc_slot(p,"003599");
+    CHECK(slot>=0 && p->documents[slot].has_pieces);
+    long row=p->count-1-p->win_first-slot;
+    if (ghost) {
+      freeze_outgoing(app);
+      CHECK(app->ghost.view.rows.kind==RF_ROWS_ENTRIES);
+      app->slide=1;
+    } else {
+      activate_control(app,ELEM_ROWS+(int)row);
+      CHECK(p->reader.text && p->reader.doc.has_pieces);
+      prepare_rows(app);
+    }
+    SDL_Thread *worker=SDL_CreateThread(floor_revoke_on_worker,"floor-fixture",
+                                        (void *)sqlite3_db_filename(writer,"main"));
+    CHECK(worker);
+    SDL_WaitThread(worker,NULL);
+    CHECK(render_frame(app,NULL)==0);
+    CHECK(!p->reader.text);
+    if (ghost) CHECK(app->ghost.view.rows.kind!=RF_ROWS_ENTRIES);
+    slot=floor_doc_slot(p,"003599");
+    CHECK(slot>=0 && p->win_entries[slot].redacted && !p->documents[slot].serial);
+    CHECK(rf_store_entry_meta(&external,RF_FLOOR,"root-0001","003599",0,0,"","","",0,"","")==SQLITE_OK);
+  }
+  app->slide=0;
+  prepare_rows(app);
+  /* The later frame-loop fixture starts with its own zero presents. */
+  presents=prior_presents;
+}
+
 static int floor_deny_entries(void *unused,int action,const char *table,const char *column,
                               const char *db,const char *trigger)
 {
@@ -445,6 +621,8 @@ static void check_floor_load(int profile)
     unsigned serial=pane->documents[k].serial;
     prepare_rows(app);
     CHECK(work.documents==warmed.documents && work.bodies==warmed.bodies && pane->documents[k].serial==serial);
+    floor_before_present(app,writer);
+    floor_release_other_link(app,writer);
     work.redact_during_refill=writer;
     /* Just above the tight window, so the refill still overlaps 003599. */
     pane->lv.pos=rf_list_y(&pane->lv,pane->lv.first,CHAT_ESTIMATE)-1;
@@ -465,6 +643,7 @@ static void check_floor_load(int profile)
   else {
     CHECK(work.pages>before.pages && work.documents-before.documents<=2*(work.pages-before.pages));
     floor_cached_authority(app,writer);
+    floor_tap_across_commit(app,writer);
     RFReading middle={.id="001801"};
     CHECK(restore_reading(app,&middle));
     floor_overlap(app,NULL);

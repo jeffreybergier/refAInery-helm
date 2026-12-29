@@ -248,7 +248,8 @@ static void chat_measure(App *app, int area, int kept)
    * interval. Hold at most the tapped preview until its replacement is known. */
   RFMarkdown tapped={0};
   unsigned serial=p->down && !p->dragged ? p->press.serial : p->tap.serial;
-  if (!kept && serial && *p->tap_event && p->module==RF_MESS &&
+  if (!kept && serial && *p->tap_event &&
+      (p->module==RF_MESS || (floor && p->tap_tier==p->tier)) &&
       !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root)) {
     for (int i=0;i<WIN_ROWS;i++) if (p->documents[i].serial==serial) {
       tapped=p->documents[i];
@@ -287,12 +288,19 @@ static void chat_measure(App *app, int area, int kept)
       if (!ok) p->notice="Document unavailable";
       if (truncated && !full && (uses_body || grouped)) doc->incomplete=1;
       sqlite3_free(full);
-      if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id) &&
-          rf_md_same_preview(&tapped,doc)) {
-        rf_markdown_clear(doc);
-        *doc=tapped;
-        doc->frame=0;
-        tapped=(RFMarkdown){0};
+      if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id)) {
+        if (floor) {
+          /* Preserve the gesture, not its cached layout or authority. The
+           * newly authorized preview must have the same text and targets. */
+          if (doc->serial && !tapped.incomplete && !doc->incomplete &&
+              tapped.width==doc->width && rf_md_same_source(&tapped,doc))
+            doc->serial=tapped.serial;
+        } else if (rf_md_same_preview(&tapped,doc)) {
+          rf_markdown_clear(doc);
+          *doc=tapped;
+          doc->frame=0;
+          tapped=(RFMarkdown){0};
+        }
       }
     } else if (!doc) chat_flow(&f, e, send, text);
     int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
@@ -454,12 +462,14 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     if (!art) chat_text(&flow,"Document unavailable",20);
   } else chat_flow(&flow, e, send, text);
   if (floor) {
+    if (doc) doc->bubble=(SDL_Rect){0};
     label[0] = 0;
     if (send) snprintf(label, sizeof label, "%s", send->status == RF_UNKNOWN ? "Unknown · check before retry" : outbox_label(send->status));
     else if (e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
     if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
       size_t used = strlen(label);
       snprintf(label+used, sizeof label-used, "%sRead more ›", used ? "   ·   " : "");
+      if (doc) doc->bubble=(SDL_Rect){x,bottom-19,w-24,19};
     }
   } else if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);

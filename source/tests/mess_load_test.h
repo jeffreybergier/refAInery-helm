@@ -17,6 +17,43 @@ static int mess_slot(const Pane *p,const char *id)
   return -1;
 }
 
+static void check_mess_tap_backfill(App *app,RFStore *writer)
+{
+  CHECK(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER));
+  app->window=SDL_CreateWindow("MESS backfill",0,0,app->width,app->height,SDL_WINDOW_HIDDEN);
+  app->renderer=SDL_CreateRenderer(app->window,-1,SDL_RENDERER_SOFTWARE);
+  CHECK(app->window && app->renderer);
+  app->theme=&rf_after_hours;
+  layout(app,app->window);
+  Pane *p=app->pane;
+  RowCtx context={.app=app};
+  RFListModel model=make_model(&context);
+  rf_list_scroll_to(&p->lv,&model,area_height(app),INT_MAX);
+  prepare_rows(app);
+  draw(app);
+  int slot=mess_slot(p,"m128");
+  CHECK(slot>=0 && p->documents[slot].frame==app->frame);
+  SDL_Rect box=p->documents[slot].box;
+  int x=box.x+2,y=box.y+2,id=hit(app,x,y);
+  CHECK(id>=ELEM_ROWS);
+  document_press(app,x,y,id);
+  CHECK(document_release(app,x,y,id) && p->tap.serial);
+  CHECK(rf_store_entry(writer,RF_MESS,"room","older",0,"Survey crew","Earlier note")==SQLITE_OK);
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  draw(app);
+  slot=mess_slot(p,"m128");
+  CHECK(slot>=0 && SDL_RectEquals(&box,&p->documents[slot].box));
+  CHECK(p->documents[slot].serial==p->tap.serial && hit(app,x,y)!=id);
+  document_tick(app,SDL_GetTicks()+DOCUMENT_DOUBLE_MS+1);
+  CHECK(p->reader.text && !strcmp(p->reader.selection,"m128"));
+  reader_close(&p->reader);
+  rf_ui_purge(&app->ui);
+  SDL_DestroyRenderer(app->renderer);
+  SDL_DestroyWindow(app->window);
+  SDL_Quit();
+}
+
 static void check_mess_load(void)
 {
   char path[]="build/mess-load.XXXXXX";
@@ -140,6 +177,7 @@ static void check_mess_load(void)
   refresh_visible_detail(app);
   prepare_rows(app);
   CHECK(p->win_first==window && p->lv.first==first && p->lv.date[0] && p->lv.name[0]);
+  check_mess_tap_backfill(app,&writer);
 
   chat_clear(p);
   rf_store_close(&writer);

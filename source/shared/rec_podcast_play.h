@@ -58,6 +58,9 @@ static void podcast_publish_load(App *a)
     podcast_cancel_load(a);
     return;
   }
+  /* Playback is an authorization boundary, not a paint hint. Keep READY
+   * private while moving, then recheck membership/bookmarks at rest. */
+  if (rec_page_motion(a)) return;
   RFListLoader *l=a->loader;
   SDL_LockMutex(l->lock);
   if (l->podcast.state!=POD_LOAD_READY) {
@@ -72,7 +75,7 @@ static void podcast_publish_load(App *a)
   int changed=0;
   if (ready.status==RF_MEDIA_OK || ready.status==RF_MEDIA_EMPTY) {
     RFRecSnapshot current;
-    if (!rec_snapshot_read(&a->store,&current)) ready.status=RF_MEDIA_IO;
+    if (!sqlite3_get_autocommit(a->store.db) || !rec_snapshot_read(&a->store,&current)) ready.status=RF_MEDIA_IO;
     else changed=!rec_same_playlist(&ready.version,&current,ready.request.scope);
   }
   if (changed) podcast_request_load(a,ready.request);

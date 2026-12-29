@@ -1061,19 +1061,26 @@ static int chat_page(App *app,long first,int need,int mess,size_t *got,int *olde
   return rc;
 }
 
-/* After a short page is measured, cover any still-estimated visible
- * pixels at the minimum card height, plus the older date predecessor. */
-static RFRange floor_refill_coverage(const Pane *p,int area)
+/* Resolving estimates can expose more rows on either side. Repair from
+ * measured pixel coverage, budgeting missing pixels at the minimum height.
+ * On the intentionally tight cold pages also leave a date predecessor. */
+static RFRange floor_refill_coverage(const Pane *p,int area,int cold)
 {
   const RFListView *v=&p->lv;
   int top=rf_list_y(v,v->first,CHAT_ESTIMATE);
   int bottom=rf_list_y(v,v->first+v->measured,CHAT_ESTIMATE);
-  int oldest_end=rf_list_y(v,v->first+1,CHAT_ESTIMATE);
-  int older=p->lv.pos<oldest_end && v->first>0 ?
-    1+(int)ceil(fmax(0,top-p->lv.pos)/CHAT_MIN_HEIGHT) : 0;
-  int newer=p->lv.pos+area>=bottom ? 1+(int)((p->lv.pos+area-bottom)/CHAT_MIN_HEIGHT) : 0;
+  int older=(int)ceil(fmax(0,top-v->pos)/CHAT_MIN_HEIGHT);
+  if (cold && v->pos<rf_list_y(v,v->first+1,CHAT_ESTIMATE)) ++older;
+  int newer=v->pos+area>=bottom ? 1+(int)((v->pos+area-bottom)/CHAT_MIN_HEIGHT) : 0;
   long first=SDL_max(0,p->win_first-newer);
   long end=SDL_min(p->count,p->win_first+p->win_n+older);
+  if (end-first>WIN_ROWS) {
+    /* Prefer the visible rows to overscan from the page being repaired. */
+    RFRange visible=rf_list_range(v,area,CHAT_ESTIMATE,(size_t)p->count+p->pending_n);
+    if (!newer) first=p->count-(long)SDL_min(visible.end,(size_t)p->count);
+    if (!older) end=p->count-(long)SDL_min(visible.first,(size_t)p->count);
+    first=SDL_max(first,end-WIN_ROWS);
+  }
   return (RFRange){(size_t)first,(size_t)end};
 }
 
@@ -1134,8 +1141,21 @@ refill:
   int tight=floor && !repair_need && !p->lv.measured && !p->down && !p->reader.text &&
     !p->pending_n && !span.first && span.end<(size_t)p->count &&
     p->lv.pos>=rf_list_y(&p->lv,p->count,CHAT_ESTIMATE)-area-2;
-  long want = span.first > (size_t)over ? (long)span.first - over : 0;
-  int padding=floor ? over+(int)(span.first-(size_t)want) : 2*over;
+  int newer=over, older_margin=over;
+  if (floor && !first_refill && p->win_n) {
+    size_t start=(size_t)p->win_first, end=start+(size_t)p->win_n;
+    /* A one-sided miss is a scroll frontier, not a disjoint jump. Put
+     * more of the same overscan budget ahead, leaving a reversal buffer. */
+    if (span.first>=start && span.first<end && span.end>end) {
+      older_margin+=over/2;
+      newer-=over/2;
+    } else if (span.first<start && span.end>start && span.end<=end) {
+      newer+=over/2;
+      older_margin-=over/2;
+    }
+  }
+  long want = SDL_max(0,(long)span.first-newer);
+  int padding=floor ? older_margin+(int)(span.first-(size_t)want) : 2*over;
   int need = tight ? SDL_min(visible_rows,cold_rows) : visible_rows+padding;
   if (repair_need) { want=repair_first; need=repair_need; }
   if (need > WIN_ROWS || source.kind==RF_ROWS_THREADS) need = WIN_ROWS;
@@ -1189,8 +1209,8 @@ refill:
           goto refill;
         }
         p->notice=window_error;
-      } else if ((tight || first_refill) && !repair_need && p->lv.measured) {
-        RFRange cover=floor_refill_coverage(p,area);
+      } else if (floor && !repair_need && p->lv.measured) {
+        RFRange cover=floor_refill_coverage(p,area,tight || first_refill);
         if (cover.first<(size_t)p->win_first || cover.end>(size_t)(p->win_first+p->win_n)) {
           repair_first=(long)cover.first;
           repair_need=(int)(cover.end-cover.first);

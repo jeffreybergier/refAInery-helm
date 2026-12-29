@@ -93,6 +93,7 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
   /* A drag walks out of the cold window, then reverses through the same
    * cards. Track newly shaped previews, not just statements per page. */
   int refills=0;
+  unsigned pages=work->pages;
   pane->down=1;
   for (int frame=0;frame<120;frame++) {
     pane->lv.pos+=frame<80 ? -110 : 110;
@@ -126,7 +127,10 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
                           "%.3f ms prepare, %.3f ms with draw\n",label,refills,frame<80 ? "older" : "newer",
                           first,pane->win_first,shaped,pane->win_n,work->pages-before.pages,
                           work->documents-before.documents,prepare,elapsed);
-      else if (refills==1) CHECK(shaped<=5); /* No full overscan burst just to expose the first older row. */
+      else {
+        if (refills==1) CHECK(shaped<=5); /* Keep the first refill cheap. */
+        CHECK(shaped<=16); /* Don't replace fewer page reads with an oversized layout burst. */
+      }
       int top=rf_list_y(&pane->lv,anchor,CHAT_ESTIMATE), end=rf_list_y(&pane->lv,anchor+1,CHAT_ESTIMATE);
       CHECK((int)pane->lv.pos==top+SDL_min(inset,end-top-1));
     }
@@ -137,12 +141,13 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
   capture_reading(pane,&saved);
   CHECK(*saved.id);
   if (profile) {
-    printf("%s 120 frames: %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
-           label,sum/120,slowest,worst);
+    printf("%s 120 frames: %u pages; %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
+           label,work->pages-pages,sum/120,slowest,worst);
     Uint64 start=SDL_GetPerformanceCounter();
     CHECK(restore_reading(app,&saved));
     printf("%s saved anchor lookup and prepare: %.3f ms\n",label,floor_elapsed(start));
   } else {
+    CHECK(work->pages-pages<=7); /* Sustained older scroll followed by reversal. */
     FloorWork before=*work;
     int slot=floor_doc_slot(pane,saved.id);
     CHECK(slot>=0);
@@ -353,6 +358,44 @@ static void floor_preview_limits(App *app,sqlite3 *writer)
     if (i==4) CHECK(e->doc_state==RF_DOC_STALE && !strcmp(rf_md_copy(batched,0),"Short"));
     rf_markdown_clear(&reference);
   }
+}
+
+/* Jump across an estimated band into short cards. Resolving their heights
+ * may expose an additional newer row beyond the first fetched page. */
+static void floor_short_jumps(App *app)
+{
+  CHECK(!sqlite3_exec(app->store.db,
+    "INSERT INTO noc_transcripts VALUES('short-jump',2);"
+    "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<299) "
+    "INSERT INTO entries(module,thread,id,time,body,author,card,occurred_ms) "
+    "SELECT 2,'short-jump',printf('%06d',i),i,'','Tester','prompt',1700000000000+6000*i FROM n;"
+    "INSERT INTO documents SELECT 2,thread,id,'',0,'rf-md-1','desc:2',1,'',0,"
+    "CASE WHEN time%29<8 THEN 'A long card ' || replace(hex(zeroblob(160)), '00', printf('long line %d ',time)) "
+    "ELSE '' END,'[]','','' FROM entries WHERE thread='short-jump'",NULL,NULL,NULL));
+  SDL_SetWindowSize(app->window,320,688);
+  layout_surface(app,320,688,0);
+  Pane *p=app->pane;
+  strcpy(p->thread,"short-jump");
+  rf_list_reset(&p->lv);
+  refresh_detail(app);
+  RowCtx rc={.app=app};
+  RFListModel model=make_model(&rc);
+  int area=area_height(app);
+  rf_list_scroll_to(&p->lv,&model,area,INT_MAX);
+  prepare_rows(app);
+  const long targets[]={28,10,0};
+  for (size_t i=0;i<SDL_arraysize(targets);i++) {
+    long row=targets[i];
+    int inset=row ? 27 : 0;
+    rf_list_scroll_to(&p->lv,&model,area,rf_list_y(&p->lv,row,CHAT_ESTIMATE)+inset);
+    prepare_rows(app);
+    CHECK(p->lv.pos==rf_list_y(&p->lv,row,CHAT_ESTIMATE)+inset);
+    RFRange visible=rf_list_range(&p->lv,area,CHAT_ESTIMATE,total_rows(app));
+    CHECK((long)visible.first>=p->lv.first && (long)visible.end<=p->lv.first+p->lv.measured);
+  }
+  rf_list_scroll_to(&p->lv,&model,area,INT_MAX);
+  prepare_rows(app);
+  CHECK(p->lv.pos==rf_list_max(&p->lv,&model,area));
 }
 
 static void check_floor_load(int profile)
@@ -604,6 +647,7 @@ static void check_floor_load(int profile)
     CHECK(pane->lv.pos-pane->lv.drag_anchor==14);
     rf_list_scroll_to(&pane->lv,&model,area,INT_MAX);
     floor_preview_limits(app,writer);
+    floor_short_jumps(app);
   }
   chat_clear(pane);
   rf_session_clear(&app->panes[LIST].smodel);

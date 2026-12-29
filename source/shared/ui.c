@@ -113,6 +113,28 @@ static const Metrics metrics[] = {
   [RF_CHECKBOX]   = { 21, 8, 4, 12, 1 }
 };
 
+enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_RUN };
+static int draw_text(RFUIContext *, const char *, int x, int y, int width,
+                     int size, int lines, int bold, SDL_Color, int alignment);
+
+static void draw_icon_label(RFUIContext *ui, RFControl c, SDL_Rect box, Metrics m, SDL_Color ink)
+{
+  enum { gap = 4 };
+  int x = box.x + m.left, y = box.y + m.top;
+  int width = box.w - m.left - m.right;
+  int side = rf_icon_size(c.trailing_icon);
+  if (width <= side + gap) {
+    rf_text_draw(ui, c.icon_label, x, y, width, m.size, 1, m.bold, ink);
+    return;
+  }
+  /* Reserve the suffix before shaping the label. Position it from the cached
+   * ink edge in the middle of the one-line advance (size + 5). */
+  int advance = draw_text(ui, c.icon_label, x, y, width - side - gap,
+                          m.size, 1, m.bold, ink, ALIGN_RUN);
+  if (advance)
+    rf_icon(ui, c.trailing_icon, x + advance + gap + side/2, y + (m.size+5)/2, ink);
+}
+
 RFState rf_control(RFControls *pass, RFControl c)
 {
   SDL_Rect box = c.frame;
@@ -175,8 +197,9 @@ RFState rf_control(RFControls *pass, RFControl c)
       }
     }
   }
-  rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
-               box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
+  if (c.icon_label) draw_icon_label(ui, c, box, m, color);
+  else rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
+                    box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
   return state;
 }
 
@@ -213,7 +236,6 @@ static void destroy_texture(SDL_Texture *texture)
   if (texture) SDL_DestroyTexture(texture);
 }
 
-enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_RUN };
 /* Inline runs retain the normal baseline and return their ink advance. */
 static int draw_text(RFUIContext *ui, const char *text, int x, int y, int width,
                       int size, int lines, int bold, SDL_Color color, int alignment)

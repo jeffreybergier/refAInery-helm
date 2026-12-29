@@ -35,6 +35,9 @@ static stbtt_vertex cell_down[] = {
 static stbtt_vertex cell_check[] = {
   M(0,11),L(3,14),L(9,8),L(21,21),L(24,18),L(9,2),L(0,11)
 };
+static stbtt_vertex arrow_north_east[] = {
+  M(10,23),L(23,23),L(23,10),L(19,10),L(19,16),L(4,1),L(1,4),L(16,19),L(10,19),L(10,23)
+};
 #undef M
 #undef L
 
@@ -80,6 +83,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_CHAT] = {cell_chat, SDL_arraysize(cell_chat), 22, 12, 12, 24},
   [RF_ICON_DOWN] = {cell_down, SDL_arraysize(cell_down), 20, 12, 12, 24},
   [RF_ICON_CHECK] = {cell_check, SDL_arraysize(cell_check), 17, 12, 12, 24},
+  [RF_ICON_NORTH_EAST] = {arrow_north_east, SDL_arraysize(arrow_north_east), 9, 12, 12, 24},
   [RF_ICON_NEWS] = {rec_news, SDL_arraysize(rec_news), 22, 12, 12, 24},
   [RF_ICON_CLOCK] = {rec_clock, SDL_arraysize(rec_clock), 20, 12, 12, 24},
   [RF_ICON_REPLY] = GLYPH(reply, 22, 255, 201, 515),

@@ -336,7 +336,8 @@ static void rec_controls(App *a,RFControls *pass)
 #endif
     box.w=(box.w-8)/2;
     rf_control(pass,(RFControl){.id=ELEM_REC_ORIGINAL,.title="Original ↗",
-      .frame=box,.disabled=!rf_external_link(p->rec.url)});
+      .frame=box,.disabled=!rf_external_link(p->rec.url),
+      .icon_label="Original",.trailing_icon=RF_ICON_NORTH_EAST});
     box.x+=box.w+8;
   }
   const char *state=p->rec.podcast ?

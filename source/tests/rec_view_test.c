@@ -502,10 +502,16 @@ static void check_reader_clip(App *a)
   mail_document_clear(&p->mail.document);
 }
 
+#include "rec_original_test.h"
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
-int main(void)
+int main(int argc,char **argv)
 {
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
+  if (argc==2 && !strcmp(argv[1],"--original-proof")) {
+    check_original_button(0); SDL_Quit(); return 0;
+  }
+  check_original_button(1);
   App *a=calloc(1,sizeof *a); assert(a);
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);

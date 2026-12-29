@@ -111,12 +111,12 @@ build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared
 build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+build/rec-view-test: source/tests/rec_view_test.c source/tests/rec_original_test.h $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
-	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure -pthread -lm -o $@
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure,--wrap=rf_text_bake -pthread -lm -o $@
 
 build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@

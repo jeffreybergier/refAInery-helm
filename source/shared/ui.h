@@ -28,7 +28,8 @@ typedef enum {
   RF_ICON_OPEN_MAIL, RF_ICON_CLOSED_MAIL, RF_ICON_SYNC, RF_ICON_WARNING, RF_ICON_STOP,
   RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_VIDEO_SLASH,
   RF_ICON_HEADPHONES, RF_ICON_BACKWARD_FAST, RF_ICON_FORWARD_FAST, RF_ICON_PLAY,
-  RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT, RF_ICON_CLOUD_ARROW_DOWN, RF_ICON_COUNT
+  RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT,
+  RF_ICON_CLOUD_ARROW_DOWN, RF_ICON_NORTH_EAST, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -70,6 +71,9 @@ typedef struct {
   const char *title;
   RFStyle style;
   int selected, disabled, placeholder;
+  /* Optional painted label with a trailing icon; title stays semantic. */
+  const char *icon_label;
+  RFIcon trailing_icon;
 } RFControl;
 
 /* Replay the same pane-local declarations for paint, hit or feedback lookup.

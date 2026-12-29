@@ -1,4 +1,5 @@
 #include "listview.h"
+#include "motion.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,11 @@ int main(void)
   const double max = 100 * 40 - area; /* 3600 */
   int i;
 
+  /* Preserve the integer-pixel entrance and staggered quadratic exit. */
+  CHECK(rf_list_drop(-1) == 10 && rf_list_drop(2) == 4 && rf_list_drop(10) == 0);
+  CHECK(rf_motion_row_exit(.5, 0) == 4);
+  CHECK(rf_motion_row_exit(.5, 5) == 2);
+  CHECK(rf_motion_row_exit(.5, 30) == 0 && rf_motion_row_exit(1., 0) == 8);
   rf_list_reset(&view);
   CHECK(rf_list_max(&view, &model, area) == max);
 

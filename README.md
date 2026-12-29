@@ -86,6 +86,8 @@ NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bun
 
 ## Frame pacing and diagnostics
 
+Tune both platforms in [`source/shared/motion.h`](source/shared/motion.h). It groups scrolling physics, standalone fades, presentation and navigation, ambient factory motion, and interaction feedback. Durations are in milliseconds; `RF_PHASES(ms)` rounds to the nearest 60 Hz step for discrete artwork. Modal dimming follows the panel's position, not a separate fade. The player controls use one reversible fade so tapping mid-animation doesn't jump.
+
 HELM draws on demand: input, data, or a short-lived animation can make a frame dirty. An unchanged screen submits no frames. Native builds wait for SDL events or a UI deadline when idle and request VSync for active rendering. The pinned iOS SDL still pumps events internally while waiting. The browser keeps its animation callback but skips drawing and presenting when clean.
 
 For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-preview`. Compare the draw/present counters in `Documents/rf-boot.log` when entering idle and just before the next redraw. Normal builds omit the frame trace.

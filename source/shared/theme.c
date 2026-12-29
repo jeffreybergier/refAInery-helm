@@ -1,4 +1,5 @@
 #include "theme.h"
+#include "motion.h"
 #include <SDL2_gfxPrimitives.h>
 #include <math.h>
 #include <stdlib.h>
@@ -119,7 +120,7 @@ void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
     pitch = cleanroom ? .08 : .17;
     p = cleanroom ? (Materials){0x142a41,0x005fe1,0xe8f1fc,0xfaffff,0x466187,0x91b8ee,0x459aff,0xb7efff,0xffffff}
                    : (Materials){0xfff6ea,0xffa378,0x635578,0x554469,0x22213d,0x5483a0,0xeb8067,0xffb576,0xffdb89};
-    clock_s = phase / 24.;
+    clock_s = rf_motion_factory_seconds(phase);
     color(brush,theme->soot);
     SDL_RenderClear(brush);
     for (int i=0;i<RF_ROOM_COUNT;i++) {

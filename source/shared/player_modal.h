@@ -1,6 +1,6 @@
 /* The session outlives the presentation. No pane, list or platform player UI. */
 // @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
-enum { PLAYER_BAR=48, PLAYER_HIDE_MS=5000, PLAYER_FADE_MS=200 };
+enum { PLAYER_BAR=48 };
 static void dismiss_presentation(App *app,int id,Uint32 now);
 
 static void player_present(App *app)
@@ -174,8 +174,7 @@ static void player_controls(App *app,RFControls *pass)
     if (bar) {
       SDL_Color chrome=t->plate, edge=t->edge;
       if (!v.podcast) {
-        double fade=(double)app->player.fade_ms/PLAYER_FADE_MS;
-        pass->paint->texture_fade=(Uint8)round(255*fade*fade*(3-2*fade));
+        pass->paint->texture_fade=(Uint8)rf_motion_player_fade(app->player.fade_ms);
         chrome=player_ink(pass->paint,(SDL_Color){0,0,0,178});
         edge=player_ink(pass->paint,(SDL_Color){66,66,66,205});
       }

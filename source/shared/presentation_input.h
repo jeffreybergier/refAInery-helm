@@ -41,10 +41,11 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
     app->dirty=1;
   }
   if (!layer->moving) return;
-  double t=fmin(1.,(double)(now-layer->start)/PRESENT_MS);
+  unsigned duration=layer->resizing ? RF_RESIZE_MS : layer->dismiss ? RF_DISMISS_MS : RF_PRESENT_MS;
+  double t=fmin(1.,(double)(now-layer->start)/duration);
   if (layer->resizing) {
     /* Change the sheet's height, not its viewport or the backdrop opacity. */
-    layer->resize_remaining=(1.-t)*(1.-t)*(1.-t);
+    layer->resize_remaining=1.-rf_motion_resize(t);
     app->dirty=1;
     if (t>=1.) {
       layer->moving=layer->resizing=0;
@@ -52,8 +53,7 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
     }
     return;
   }
-  double fraction=layer->dismiss ? t : 1.-t;
-  layer->offset=(int)round(app->height*fraction*fraction*fraction);
+  layer->offset=(int)round(app->height * rf_motion_modal_offset(t,layer->dismiss));
   app->dirty=1;
   if (t>=1.) {
     layer->moving=0;

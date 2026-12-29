@@ -20,13 +20,13 @@ static void room_view(App *app, int i, double zoom)
   int w = (int)fmin(box.w - (side ? 102 : 0), (box.h - (side ? 0 : 32))*1.62);
   int x = box.x + box.w/2 + (side ? 42 : 0);
   int y = box.y + box.h/2 - (side ? 0 : 16);
-  if (state != RF_STATE_NORMAL) w += 8;
+  if (state != RF_STATE_NORMAL) w += RF_ROOM_HOVER_GROW;
   /* With multiple panes the room stays usable beside its list. Ease the
    * selected diorama forward and back, rather than covering the strip. */
   if (app->multi && app->room_transition && app->entering &&
       i == module_room(app->panes[LIST].module))
-    w += (int)(.11*w*sin(3.14159265*app->enter_t/ENTER_MAX));
-  w = (int)(w*(1+1.7*zoom));
+    w += (int)(w * rf_motion_room_pulse(app->enter_t));
+  w = (int)(w*(1+RF_ROOM_ZOOM_GAIN*zoom));
   int h = w*23/36;
   x += (int)((app->width/2-x)*zoom);
   y += (int)((app->height/2-y)*zoom);
@@ -55,16 +55,16 @@ static void draw_feedback(App *app)
       app->pane->pop_id != ELEM_FINISH && app->pane->pop_id != ELEM_BACK) {
     SDL_Rect box = { 0, 0, 0, 0 };
     if (box_for(app, app->pane->pop_id, &box)) {
-      int grow = app->pane->pop_age + 1;
+      int grow = rf_motion_ring_growth(app->pane->pop_age);
       SDL_Rect ring = { box.x - grow, box.y - grow,
                         box.w + grow * 2, box.h + grow * 2 };
       rf_ring(app->renderer, ring, app->theme->brass,
-              (Uint8)(110 * (POP_FRAMES - app->pane->pop_age) / POP_FRAMES));
+              (Uint8)rf_motion_ring_alpha(app->pane->pop_age));
     }
   }
   if (app->fade > 0) {
     SDL_Color veil = app->theme->soot;
-    veil.a = (Uint8)(255 * app->fade / FADE_FRAMES);
+    veil.a = (Uint8)rf_motion_theme_alpha(app->fade);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
     rf_fill(app->renderer, (SDL_Rect){ 0, 0, app->width, app->height }, veil);
     SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
@@ -175,30 +175,30 @@ static void draw_pane(App *app)
   rf_fill(app->renderer, bounds, theme->soot);
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
+  int row_phase = app->entering && app->enter_t < RF_ROW_WINDOW ? (int)app->enter_t : -1;
   if (app->slide > 0 && app->room_transition) {
     View live = live_view(app);
     int push = app->dir > 0;
     const View *list = push ? &live : &app->ghost.view;
-    double t = (double)app->enter_t / (2*SLIDE_FRAMES);
+    double t = (double)app->enter_t / RF_ROOM_PHASES;
     double z = push ? t : 1-t;
     if (z < .5) room_view(app,module_room(list->module),2*z);
-    else draw_screen(app,list,0,push ? (int)app->enter_t : -1,-1, push);
+    else draw_screen(app,list,0,push ? row_phase : -1,-1, push);
     SDL_Color veil = theme->soot;
-    veil.a = (Uint8)(255*(1-fabs(2*z-1)));
+    veil.a = (Uint8)rf_motion_room_veil(z);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
     rf_fill(app->renderer,bounds,veil);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
   } else if (app->slide > 0) {
     /* Push/pop: both screens move with a gentle ease. */
-    double p = 1.0 - (double)app->slide / SLIDE_FRAMES;
-    int off = (int)(ease(p) * app->width);
+    double p = 1.0 - (double)app->slide / RF_SLIDE_PHASES;
+    int off = (int)(rf_motion_slide(p) * app->width);
     draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
     View live = live_view(app);
-    draw_screen(app, &live, app->dir * (app->width - off), (int)app->enter_t, -1.0, 1);
+    draw_screen(app, &live, app->dir * (app->width - off), row_phase, -1.0, 1);
   } else {
     View live = live_view(app);
-    int entering = app->entering && live.depth == app->leaf;
-    draw_screen(app, &live, 0, entering ? (int)app->enter_t : -1, -1.0, 1);
+    draw_screen(app, &live, 0, live.depth == app->leaf ? row_phase : -1, -1.0, 1);
   }
   if (app->pane->screen != HOME) {
     RowCtx rc = { .app = app };

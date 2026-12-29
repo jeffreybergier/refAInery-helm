@@ -29,7 +29,7 @@ static void plant(int x, int y) {
     box(x, y, 0, 14, 14, 16, p.trim);
     Point a = project(x + 7, y + 7, 15);
     for (int j = -2; j <= 2; j++)
-        line(a.x, a.y, a.x + 6 * j + sin(clock_s + j), a.y - 26 + abs(j) * 7, 6,
+        line(a.x, a.y, a.x + 6 * j + sin(clock_s * RF_PLANT_RATE + j), a.y - 26 + abs(j) * 7, 6,
              j % 2 ? 0x468b72 : 0x80b58c);
 }
 static void shell(int room) {
@@ -64,7 +64,7 @@ static void shell(int room) {
             rod(a, b, 4, p.trim);
             rod(b, d, 4, p.trim);
         }
-        wheel(project(6, 53, 33), 18, clock_s * .45 + room);
+        wheel(project(6, 53, 33), 18, clock_s * RF_WALL_WHEEL_RATE + room);
     }
     box(0, 99, -4, 260, 1, 2, p.trim);
 }
@@ -89,7 +89,7 @@ static void hall(void) {
         line(b.x, b.y - 22, b.x, b.y, 1.6, p.deep);
         dot(b.x, b.y, 9, p.metal);
         line(b.x - 9, b.y + 4, b.x + 9, b.y + 4, 4, p.lamp);
-        glow(b, 29 + 3 * sin(clock_s + i));
+        glow(b, 29 + 3 * sin(clock_s * RF_HALL_LAMP_RATE + i));
     }
     plant(234, 73);
 }
@@ -112,7 +112,7 @@ static void recreation_room(void) {
     rod(project(31, 33, 4), project(31, 33, 71), 4, p.metal);
     Point lamp=project(31, 33, 71);
     face(project(21, 33, 83), project(41, 33, 83), project(49, 33, 62), project(13, 33, 62), p.lamp);
-    glow(lamp, 31+2*sin(clock_s*2));
+    glow(lamp, 31+2*sin(clock_s * RF_READING_LAMP_RATE));
     box(41, 40, 0, 150, 55, 1, mix(cloth, p.deep, .5));
     box(48, 44, 1, 136, 46, 1, mix(cloth, p.deck, .6));
     box(51, 17, 2, 108, 38, 13, p.deep);
@@ -134,7 +134,7 @@ static void recreation_room(void) {
     box(146, 68, 19, 12, 12, 13, p.lamp);
     box(148, 70, 32, 8, 8, 1, p.deep);
     for (int i=0; i<4; i++) {
-        double u=fmod(clock_s*.6+i*.25,1);
+        double u=fmod(clock_s * RF_STEAM_RATE + i*.25,1);
         oval(project(152+3*sin(6*u), 74, 36+22*u), 2+3*u, 4, paper, .56*(1-u));
     }
     plant(226, 66);
@@ -158,13 +158,13 @@ static void floor_room(void) {
             box(x + 6, 23, 49, 15, 15, 27, p.deep);
             box(x + 4, 21, 74, 19, 19, 4, p.trim);
             for (int j = 0; j < 5; j++) {
-                double u = fmod(clock_s * .45 + j * .2 + i * .13, 1);
+                double u = fmod(clock_s * RF_SMOKE_RATE + j * .2 + i * .13, 1);
                 Point a = project(x + 13 + u * 15, 29, 80 + 32 * u);
                 oval(a, 4 + 9 * u, 4 + 9 * u, p.ink, .15 * (1 - u));
             }
         }
-        wheel(project(198, 14, 39), 31, -clock_s * .6);
-        wheel(project(238, 14, 24), 11, clock_s * 1.6);
+        wheel(project(198, 14, 39), 31, clock_s * RF_LARGE_WHEEL_RATE);
+        wheel(project(238, 14, 24), 11, clock_s * RF_SMALL_WHEEL_RATE);
     }
     box(20, 64, 0, 221, 25, 13, p.deep);
     box(20, 64, 13, 221, 25, 3, p.metal);
@@ -173,12 +173,13 @@ static void floor_room(void) {
         dot(a.x, a.y, 3.5, p.trim);
     }
     for (int j = 0; j < 4; j++) {
-        double x = 26 + fmod(clock_s * 22 + j * 51, 204);
+        double x = 26 + fmod(clock_s * RF_CONVEYOR_SPEED + j * 51, 204);
         box(x, 69, 16, 16, 15, 13, p.trim);
         box(x + 6, 69, 29, 4, 15, 1, p.lamp);
     }
+    double arm = clock_s * RF_ARM_RATE;
     Point a = project(134, 56, 12), b = project(113, 56, 55),
-          d = project(150 + 19 * sin(clock_s), 64, 49 + 9 * cos(clock_s));
+          d = project(150 + 19 * sin(arm), 64, 49 + 9 * cos(arm));
     rod(a, b, 14, p.trim);
     rod(b, d, 10, p.trim);
     dot(b.x, b.y, 9, p.deep);

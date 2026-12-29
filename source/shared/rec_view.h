@@ -163,17 +163,7 @@ static void rec_refresh_collection(App *app)
   p->lv.pos=fmax(0.,fmin(p->lv.pos,max));
   v->n=0;
   p->generation=++app->next_generation;
-  v->status[0]=0;
-  if (p->workspace==REC_SOURCES) {
-    sqlite3_stmt *s=rec_query(&app->store,v->podcast ?
-      "SELECT status FROM rec_pod_state WHERE stage=0" : "SELECT status FROM rec_state WHERE stage=0","");
-    const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
-    if (!strcmp(status,"invalid")) strcpy(v->status,"Invalid OPML · Last good subscriptions retained");
-    else if (!strcmp(status,"setup")) strcpy(v->status,v->podcast ?
-      "Add rec/podcasts.opml to get started" : "Add rec/subscriptions.opml to get started");
-    else if (!*status) strcpy(v->status,"Waiting for subscriptions…");
-    sqlite3_finalize(s);
-  }
+  strcpy(v->status,p->workspace==REC_SOURCES ? rec_collection_status(&app->store,v->podcast) : "");
   rec_visible_window(app);
   if (rf_store_commit(&app->store)!=SQLITE_OK) {
     rf_store_rollback(&app->store);
@@ -192,7 +182,6 @@ static void rec_prepare(App *app)
   int reader=p->workspace==REC_READER;
   unsigned revision=app->sync.rec_revision+(reader ? app->sync.rec_body_revision : 0);
   int moving=!reader && p->workspace!=REC_POD_SETTINGS && rec_page_motion(app);
-  if (moving) v->motion_check=1;
   if (!moving && (!v->valid || (!p->down && (v->revision!=revision ||
       (reader && v->loaded && v->document.width!=app->width))))) {
     v->valid=1; v->revision=revision;
@@ -233,9 +222,11 @@ static void rec_prepare(App *app)
         if (!rec_same_page(&v->snapshot,&latest,v->podcast,p->thread)) prefetched=-1;
       }
     }
-    /* Also handles a count prepared before layout or a missing loader.
-     * The fallback must not pair a new page with an old count. */
-    if (!moving && (prefetched<0 || !rec_covers(v,visible))) rec_refresh_collection(app);
+    /* Without a loader, keep paging even during motion, but only on a
+     * window miss. Never pair a new page with an old count. */
+    if ((!moving && prefetched<0) || ((!moving || !app->loader) && !rec_covers(v,visible)))
+      rec_refresh_collection(app);
+    if (moving) v->motion_check=1; /* Still check for commits after the last input. */
 #ifdef RF_HELM_MEDIA
     if (v->podcast && p->workspace==REC_ITEMS) {
       RFListView shown;

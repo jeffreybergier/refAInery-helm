@@ -103,23 +103,26 @@ under a concurrent WAL writer; page and rank queries stay off that path.
 The pager opens SQLite with `SQLITE_OPEN_READONLY`. Each REC request ends
 its read transaction before exposing READY, so neither a paused UI nor a
 long wheel burst can retain a WAL snapshot or reserve the writer. During
-drag, fling and wheel motion, READY may extend the **displayed committed
-projection**, not replace it with a newer one. The token is a scoped
-projection version, not a claim that the whole database is unchanged.
-A matching page remains safe for paint even if a newer commit occurs after
-the worker's read; the count, order, visible rows and seek anchors still
-describe the same model. Superseded generations and changed versions are
-dropped. Once the worker observes a different version, that pane does not
-keep requesting pages from its old version during the burst.
+motion, a matching page can extend the displayed committed projection even
+if a newer commit occurs after the read. The count, order, rows and seek
+anchors still describe the same model. Superseded generations and scopes
+are discarded.
 
-If no compatible page covers the requested position, presentation and hit
-testing stay within the last prepared window, while input retains its
-destination. Motion can pause at that edge during relevant churn; unrelated
-commits and a concurrent uncommitted WAL writer do not invalidate the page.
-At rest, READY needs a fresh UI version check, and the settling frame also
-rechecks when there is no READY result or sync notification. If needed it
-rebuilds the count, anchor and window together and catches up to the requested
-position. A missing loader uses the same transactional fill at rest.
+Only when a scoped version conflict leaves the requested viewport uncovered
+does the reader count and fetch a fresh window (up to 64 rows) in one read
+transaction. It uses an offset rather than the old seek anchor. If the
+destination moved while reading, the result is only adopted if it still
+covers the requested viewport; a reversal back into the old window needs
+no replacement. Adoption swaps the version, count and rows together, keeping
+the requested offset unless the collection shrank. The normal worker path
+does no SQL on the moving UI thread.
+
+While waiting, paint and hit testing stay within the last prepared window.
+A clamp counts as missing intended content in the deep benchmark, whose
+travel is measured at the presented position. At rest, READY needs fresh
+validation; the settling frame also checks for changes with no READY or
+sync notification. If the loader is unavailable, the UI fills synchronously
+in a read transaction only when motion leaves the prepared window.
 
 Paint does not authorize a row or a label-based REC action. Connected list
 motion does not run those actions; at rest, row activation revalidates its

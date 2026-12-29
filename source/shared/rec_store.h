@@ -37,7 +37,7 @@ typedef struct {
   RFRecSnapshot snapshot;
   struct { unsigned frame,serial; int run,slot; } painted_art;
   int valid,first,n,automatic,seen,pending,loaded,present,motion_check;
-  int page_stale; /* Worker saw a different projection; stop requesting until refresh. */
+  int page_stale; /* Known version conflict: extend only by replacing the model. */
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
   char ref[65],url[2049],details[RF_TITLE_SIZE],status[128];
@@ -160,6 +160,18 @@ static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int 
   return rc==SQLITE_DONE || n==limit ? n : -1;
 }
 #include "rec_podcast_store.h"
+static inline const char *rec_collection_status(RFStore *db,int podcast)
+{
+  sqlite3_stmt *s=rec_query(db,podcast ?
+    "SELECT status FROM rec_pod_state WHERE stage=0" : "SELECT status FROM rec_state WHERE stage=0","");
+  const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
+  const char *message=!strcmp(status,"invalid") ? "Invalid OPML · Last good subscriptions retained" :
+    !strcmp(status,"setup") ? (podcast ? "Add rec/podcasts.opml to get started" :
+      "Add rec/subscriptions.opml to get started") : !*status ? "Waiting for subscriptions…" : "";
+  sqlite3_finalize(s);
+  return message;
+}
+
 static inline void rec_window(RFStore *db,RFRecView *v,const char *scope,int first,int limit)
 {
   v->first=first;

@@ -418,7 +418,7 @@ static void bench_error(App *app, const char *reason)
 }
 
 static int bench_position(const App *app, const BenchStep *s)
-{ return s->layer==PRESENT_TEXT ? app->pane->reader.scroll : (int)app->pane->lv.pos; }
+{ return s->layer==PRESENT_TEXT ? app->pane->reader.scroll : (int)list_display_pos(app); }
 
 static int bench_press_point(App *app, const BenchStep *s)
 {

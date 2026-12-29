@@ -62,6 +62,25 @@ class TestBenchmark(unittest.TestCase):
             with self.subTest(variant=variant), self.assertRaises(ValueError):
                 bench.summarize(trace, expected_variant=variant)
 
+    def test_player_trace_is_distinct_and_requires_both_playback_paths(self):
+        checkpoints = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show',
+                       'player-youtube-pause', 'player-youtube-done', 'player-podcast-open',
+                       'player-podcast-pause', 'player-podcast-rate-menu', 'player-podcast-rate',
+                       'player-podcast-resume', 'player-podcast-done')
+
+        def trace(names):
+            prefix = SWEEP_TRACE.replace(' v2 ', ' v5 ').rsplit('perf: end', 1)[0]
+            actions = ''.join(f'perf: action {name} 0 0 tap\n'
+                              'perf: frame 5000 1000 2000 1000 0 0 0 0 2\n' for name in names)
+            return prefix + actions + f'perf: end {4+len(names)} {8+len(names)}'
+
+        self.assertEqual(bench.summarize(trace(checkpoints), 'extras-player')['variant'], 'extras-player')
+        with self.assertRaises(ValueError):
+            bench.summarize(trace(checkpoints), 'extras')
+        for names in (checkpoints[:5], checkpoints[5:], tuple(reversed(checkpoints))):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'player checkpoints'):
+                bench.summarize(trace(names), 'extras-player')
+
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)
         leg = data['actions'][-1]

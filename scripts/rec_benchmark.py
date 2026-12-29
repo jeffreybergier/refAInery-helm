@@ -112,7 +112,7 @@ def summarize(log, expected_variant=None):
         raise ValueError('incomplete benchmark')
     _, hz, renderer, vsync, width, height, size, timer_ns, *version = lines[0]
     fixture = {}
-    variants = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras'}
+    variants = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player'}
     variant = variants.get(version[0]) if version else 'legacy'
     if variant is None:
         raise ValueError('unknown trace version')
@@ -156,8 +156,15 @@ def summarize(log, expected_variant=None):
                   episodes=int(size), timer_ns=int(timer_ns), actions=actions)
     if version:
         result['fixture'] = fixture
-    if variant == 'extras':
+    if variant in ('extras', 'extras-player'):
         result['variant'] = variant
+    if variant == 'extras-player':
+        checkpoints = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show',
+                       'player-youtube-pause', 'player-youtube-done', 'player-podcast-open',
+                       'player-podcast-pause', 'player-podcast-rate-menu', 'player-podcast-rate',
+                       'player-podcast-resume', 'player-podcast-done')
+        if tuple(a['name'] for a in actions if a['name'] in checkpoints) != checkpoints:
+            raise ValueError('missing or unordered player checkpoints')
     if deep:
         legs = [a for a in actions if a['kind'] == 'deep']
         if not legs:
@@ -171,8 +178,8 @@ def report(path, data):
           f"episodes={data['episodes']} clock={data['timer_ns']}ns/call")
     if 'fixture' in data:
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
-    if data.get('variant') == 'extras':
-        print(f"extras: {len(data['actions'])} actions")
+    if data.get('variant') in ('extras', 'extras-player'):
+        print(f"{data['variant']}: {len(data['actions'])} actions")
     if data.get('variant') == 'deep':
         print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
@@ -207,7 +214,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', type=Path, nargs='+')
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras'))
+    parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras', 'extras-player'))
     args = parser.parse_args()
     try:
         results = {str(path): summarize(path.read_text(), args.expect_variant) for path in args.logs}

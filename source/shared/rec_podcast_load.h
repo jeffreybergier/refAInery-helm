@@ -43,46 +43,17 @@ static RFMediaResult podcast_snapshot(RFStore *db,const char *scope,const char *
 }
 
 typedef struct { char id[65],scope[65]; } RFPodLoadRequest;
-typedef struct {
-  char cursor[RF_CURSOR_SIZE];
-  sqlite3_int64 local;
-} RFPodPlaylistVersion;
-
-static int podcast_read_version(RFStore *db,const char *scope,RFPodPlaylistVersion *version)
-{
-  /* The published REC cursor covers the replicated catalog and bookmarks.
-   * Local overlays affect only seen-filtered lists, and cache membership
-   * affects only Downloaded. None depends on unrelated WAL commits. */
-  *version=(RFPodPlaylistVersion){0};
-  if (rf_store_cursor_get(db,RF_REC,version->cursor)!=SQLITE_OK) return 0;
-  const char *query=NULL;
-  if (!strcmp(scope,"up-next") || !strcmp(scope,"unplayed") || !strcmp(scope,"played"))
-    query="SELECT version FROM rec_list_pending_version";
-  else if (!strcmp(scope,"downloaded")) {
-    query="SELECT version FROM podcast_ready_version";
-    /* The media lane may not have opened device storage yet. */
-    sqlite3_stmt *s=rec_query(db,"SELECT 1 FROM sqlite_master WHERE name='podcast_ready_version' AND type='table'","");
-    int rc=s ? sqlite3_step(s) : SQLITE_ERROR;
-    sqlite3_finalize(s);
-    if (rc!=SQLITE_ROW) return rc==SQLITE_DONE;
-  }
-  if (!query) return 1;
-  sqlite3_stmt *s=rec_query(db,query,"");
-  int ok=s && sqlite3_step(s)==SQLITE_ROW;
-  if (ok) version->local=sqlite3_column_int64(s,0);
-  sqlite3_finalize(s);
-  return ok;
-}
 
 typedef struct {
   RFPodLoadRequest request;
-  RFPodPlaylistVersion version;
+  RFRecSnapshot version;
   RFPodcastSlot *slots;
   size_t count,start;
   RFMediaResult status;
 } RFPodLoadResult;
 typedef struct {
   enum { POD_LOAD_IDLE, POD_LOAD_REQUESTED, POD_LOAD_READING, POD_LOAD_READY } state;
+  SDL_atomic_t canceled; /* Sticky for the currently running read. */
   unsigned serial;
   RFPodLoadResult value;
 } RFPodLoader;
@@ -91,27 +62,38 @@ typedef struct {
  * leaving the notes pane cannot publish that snapshot afterward. */
 static void pod_load_reset(RFPodLoader *l)
 {
+  if (l->state==POD_LOAD_READING) SDL_AtomicSet(&l->canceled,1);
   free(l->value.slots);
-  l->value=(RFPodLoadResult){0};
+  l->value.slots=NULL;
   l->state=POD_LOAD_IDLE;
   ++l->serial;
 }
 
+static int pod_load_canceled(void *context)
+{
+  return SDL_AtomicGet(context)!=0;
+}
+
 static void pod_load_read(RFPodLoader *l,RFStore *db,SDL_mutex *lock)
 {
-  RFPodLoadResult value=l->value;
+  RFPodLoadResult value={.request=l->value.request,.status=RF_MEDIA_IO};
   unsigned serial=l->serial;
+  SDL_AtomicSet(&l->canceled,0);
   l->state=POD_LOAD_READING;
   SDL_UnlockMutex(lock);
-  value.status=RF_MEDIA_IO;
-  if (sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK) {
-    /* Capture the token in the same snapshot as folder lookup and rows. */
-    if (podcast_read_version(db,value.request.scope,&value.version))
-      value.status=podcast_snapshot(db,value.request.scope,value.request.id,&value.slots,&value.count,&value.start);
-    if (rf_store_commit(db)!=SQLITE_OK) {
-      rf_store_rollback(db);
-      value.status=RF_MEDIA_IO;
-    }
+  /* The worker owns this handler for exactly one read. Unlike interrupt, a
+   * cancellation before BEGIN or between statements is not lost. */
+  sqlite3_progress_handler(db->db,256,pod_load_canceled,&l->canceled);
+  int began=!pod_load_canceled(&l->canceled) && sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK;
+  if (began && !pod_load_canceled(&l->canceled) &&
+      rec_snapshot_read(db,&value.version) && !pod_load_canceled(&l->canceled))
+    value.status=podcast_snapshot(db,value.request.scope,value.request.id,&value.slots,&value.count,&value.start);
+  /* No handler during cleanup or subsequent page reads on this connection. */
+  sqlite3_progress_handler(db->db,0,NULL,NULL);
+  if (!sqlite3_get_autocommit(db->db) &&
+      (!began || pod_load_canceled(&l->canceled) || rf_store_commit(db)!=SQLITE_OK)) {
+    rf_store_rollback(db);
+    value.status=RF_MEDIA_IO;
   }
   SDL_LockMutex(lock);
   if (l->state==POD_LOAD_READING && l->serial==serial) {

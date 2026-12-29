@@ -64,12 +64,4 @@ static int rec_publish_epoch(RFStore *db,const char *cursor)
     "WHERE module=3 AND length(cursor)>=38 AND substr(cursor,1,36)!=substr(%Q,1,36)",cursor,cursor);
 }
 
-int rf_rec_retire(RFStore *db)
-{
-  /* Receipt recovery changes overlays, never the canonical rows. */
-  const char *covered="until IS NOT NULL AND (substr(until,1,36) IN rec_retired_epochs OR EXISTS("
-    "SELECT 1 FROM cursors WHERE module=3 AND substr(cursor,1,36)=substr(until,1,36) "
-    "AND CAST(substr(cursor,38) AS INTEGER)>=CAST(substr(until,38) AS INTEGER)))";
-  return mail_sql(db,"DELETE FROM rec_pending WHERE %s;DELETE FROM rec_pod_pending WHERE %s",covered,covered);
-}
 // @relation(RF-SW-REC-POD-004, scope=range_end)

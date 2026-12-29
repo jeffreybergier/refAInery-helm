@@ -45,7 +45,6 @@ static void podcast_cancel_load(App *a)
   if (!a->podcast_loading) return;
   RFListLoader *l=a->loader;
   SDL_LockMutex(l->lock);
-  if (l->podcast.state==POD_LOAD_READING) sqlite3_interrupt(l->store.db);
   pod_load_reset(&l->podcast);
   SDL_UnlockMutex(l->lock);
   a->podcast_loading=0;
@@ -59,6 +58,9 @@ static void podcast_publish_load(App *a)
     podcast_cancel_load(a);
     return;
   }
+  /* Playback is an authorization boundary, not a paint hint. Keep READY
+   * private while moving, then recheck membership/bookmarks at rest. */
+  if (rec_page_motion(a)) return;
   RFListLoader *l=a->loader;
   SDL_LockMutex(l->lock);
   if (l->podcast.state!=POD_LOAD_READY) {
@@ -72,17 +74,9 @@ static void podcast_publish_load(App *a)
   a->dirty=1;
   int changed=0;
   if (ready.status==RF_MEDIA_OK || ready.status==RF_MEDIA_EMPTY) {
-    RFPodPlaylistVersion current;
-    if (sqlite3_exec(a->store.db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) ready.status=RF_MEDIA_IO;
-    else {
-      if (!podcast_read_version(&a->store,ready.request.scope,&current)) ready.status=RF_MEDIA_IO;
-      else changed=strcmp(current.cursor,ready.version.cursor) || current.local!=ready.version.local;
-      if (rf_store_commit(&a->store)!=SQLITE_OK) {
-        rf_store_rollback(&a->store);
-        ready.status=RF_MEDIA_IO;
-        changed=0;
-      }
-    }
+    RFRecSnapshot current;
+    if (!sqlite3_get_autocommit(a->store.db) || !rec_snapshot_read(&a->store,&current)) ready.status=RF_MEDIA_IO;
+    else changed=!rec_same_playlist(&ready.version,&current,ready.request.scope);
   }
   if (changed) podcast_request_load(a,ready.request);
   else podcast_start(a,&ready);
@@ -108,7 +102,19 @@ static void podcast_play(App *a,const char *id,const char *scope)
     podcast_request_load(a,load.request);
     return;
   }
-  if (*scope) load.status=podcast_snapshot(&a->store,scope,id,&load.slots,&load.count,&load.start);
+  if (*scope) {
+    /* Loader unavailable: choose the scope and read its rows from the same
+     * fresh snapshot. End the read before playback can enqueue a write. */
+    RFStore *db=&a->store;
+    load.status=RF_MEDIA_IO;
+    if (sqlite3_get_autocommit(db->db) && sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK) {
+      load.status=podcast_snapshot(db,scope,id,&load.slots,&load.count,&load.start);
+      if (rf_store_commit(db)!=SQLITE_OK) {
+        rf_store_rollback(db);
+        load.status=RF_MEDIA_IO;
+      }
+    }
+  }
   podcast_start(a,&load);
   free(load.slots);
 }

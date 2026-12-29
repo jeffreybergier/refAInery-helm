@@ -125,7 +125,8 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   {
     RowCtx rc = { app, v, !live };
     RFListModel model = make_model(&rc);
-    rf_list_draw(v->lv, &model, app->renderer, theme, v->top,
+    RFListView shown;
+    rf_list_draw(live ? list_presented(app,&shown) : v->lv, &model, app->renderer, theme, v->top,
                  app->width, v->height, dx, anim, exitp);
   }
 }
@@ -175,7 +176,7 @@ static void draw_pane(App *app)
 #ifdef RF_SYSTEM_TEST
   int column=depth_of(app,app->pane);
   rf_observe_pane(column, pane_x(app,column), app->width,
-                  list_top(app), list_height(app), app->pane->lv.pos, app->pane->lv.bar);
+                  list_top(app), list_height(app), list_display_pos(app), app->pane->lv.bar);
 #endif
   const RFTheme *theme = app->theme;
   SDL_Rect bounds = { 0, 0, app->width, app->height };
@@ -210,7 +211,8 @@ static void draw_pane(App *app)
   if (app->pane->screen != HOME) {
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
-    rf_list_bar(&app->pane->lv, &model, app->renderer, theme, list_top(app),
+    RFListView shown;
+    rf_list_bar(list_presented(app,&shown), &model, app->renderer, theme, list_top(app),
                 app->width, list_height(app));
   }
   Pane *p=app->pane;

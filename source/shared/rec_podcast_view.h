@@ -172,28 +172,5 @@ static void podcast_settings_action(App *a,Pane *p,int row)
   rec_invalidate(a);
 }
 
-/* Worker and UI use separate SQLite handles. Notice background cache commits
- * only while a podcast pane is visible, and never requery on every frame. */
-static void podcast_poll_ui(App *a)
-{
-  if (a->background || !a->networked) return;
-  int visible=0;
-  for (int i=LIST;i<=a->leaf;++i) {
-    const Pane *p=&a->panes[i];
-    if (!p->rec.podcast || p->module!=RF_REC) continue;
-    if (!a->multi && i!=a->leaf) continue;
-    if (a->multi && (pane_x(a,i)+a->width<=0 || pane_x(a,i)>=a->viewport_w)) continue;
-    if (p->down || p->lv.fling || p->lv.bar) return;
-    visible=1;
-  }
-  Uint32 now=SDL_GetTicks();
-  if (!visible || !SDL_TICKS_PASSED(now,a->podcast_poll)) return;
-  a->podcast_poll=now+500;
-  int version=rec_scalar(&a->store,"PRAGMA data_version","");
-  if (version!=a->podcast_data_version) {
-    a->podcast_data_version=version;
-    rec_invalidate(a);
-  }
-}
 // @relation(RF-SW-HELM-POD-002, scope=range_end)
 #endif

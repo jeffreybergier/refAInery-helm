@@ -125,10 +125,14 @@ typedef struct {
 typedef struct { RFMediaTable table; RFMediaKey key; int remove; const RFMediaRow *row; } RFMediaChange;
 typedef RFMediaResult (*RFMediaIntentFn)(void *, const RFMediaIntent *);
 
-/* Thread-confined; borrow both handles until close. NULL disk permits only
- * projection reads after schema setup. Do not nest writes in transactions on
- * the borrowed RFStore. */
+/* Thread-confined; borrow both handles until close. A NULL disk opens an
+ * existing projection without DDL or lock waits (MISSING until initialized).
+ * Only the writer creates the required schema. Do not nest writes in
+ * transactions on the borrowed RFStore. */
 RFMediaResult rf_media_store_open(RFMediaStore **, RFStore *, RFMediaDisk *);
+/* Optional worker maintenance, outside caller transactions. Reads work with
+ * none or only some of these indexes. BUSY also covers a cancelled build. */
+RFMediaResult rf_media_store_upgrade_indexes(RFMediaStore *);
 void rf_media_store_close(RFMediaStore *);
 RFMediaResult rf_media_store_get(RFMediaStore *, RFMediaTable, const RFMediaKey *, RFMediaRow *);
 RFMediaResult rf_media_store_page(RFMediaStore *, const RFMediaQuery *,

@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
-static SDL_atomic_t online, pulls, starts, progress, clears, revoked, acquiring;
+static SDL_atomic_t online, catalog_requests, pulls, starts, progress, clears, revoked, acquiring;
 static SDL_atomic_t resume_fixture, first_slice, bad_etag, tail_slices;
 static char original_start[4097];
 static SDL_atomic_t replay_case, remote_version, remote_epoch, remote_events, rejected;
@@ -59,6 +59,7 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
 {
   (void)n;
   assert(!json);
+  SDL_AtomicAdd(&catalog_requests,1);
   if (!SDL_AtomicGet(&online)) return 0;
   assert(!strcmp(path,"/api/rec/catalog"));
   if (SDL_AtomicGet(&revoked)) { r->status=401; return 1; }
@@ -679,6 +680,77 @@ static void offline_access(RFNocProfile *p)
   rf_store_close(&db);
 }
 
+static void startup_recovers_after_writer_releases(RFNocProfile *p)
+{
+  RFStore peer={0};
+  assert(rf_store_open(&peer,p->db)==SQLITE_OK);
+  /* A new media profile can have the core schema and a persisted denial,
+   * but not yet have the media tables. No network responses are simulated. */
+  assert(rf_store_pref_set(&peer,"media-auth-v1","none")==SQLITE_OK);
+  assert(sqlite3_exec(peer.db,"BEGIN IMMEDIATE",NULL,NULL,NULL)==SQLITE_OK);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
+  for (int n=0;n<300 && rf_media_worker_status(w).error==RF_MEDIA_OK;++n) SDL_Delay(10);
+  RFMediaWorkerStatus blocked=rf_media_worker_status(w);
+  assert(blocked.error==RF_MEDIA_BUSY && !blocked.catalog_ready && !blocked.device_ready);
+  uint64_t ticket=0;
+  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+  assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
+  for (int n=0;n<300 && !rf_media_worker_status(w).device_ready;++n) SDL_Delay(10);
+  RFMediaWorkerStatus ready=rf_media_worker_status(w);
+  assert(ready.catalog_ready && ready.device_ready && ready.access==RF_ACCESS_REJECTED);
+  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+  RFMediaStore *read=NULL;
+  assert(rf_media_store_open(&read,&peer,NULL)==RF_MEDIA_OK);
+  RFMediaRow row;
+  assert(rf_media_store_get(read,RF_MEDIA_ITEMS,&video,&row)==RF_MEDIA_MISSING);
+  rf_media_store_close(read);
+  close_worker(w);
+
+  /* With the legacy schema present, the same lock must not withhold cached
+   * access. Even when optional DDL cannot run, the worker publishes readiness. */
+  RFMediaDisk *disk=NULL;
+  RFMediaStore *writer=NULL;
+  assert(rf_media_disk_open(&disk,"startup-fixture")==RF_MEDIA_OK);
+  assert(rf_media_store_open(&writer,&peer,disk)==RF_MEDIA_OK);
+  RFMediaRow stale={.key=video,.device_playable=1,.entry.copy=copy};
+  RFMediaChange saved={RF_MEDIA_DEVICE_COPIES,stale.key,0,&stale};
+  assert(rf_media_store_apply(writer,&saved,1,NULL)==RF_MEDIA_OK);
+  rf_media_store_close(writer);
+  rf_media_disk_close(disk);
+  assert(sqlite3_exec(peer.db,"DROP INDEX IF EXISTS media_video_seek_v1;"
+    "DROP INDEX IF EXISTS media_video_item_v1; DROP INDEX IF EXISTS media_playable_v1; BEGIN IMMEDIATE;",
+    NULL,NULL,NULL)==SQLITE_OK);
+  int requests=SDL_AtomicGet(&catalog_requests);
+  assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
+  for (int n=0;n<300 && !rf_media_worker_status(w).catalog_ready;++n) SDL_Delay(10);
+  ready=rf_media_worker_status(w);
+  assert(ready.catalog_ready && ready.access==RF_ACCESS_REJECTED && !ready.device_ready);
+  /* Let the worker reach its first catalog request with the lock still held;
+   * the earlier index attempt must have yielded rather than blocking it. */
+  for (int n=0;n<300 && SDL_AtomicGet(&catalog_requests)==requests;++n) SDL_Delay(10);
+  assert(SDL_AtomicGet(&catalog_requests)>requests);
+  assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
+  sqlite3_stmt *indexes=NULL;
+  assert(sqlite3_prepare_v2(peer.db,"SELECT count(*) FROM sqlite_master WHERE name IN "
+    "('media_video_seek_v1','media_video_item_v1','media_playable_v1')",-1,&indexes,NULL)==SQLITE_OK);
+  int count=0;
+  for (int n=0;n<300 && count!=3;++n) {
+    assert(sqlite3_step(indexes)==SQLITE_ROW);
+    count=sqlite3_column_int(indexes,0);
+    assert(sqlite3_reset(indexes)==SQLITE_OK);
+    if (count!=3) SDL_Delay(10);
+  }
+  sqlite3_finalize(indexes);
+  assert(count==3 && rf_media_worker_status(w).device_ready);
+  assert(rf_media_store_open(&read,&peer,NULL)==RF_MEDIA_OK);
+  assert(rf_media_store_get(read,RF_MEDIA_DEVICE_COPIES,&video,&row)==RF_MEDIA_MISSING);
+  rf_media_store_close(read);
+  close_worker(w);
+  assert(rf_store_pref_set(&peer,"media-auth-v1","")==SQLITE_OK);
+  rf_store_close(&peer);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
@@ -687,14 +759,19 @@ int main(int argc,char **argv)
   strcpy(p.db,argv[1]);
   const char *focused=getenv("RF_MEDIA_LANE_CASE");
   if (focused) {
+    RFStore db={0};
+    assert(rf_store_open(&db,p.db)==SQLITE_OK);
+    rf_store_close(&db);
     if (!strcmp(focused,"replay")) repeated_offline_plays(&p,1);
     else if (!strcmp(focused,"retry")) unaccepted_acquisition_can_be_cancelled(&p);
     else if (!strcmp(focused,"retained")) journal_capacity(&p,1);
     else if (!strcmp(focused,"tombstones")) journal_capacity(&p,0);
     else if (!strcmp(focused,"ranges")) range_offset_hot_path(&p);
+    else if (!strcmp(focused,"startup")) startup_recovers_after_writer_releases(&p);
     else assert(!"unknown lane case");
     return 0;
   }
+  startup_recovers_after_writer_releases(&p);
   offline_access(&p);
   RFMediaWorker *w=NULL;
   SDL_AtomicSet(&online,1);
@@ -726,10 +803,10 @@ int main(int argc,char **argv)
 
   SDL_AtomicSet(&online,0);
   strcpy(p.db,argv[2]); /* Cache was deleted; device journal and bytes survived. */
+  RFStore db={0}; RFMediaStore *store=NULL; RFMediaRow row={0};
+  assert(rf_store_open(&db,p.db)==SQLITE_OK); /* Owner bootstraps the replacement. */
   assert(rf_media_worker_open(&w,&p,"fixture")==RF_MEDIA_OK);
   copy_state(w,3);
-  RFStore db={0}; RFMediaStore *store=NULL; RFMediaRow row={0};
-  assert(rf_store_open(&db,p.db)==SQLITE_OK);
   assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
   assert(rf_media_store_get(store,RF_MEDIA_DEVICE_COPIES,&video,&row)==RF_MEDIA_OK);
   assert(row.device_playable && rf_media_wire_copy_equal(&row.entry.copy,&copy));

@@ -34,6 +34,18 @@ Rebuild after changing C, browser code, `observe.*` or `input.js`. The instrumen
 
 For RF-SWT-HELM-011, the scroll suite drives 86 wheel pulses in each direction on connected fixture lists. It checks movement, rendered rows, scope changes and zero UI SQLite statements from input through presentation. The worker's reads are intentionally excluded. Work time includes SDL submission and label observation; intervals also include WebGL readback, browser scheduling and the test driver. Cache misses count text bakes, not GPU time. Report p95/p99 against the 60 Hz targets, not as a physical device prediction. The iOS benchmark in the README is a separate synthetic timeline and idle regression, not the connected list workload.
 
+Host WAL regressions supplement, not replace, the browser suite. Run
+`SDL_VIDEODRIVER=dummy RF_REC_ASYNC_CASE=page build/rec-view-test` for scoped
+READY costs/keyset direction and `RF_REC_ASYNC_CASE=moving-ready` (same binary)
+for full-viewport coverage under WAL contention, writer and checkpoint
+success with READY paused, wheel reversal and settlement, and missing or
+superseded pages. `RF_REC_ASYNC_CASE=downloaded` checks stale Play membership,
+`play-action` checks action freshness, and `cancel` covers playlist cancellation.
+`SDL_VIDEODRIVER=dummy build/render-loop-test --floor-only` exercises retained
+document gestures and a second-connection revocation between preparation and
+present, including the outgoing snapshot. Reader jump/layout checks run with
+`--reader-only`. None of these commands uses a browser or real service.
+
 ## Interactive FLOOR design review
 
 After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. Open the first running goal, switch View to Thinking, inspect a tool result, and switch participants with Agents. Under Stats compare This agent and All agents, tap a bar and a delegation span, then scroll to the token and tool breakdown. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.

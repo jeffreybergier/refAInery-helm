@@ -13,7 +13,7 @@
 #define REF "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define REV "6ed8919ce20490a5e3ad8630a4fab69475297abd07db73918dd5f36fcfaeb11b"
 #define NS "podcast-cache-fixture"
-static SDL_atomic_t wifi, online, second, gets, posts, releases, consent, audio_status, corrupt, big, large;
+static SDL_atomic_t wifi, online, second, gets, posts, releases, consent, audio_status, corrupt, big, large, catalog_calls;
 static char live_session[129]; /* only the synchronous transport worker accesses it */
 static SDL_atomic_t used_offset,late,blocked,invalid_resume;
 static SDL_atomic_t free_mib;
@@ -74,6 +74,7 @@ int rf_noc_request(const RFNoc *n,const char *p,const char *j,RFResponse *r)
 {
   (void)n; assert(!j);
   assert(!strcmp(p,"/api/rec/catalog")); /* podcast does not need YouTube */
+  SDL_AtomicAdd(&catalog_calls,1);
   return reply(r,404,"{}");
 }
 int rf_noc_media_get(const RFNoc *n,const char *p,const char *range,const char *tag,unsigned char *body,
@@ -209,17 +210,24 @@ int main(int argc,char **argv)
   snprintf(p.db,sizeof p.db,"%s/cache.sqlite",argv[1]);
   RFStore db={0};
   assert(rf_store_open(&db,p.db)==SQLITE_OK);
-  sql(&db,"CREATE TABLE rec_shows(stage,id,title,active,known,PRIMARY KEY(stage,id));"
+  SDL_AtomicSet(&wifi,-1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&free_mib,512);
+  RFMediaWorker *w=NULL;
+  assert(rf_media_worker_open(&w,&p,NS)==RF_MEDIA_OK);
+  for (int i=0;i<500 && !SDL_AtomicGet(&catalog_calls);++i) SDL_Delay(10);
+  assert(SDL_AtomicGet(&catalog_calls)>0 && rf_media_worker_status(w).catalog_ready);
+  /* Video can start independently. Don't install or use podcast triggers on
+   * a cache whose core REC tables have not been created by their owner. */
+  assert(scalar(&db,"SELECT count(*) FROM sqlite_master WHERE name LIKE 'podcast_%'")==0);
+  sql(&db,"BEGIN IMMEDIATE; CREATE TABLE rec_shows(stage,id,title,active,known,PRIMARY KEY(stage,id));"
+    "CREATE TABLE rec_sources(stage,id,PRIMARY KEY(stage,id));"
+    "INSERT INTO rec_sources VALUES(0,'show');"
     "CREATE TABLE rec_items(stage,id,source,read,PRIMARY KEY(stage,id));"
     "CREATE TABLE rec_podcasts(stage,id,ref,mime,bytes,duration,artwork,season,episode,read_at,expires,eligible,position,listened,completed,ordinal,PRIMARY KEY(stage,id));"
     "INSERT INTO rec_shows VALUES(0,'show','Fixture',1,1);"
     "INSERT INTO rec_items VALUES(0,'" ID "','show',0);"
-    "INSERT INTO rec_podcasts VALUES(0,'" ID "','" REF "','audio/mpeg',5,0,'',0,0,0,0,1,0,0,0,0);");
+    "INSERT INTO rec_podcasts VALUES(0,'" ID "','" REF "','audio/mpeg',5,0,'',0,0,0,0,1,0,0,0,0); COMMIT;");
   const RFSend intent={.module=RF_REC,.operation="read-offline",.thread=ID,.text="pending intent"};
   assert(rf_store_send(&db,&intent)==SQLITE_OK);
-  SDL_AtomicSet(&wifi,-1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&free_mib,512);
-  RFMediaWorker *w=NULL;
-  assert(rf_media_worker_open(&w,&p,NS)==RF_MEDIA_OK);
   wait_for(&db,"SELECT available FROM podcast_settings",512*1024*1024);
   assert(SDL_AtomicGet(&gets)==0 && scalar(&db,"SELECT wifi FROM podcast_settings")==-1);
   assert(rf_podcast_setting(&db,"persist",1));
@@ -234,16 +242,29 @@ int main(int argc,char **argv)
   /* Cache metadata/progress is not a Downloaded membership change. REPLACE
    * into a non-ready state is, even without recursive DELETE triggers. */
   sql(&db,"PRAGMA recursive_triggers=OFF; BEGIN IMMEDIATE");
-  int64_t version=scalar(&db,"SELECT version FROM podcast_ready_version");
-  assert(version>1);
+  const char *membership="SELECT version FROM rec_snapshot_versions WHERE kind='downloaded'";
+  const char *labels="SELECT version FROM rec_snapshot_versions WHERE kind='files'";
+  int64_t version=scalar(&db,membership),file_version=scalar(&db,labels);
+  assert(version>0 && file_version>0);
   sql(&db,"INSERT OR REPLACE INTO podcast_files SELECT id,ref,version,mime,bytes,received,state,'ignored',"
     "hash,retry,attempt,mode,memory,temporary,was_active,verified FROM podcast_files;");
-  assert(scalar(&db,"SELECT version FROM podcast_ready_version")==version);
+  assert(scalar(&db,membership)==version && scalar(&db,labels)==file_version);
+  /* Revalidation after choosing a cached notes pane makes offline Play
+   * available, without changing any Downloaded member. */
+  sql(&db,"UPDATE podcast_files SET verified='previous-run' WHERE state='ready'");
+  assert(scalar(&db,membership)==version && scalar(&db,labels)==file_version+1);
   sql(&db,"INSERT OR REPLACE INTO podcast_files SELECT id,ref,version,mime,bytes,received,'pending',error,"
     "hash,retry,attempt,mode,memory,temporary,was_active,verified FROM podcast_files;");
-  assert(scalar(&db,"SELECT version FROM podcast_ready_version")>version);
+  assert(scalar(&db,membership)>version && scalar(&db,labels)>file_version);
+  int64_t pending=scalar(&db,membership);
+  sql(&db,"UPDATE podcast_files SET state='failed';");
+  assert(scalar(&db,membership)==pending && scalar(&db,labels)>file_version+1);
+  sql(&db,"UPDATE podcast_files SET ref='old-ref';");
+  file_version=scalar(&db,labels);
+  sql(&db,"UPDATE podcast_files SET state='ready';");
+  assert(scalar(&db,membership)==pending && scalar(&db,labels)==file_version);
   sql(&db,"ROLLBACK");
-  assert(scalar(&db,"SELECT version FROM podcast_ready_version")==version);
+  assert(scalar(&db,membership)==version);
   SDL_AtomicSet(&online,0);
   sql(&db,"UPDATE rec_items SET read=1; UPDATE rec_podcasts SET eligible=0,read_at=1700000000000,expires=1700086400000");
   SDL_AtomicSet(&second,86399);

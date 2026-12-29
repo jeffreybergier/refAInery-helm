@@ -35,7 +35,28 @@ static void reader_close(RFReader *r)
 }
 
 static size_t text_run(const char *s,size_t len,int limit,int *width);
-enum { READER_TOP=62, READER_SCROLL_SLICE=8 };
+enum { READER_TOP=62, READER_SCROLL_SLICE=8, READER_JUMP_ROWS=512, READER_JUMP_MS=3 };
+
+static int reader_extend(RFMarkdown *doc,int base,int bottom,int pending)
+{
+  int next=SDL_min(bottom,base+READER_SCROLL_SLICE);
+  /* Normal scroll and finite replacement anchors keep a deterministic
+   * frontier, whether advanced by a clipped paint or a full viewport. */
+  if (!pending || bottom-base<=READER_JUMP_ROWS) return rf_md_extend(doc,next);
+
+  /* Keep the input frame small. On later frames a deep jump can advance
+   * multiple slices, with both a time budget and an absolute row bound. */
+  int limit=SDL_min(bottom,base+READER_JUMP_ROWS);
+  Uint64 started=SDL_GetPerformanceCounter();
+  Uint64 budget=SDL_GetPerformanceFrequency()*READER_JUMP_MS/1000;
+  do {
+    if (!rf_md_extend(doc,next)) return 0;
+    if (!doc->flow || doc->rows>=limit) break;
+    next=SDL_min(limit,doc->rows+READER_SCROLL_SLICE);
+  } while (SDL_GetPerformanceCounter()-started<budget);
+  return 1;
+}
+
 /* Layout for paint can stop at a shorter frontier during the slide. A
  * scroll request (including an anchor after reflow/replacement) still needs
  * the full logical viewport to resolve its position and end clamp. */
@@ -61,7 +82,7 @@ static void reader_advance(RFReader *r,int width,int height,int layout_bottom,in
    * prefix. Cover the laid-out viewport, then advance in small slices. */
   int current=SDL_min(r->scroll,r->doc.rows*RF_MD_LINE);
   int base=SDL_max(r->doc.rows,(current+visible+RF_MD_LINE-1)/RF_MD_LINE);
-  if (!rf_md_extend(&r->doc,SDL_min(bottom,base+READER_SCROLL_SLICE))) {
+  if (!reader_extend(&r->doc,base,bottom,!delta && r->pending_scroll)) {
     r->scroll=r->pending_scroll=0;
     return;
   }

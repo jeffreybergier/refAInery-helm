@@ -118,6 +118,30 @@ static void check_reader_large_blocks(void)
   }
 }
 
+static void check_reader_max_document_jump(void)
+{
+  char *body=malloc(RF_MD_BYTES+1);
+  CHECK(body);
+  memset(body,'x',RF_MD_BYTES);
+  body[RF_MD_BYTES]=0;
+  RFReader reader={0};
+  CHECK(rf_md_piece(&reader.doc,body,1,0) && rf_md_start(&reader.doc,320));
+  free(body);
+  reader_scroll(&reader,320,568,INT_MAX);
+  CHECK(reader.doc.count>0 && reader.doc.rows<40 && reader.pending_scroll);
+  const int columns=reader.doc.runs[0].n;
+  CHECK(columns>0);
+  for (int frame=0;frame<600 && reader.pending_scroll;frame++)
+    reader_scroll(&reader,320,568,0);
+  CHECK(!reader.pending_scroll && !reader.doc.flow && !reader.doc.layout_failed);
+  CHECK(reader.scroll==reader.doc.rows*RF_MD_LINE+READER_TOP+12-568);
+  CHECK(reader.doc.count>0);
+  const RFMarkdownRun *last=&reader.doc.runs[reader.doc.count-1];
+  int tail=RF_MD_BYTES%columns ? RF_MD_BYTES%columns : columns;
+  CHECK(last->n==tail && !strncmp(last->text,"xxxx",SDL_min(tail,4)));
+  reader_close(&reader);
+}
+
 static void check_reader_resize_frontier(void)
 {
   char *body=reader_fixture();

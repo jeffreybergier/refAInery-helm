@@ -248,7 +248,15 @@ static void rec_podcast_selected(RFStore *db,RFRecView *v,const char *id)
 static void rec_podcast_settings(RFStore *db,RFPodSettings *p)
 {
   *p=(RFPodSettings){.wifi=-1,.available=-1};
-  sqlite3_stmt *s=rec_query(db,"SELECT allow_other,wifi,usage,available,persisted,error FROM podcast_settings WHERE singleton=1","");
+  /* An existing settings row is usable even if an older cache never
+   * finished creating its file index. Do not prepare SQL against that index. */
+  int tables=rec_scalar(db,"SELECT 1+EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='podcast_files') "
+    "FROM sqlite_master WHERE type='table' AND name='podcast_settings'","");
+  if (!tables) return;
+  char query[256];
+  sqlite3_snprintf(sizeof query,query,"SELECT allow_other,wifi,usage,available,persisted,error,%s "
+    "FROM podcast_settings WHERE singleton=1",tables==2 ? "(SELECT count(*) FROM podcast_files WHERE state='failed')" : "0");
+  sqlite3_stmt *s=rec_query(db,query,"");
   if (s && sqlite3_step(s)==SQLITE_ROW) {
     p->ready=1;
     p->allow_other=sqlite3_column_int(s,0); p->wifi=sqlite3_column_int(s,1);
@@ -256,9 +264,9 @@ static void rec_podcast_settings(RFStore *db,RFPodSettings *p)
     if (sqlite3_column_type(s,3)!=SQLITE_NULL) p->available=sqlite3_column_int64(s,3);
     p->persisted=sqlite3_column_int(s,4);
     sqlite3_snprintf(sizeof p->error,p->error,"%!.120s",rec_column(s,5));
+    p->failed=sqlite3_column_int(s,6);
   }
   sqlite3_finalize(s);
-  p->failed=rec_scalar(db,"SELECT count(*) FROM podcast_files WHERE state='failed'","");
 }
 // @relation(RF-SW-HELM-POD-002, scope=range_end)
 #endif

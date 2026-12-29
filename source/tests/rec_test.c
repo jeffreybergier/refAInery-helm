@@ -185,7 +185,13 @@ static void podcast_projection(void)
   reply=PAGE("6:1","true","true",CONFIG("7") "," POD_SOURCE);
   assert(rf_rec_step(&n,&db,1,"")==2);
   assert(scalar(&db,"SELECT active FROM rec_sources WHERE stage=0")==1);
+  /* An already-indexed cache installs the new trigger bodies in place,
+   * without rebuilding keys or discarding its continuation/overlays. */
+  exec(&db,"DELETE FROM rec_list_schema WHERE singleton=4;DROP TRIGGER rec_pending_list_delete;"
+    "CREATE TRIGGER rec_pending_list_delete AFTER DELETE ON rec_pending BEGIN SELECT raise(ABORT,'old trigger');END;");
+  assert(!sqlite3_set_authorizer(db.db,deny_backfill,NULL));
   assert(rf_rec_init(&db));
+  assert(!sqlite3_set_authorizer(db.db,NULL,NULL));
   assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   sync_path="/api/rec/sync?format=doc-v1&cursor=" EPOCH "6:1";
   reply=PAGE("6","true","false",POD_ITEM(ITEM,"20.5","1","false","0"));
@@ -246,6 +252,13 @@ static void replace_keeps_projection_and_buckets_in_sync(void)
     assert(scalar(&db,"SELECT seen=0 AND progress=0 AND history=0 FROM rec_list_keys WHERE id='" ITEM "'")==1);
     assert(scalar(&db,"SELECT n FROM rec_list_totals WHERE seen=0 AND progress=1")==1);
     assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals")==2);
+    /* SQLite may allocate a smaller rowid if an imported overlay sits at
+     * the maximum. Admission still must follow the stored precedence. */
+    exec(&db,"INSERT INTO rec_pending(rowid,id,op,desired) VALUES(9223372036854775807,'" ITEM "','max-rowid',0)");
+    assert(rf_rec_queue(&db,FOLDER,1,EPOCH "6"));
+    assert(scalar(&db,"SELECT seen FROM rec_visible WHERE id='" ITEM "'")==0);
+    assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==0);
+    assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM2 "'")==1);
     rf_store_close(&db);
   }
 }

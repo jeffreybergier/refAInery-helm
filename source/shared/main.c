@@ -141,6 +141,7 @@ typedef struct {
   RFListView lv;
   char title[RF_TITLE_SIZE], thread[RF_ID_SIZE];
   RFFrozenRows rows;
+  RFStoreVersion floor_version;
 } Ghost;
 
 typedef struct {
@@ -171,6 +172,7 @@ typedef struct {
   RFDocTap tap,press;
   char tap_room[RF_ID_SIZE],tap_root[RF_ID_SIZE],tap_event[RF_ID_SIZE];
   SDL_Rect tap_box;
+  int tap_tier;
   const char *copy_result;
   Uint32 copy_until;
   unsigned copy_token;
@@ -262,11 +264,10 @@ typedef struct {
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
+  Uint32 rec_poll;
 #ifdef RF_HELM_MEDIA
   RFMediaStore *media_store;
   RFMediaSession *media_session;
-  Uint32 podcast_poll;
-  int podcast_data_version;
   struct {
     int open, hidden, pressed, rate_open, rate_focus;
     Uint32 hide_at, last_tap, fade_tick;
@@ -278,7 +279,7 @@ typedef struct {
   } player;
   RFMediaWorker *media_worker;
   RFMediaWorkerStatus media_status;
-  RFMediaResult media_observation, media_player_error, media_session_error;
+  RFMediaResult media_observation, media_player_error, media_session_error, media_open_error;
   RFMediaSurface media_surface;
   RFMediaKey media_playing, media_occurrence;
   RFMediaPlayback media_state;
@@ -874,6 +875,37 @@ static size_t total_rows(const App *app)
     ? (size_t)(app->pane->count + (long)app->pane->pending_n) : (size_t)app->pane->count;
 }
 
+/* Keep input's destination even if a REC page is late or from a newer
+ * projection. Paint and hit-test only within the prepared window until a
+ * compatible page arrives or resting preparation catches up. */
+static double list_display_pos(const App *a)
+{
+  const Pane *p=a->pane;
+#ifdef RF_NOC_CLIENT
+  const RFRecView *v=&p->rec;
+  if (p->module==RF_REC && (p->workspace==REC_ITEMS || p->workspace==REC_SOURCES) && v->n) {
+    int end=v->first+v->n;
+    double pos=p->lv.pos;
+    /* Leave the same leading/trailing guard rows as rf_visible(), without
+     * restricting overscroll at either real end of the collection. */
+    if (end<p->count) pos=fmin(pos,fmax(0.,(end-1.)*RF_CELL_HEIGHT-list_height(a)));
+    if (v->first) pos=fmax(pos,(v->first+1.)*RF_CELL_HEIGHT);
+    return pos;
+  }
+#endif
+  return p->lv.pos;
+}
+
+static const RFListView *list_presented(const App *a,RFListView *scratch)
+{
+  const RFListView *view=&a->pane->lv;
+  double pos=list_display_pos(a);
+  if (pos==view->pos) return view;
+  *scratch=*view;
+  scratch->pos=pos;
+  return scratch;
+}
+
 static SDL_Rect back_box(void) { return (SDL_Rect){ 0, 0, NAV_BAR_H, NAV_BAR_H }; }
 static SDL_Rect header_icon(const App *app, int slot)
 { return (SDL_Rect){ app->width - 54 - slot*46, 0, 44, NAV_BAR_H }; }
@@ -1026,7 +1058,7 @@ static void chat_clear(Pane *p);
 static void chat_measure(App *app, int area, int kept);
 static int chat_keep_overlap(Pane *p, int first, int n);
 static void refresh_visible_detail(App *app);
-static void document_revalidate(App *app);
+static int document_revalidate(App *app);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
 static void bunk_prepare(App *app);
@@ -1647,8 +1679,8 @@ static int hit(App *app, int x, int y)
       (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
-    int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,
-                           list_height(app));
+    RFListView shown;
+    int i = rf_list_row_at(list_presented(app,&shown), &model, list_top(app), y, list_height(app));
     if (p->module==RF_BUNK && bunk_detail(&p->bunk) &&
         (p->bunk.kind!=LINK_CONTACT || x<app->width-78 || i<0 || i>=p->bunk.length ||
          !p->bunk.lines[i].label)) return ELEM_NONE;
@@ -1668,7 +1700,7 @@ static int box_for(App *app, int id, SDL_Rect *out)
   if (id >= ELEM_ROWS && app->pane->screen == LIST && app->pane->count > 0) {
     int i = id - ELEM_ROWS;
     if (i >= 0 && (long)i < app->pane->count) {
-      int s = rf_scroll_clamp((int)app->pane->lv.pos, list_height(app),
+      int s = rf_scroll_clamp((int)list_display_pos(app), list_height(app),
                               row_height(app), total_rows(app));
       *out = (SDL_Rect){ 16, list_top(app) + i * row_height(app) - s + 4,
                          app->width - 32, row_height(app) - 9 };
@@ -2112,7 +2144,10 @@ static void freeze_outgoing(App *app)
 {
   Ghost *g = &app->ghost;
   g->view = live_view(app);
-  RFRange visible = rf_list_range(&app->pane->lv, g->view.height, row_height(app), total_rows(app));
+  g->floor_version=app->pane->chat_version;
+  g->lv = app->pane->lv;
+  g->lv.pos = list_display_pos(app);
+  RFRange visible = rf_list_range(&g->lv, g->view.height, row_height(app), total_rows(app));
   RFRange span = rf_rows_span(g->view.rows.kind, (size_t)g->view.count, visible);
   g->view.rows = rf_rows_freeze(&g->rows, g->view.rows, span);
   (void)snprintf(g->title, sizeof g->title, "%s", app->pane->title);
@@ -2120,7 +2155,6 @@ static void freeze_outgoing(App *app)
   g->view.title = g->title;
   g->view.thread = g->thread;
   g->view.lv = &g->lv;
-  g->lv = app->pane->lv;
   g->lv.velocity = 0;
   g->lv.fling = 0;
   g->lv.bar = 0;
@@ -3510,11 +3544,7 @@ static int advance(App *app, int snapshot_chat)
   /* Keep the published revision pending through pointer release, momentum
    * and the indicator fade (including wheel bursts). The final fade tick
    * must also process deferred updates before the native loop sleeps. */
-  int scrolling=0;
-  for (int i=LIST;i<=app->leaf;i++) {
-    const Pane *p=&app->panes[i];
-    if (p->screen==LIST && (p->down || p->lv.fling || p->lv.bar)) scrolling=1;
-  }
+  int scrolling=lists_moving(app);
   if (app->networked && !scrolling) {
     RFSyncStatus old=app->sync;
     app->sync=rf_noc_status(app->noc);
@@ -3609,9 +3639,9 @@ static int advance(App *app, int snapshot_chat)
   }
 #ifdef RF_HELM_MEDIA
   media_update(app);
-  podcast_poll_ui(app);
   podcast_publish_load(app);
 #endif
+  if (!scrolling) rec_poll_ui(app);
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
 #endif
@@ -3720,6 +3750,7 @@ static void benchmark_step(App *app, Uint32 now)
 /* Draw once. Snapshots read the backbuffer before SDL presents it. */
 static int render_frame(App *app, const char *snapshot)
 {
+  int retry=floor_frame_authority(app);
 #ifdef RF_SYSTEM_TEST
   prepared_sql=ui_sql;
 #endif
@@ -3727,6 +3758,7 @@ static int render_frame(App *app, const char *snapshot)
   Uint64 drawing = SDL_GetPerformanceCounter();
 #endif
   draw(app);
+  if (retry) app->dirty=1;
   if (snapshot && !app->dirty && !animating(app))
     return save_frame(app, snapshot) < 0 ? -1 : 1;
 #if defined(RF_BENCHMARK) || defined(RF_REC_BENCHMARK)

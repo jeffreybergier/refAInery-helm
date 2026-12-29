@@ -703,6 +703,161 @@ static void test_drafts(RFStore *store)
   assert(rf_store_draft_clear(store, RF_MESS, NULL) == SQLITE_RANGE);
 }
 
+/* Raw WAL statements exercise the same persistent triggers as the worker,
+ * and verify that version reads never bless an uncommitted UI projection. */
+static void test_floor_version(const char *path,RFStore *ui)
+{
+  sqlite3 *writer=NULL;
+  OK(sqlite3_open_v2(path,&writer,SQLITE_OPEN_READWRITE,NULL));
+  OK(sqlite3_exec(writer,"CREATE TABLE synthetic_rec(stamp INTEGER); INSERT INTO synthetic_rec VALUES(0)",NULL,NULL,NULL));
+  RFStoreVersion original=rf_store_floor_version(ui),global=rf_store_version(ui);
+  OK(sqlite3_exec(writer,"BEGIN; UPDATE synthetic_rec SET stamp=1;"
+    "INSERT INTO entries(module,thread,id,time,author,body) VALUES(1,'stamp-room','stamp-event',0,'','');"
+    "INSERT INTO entry_meta(module,thread,id,redacted) VALUES(1,'stamp-room','stamp-event',1);"
+    "INSERT INTO noc_targets VALUES(1,'stamp-room','','',1);"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-mess',1,'stamp-room','',1,0); COMMIT",
+    NULL,NULL,NULL));
+  assert(!rf_store_same_version(global,rf_store_version(ui)));
+  OK(rf_store_reading(ui,RF_FLOOR,"stamp-room",&(RFReading){.id="stamp-event",.inset=1},1));
+  OK(rf_store_draft_set(ui,RF_FLOOR,"stamp-room","not in the transcript"));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+
+  OK(sqlite3_exec(writer,"BEGIN; UPDATE entries SET module=2 WHERE thread='stamp-room'",NULL,NULL,NULL));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(sqlite3_exec(writer,"ROLLBACK",NULL,NULL,NULL));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(rf_store_begin(ui));
+  OK(rf_store_entry(ui,RF_FLOOR,"stamp-room","local-rollback",0,"","temporary"));
+  assert(!rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(rf_store_rollback(ui));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+
+  const char *changes[]={
+    "UPDATE entries SET module=2 WHERE thread='stamp-room'",
+    "UPDATE entries SET body='updated' WHERE module=2 AND thread='stamp-room'",
+    "UPDATE entry_meta SET module=2 WHERE thread='stamp-room'",
+    "UPDATE entry_meta SET redacted=0 WHERE module=2 AND thread='stamp-room'",
+    "INSERT INTO documents VALUES(2,'stamp-room','stamp-event','',0,'rf-md-1','desc:2',1,'',0,'old','[]','','')",
+    "UPDATE documents SET markdown='new' WHERE owner='stamp-room'",
+    "INSERT INTO noc_transcripts VALUES('stamp-room','',0,2)",
+    "UPDATE noc_transcripts SET tier=1 WHERE id='stamp-room'",
+    "UPDATE noc_targets SET module=2 WHERE id='stamp-room'",
+    "UPDATE noc_targets SET enabled=0 WHERE id='stamp-room'",
+    "INSERT INTO sessions(key,title,modified) VALUES('stamp-room','',0)",
+    "UPDATE sessions SET m_run='regrouped' WHERE key='stamp-room'",
+    "INSERT INTO requests(id,status) VALUES('stamp-request','running')",
+    "UPDATE requests SET status='failed' WHERE id='stamp-request'",
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send',2,'stamp-room','',1,0)",
+    "INSERT OR REPLACE INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send',1,'stamp-room','',1,0)",
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send-2',2,'stamp-room','',1,0)",
+    "UPDATE OR REPLACE outbox SET operation='stamp-send-2' WHERE operation='stamp-send'",
+    "DELETE FROM sessions WHERE key='stamp-room'",
+    "DELETE FROM requests WHERE id='stamp-request'",
+    "DELETE FROM noc_targets WHERE id='stamp-room'",
+    "DELETE FROM noc_transcripts WHERE id='stamp-room'",
+    "DELETE FROM documents WHERE owner='stamp-room'",
+    "DELETE FROM entry_meta WHERE thread='stamp-room'",
+    "UPDATE entries SET module=1 WHERE thread='stamp-room' AND module=2",
+    "INSERT INTO entries(module,thread,id,time,author,body) VALUES(2,'stamp-room','delete',0,'','')",
+    "DELETE FROM entries WHERE module=2 AND thread='stamp-room'"
+  };
+  for (size_t i=0;i<sizeof changes/sizeof *changes;i++) {
+    RFStoreVersion before=rf_store_floor_version(ui);
+    OK(sqlite3_exec(writer,changes[i],NULL,NULL,NULL));
+    assert(!rf_store_same_version(before,rf_store_floor_version(ui)));
+  }
+  OK(sqlite3_exec(writer,"INSERT INTO noc_transcripts VALUES('stamp-room','',0,2)",NULL,NULL,NULL));
+  RFStoreVersion quiet=rf_store_floor_version(ui);
+  OK(sqlite3_exec(writer,"UPDATE outbox SET state=1 WHERE operation='stamp-send-2';"
+    "DELETE FROM outbox WHERE operation='stamp-mess';"
+    "UPDATE noc_transcripts SET cursor='progress',older=1 WHERE id='stamp-room'",NULL,NULL,NULL));
+  assert(rf_store_same_version(quiet,rf_store_floor_version(ui)));
+  OK(rf_store_entry(ui,RF_FLOOR,"stamp-room","local-commit",0,"","committed"));
+  RFStoreVersion committed=rf_store_floor_version(ui);
+  assert(!rf_store_same_version(quiet,committed));
+  OK(rf_store_entry_meta(ui,RF_FLOOR,"stamp-room","local-commit",0,1,"","","",0,"",""));
+  assert(!rf_store_same_version(committed,rf_store_floor_version(ui)));
+  /* A raw writer can REPLACE by rowid, with SQLite's implicit DELETE
+   * triggers disabled. The replacement MESS row itself is out of scope. */
+  OK(sqlite3_exec(writer,"PRAGMA recursive_triggers=OFF;"
+    "INSERT INTO entries(rowid,module,thread,id,time,author,body) VALUES(-101,2,'stamp-room','victim',0,'','');"
+    "INSERT INTO documents(rowid,module,owner,id,box,slot,profile,ref,state,revision,bytes,markdown,assets,title,subtitle)"
+    " VALUES(-102,2,'stamp-room','victim','',0,'rf-md-1','desc:2',1,'',0,'old','[]','','');"
+    "INSERT INTO noc_targets(rowid,module,id,enabled) VALUES(-103,2,'victim',1);"
+    "INSERT INTO noc_targets(rowid,module,id,enabled) VALUES(-104,1,'unrelated',1);"
+    "INSERT INTO thread_replies(module,thread,root,id,time,author,body) VALUES(2,'stamp-room','root','reply',0,'','');"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-delete',2,'stamp-room','',1,0);"
+    "INSERT INTO threads(module,id,time,title) VALUES(2,'stamp-delete',0,'');",NULL,NULL,NULL));
+  const char *removals[]={
+    "INSERT OR REPLACE INTO entries(rowid,module,thread,id,time,author,body) VALUES(-101,1,'other','other',0,'','')",
+    ("REPLACE INTO documents(rowid,module,owner,id,box,slot,profile,ref,state,revision,bytes,markdown,assets,title,subtitle)"
+     " VALUES(-102,3,'other','other','',0,'rf-md-1','other',1,'',0,'','[]','','')"),
+    "UPDATE OR REPLACE noc_targets SET rowid=-103 WHERE rowid=-104",
+    "DELETE FROM thread_replies WHERE module=2 AND thread='stamp-room'",
+    "DELETE FROM outbox WHERE operation='stamp-delete'",
+    "DELETE FROM threads WHERE module=2 AND id='stamp-delete'"
+  };
+  for (size_t i=0;i<sizeof removals/sizeof *removals;i++) {
+    RFStoreVersion before=rf_store_floor_version(ui);
+    OK(sqlite3_exec(writer,removals[i],NULL,NULL,NULL));
+    if (rf_store_same_version(before,rf_store_floor_version(ui))) fprintf(stderr,"Missing FLOOR change: %s\n",removals[i]);
+    assert(!rf_store_same_version(before,rf_store_floor_version(ui)));
+  }
+  OK(sqlite3_close(writer));
+}
+
+static void test_floor_migration(void)
+{
+  char path[]="/tmp/refainery-floor-migration-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && close(fd)==0);
+  sqlite3 *raw=NULL;
+  OK(sqlite3_open(path,&raw));
+  OK(sqlite3_exec(raw,"CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
+    "INSERT INTO noc_transcripts VALUES('old','continuation',61);"
+    "CREATE TABLE noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,enabled INTEGER,PRIMARY KEY(module,id));"
+    "INSERT INTO noc_targets VALUES(2,'old','','',1);"
+    /* Reject publishing the repaired stamp after DDL has run. */
+    "CREATE TABLE floor_generation(singleton INTEGER PRIMARY KEY,generation INTEGER CHECK(generation=0));"
+    "INSERT INTO floor_generation VALUES(1,0);",NULL,NULL,NULL));
+  RFStore ui, second;
+  assert(rf_store_open(&ui,path)!=SQLITE_OK && !ui.db);
+  sqlite3_stmt *q=NULL;
+  OK(sqlite3_prepare_v2(raw,"SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'floor_change_%'",-1,&q,NULL));
+  assert(sqlite3_step(q)==SQLITE_DONE);
+  OK(sqlite3_finalize(q));
+  assert(sqlite3_prepare_v2(raw,"SELECT tier FROM noc_transcripts",-1,&q,NULL)!=SQLITE_OK);
+  OK(sqlite3_exec(raw,"DROP TABLE floor_generation",NULL,NULL,NULL));
+  OK(rf_store_open(&ui,path));
+  OK(sqlite3_prepare_v2(raw,"SELECT cursor,older,tier,enabled FROM noc_transcripts JOIN noc_targets USING(id) WHERE id='old'",-1,&q,NULL));
+  assert(sqlite3_step(q)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(q,0),"continuation") &&
+    sqlite3_column_int(q,1)==61 && sqlite3_column_int(q,2)==1 && sqlite3_column_int(q,3)==1);
+  OK(sqlite3_finalize(q));
+
+  RFStoreVersion before=rf_store_floor_version(&ui);
+  OK(sqlite3_exec(raw,"DROP TRIGGER floor_change_noc_transcripts_u; DROP TRIGGER floor_change_noc_targets_d;"
+    "UPDATE noc_transcripts SET tier=4 WHERE id='old'",NULL,NULL,NULL));
+  assert(rf_store_same_version(before,rf_store_floor_version(&ui)));
+  OK(rf_store_open(&second,path));
+  rf_store_close(&second);
+  RFStoreVersion repaired=rf_store_floor_version(&ui);
+  assert(!rf_store_same_version(before,repaired));
+  OK(rf_store_open(&second,path));
+  rf_store_close(&second);
+  assert(rf_store_same_version(repaired,rf_store_floor_version(&ui)));
+  OK(sqlite3_exec(raw,"SAVEPOINT page; DELETE FROM noc_targets WHERE id='old';"
+    "ROLLBACK TO page; RELEASE page;",NULL,NULL,NULL));
+  assert(rf_store_same_version(repaired,rf_store_floor_version(&ui)));
+  OK(sqlite3_exec(raw,"SAVEPOINT page; DELETE FROM noc_targets WHERE id='old'; RELEASE page;",NULL,NULL,NULL));
+  RFStoreVersion deleted=rf_store_floor_version(&ui);
+  assert(!rf_store_same_version(repaired,deleted));
+  OK(sqlite3_exec(raw,"UPDATE noc_transcripts SET tier=1 WHERE id='old'",NULL,NULL,NULL));
+  assert(!rf_store_same_version(deleted,rf_store_floor_version(&ui)));
+  rf_store_close(&ui);
+  OK(sqlite3_close(raw));
+  assert(unlink(path)==0);
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -754,6 +909,8 @@ int main(void)
   assert(count == 2);
   OK(rf_store_thread_replies_at(&store, RF_MESS, "b", "$keep", 0, kept, 2, &n));
   assert(n == 2 && !strcmp(kept[0].id, "$k2") && !strcmp(kept[1].id, "$k1"));
+  test_floor_migration();
+  test_floor_version(path,&store);
   rf_store_close(&store);
   assert(unlink(path) == 0);
   puts("store: counts, deep virtualized windows, sessions, rich meta, reply "

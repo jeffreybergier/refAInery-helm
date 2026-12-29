@@ -74,9 +74,9 @@ static int floor_document_current(App *app,const RFMarkdown *doc)
 {
   const Pane *p=app->pane;
   if (p->module!=RF_FLOOR || p->screen!=DETAIL) return 1;
-  if (doc==&p->reader.doc && !p->reader.selection[0]) return 1;
+  if (doc==&p->reader.doc && !p->reader.selection[0] && !p->reader.version.kind) return 1;
   RFStoreVersion projected=doc==&p->reader.doc ? p->reader.version : p->chat_version;
-  if (rf_store_same_version(projected,rf_store_version(&app->store))) return 1;
+  if (rf_store_same_version(projected,rf_store_floor_version(&app->store))) return 1;
   app->dirty=1;
   return 0;
 }

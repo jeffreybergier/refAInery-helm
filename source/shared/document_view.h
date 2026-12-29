@@ -225,7 +225,7 @@ static int document_revalidate(App *a)
   RFReader *r=&p->reader;
   if (!r->text || !*r->selection) return 0;
   int floor=p->module==RF_FLOOR, retained=0;
-  RFStoreVersion version=floor ? rf_store_version(&a->store) : (RFStoreVersion){0};
+  RFStoreVersion version=floor ? rf_store_floor_version(&a->store) : (RFStoreVersion){0};
   RFEntry item={0};
   int found=0;
   char *body=rf_store_reader_body(&a->store,p->module,r->source,p->view_root,r->selection);
@@ -272,7 +272,7 @@ static int document_revalidate(App *a)
     }
   }
   sqlite3_free(body);
-  if (floor && !rf_store_same_version(version,rf_store_version(&a->store))) valid=0;
+  if (floor && !rf_store_same_version(version,rf_store_floor_version(&a->store))) valid=0;
   if (valid) r->version=version;
   else {
     reader_close(r);
@@ -294,36 +294,37 @@ static int floor_frame_authority(App *app)
   unsigned panes=0;
   for (int i=LIST;i<=app->leaf;++i) {
     Pane *p=&app->panes[i];
-    if (p->screen!=DETAIL || p->module!=RF_FLOOR ||
-        (!p->win_n && !p->reader.selection[0] && !p->reply_open)) continue;
+    if (!floor_chat(p)) continue;
     int x=pane_x(app,i);
     if (app->multi ? x<app->viewport_w && x+app->width>0 : i==app->leaf) panes|=1u<<i;
   }
   if (!panes && !frozen) return 0;
 
-  RFStoreVersion current=rf_store_version(&app->store);
+  RFStoreVersion initial=rf_store_floor_version(&app->store),current=initial;
   int repaired=0;
   for (int i=LIST;i<=app->leaf;++i) if (panes&(1u<<i)) {
     Pane *p=app->pane=&app->panes[i];
-    if (((p->win_n || p->reply_open) && !rf_store_same_version(p->chat_version,current)) ||
-        (p->reader.selection[0] && !rf_store_same_version(p->reader.version,current))) {
-      if (p->reply_open && !p->win_n) refresh_visible_detail(app);
+    if (!rf_store_same_version(p->chat_version,initial) ||
+        (p->reader.version.kind && !rf_store_same_version(p->reader.version,initial))) {
       prepare_rows(app);
       repaired=1;
     }
   }
-  if (repaired) current=rf_store_version(&app->store);
+  if (repaired) current=rf_store_floor_version(&app->store);
   int retry=0;
   for (int i=LIST;i<=app->leaf;++i) if (panes&(1u<<i)) {
     Pane *p=&app->panes[i];
-    if ((p->win_n || p->reply_open) && !rf_store_same_version(p->chat_version,current)) {
+    if (!rf_store_same_version(p->chat_version,current)) {
       chat_clear(p);
       p->win_n=p->win_older=p->reply_open=0;
+      p->pending_n=0;
+      p->can_queue=p->can_cancel=p->can_wrap=p->cancel_armed=0;
       p->chat_version=(RFStoreVersion){0};
       p->tap=p->press=(RFDocTap){0};
-      retry=1;
+      /* A real race merits another frame; a stable DB error does not. */
+      retry=current.kind && !rf_store_same_version(initial,current);
     }
-    if (p->reader.selection[0] && !rf_store_same_version(p->reader.version,current)) {
+    if (p->reader.version.kind && !rf_store_same_version(p->reader.version,current)) {
       reader_close(&p->reader);
       p->notice="Message no longer available";
     }
@@ -331,10 +332,11 @@ static int floor_frame_authority(App *app)
   if (frozen && !rf_store_same_version(g->floor_version,current)) {
     g->view.rows=(RFRowSource){0};
     g->view.count=0;
+    g->view.pending_n=0;
     g->title[0]=0;
     g->view.empty_message="Transcript changed";
   }
   app->pane=active;
-  return retry && current.valid;
+  return retry;
 }
 #endif

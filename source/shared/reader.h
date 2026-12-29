@@ -8,7 +8,8 @@ typedef struct {
   RFMarkdown doc;
   int scroll,pending_scroll;
   RFDocState state;
-  RFStoreVersion version; /* Committed authority for a selected FLOOR entry. */
+  RFStoreVersion version; /* Committed authority for a FLOOR reader. */
+  char pending_operation[RF_OPERATION_SIZE];
   char quote[RF_ID_SIZE];
   char selection[RF_ID_SIZE],source[RF_ID_SIZE];
   int source_tier;

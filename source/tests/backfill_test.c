@@ -193,7 +193,13 @@ int main(void)
   RFNoc noc = {0};
   assert(rf_noc_action(&noc, "cancel", "/api/requests/request-a/cancel", NULL) == RF_ACTION_ACCEPTED);
   assert(rf_noc_action(&noc, "wrap-up", "/api/requests/request-a/wrap-up", NULL) == RF_ACTION_ACCEPTED);
+  /* Pre-tier caches must migrate before FLOOR invalidation is enabled. */
+  assert(sqlite3_open(file,&db.db)==SQLITE_OK);
+  assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
+    "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
+  rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK);
+  assert(count("SELECT tier FROM noc_transcripts WHERE id='old'")==1);
   RFNoc mail = {.origin="mail"};
   assert(rf_mail_step(&mail,&db,1)>0);
   /* Seed an old envelope and the two permitted offline projections. */
@@ -288,8 +294,6 @@ int main(void)
   assert(count("SELECT count(*) FROM mail_items")==1);
   assert(rf_mail_step(&(RFNoc){.origin="mail-empty"},&db,1)>0);
   assert(!count("SELECT count(*) FROM mail_bodies"));
-  assert(sqlite3_exec(db.db, "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,older INTEGER NOT NULL);"
-    "INSERT INTO noc_transcripts VALUES('old','saved',12)", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_outbox_init(&db));
   assert(rf_noc_poll(&(RFNoc){.origin="offline"}, &db, RF_MESS, "") == RF_OFFLINE);
   assert(rf_noc_poll(&(RFNoc){.origin="expired"}, &db, RF_FLOOR, "") == RF_UNAUTHORIZED);

@@ -3,7 +3,8 @@
 #include <unistd.h>
 
 typedef struct {
-  unsigned sessions, pages, documents, bodies;
+  unsigned sessions, pages, documents, bodies, statements;
+  uint64_t vm_steps;
   int entry_page_steps;
   sqlite3 *redact_during_refill;
 } FloorWork;
@@ -14,10 +15,13 @@ static int floor_trace(unsigned event, void *context, void *stmt, void *sql)
   FloorWork *work=context;
   const char *query=sqlite3_sql(stmt);
   if (event==SQLITE_TRACE_PROFILE) {
+    int steps=sqlite3_stmt_status(stmt,SQLITE_STMTSTATUS_VM_STEP,1);
+    work->vm_steps+=(unsigned)steps;
     if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") && strstr(query,"LIMIT ?4 OFFSET ?3"))
-      work->entry_page_steps=sqlite3_stmt_status(stmt,SQLITE_STMTSTATUS_VM_STEP,0);
+      work->entry_page_steps=steps;
     return 0;
   }
+  ++work->statements;
   if (strstr(query,"FROM sessions ORDER BY modified DESC")) ++work->sessions;
   if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") &&
       (strstr(query,"LIMIT ?4 OFFSET ?3") || strstr(query,"FROM page p JOIN entries"))) ++work->pages;
@@ -39,7 +43,6 @@ static void floor_fixture(RFStore *store)
 {
   CHECK(!sqlite3_exec(store->db,
     "BEGIN;"
-    "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,tier INTEGER);"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) "
     "INSERT INTO requests(id,status,received,run,goal,root) "
     "SELECT printf('request-%04d',i),'running',"
@@ -51,7 +54,7 @@ static void floor_fixture(RFStore *store)
     "SELECT printf('%s-%04d',prefix,i),printf('%s session %04d',prefix,i),i,i%3=0,"
     "CASE WHEN kind!='' THEN printf('run-%04d',i) ELSE '' END,"
     "CASE WHEN kind!='' THEN printf('request-%04d',i) ELSE '' END,kind,prefix,root,1-root FROM n,k;"
-    "INSERT INTO noc_transcripts VALUES('root-0001',2),('child-0001',3);"
+    "INSERT INTO noc_transcripts VALUES('root-0001','',0,2),('child-0001','',0,3);"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<3600) "
     "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
     "SELECT 2,CASE WHEN i%3=0 THEN 'child-0001' ELSE 'root-0001' END,printf('%06d',i),i,"
@@ -93,6 +96,7 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
   /* A drag walks out of the cold window, then reverses through the same
    * cards. Track newly shaped previews, not just statements per page. */
   int refills=0;
+  unsigned pages=work->pages;
   pane->down=1;
   for (int frame=0;frame<120;frame++) {
     pane->lv.pos+=frame<80 ? -110 : 110;
@@ -126,7 +130,10 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
                           "%.3f ms prepare, %.3f ms with draw\n",label,refills,frame<80 ? "older" : "newer",
                           first,pane->win_first,shaped,pane->win_n,work->pages-before.pages,
                           work->documents-before.documents,prepare,elapsed);
-      else if (refills==1) CHECK(shaped<=5); /* No full overscan burst just to expose the first older row. */
+      else {
+        if (refills==1) CHECK(shaped<=5); /* Keep the first refill cheap. */
+        CHECK(shaped<=16); /* Don't replace fewer page reads with an oversized layout burst. */
+      }
       int top=rf_list_y(&pane->lv,anchor,CHAT_ESTIMATE), end=rf_list_y(&pane->lv,anchor+1,CHAT_ESTIMATE);
       CHECK((int)pane->lv.pos==top+SDL_min(inset,end-top-1));
     }
@@ -137,12 +144,13 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
   capture_reading(pane,&saved);
   CHECK(*saved.id);
   if (profile) {
-    printf("%s 120 frames: %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
-           label,sum/120,slowest,worst);
+    printf("%s 120 frames: %u pages; %.2f ms mean, %.2f ms worst prepare (%.2f ms including draw)\n",
+           label,work->pages-pages,sum/120,slowest,worst);
     Uint64 start=SDL_GetPerformanceCounter();
     CHECK(restore_reading(app,&saved));
     printf("%s saved anchor lookup and prepare: %.3f ms\n",label,floor_elapsed(start));
   } else {
+    CHECK(work->pages-pages<=7); /* Sustained older scroll followed by reversal. */
     FloorWork before=*work;
     int slot=floor_doc_slot(pane,saved.id);
     CHECK(slot>=0);
@@ -291,13 +299,14 @@ static void floor_copy_across_commit(App *app,RFStore *writer,int repaint)
   CHECK(!SDL_SetClipboardText("unchanged"));
   document_press(app,x,y,id);
   CHECK(document_release(app,x,y,id) && p->tap.serial);
-  CHECK(rf_store_cursor_set(writer,RF_MESS,repaint ? "between-copy-taps" : "at-copy-dispatch")==SQLITE_OK);
+  CHECK(rf_store_entry(writer,RF_FLOOR,p->thread,"older-copy-backfill",-300,"Fixture","Older backfilled event")==SQLITE_OK);
   if (repaint) { prepare_rows(app); draw(app); }
   document_press(app,x,y,id);
   CHECK(document_release(app,x,y,id));
   char *clipboard=SDL_GetClipboardText();
   CHECK(clipboard && strstr(clipboard,"Card 003599: progress report"));
   SDL_free(clipboard);
+  CHECK(!sqlite3_exec(writer->db,"DELETE FROM entries WHERE module=2 AND id='older-copy-backfill'",NULL,NULL,NULL));
 }
 
 static void floor_tap_across_commit(App *app,sqlite3 *writer)
@@ -323,16 +332,20 @@ static void floor_tap_across_commit(App *app,sqlite3 *writer)
     document_press(app,x,y,id);
     if (more) CHECK(rf_store_cursor_set(&external,RF_MESS,"unrelated-before-release")==SQLITE_OK);
     CHECK(document_release(app,x,y,id) && p->tap.serial);
-    if (change==0) CHECK(rf_store_cursor_set(&external,RF_MESS,"unrelated-after-release")==SQLITE_OK);
+    if (change==0) CHECK(!sqlite3_exec(writer,"INSERT INTO entries(module,thread,id,time,author,body) "
+      "VALUES(2,'root-0001','older-backfill',-100,'Fixture','Older backfilled event')",NULL,NULL,NULL));
     if (change==2) CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=replace(markdown,'progress','changed progress') "
       "WHERE module=2 AND owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
     if (change==3) CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,event,0,1,"","","",0,"","")==SQLITE_OK);
     Uint32 due=SDL_GetTicks()+DOCUMENT_DOUBLE_MS+1;
     document_tick(app,due);
-    CHECK(!p->reader.text && p->tap.serial); /* Repaint before dispatch. */
-    prepare_rows(app);
-    draw(app);
-    document_tick(app,due+1);
+    if (change==1) CHECK(p->reader.text && !p->tap.serial); /* No FLOOR invalidation. */
+    else {
+      CHECK(!p->reader.text && p->tap.serial); /* Repaint before dispatch. */
+      prepare_rows(app);
+      draw(app);
+      document_tick(app,due+1);
+    }
     if (change>=2) CHECK(!p->reader.text);
     else {
       CHECK(p->reader.text && !strcmp(p->reader.selection,event));
@@ -341,7 +354,8 @@ static void floor_tap_across_commit(App *app,sqlite3 *writer)
     reader_close(&p->reader);
   }
   CHECK(rf_store_entry_meta(&external,RF_FLOOR,p->thread,event,0,0,"","","",0,"","")==SQLITE_OK);
-  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=replace("
+  CHECK(!sqlite3_exec(writer,"DELETE FROM entries WHERE module=2 AND thread='root-0001' AND id='older-backfill';"
+    "UPDATE documents SET markdown=replace("
     "substr(markdown,1,instr(markdown,char(10)||char(10)||'Extra paragraph.')-1),'changed progress','progress') "
     "WHERE module=2 AND owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
   prepare_rows(app);
@@ -377,7 +391,7 @@ static void floor_release_other_link(App *app,sqlite3 *writer)
   p->down=1;
   document_press(app,x,y,id);
   CHECK(p->press.serial==d->serial && p->press.run==first);
-  CHECK(rf_store_cursor_set(&external,RF_MESS,"backfill-between-links")==SQLITE_OK);
+  CHECK(rf_store_entry(&external,RF_FLOOR,"root-0001","older-backfill-link",-200,"Fixture","Older link backfill")==SQLITE_OK);
   prepare_rows(app);
   draw(app);
   slot=floor_doc_slot(p,event);
@@ -399,7 +413,8 @@ static void floor_release_other_link(App *app,sqlite3 *writer)
   CHECK(opened==urls+1 && !p->reader.text);
   opened=urls; /* The later wrapped-link fixture counts its own opens. */
 
-  CHECK(!sqlite3_exec(writer,"UPDATE documents SET markdown=printf("
+  CHECK(!sqlite3_exec(writer,"DELETE FROM entries WHERE module=2 AND thread='root-0001' AND id='older-backfill-link';"
+    "UPDATE documents SET markdown=printf("
     "'**Card %s**: progress report with [guide](https://example.invalid/guide).',id) "
     "WHERE owner='root-0001' AND id='003599' AND slot=0",NULL,NULL,NULL));
   prepare_rows(app);
@@ -439,6 +454,14 @@ static void floor_before_present(App *app,sqlite3 *writer)
       CHECK(p->reader.text && p->reader.doc.has_pieces);
       prepare_rows(app);
     }
+    /* Unrelated commits cannot invalidate either presentation. */
+    RFStoreVersion version=p->chat_version;
+    unsigned serial=ghost ? 0 : p->reader.doc.serial;
+    CHECK(rf_store_cursor_set(&external,RF_MESS,ghost ? "unrelated-ghost" : "unrelated-modal")==SQLITE_OK);
+    CHECK(render_frame(app,NULL)==0);
+    CHECK(rf_store_same_version(p->chat_version,version));
+    if (ghost) CHECK(app->ghost.view.rows.kind==RF_ROWS_ENTRIES);
+    else CHECK(p->reader.text && p->reader.doc.serial==serial);
     SDL_Thread *worker=SDL_CreateThread(floor_revoke_on_worker,"floor-fixture",
                                         (void *)sqlite3_db_filename(writer,"main"));
     CHECK(worker);
@@ -450,6 +473,28 @@ static void floor_before_present(App *app,sqlite3 *writer)
     CHECK(slot>=0 && p->win_entries[slot].redacted && !p->documents[slot].serial);
     CHECK(rf_store_entry_meta(&external,RF_FLOOR,"root-0001","003599",0,0,"","","",0,"","")==SQLITE_OK);
   }
+  app->slide=0;
+  CHECK(!sqlite3_exec(writer,"INSERT INTO outbox(operation,module,thread,body,created,state)"
+    " VALUES('floor-present-pending',2,'root-0001','Pending body',1,0)",NULL,NULL,NULL));
+  prepare_rows(app);
+  CHECK(p->pending_n==1);
+  activate_control(app,ELEM_ROWS+(int)p->count);
+  CHECK(p->reader.text && !strcmp(p->reader.text,"Pending body"));
+  reader_scroll(&p->reader,app->width,reader_height(app),0);
+  CHECK(rf_md_copy(&p->reader.doc,0));
+  freeze_outgoing(app);
+  CHECK(app->ghost.view.rows.pending_n==1);
+  app->slide=1;
+  CHECK(!sqlite3_exec(writer,"REPLACE INTO outbox(operation,module,thread,body,created,state)"
+    " VALUES('floor-present-pending',1,'other','Replacement',1,0)",NULL,NULL,NULL));
+  CHECK(!SDL_SetClipboardText("unchanged"));
+  document_copy(app,&p->reader.doc,0);
+  char *clipboard=SDL_GetClipboardText();
+  CHECK(clipboard && !strcmp(clipboard,"unchanged"));
+  SDL_free(clipboard);
+  CHECK(render_frame(app,NULL)==0);
+  CHECK(!p->reader.text && !p->pending_n && !app->ghost.view.pending_n && !app->ghost.view.rows.pending_n);
+  CHECK(!sqlite3_exec(writer,"DELETE FROM outbox WHERE operation='floor-present-pending'",NULL,NULL,NULL));
   app->slide=0;
   prepare_rows(app);
   /* The later frame-loop fixture starts with its own zero presents. */
@@ -472,6 +517,9 @@ static void floor_failed_refill(App *app)
   prepare_rows(app);
   CHECK(p->notice && !strcmp(p->notice,"Local database error"));
   CHECK(!p->win_n && !p->documents[0].serial);
+  /* A stable read failure withholds the snapshot without scheduling another
+   * frame on its own. Once reads work, the next preparation recovers. */
+  CHECK(!floor_frame_authority(app) && !p->win_n && !p->documents[0].serial);
   CHECK(sqlite3_set_authorizer(app->store.db,NULL,NULL)==SQLITE_OK);
   prepare_rows(app);
   CHECK(p->win_n>0 && p->documents[0].serial);
@@ -483,7 +531,7 @@ static void floor_preview_limits(App *app,sqlite3 *writer)
 {
   CHECK(!sqlite3_exec(writer,
     "BEGIN; DELETE FROM entry_meta WHERE module=2 AND thread='pi-0001';"
-    "INSERT INTO noc_transcripts VALUES('pi-0001',2);"
+    "INSERT INTO noc_transcripts VALUES('pi-0001','',0,2);"
     "INSERT INTO documents VALUES"
     "(2,'pi-0001','000720','',0,'rf-md-1','desc:2',1,'',0,'## 観測 é 👩🏽‍🔬\n\n```\n'"
     "||'sample marker | stations 1, 2, 3, 4, 5, 6 | source: observatory survey' || '\n```','[]','',''),"
@@ -530,6 +578,46 @@ static void floor_preview_limits(App *app,sqlite3 *writer)
     rf_markdown_clear(&reference);
   }
 }
+
+/* Jump across an estimated band into short cards. Resolving their heights
+ * may expose an additional newer row beyond the first fetched page. */
+static void floor_short_jumps(App *app)
+{
+  CHECK(!sqlite3_exec(app->store.db,
+    "INSERT INTO noc_transcripts VALUES('short-jump','',0,2);"
+    "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<299) "
+    "INSERT INTO entries(module,thread,id,time,body,author,card,occurred_ms) "
+    "SELECT 2,'short-jump',printf('%06d',i),i,'','Tester','prompt',1700000000000+6000*i FROM n;"
+    "INSERT INTO documents SELECT 2,thread,id,'',0,'rf-md-1','desc:2',1,'',0,"
+    "CASE WHEN time%29<8 THEN 'A long card ' || replace(hex(zeroblob(160)), '00', printf('long line %d ',time)) "
+    "ELSE '' END,'[]','','' FROM entries WHERE thread='short-jump'",NULL,NULL,NULL));
+  SDL_SetWindowSize(app->window,320,688);
+  layout_surface(app,320,688,0);
+  Pane *p=app->pane;
+  strcpy(p->thread,"short-jump");
+  rf_list_reset(&p->lv);
+  refresh_detail(app);
+  RowCtx rc={.app=app};
+  RFListModel model=make_model(&rc);
+  int area=area_height(app);
+  rf_list_scroll_to(&p->lv,&model,area,INT_MAX);
+  prepare_rows(app);
+  const long targets[]={28,10,0};
+  for (size_t i=0;i<SDL_arraysize(targets);i++) {
+    long row=targets[i];
+    int inset=row ? 27 : 0;
+    rf_list_scroll_to(&p->lv,&model,area,rf_list_y(&p->lv,row,CHAT_ESTIMATE)+inset);
+    prepare_rows(app);
+    CHECK(p->lv.pos==rf_list_y(&p->lv,row,CHAT_ESTIMATE)+inset);
+    RFRange visible=rf_list_range(&p->lv,area,CHAT_ESTIMATE,total_rows(app));
+    CHECK((long)visible.first>=p->lv.first && (long)visible.end<=p->lv.first+p->lv.measured);
+  }
+  rf_list_scroll_to(&p->lv,&model,area,INT_MAX);
+  prepare_rows(app);
+  CHECK(p->lv.pos==rf_list_max(&p->lv,&model,area));
+}
+
+#include "floor_churn_test.h"
 
 static void check_floor_load(int profile)
 {
@@ -608,6 +696,11 @@ static void check_floor_load(int profile)
   CHECK(app->leaf==DETAIL && !strcmp(pane->thread,"root-0001") && pane->count==2400);
   int k=floor_doc_slot(pane,"003599");
   CHECK(k>=0 && pane->documents[k].has_pieces && pane->documents[k].nblocks>=2 && pane->documents[k].blocks[1].code);
+  if (profile==2) {
+    app->slide=app->entering=0;
+    floor_churn(app,writer,&work,1);
+    goto cleanup;
+  }
   if (profile) printf("Goal open + first prepare: %.2f ms, %u docs queries, %u full body reads, %d rows\n",
                       open,work.documents-before.documents,work.bodies-before.bodies,pane->win_n);
   else {
@@ -637,6 +730,7 @@ static void check_floor_load(int profile)
     prepare_rows(app);
   }
   app->slide=app->entering=0;
+  if (!profile) floor_churn(app,writer,&work,0);
   before=work;
   floor_scroll_profile(app,&work,profile,"Single-session scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
@@ -783,7 +877,16 @@ static void check_floor_load(int profile)
     CHECK(pane->lv.pos-pane->lv.drag_anchor==14);
     rf_list_scroll_to(&pane->lv,&model,area,INT_MAX);
     floor_preview_limits(app,writer);
+    floor_short_jumps(app);
+    /* Losing the last page must not stop observing this open conversation. */
+    CHECK(!sqlite3_exec(writer,"DELETE FROM entries WHERE module=2 AND thread='short-jump'",NULL,NULL,NULL));
+    prepare_rows(app);
+    CHECK(!pane->count && !pane->win_n);
+    CHECK(rf_store_entry(&app->store,RF_FLOOR,"short-jump","new-local",301,"Tester","First new card")==SQLITE_OK);
+    prepare_rows(app);
+    CHECK(pane->count==1 && pane->win_n==1 && !strcmp(pane->win_entries[0].id,"new-local"));
   }
+cleanup:
   chat_clear(pane);
   rf_session_clear(&app->panes[LIST].smodel);
   CHECK(sqlite3_close(writer)==SQLITE_OK);

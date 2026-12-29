@@ -45,15 +45,11 @@ done:
 int rf_noc_outbox_init(RFStore *db)
 {
   int ok = rf_assets_init(db) && rf_rec_init(db) && sqlite3_exec(db->db,
-    "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
-    "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_goal_catalog(singleton INTEGER PRIMARY KEY,agents TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_goal_settings(singleton INTEGER PRIMARY KEY,settings TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_roots(id TEXT PRIMARY KEY,name TEXT NOT NULL,preferred INTEGER NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
     "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
-    "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
-    "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
     "CREATE TABLE IF NOT EXISTS noc_history_jobs("
     "module INTEGER NOT NULL,id TEXT NOT NULL,stamp INTEGER NOT NULL,"
     "page TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 0,"
@@ -67,14 +63,6 @@ int rf_noc_outbox_init(RFStore *db)
     "kind TEXT NOT NULL CHECK(kind IN ('steer','prompt')),path TEXT NOT NULL);",
     NULL, NULL, NULL) == SQLITE_OK;
   if (!ok) return 0;
-  /* Previous projections and their continuation cursors were always tier 1. */
-  sqlite3_stmt *probe = NULL;
-  int exists = sqlite3_prepare_v2(db->db, "SELECT tier FROM noc_transcripts LIMIT 0",
-                                  -1, &probe, NULL) == SQLITE_OK;
-  sqlite3_finalize(probe);
-  if (!exists && sqlite3_exec(db->db,
-    "ALTER TABLE noc_transcripts ADD COLUMN tier INTEGER NOT NULL DEFAULT 1",
-    NULL, NULL, NULL) != SQLITE_OK) return 0;
   /* Older caches only stored previews. Replay the original history once,
    * retaining the current projection until its replacement head commits. */
   if (rf_store_begin(db) != SQLITE_OK) return 0;

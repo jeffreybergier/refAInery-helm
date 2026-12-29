@@ -246,6 +246,51 @@ static void clear_fixture_singles(RFStore *db)
     "DELETE FROM outbox WHERE thread!='" SCOPE "';");
 }
 
+static int version(RFStore *db,const char *kind)
+{
+  char *query=sqlite3_mprintf("SELECT version FROM rec_snapshot_versions WHERE kind=%Q",kind);
+  assert(query);
+  int value=scalar(db,query);
+  sqlite3_free(query);
+  return value;
+}
+
+static void check_seen_versions(void)
+{
+  RFStore db={0};
+  assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_noc_outbox_init(&db));
+  exec(&db,"INSERT INTO rec_sources VALUES(0,'shared','Shared',1,0,0),(0,'news','News',1,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'shared','Shared',1,1);"
+    "WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids WHERE i<63) "
+    "INSERT INTO rec_items(stage,id,source,read) SELECT 0,printf('%064x',i),'shared',i%2 FROM ids;"
+    "INSERT INTO rec_pending SELECT id,'swap',CASE id WHEN printf('%064x',0) THEN 1 WHEN printf('%064x',1) THEN 0 ELSE read END,NULL "
+    "FROM rec_items ORDER BY id;"
+    "INSERT INTO rec_items(stage,id,source,read) VALUES(0,'" SCOPE "','news',0);");
+  int news=version(&db,"news"),pod=version(&db,"podcast"),active=version(&db,"podcast_active");
+  assert(news==2 && pod==2 && active==2);
+  assert(scalar(&db,"SELECT n FROM rec_list_totals WHERE source='shared' AND seen=1")==32);
+  assert(rf_store_begin(&db)==SQLITE_OK && rf_rec_reject_read(&db,"swap") && rf_store_commit(&db)==SQLITE_OK);
+  /* Equal and opposite moves leave the buckets alone but swap membership. */
+  assert(scalar(&db,"SELECT n FROM rec_list_totals WHERE source='shared' AND seen=1")==32);
+  assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id=printf('%064x',0)")==0);
+  assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id=printf('%064x',1)")==1);
+  assert(version(&db,"news")==news+1 && version(&db,"podcast")==pod+1 && version(&db,"podcast_active")==active+1);
+  check_projection(&db,1);
+
+  assert(rf_rec_queue(&db,SCOPE,1,NULL));
+  assert(version(&db,"news")==news+2 && version(&db,"podcast")==pod+1 && version(&db,"podcast_active")==active+1);
+  assert(rf_rec_queue(&db,SCOPE,1,NULL)); /* No effective change. */
+  assert(version(&db,"news")==news+2);
+  exec(&db,"UPDATE rec_pending SET until='" EPOCH "2';");
+  assert(version(&db,"news")==news+2);
+
+  assert(rf_store_cursor_set(&db,RF_REC,EPOCH "1")==SQLITE_OK);
+  int published=version(&db,"published");
+  assert(rf_store_cursor_set(&db,RF_REC,EPOCH "1")==SQLITE_OK);
+  assert(version(&db,"published")==published+1);
+  rf_store_close(&db);
+}
+
 int main(int argc,char **argv)
 {
   int rows=6144,indexed=1,enforce=1;
@@ -257,6 +302,7 @@ int main(int argc,char **argv)
     else rows=atoi(argv[i]);
   }
   assert(rows>=6144);
+  if (enforce) check_seen_versions();
   char file[]=".rec-writes-test-XXXXXX";
   int fd=mkstemp(file); assert(fd>=0 && !close(fd));
   RFStore db; RFNoc noc={0}; char cursor[RF_CURSOR_SIZE];
@@ -319,7 +365,8 @@ int main(int argc,char **argv)
   replacement(&db); check_projection(&db,indexed);
   assert(rf_store_cursor_get(&db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,previous));
   /* A failure late in publication must retain the old catalog, continuation,
-   * and acknowledged-but-not-yet-covered overlay as one unit. */
+   * revision and acknowledged-but-not-yet-covered overlay as one unit. */
+  int published=enforce ? version(&db,"published") : 0;
   if (enforce) {
     exec(&db,"CREATE TEMP TRIGGER fail_publish BEFORE UPDATE ON rec_list_pending_version "
       "WHEN (SELECT cursor FROM cursors WHERE module=3)='" NEXT "3' BEGIN SELECT raise(ABORT,'fixture');END;");
@@ -328,6 +375,7 @@ int main(int argc,char **argv)
     assert(rf_store_cursor_get(&db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,previous));
     assert(scalar(&db,"SELECT count(*) FROM rec_items WHERE stage=1")==rows);
     assert(scalar(&db,"SELECT next='" NEXT "3:1' FROM rec_state WHERE stage=1")==1);
+    assert(version(&db,"published")==published);
     assert(scalar(&db,"SELECT count(*) FROM rec_pending WHERE until IS NOT NULL")==covered);
     check_projection(&db,indexed);
   }
@@ -338,6 +386,7 @@ int main(int argc,char **argv)
   assert(rf_store_cursor_get(&db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,NEXT "3"));
   assert(!scalar(&db,"SELECT count(*) FROM rec_pending WHERE until IS NOT NULL"));
   if (enforce) {
+    assert(version(&db,"published")==published+1);
     char *query=sqlite3_mprintf("SELECT (read=1 AND seen=0) FROM rec_visible WHERE id=%Q",overlap);
     assert(query && scalar(&db,query)==1);
     sqlite3_free(query);

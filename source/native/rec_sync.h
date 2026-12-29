@@ -2,6 +2,7 @@
  * The cursor belongs to the readable generation, never to a partial reset. */
 #include "rec_podcast_sync.h"
 #include "rec_podcast_order.h"
+#include "rec_snapshot_schema.h"
 #include "rec_list_schema.h"
 #include "rec_list_write.h"
 
@@ -46,7 +47,7 @@ int rf_rec_init(RFStore *db)
     "CREATE VIEW IF NOT EXISTS rec_visible AS SELECT i.*,s.title AS publisher,s.active,"
     "coalesce((SELECT desired FROM rec_pending p WHERE p.id=i.id ORDER BY p.rowid DESC LIMIT 1),i.read) AS seen "
     "FROM rec_items i JOIN rec_sources s ON s.stage=0 AND s.id=i.source WHERE i.stage=0;");
-  return finish(db,ok && podcast_schema(db) && rec_list_schema(db));
+  return finish(db,ok && podcast_schema(db) && rec_snapshot_schema(db) && rec_list_schema(db));
 }
 static int rec_row(RFStore *db,const cJSON *row,int stage)
 {

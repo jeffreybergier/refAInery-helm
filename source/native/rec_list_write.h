@@ -11,15 +11,16 @@ static int rec_seen_totals(RFStore *db,const char *targets)
 {
   /* Each changed ID moves exactly one count, independent of its position in
    * the sorted indexes. Apply net deltas once per affected bucket. */
-  return mail_sql(db,
-    "WITH targets(id,seen) AS (%s),"
-    "buckets AS (SELECT k.source,k.seen AS was,d.seen AS now,k.progress,k.history>0 AS listened,count(*) AS n "
-    "FROM targets d CROSS JOIN rec_list_keys k ON k.id=d.id WHERE k.seen IS NOT d.seen GROUP BY 1,2,3,4,5),"
-    "moves AS (SELECT source,was AS seen,progress,listened,-n AS n FROM buckets UNION ALL "
-    "SELECT source,now,progress,listened,n FROM buckets) "
-    "INSERT INTO rec_list_totals SELECT source,seen,progress,listened,sum(n) FROM moves GROUP BY 1,2,3,4 HAVING sum(n)!=0 "
-    "ON CONFLICT(source,seen,progress,listened) DO UPDATE SET n=n+excluded.n;"
-    "DELETE FROM rec_list_totals WHERE n=0;",targets);
+  return sql(db,"CREATE TEMP TABLE IF NOT EXISTS rec_seen_buckets(source,was,now,progress,listened,n);") &&
+    mail_sql(db,"WITH targets(id,seen) AS (%s) "
+      "INSERT INTO temp.rec_seen_buckets SELECT k.source,k.seen,d.seen,k.progress,k.history>0,count(*) "
+      "FROM targets d CROSS JOIN rec_list_keys k ON k.id=d.id WHERE k.seen IS NOT d.seen GROUP BY 1,2,3,4,5",targets) &&
+    sql(db,REC_SEEN_CLOCKS("","SELECT DISTINCT source FROM temp.rec_seen_buckets")
+      "WITH moves AS (SELECT source,was AS seen,progress,listened,-n AS n FROM temp.rec_seen_buckets UNION ALL "
+      "SELECT source,now,progress,listened,n FROM temp.rec_seen_buckets) "
+      "INSERT INTO rec_list_totals SELECT source,seen,progress,listened,sum(n) FROM moves GROUP BY 1,2,3,4 HAVING sum(n)!=0 "
+      "ON CONFLICT(source,seen,progress,listened) DO UPDATE SET n=n+excluded.n;"
+      "DELETE FROM rec_list_totals WHERE n=0;DELETE FROM temp.rec_seen_buckets;");
 }
 
 static int rec_seen_update(RFStore *db,const char *query,int targets)
@@ -139,3 +140,4 @@ static int rec_retire(RFStore *db,int publishing)
 int rf_rec_retire(RFStore *db) { return rec_retire(db,0); }
 // @relation(RF-SW-REC-POD-004, scope=range_end)
 #undef REC_PENDING_SEEN
+#undef REC_SEEN_CLOCKS

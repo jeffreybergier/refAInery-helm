@@ -187,7 +187,7 @@ static void podcast_projection(void)
   assert(scalar(&db,"SELECT active FROM rec_sources WHERE stage=0")==1);
   /* An already-indexed cache installs the new trigger bodies in place,
    * without rebuilding keys or discarding its continuation/overlays. */
-  exec(&db,"DELETE FROM rec_list_schema WHERE singleton=3;DROP TRIGGER rec_pending_list_delete;"
+  exec(&db,"DELETE FROM rec_list_schema WHERE singleton=4;DROP TRIGGER rec_pending_list_delete;"
     "CREATE TRIGGER rec_pending_list_delete AFTER DELETE ON rec_pending BEGIN SELECT raise(ABORT,'old trigger');END;");
   assert(!sqlite3_set_authorizer(db.db,deny_backfill,NULL));
   assert(rf_rec_init(&db));

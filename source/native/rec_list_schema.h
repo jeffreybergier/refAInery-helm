@@ -31,7 +31,8 @@
 #define REC_PENDING_REFRESH(id,guard) "UPDATE rec_list_keys SET seen=(SELECT " \
   REC_PENDING_SEEN("i.id","i.read") " FROM rec_items i WHERE i.stage=0 AND i.id=" id ") WHERE id=" id guard \
   " AND seen IS NOT (SELECT " REC_PENDING_SEEN("i.id","i.read") " FROM rec_items i WHERE i.stage=0 AND i.id=" id ");" \
-  "UPDATE rec_list_pending_version SET version=version+1 WHERE changes()>0;"
+  "UPDATE rec_list_pending_version SET version=version+1 WHERE changes()>0;" \
+  REC_SEEN_CLOCKS("changes()>0 AND ","SELECT source FROM rec_list_keys WHERE id=" id)
 
 static int rec_replace_list_triggers(RFStore *db)
 {
@@ -95,16 +96,16 @@ static int rec_list_schema(RFStore *db)
     "CREATE TABLE IF NOT EXISTS rec_list_pending_version(version INTEGER NOT NULL);"
     "INSERT INTO rec_list_pending_version SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM rec_list_pending_version);"
     "CREATE TABLE IF NOT EXISTS rec_list_schema(singleton INTEGER PRIMARY KEY);"
-    /* Keep marker 2 for downlevel opens. Marker 3 only replaces trigger bodies;
+    /* Keep the previous markers. Markers 3 and 4 only replace trigger bodies;
      * marker 1 below still governs the one-time backfill. */
-    "INSERT OR IGNORE INTO rec_list_schema VALUES(2);INSERT OR IGNORE INTO rec_list_schema VALUES(3);") &&
+    "INSERT OR IGNORE INTO rec_list_schema VALUES(2);INSERT OR IGNORE INTO rec_list_schema VALUES(3),(4);") &&
     (!sqlite3_changes(db->db) || rec_replace_list_triggers(db)) &&
     sql(db,REC_LIST_CHANGED("rec_items","stage,id,source,stamp,read")) &&
     sql(db,REC_LIST_CHANGED("rec_podcasts","stage,id,duration,position,listened,completed")) && sql(db,
     "CREATE TRIGGER IF NOT EXISTS rec_pending_list_insert AFTER INSERT ON rec_pending WHEN " REC_LIST_AUTO " BEGIN "
       REC_PENDING_REFRESH("new.id","") "END;"
     "CREATE TRIGGER IF NOT EXISTS rec_pending_list_delete AFTER DELETE ON rec_pending WHEN " REC_LIST_AUTO " BEGIN "
-      REC_PENDING_REFRESH("old.id","") "END;"
+      REC_PENDING_REFRESH("old.id","") "END;") && sql(db,
     "CREATE TRIGGER IF NOT EXISTS rec_pending_list_update AFTER UPDATE OF id,desired ON rec_pending WHEN " REC_LIST_AUTO " BEGIN "
       REC_PENDING_REFRESH("old.id"," AND old.id IS NOT new.id") REC_PENDING_REFRESH("new.id","") "END;"
     /* A one-time backfill in the schema transaction (even for empty stores).

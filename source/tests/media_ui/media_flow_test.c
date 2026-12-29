@@ -29,6 +29,15 @@ static void player_tap(App *app,int x,int y)
   route_pointer(app,2,x,y,1);
 }
 
+static Uint8 player_bar_alpha(App *app)
+{
+  draw(app);
+  SDL_Rect pixel={2,8,1,1};
+  Uint32 rgba;
+  assert(!SDL_RenderReadPixels(app->renderer,&pixel,SDL_PIXELFORMAT_RGBA8888,&rgba,4));
+  return (Uint8)rgba;
+}
+
 static void check_player_alpha(App *app)
 {
   SDL_Texture *rgba=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,
@@ -47,6 +56,30 @@ static void check_player_alpha(App *app)
       else assert(rgba_pixel>0 && rgba_pixel<255); /* translucent black, not opaque or theme-colored */
     }
   }
+  advance_effects(app,SDL_GetTicks()); /* Finish presentation before testing chrome alone. */
+  app->animate_feedback=1;
+  Uint8 visible=player_bar_alpha(app);
+  RFMediaSessionView current=player_view(app);
+  Uint32 start=app->player.hide_at;
+  player_tick(app,&current,start);
+  advance_effects(app,start+100);
+  Uint8 middle=player_bar_alpha(app);
+  assert(middle>0 && middle<visible);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  assert(player_bar_alpha(app)==middle); /* reverse without jumping */
+  advance_effects(app,SDL_GetTicks()+250);
+  assert(player_bar_alpha(app)==visible);
+  start=app->player.hide_at;
+  player_tick(app,&current,start);
+  advance_effects(app,start+250);
+  assert(player_bar_alpha(app)==0);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  advance_effects(app,SDL_GetTicks()+100);
+  middle=player_bar_alpha(app);
+  assert(middle>0 && middle<visible);
+  advance_effects(app,SDL_GetTicks()+250);
+  assert(player_bar_alpha(app)==visible);
+  app->animate_feedback=0;
   app->theme=saved;
   assert(!SDL_SetRenderTarget(app->renderer,NULL));
   SDL_DestroyTexture(rgba);
@@ -299,6 +332,7 @@ static void navigate_and_play(App *app)
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
   assert(current.index==1 && current.count==2);
+  advance_effects(app,SDL_GetTicks());
   app->animate_feedback=1;
   activate_control(app,ELEM_MEDIA_NOW);
   address(app,"/rec/now-playing");

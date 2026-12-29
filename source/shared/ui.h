@@ -41,6 +41,7 @@ typedef struct {
   float scale;
   unsigned frame, misses;
   int bake_budget, next_frame;
+  Uint8 texture_fade; /* 0: normal, 255: invisible. Never part of a cache key. */
 } RFUIContext;
 
 void rf_ui_begin(RFUIContext *ui, SDL_Renderer *renderer, const RFTheme *theme,

@@ -280,7 +280,7 @@ typedef struct {
   } navigation;
   RFSyncStatus sync;
 #endif
-  int networked, writable;
+  int networked;
   RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
 #ifdef RF_IOS_ACCOUNT
@@ -403,7 +403,7 @@ static int floor_list(const Pane *p)
 { return p->screen == LIST && p->module == RF_FLOOR; }
 
 static int mail_writable(const App *app,const Pane *p)
-{ return app->networked && app->writable && p->workspace==MAIL_READ && p->mail.local && !p->mail.query.thread; }
+{ return app->networked && p->workspace==MAIL_READ && p->mail.local && !p->mail.query.thread; }
 
 static int has_composer(const Pane *p)
 { return p->mail.draft || p->screen == DETAIL || p->goal_open; }
@@ -730,7 +730,7 @@ static int packs_toolbar(const App *app)
 {
   const Pane *p = app->pane;
   return p->screen == DETAIL && p->module == RF_MESS && !p->view_root[0] &&
-    app->writable && p->can_queue;
+    p->can_queue;
 }
 
 /* The MESS list has no composer, so its filters fit in the base footer. */
@@ -1242,7 +1242,7 @@ static RFListModel make_model(RowCtx *ctx)
 static void tool_action(App *app, int tool)
 {
   char path[512];
-  if (!app->writable) return;
+  if (!app->networked) return;
   if (rf_noc_worker_busy(app->noc)) {
     app->pane->notice = "Action in flight";
     return;
@@ -1486,8 +1486,8 @@ static void rf_compose_send(const App *app, char *text, size_t text_cap,
 
 static int composer_allowed(const App *app, const Pane *p)
 {
-  if (floor_list(p)) return app->writable && !p->search_on;
-  return p->screen == DETAIL && (!app->networked || (app->writable && p->can_queue));
+  if (floor_list(p)) return app->networked && !p->search_on;
+  return p->screen == DETAIL && (!app->networked || p->can_queue);
 }
 
 static int compose_ready(const App *app)
@@ -1608,7 +1608,6 @@ static int queue_draft(App *app)
   if (!draft_flush(app)) return 0;
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
-    if (!app->writable) return 0;
     if (app->pane->module == RF_FLOOR && app->pane->session_detail) {
       RFNocCompose action = app->pane->steer ? RF_NOC_STEER :
         app->pane->session_managed ? RF_NOC_REPLY : RF_NOC_PROMPT;
@@ -1722,7 +1721,7 @@ static void refresh_detail(App *app)
     if (p->request_only) p->notice = active && state.status[0] ? "Waiting for session" : "Request no longer active";
   }
 #ifdef RF_NOC_CLIENT
-  app->pane->can_queue = app->writable && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
+  app->pane->can_queue = app->networked && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
 #endif
   long count = 0;
   if (p->module == RF_MESS) {
@@ -1839,7 +1838,7 @@ static int draft_flush(App *app)
 {
   Pane *p = app->pane;
   if (p->workspace==MAIL_READ) return mail_save(app,p);
-  if (p->screen != DETAIL && !(floor_list(p) && app->writable)) return 1;
+  if (p->screen != DETAIL && !(floor_list(p) && app->networked)) return 1;
   if (!p->draft[0]) p->emoji_n = 0;
   char bindings[sizeof p->emoji_tokens + 1] = "";
   size_t used = 0;
@@ -2273,7 +2272,7 @@ static void activate_control(App *app, int id)
       }
       select_screen(app);
       refresh_list(app);
-      if (module == RF_FLOOR && app->writable) draft_load(app);
+      if (module == RF_FLOOR && app->networked) draft_load(app);
       return;
     }
     return;
@@ -2376,7 +2375,7 @@ static void activate_control(App *app, int id)
     if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
       detail->more_open=0;
       if (id==ELEM_TOOL0+2) {
-        if (app->writable && detail->can_cancel && detail->request_id[0]) {
+        if (detail->can_cancel && detail->request_id[0]) {
           detail->cancel_armed=1;
           snprintf(detail->cancel_target,sizeof detail->cancel_target,"%s",detail->request_id);
         }
@@ -2455,7 +2454,7 @@ static void activate_control(App *app, int id)
        * status lookup and re-dispatches the SAME operationId and payload
        * only if the lookup says it never landed; the UI thread performs no
        * network I/O and never creates a second operation. */
-      if (app->writable && app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
+      if (app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
         long q = (long)i - app->pane->count;
         if (q >= 0 && (size_t)q < app->pane->pending_n) {
           const RFSend *item = &app->pane->win_pending[app->pane->pending_n - (size_t)q - 1];
@@ -3066,7 +3065,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         rf_list_scroll_to(&app->pane->lv,&model,list_height(app),app->pane->lv.pos+
                           (event->key.keysym.sym==SDLK_PAGEUP ? -page : page));
         app->dirty=1;
-      } else if (sessions_mode(app) && app->writable && !app->pane->search_on && !app->text_pane && !event->key.repeat &&
+      } else if (sessions_mode(app) && !app->pane->search_on && !app->text_pane && !event->key.repeat &&
                  !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT)) && event->key.keysym.sym==SDLK_a) {
         activate_control(app,ELEM_NEW_GOAL);
       } else if (tools_visible(app) && !app->text_pane && !event->key.repeat &&
@@ -3883,7 +3882,6 @@ start_session: ;
   if (app->noc) {
     if (!rf_noc_outbox_init(&app->store)) goto cleanup;
     app->loader=loader_open(path);
-    app->writable = rf_noc_worker_writable(app->noc);
     if (!rf_noc_worker_start(app->noc)) app->pane->notice = "NOC worker unavailable";
     boot("boot: worker-started\n");
   }

@@ -27,6 +27,6 @@ RFMediaResult rf_media_wire_range(const RFMediaCopy *, uint64_t offset, size_t l
     const RFNocMediaResponse *);
 int rf_media_wire_control(const RFMediaIntent *, char body[4097]);
 RFMediaResult rf_media_wire_send(const RFNoc *, const RFMediaIntent *, RFMediaReceipt *);
-RFMediaResult rf_media_wire_catalog(const RFNoc *, RFMediaStore *, unsigned actions,
+RFMediaResult rf_media_wire_catalog(const RFNoc *, RFMediaStore *,
     RFNocMediaCancelled, void *, uint64_t *history_epoch);
 #endif

@@ -11,7 +11,7 @@ static void rec_invalidate(App *app)
 }
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
-  if (!app->writable || !app->networked) return;
+  if (!app->networked) return;
   if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.scope_cursor : NULL)) {
     p->notice=bulk ? "List changed · Check it and retry" : "Could not queue reading state";
     rec_invalidate(app); return;
@@ -66,8 +66,8 @@ static void rec_reader(App *app,Pane *p)
   p->count=4+(loaded ? v->document.rows : 0);
   if (loaded && v->automatic) {
     v->automatic=0;
-    if (!v->seen && app->writable && !strcmp(v->status,"Link only · Open original")) return;
-    if (!v->seen && app->writable) rec_mark(app,p,1,0);
+    if (!v->seen && !strcmp(v->status,"Link only · Open original")) return;
+    if (!v->seen) rec_mark(app,p,1,0);
   }
 }
 static int rec_cached_picture(App *app,const Pane *p,const char *url,int request)
@@ -220,7 +220,7 @@ static void rec_controls(App *a,RFControls *pass)
     box.x+=box.w+8;
   }
   rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=bulk ? "Mark all read" : p->rec.seen ? "Mark unread" : "Mark read",
-    .frame=box,.disabled=!a->writable || (reader ? !p->rec.loaded : !p->count)});
+    .frame=box,.disabled=reader ? !p->rec.loaded : !p->count});
 }
 static int rec_open(App *a,const char *id,const char *name,int article,int automatic)
 {

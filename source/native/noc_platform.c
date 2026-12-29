@@ -124,7 +124,6 @@ int rf_noc_profile_load(RFNocProfile *w, const char *prefs)
     }
 #endif
   }
-  w->writable = ok;
   return ok ? 1 : -1;
 }
 

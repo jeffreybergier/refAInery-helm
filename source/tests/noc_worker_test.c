@@ -25,7 +25,6 @@ static void fixture(const char *prefs)
   assert(rf_noc_profile_check(&account, account.ca) == 401);
   rf_noc_profile_clear(&account);
   assert(rf_noc_worker_config(&worker, prefs, path, sizeof path) == 1);
-  assert(rf_noc_worker_writable(worker)); /* isolated loopback fixture only */
   assert(rf_store_open(&db, path) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_status(worker).mess.state == RF_CONNECTING);
   assert(rf_noc_worker_start(worker));

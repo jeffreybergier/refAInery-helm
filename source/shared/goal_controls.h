@@ -67,10 +67,10 @@ static void goal_controls(App *app,RFControls *pass)
 static int goal_action(App *app,int id)
 {
   Pane *p=app->pane;
-  if (id==ELEM_NEW_GOAL && sessions_mode(app) && app->writable && !p->search_on) {
+  if (id==ELEM_NEW_GOAL && sessions_mode(app) && !p->search_on) {
     stop_text(app); p->notice=NULL; p->goal_open=app->dirty=1; p->goal_first=0; p->goal_focus=-1;
 #ifdef RF_NOC_CLIENT
-    if (app->networked) (void)rf_store_roots(&app->store,&p->roots);
+    (void)rf_store_roots(&app->store,&p->roots);
 #endif
     return 1;
   }

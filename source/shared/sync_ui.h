@@ -91,7 +91,6 @@ static void sync_dialog(App *app, RFControls *pass)
     char counts[112];
     snprintf(counts,sizeof counts,"Outbox: %d queued · %d uncertain · %d failed",s->queued,s->unknown,s->failed);
     rf_label(&app->ui,s->counts_missing || s->stopped ? "Outbox unavailable" : counts,x,y+5*step,width,2,RF_CAPTION);
-    rf_label(&app->ui,app->writable ? "Read & write · Local cache" : "Read only · Local cache",x,y+7*step,width,1,RF_CAPTION);
 #endif
   }
   rf_header_action(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done",0);

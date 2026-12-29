@@ -94,11 +94,11 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   assert(shows(app,"Media unavailable"));
   assert(go(app,HOME));
   assert(rf_route_parse(second,&route));
-  app->media_status.read_denied=1;
+  app->media_status.access=RF_ACCESS_REJECTED;
   assert(navigation_start(app,&route)==1);
   assert(shows(app,"Media unavailable"));
   assert(!shows(app,"Local video"));
-  app->media_status.read_denied=0;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
   assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
   for (size_t i=0;i<SDL_arraysize(moved);i++) moved[i].ordinal=original_order[i];
   assert(rf_media_store_apply(projector,reorder,SDL_arraysize(reorder),NULL)==RF_MEDIA_OK);
@@ -144,10 +144,10 @@ static void navigate_and_play(App *app)
   address(app,"/rec");
   choose(app,MV_ROUTE,LINK_REC_DOWNLOADS);
   choose(app,MV_TABLE,RF_MEDIA_DEVICE_JOBS);
-  app->media_status.actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_CANCEL);
+  app->media_status.access=RF_ACCESS_REJECTED;
   choose(app,MV_ROW,0);
   assert(shows(app,"Remove unusable file from This Device"));
-  app->media_status.actions=0;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
   activate_control(app,ELEM_BACK);
   activate_control(app,ELEM_BACK);
   activate_control(app,ELEM_BACK);
@@ -155,9 +155,7 @@ static void navigate_and_play(App *app)
   address(app,"/rec/news");
   activate_control(app,ELEM_BACK);
   choose(app,MV_ROUTE,LINK_REC_HISTORY);
-  app->media_status.actions=RF_MEDIA_ACTION_BIT(RF_MEDIA_HISTORY_CLEAR);
   assert(shows(app,"Clear REC history"));
-  app->media_status.actions=0;
   activate_control(app,ELEM_BACK);
   choose(app,MV_ROUTE,LINK_REC_YOUTUBE);
   assert(shows(app,"Watch Later"));

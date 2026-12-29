@@ -6,7 +6,6 @@
 /* Platform configuration only. The SDL client and worker own NOC workflows. */
 typedef struct {
   char origin[280], pat[69], ca[2048], db[2048];
-  int writable;
 } RFNocProfile;
 
 /* Native credential entry. Check from a background thread only. */

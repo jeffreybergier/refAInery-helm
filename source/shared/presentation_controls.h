@@ -83,7 +83,7 @@ static void conversation_actions(App *app,RFControls *pass)
   Pane *p=app->pane;
   int ids[5],n=0;
   if (!p->request_only) ids[n++]=ELEM_ORDER;
-  if (app->writable) {
+  if (app->networked) {
     if (!p->request_only) ids[n++]=ELEM_TOOL0;
     if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
     if (!p->request_only && (p->steer || (p->can_queue && p->can_cancel && !strncmp(p->agent_id,"agent-",6)))) ids[n++]=ELEM_TOOL0+4;
@@ -124,7 +124,7 @@ static void confirmation(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
   int goal=p->cancel_armed;
-  int enabled=goal ? app->writable && p->can_cancel && p->request_id[0] && !strcmp(p->request_id,p->cancel_target) : trash_allowed(app);
+  int enabled=goal ? p->can_cancel && p->request_id[0] && !strcmp(p->request_id,p->cancel_target) : trash_allowed(app);
   int w=(int)fmin(336,app->width-32),stack=w<300;
   int h=158+stack*46;
   SDL_Rect b={(app->width-w)/2,(app->height-h)/2,w,h};

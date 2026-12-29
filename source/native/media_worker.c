@@ -11,9 +11,6 @@
 #define MAIL_CAP 32u
 #define PLAY_CAP 64u
 #define AUTH_PREF "media-auth-v1"
-#define LOCAL_ACTIONS (BIT(DEVICE_PAUSE)|BIT(DEVICE_RESUME)|BIT(DEVICE_CANCEL)|BIT(DEVICE_RETRY)|BIT(DEVICE_REMOVE))
-#define WRITE_ACTIONS (BIT(REFRESH)|BIT(ACQUIRE)|BIT(ACQUIRE_PLAYLIST)|BIT(REC_PAUSE)|BIT(REC_RESUME)|\
-    BIT(REC_CANCEL)|BIT(REC_RETRY)|BIT(REC_REMOVE)|BIT(HISTORY_REMOVE)|BIT(HISTORY_CLEAR)|BIT(SEND_OBSERVATION))
 
 typedef struct { RFMediaRequest request; uint64_t ticket; RFMediaResult local_failure; } Mail;
 typedef struct { uint64_t play, sequence; RFMediaKey item; char wire[37], basis[RF_MEDIA_ID_CAP]; } Play;
@@ -50,7 +47,7 @@ typedef struct {
   RFMediaUsage usage;
   uint32_t catalog_at, work_at;
   char last_device[RF_MEDIA_ID_CAP];
-  int need_catalog, read_denied;
+  int need_catalog;
 } Engine;
 
 static int active(RFMediaWorker *w)
@@ -76,18 +73,12 @@ static int same_key(const RFMediaKey *a,const RFMediaKey *b)
   return !strcmp(a->scope,b->scope) && !strcmp(a->id,b->id);
 }
 
-static unsigned permissions(const RFMediaLane *lane)
-{
-  return LOCAL_ACTIONS | (lane->can_read ? BIT(DEVICE_DOWNLOAD) : 0) | (lane->can_write ? WRITE_ACTIONS : 0);
-}
-
 static void status(Engine *e,RFMediaResult error)
 {
   RFMediaWorker *w=e->owner;
   SDL_LockMutex(w->mutex);
   w->status.connection=e->connection;
-  w->status.actions=permissions(&e->lane);
-  w->status.read_denied=e->read_denied;
+  w->status.access=e->lane.access;
   w->status.usage=e->usage;
   w->status.error=error;
   ++w->status.revision;
@@ -296,7 +287,6 @@ static void capture_predecessor(RFMediaLane *lane,RFMediaIntent *i)
 static RFMediaResult admit_observation(Engine *e,RFMediaIntent *i)
 {
   RFMediaObservation *o=&i->request.observation;
-  if (!e->lane.can_write) return RF_MEDIA_DENIED;
   Play *p=find_play(e,o);
   int start=o->kind==RF_MEDIA_OBS_PLAYED;
   if (start) {
@@ -331,7 +321,6 @@ static RFMediaResult admit_observation(Engine *e,RFMediaIntent *i)
 static RFMediaResult settle(Engine *e,RFMediaRecord *record)
 {
   RFMediaLane *lane=&e->lane;
-  if (!lane->can_write) return RF_MEDIA_DENIED;
   RFMediaIntent i=record->value;
   if (!i.frozen) {
     if (observation(&i) && (i.predecessor[0] || i.request.observation.kind!=RF_MEDIA_OBS_PLAYED)) {
@@ -454,9 +443,8 @@ static RFMediaResult admit(Engine *e,const Mail *mail,char id[RF_MEDIA_ID_CAP])
 {
   RFMediaLane *lane=&e->lane;
   RFMediaAction a=mail->request.action;
-  unsigned bit=RF_MEDIA_ACTION_BIT(a);
-  if (!(permissions(lane)&bit)) return RF_MEDIA_DENIED;
-  if (bit&LOCAL_ACTIONS) {
+  if (!rf_media_accepts(lane->access,a)) return RF_MEDIA_DENIED;
+  if (rf_media_local_action(a)) {
     RFMediaResult r=rf_media_device_control(lane,&mail->request);
     return r==RF_MEDIA_OK ? compact_device(lane) : r;
   }
@@ -490,16 +478,13 @@ static void complete(RFMediaWorker *w,const Mail *mail,RFMediaOutcome *out)
   SDL_UnlockMutex(w->mutex);
 }
 
-static void grant(Engine *e,int read,int write)
+static void set_access(Engine *e,RFMediaAccess access)
 {
   RFMediaLane *lane=&e->lane;
-  unsigned effective=read && write && e->owner->profile.writable;
-  if (lane->can_read!=(unsigned)read || lane->can_write!=effective || e->read_denied!=!read) {
-    lane->can_read=(unsigned)read; lane->can_write=effective;
-    e->read_denied=!read;
-    (void)rf_store_pref_set(&lane->db,AUTH_PREF,effective ? "write" : read ? "read" : "none");
-    status(e,e->diagnostic);
-  }
+  if (lane->access==access) return;
+  lane->access=access;
+  (void)rf_store_pref_set(&lane->db,AUTH_PREF,access==RF_ACCESS_CONFIRMED ? "ok" : "none");
+  status(e,e->diagnostic);
 }
 
 typedef struct { RFMediaWorker *owner; uint64_t generation; } CatalogWalk;
@@ -519,24 +504,14 @@ static int catalog_cancelled(void *context)
 static RFMediaResult catalog(Engine *e,uint64_t generation)
 {
   RFMediaLane *lane=&e->lane;
-  RFResponse response={0};
-  int ok=rf_noc_request(&lane->noc,"/api/context",NULL,&response);
-  if (ok && response.status==200) {
-    cJSON *root=rf_media_wire_json(&response,4096);
-    const cJSON *write=cJSON_GetObjectItemCaseSensitive(root,"writes");
-    grant(e,1,cJSON_IsTrue(write));
-    cJSON_Delete(root);
-  } else if (ok && (response.status==401 || response.status==403)) grant(e,0,0);
-  else if (ok && lane->can_read) grant(e,1,0); /* no advertised write grant */
-  long auth_status=response.status;
-  rf_noc_response_free(&response);
+  /* The catalog request itself is authenticated. Project all eligible actions
+   * on the first snapshot; a network outage is not a credential rejection. */
   CatalogWalk walk={e->owner,generation};
-  RFMediaResult r=ok && (auth_status==401 || auth_status==403) ? RF_MEDIA_DENIED :
-    catalog_cancelled(&walk) ? RF_MEDIA_BUSY : rf_media_wire_catalog(&lane->noc,lane->store,
-      permissions(lane)|BIT(DEVICE_DOWNLOAD),catalog_cancelled,&walk,NULL);
+  RFMediaResult r=catalog_cancelled(&walk) ? RF_MEDIA_BUSY : rf_media_wire_catalog(&lane->noc,lane->store,
+      catalog_cancelled,&walk,NULL);
   if (r==RF_MEDIA_BUSY && catalog_cancelled(&walk)) return r;
-  if (r==RF_MEDIA_OK && !lane->can_read) grant(e,1,0);
-  if (r==RF_MEDIA_DENIED) grant(e,0,0);
+  if (r==RF_MEDIA_OK) set_access(e,RF_ACCESS_CONFIRMED);
+  if (r==RF_MEDIA_DENIED) set_access(e,RF_ACCESS_REJECTED);
   e->connection=r==RF_MEDIA_OK ? RF_MEDIA_CURRENT :
     r==RF_MEDIA_UNSUPPORTED ? RF_MEDIA_REC_UNAVAILABLE : RF_MEDIA_STALE_REMOTE;
   e->diagnostic=r;
@@ -565,10 +540,10 @@ static RFMediaResult resolve(Engine *e,const RFRoute *route,uint64_t generation)
   rf_media_wire_set_key(&key,route->id[1]);
   RFMediaRow *row=calloc(1,sizeof *row);
   if (!row) return RF_MEDIA_OFFLINE;
-  RFMediaResult r=e->lane.can_read ? rf_media_store_get(e->lane.store,table,&key,row) : RF_MEDIA_DENIED;
+  RFMediaResult r=e->lane.access==RF_ACCESS_CONFIRMED ? rf_media_store_get(e->lane.store,table,&key,row) : RF_MEDIA_DENIED;
   if (table==RF_MEDIA_ITEMS && r!=RF_MEDIA_OK &&
       rf_media_store_get(e->lane.store,RF_MEDIA_DEVICE_COPIES,&key,row)==RF_MEDIA_OK) r=RF_MEDIA_OK;
-  if (r==RF_MEDIA_DENIED && e->read_denied) { free(row); return r; }
+  if (r==RF_MEDIA_DENIED && e->lane.access==RF_ACCESS_REJECTED) { free(row); return r; }
   if (r!=RF_MEDIA_OK && active(e->owner)) {
     r=catalog(e,generation);
     if (r==RF_MEDIA_OK) r=rf_media_store_get(e->lane.store,table,&key,row);
@@ -582,7 +557,7 @@ static RFMediaResult resolve(Engine *e,const RFRoute *route,uint64_t generation)
 static RFMediaResult artwork(Engine *e,const RFMediaKey *key,unsigned char **rgba,int *width,int *height)
 {
   if (!active(e->owner)) return RF_MEDIA_OFFLINE;
-  if (!e->lane.can_read) return RF_MEDIA_DENIED;
+  if (e->lane.access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_DENIED;
   char path[160];
   snprintf(path,sizeof path,"/api/rec/artwork?id=%s",key->id);
   unsigned char *bytes=malloc(RF_MEDIA_PAGE_BYTES);
@@ -617,7 +592,7 @@ static RFMediaRecord *next_device(Engine *e)
 {
   RFMediaRecord *first=NULL;
   for (RFMediaRecord *r=e->lane.records;r;r=r->next) {
-    if (!rf_media_device_active(r) || (!e->lane.can_write && !r->value.source.bytes && !r->value.receipt[0])) continue;
+    if (!rf_media_device_active(r)) continue;
     if (!first) first=r;
     if (strcmp(r->value.order,e->last_device)>0) return r;
   }
@@ -647,7 +622,8 @@ static void remote_step(Engine *e)
   RFMediaLane *lane=&e->lane;
   RFMediaResult r=compact(e,0);
   if (r!=RF_MEDIA_OK) { status(e,r); e->work_at=now+1200u; return; }
-  RFMediaRecord *cmd=lane->can_write ? next_command(e) : NULL;
+  if (lane->access!=RF_ACCESS_CONFIRMED) { idle(e->owner,80); return; }
+  RFMediaRecord *cmd=next_command(e);
   RFMediaRecord *device=cmd ? NULL : next_device(e);
   if (!cmd && !device) { idle(e->owner,200); return; }
   if (cmd) r=settle(e,cmd);
@@ -663,9 +639,7 @@ static void remote_step(Engine *e)
     }
   }
   if (r==RF_MEDIA_DENIED) {
-    /* An explicit denial closes the admission gate until context is checked
-     * again. A successful catalog alone cannot restore write authorization. */
-    grant(e,device && device->value.source.bytes ? 0 : (int)lane->can_read,0);
+    set_access(e,RF_ACCESS_REJECTED);
     e->connection=RF_MEDIA_STALE_REMOTE;
     e->catalog_at=SDL_GetTicks()+1200u;
   } else if (r==RF_MEDIA_OFFLINE || r==RF_MEDIA_UNSUPPORTED) {
@@ -695,11 +669,16 @@ static int thread_main(void *context)
     if (init==RF_MEDIA_OK) {
       init=rf_media_store_intents(lane->store,load_record,lane);
       if (init==RF_MEDIA_OK) {
-        char grant_cache[8]={0};
-        (void)rf_store_pref_get(&lane->db,AUTH_PREF,grant_cache,sizeof grant_cache);
-        lane->can_read=!strcmp(grant_cache,"read") || !strcmp(grant_cache,"write");
-        lane->can_write=w->profile.writable && !strcmp(grant_cache,"write");
-        e->read_denied=!strcmp(grant_cache,"none");
+        char cached[8]={0};
+        (void)rf_store_pref_get(&lane->db,AUTH_PREF,cached,sizeof cached);
+        /* Both former positive values came from an authenticated listener.
+         * Normalize once, without losing offline intent or reviving a denial. */
+        if (!strcmp(cached,"read") || !strcmp(cached,"write")) {
+          strcpy(cached,"ok");
+          (void)rf_store_pref_set(&lane->db,AUTH_PREF,cached);
+        }
+        if (!strcmp(cached,"ok")) lane->access=RF_ACCESS_CONFIRMED;
+        else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
       }
     }
   }
@@ -738,7 +717,7 @@ static int thread_main(void *context)
       RFMediaOutcome out={0};
       out.result=init!=RF_MEDIA_OK ? init : mail.local_failure ?
         rf_media_device_invalidate(&e->lane,&mail.request.copy,mail.local_failure) : admit(e,&mail,out.intent);
-      if (init==RF_MEDIA_OK && (mail.local_failure || (RF_MEDIA_ACTION_BIT(mail.request.action)&LOCAL_ACTIONS))) {
+      if (init==RF_MEDIA_OK && (mail.local_failure || rf_media_local_action(mail.request.action))) {
         usage(e); status(e,out.result);
       }
       if (interrupts_transfer(mail.request.action)) SDL_AtomicAdd(&w->pending_interrupts,-1);
@@ -755,7 +734,7 @@ static int thread_main(void *context)
     if (art) {
       unsigned char *pixels=NULL; int width=0,height=0;
       RFMediaResult r=init==RF_MEDIA_OK ? artwork(e,&art_key,&pixels,&width,&height) : init;
-      if (r==RF_MEDIA_DENIED && init==RF_MEDIA_OK) { grant(e,0,0); e->need_catalog=1; }
+      if (r==RF_MEDIA_DENIED && init==RF_MEDIA_OK) { set_access(e,RF_ACCESS_REJECTED); e->need_catalog=1; }
       SDL_LockMutex(w->mutex);
       w->rgba=pixels; w->width=width; w->height=height; w->art_result=r; w->art_state=3;
       SDL_UnlockMutex(w->mutex);
@@ -819,7 +798,7 @@ static RFMediaResult enqueue(RFMediaWorker *w,const RFMediaRequest *request,uint
   if (SDL_AtomicGet(&w->stopping)) r=RF_MEDIA_BUSY;
   else if (w->count>=MAIL_CAP-(unsigned)!local_failure ||
       (ticket && (w->reserved==MAIL_CAP || w->ticket==UINT64_MAX))) r=RF_MEDIA_BUSY;
-  else if (!local_failure && !(w->status.actions&RF_MEDIA_ACTION_BIT(request->action))) r=RF_MEDIA_DENIED;
+  else if (!local_failure && !rf_media_accepts(w->status.access,request->action)) r=RF_MEDIA_DENIED;
   else {
     unsigned pos=(w->head+w->count)%MAIL_CAP;
     /* A trailing tick is redundant only within the same play, guard and mailbox ordering barrier. */
@@ -947,7 +926,7 @@ RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
   SDL_LockMutex(w->mutex);
   RFMediaResult r=RF_MEDIA_PENDING;
   if (!active(w)) r=RF_MEDIA_BUSY;
-  else if (!(w->status.actions&BIT(DEVICE_DOWNLOAD))) r=RF_MEDIA_DENIED;
+  else if (w->status.access!=RF_ACCESS_CONFIRMED) r=RF_MEDIA_DENIED;
   else if (w->art_state) r=same_key(&w->art,key) ? RF_MEDIA_PENDING : RF_MEDIA_BUSY;
   else { w->art=*key; w->art_state=1; SDL_CondSignal(w->wake); }
   SDL_UnlockMutex(w->mutex);

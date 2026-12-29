@@ -106,7 +106,7 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 - [x] Store full incoming FLOOR text blocks and MESS message text separately from bounded previews. Replay old cached history once, store separately fetched thread replies and fall back to message text when rich parts overflow.
 - [x] Start at latest, follow the pinned tail, anchor on prepend/append and restore the parent after thread browsing. Persist event and inset per conversation in shared SQLite. Host SDL covers same-count reorder, anchor deletion with simultaneous prepend and resize during reading.
-- [x] Show initial connection, empty lists, read-only state and failed refreshes. Track list and selected history refreshes independently. Distinguish offline, authorization failure, empty transcripts and stale detail data.
+- [x] Show initial connection, empty lists and failed refreshes. Track list and selected history refreshes independently. Distinguish offline, authorization failure, empty transcripts and stale detail data.
 - [x] Remove the 256-session and 64-request cutoffs. Profile a 6,000-session SQLite refresh, index run and parent lookups, link matching children once and sort visible units with qsort. Reconcile request removals and refresh open cancel/wrap eligibility when status changes.
 - [x] Persist browser SQLite files in credential-scoped IndexedDB after context verification, with one owning tab. Exercise sparse writes and a simulated quota abort on an 8 MiB cache. Hold dispatch until failed blocks and intervening edits commit.
 - [ ] Verify live removals during touch scrolling on both targets. Stress real browser quota exhaustion, cold reloads and reading restoration after offline deletion.

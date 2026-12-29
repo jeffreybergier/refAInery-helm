@@ -33,7 +33,7 @@ test('quota retry preserves the whole dirty batch and holds dependent flushes', 
   assert.deepEqual(batches.at(-1).sort((a, b) => a[0] - b[0]), [[0, 1], [64, 4], [127, 3]]);
 });
 
-const context = {cacheScope: 'a'.repeat(64), writes: true};
+const context = {cacheScope: 'a'.repeat(64)};
 
 test('browser transports shared C intents with credential scope, including FLOOR 202 receipts', async t => {
   const calls = [];
@@ -42,7 +42,7 @@ test('browser transports shared C intents with credential scope, including FLOOR
   });
   const send = (path, ctx, intent) => readNoc(path, 100, () => {}, ctx, '{}', intent);
   assert.equal((await send('/api/requests', context)).ok, false);
-  assert.equal((await send('/api/mess/send', {...context, writes: false}, 'mess-send')).ok, false);
+  assert.equal((await send('/api/mess/send', {}, 'mess-send')).ok, false);
   assert.equal((await send('/api/mess/send', undefined, 'mess-send')).ok, false);
   for (const [route, kind] of [['/api/mess/send','mess-send'], ['/api/requests','submit']]) {
     const result = await send(route, context, kind);

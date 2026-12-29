@@ -4,8 +4,8 @@ import { assembled } from '../../../../refAInery-rec/tests/assembled.mjs';
 import { withBrowser, match } from './browser.mjs';
 
 // Flat playlist metadata can identify a video without proving availability.
-// @relation(RF-SWT-MEDIA-HELM-008, scope=line, role=Test)
-test('unknown video availability offers explicit downloads without starting one', { timeout: 60000 }, async () => {
+// @relation(RF-SWT-MEDIA-HELM-004, RF-SWT-MEDIA-HELM-008, scope=line, role=Test)
+test('unknown video availability offers both downloads and only dispatches on click', { timeout: 60000 }, async () => {
   const rows = [
     {type:'status', kind:'sync', state:'current', lastAttemptAt:null, lastSuccessAt:null, nextEligibleAt:null,
       failure:null, historyEpoch:0, completeBytes:0, incompleteBytes:0},
@@ -16,9 +16,10 @@ test('unknown video availability offers explicit downloads without starting one'
     {type:'entry', id:'yte_entry', playlistId:'ytp_list', ordinal:0, videoId:'ytv_item', availability:'unknown', title:'Flat video'},
   ];
   const transfers = [];
-  const rec = {async callModule(role, method) {
+  const rec = {async callModule(role, method, input) {
     if (method === 'rec.catalog') return {result:{cursor:null, next:null, rows}};
-    if (method === 'rec.control' || method === 'rec.file') transfers.push(method);
+    if (method === 'rec.control' || method === 'rec.file') transfers.push([method, input.action, input.id]);
+    if (method === 'rec.control') return {result:{...input, outcome:'accepted', jobId:'rcj_item', viewVersion:null, historyEpoch:null}};
     return {status:404};
   }};
   await withBrowser(async ({driver:d}) => {
@@ -29,6 +30,9 @@ test('unknown video availability offers explicit downloads without starting one'
     const screen = await d.label('Download to This Device');
     assert.ok(!match(screen, 'Play from start'));
     assert.deepEqual(transfers, []);
+    await d.click('Download on REC');
+    await d.wait(() => transfers.length > 0, 'explicit REC download');
+    assert.deepEqual(transfers, [['rec.control', 'download', 'ytv_item']]);
   }, {rec});
 });
 

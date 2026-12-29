@@ -208,8 +208,7 @@ static void draw_pane(App *app)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
                24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
     if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
-      hint=p->view_root[0] ? "Thread · read only" : app->writable ?
-        "Read only · sending unavailable in this chat" : "Read only · sending disabled for this profile";
+      hint=p->view_root[0] ? "Thread · read only" : "Read only · sending unavailable in this chat";
     if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
       hint="Mail · read only";
 #ifdef RF_HELM_MEDIA
@@ -219,7 +218,7 @@ static void draw_pane(App *app)
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
       if (!p->count) rf_label(&app->ui,"No articles here",24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
       hint=app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ? "Offline · Cached articles" :
-        p->rec.pending ? "Reading state pending" : !app->writable ? "Read only" :
+        p->rec.pending ? "Reading state pending" :
         *p->rec.status ? p->rec.status : NULL;
     }
     if (p->mail.draft && !p->mail.token[0]) {

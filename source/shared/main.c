@@ -438,6 +438,9 @@ static void host_append(App *app, const char *text)
 static int floor_list(const Pane *p)
 { return p->screen == LIST && p->module == RF_FLOOR; }
 
+static int floor_chat(const Pane *p)
+{ return p->screen==DETAIL && p->workspace==CHAT_LIST && p->module==RF_FLOOR && p->session_detail; }
+
 static int mail_writable(const App *app,const Pane *p)
 { return app->networked && p->workspace==MAIL_READ && p->mail.local && !p->mail.query.thread; }
 
@@ -1100,11 +1103,11 @@ refill:
   int area = app->pane->screen == LIST ? list_height(app) : area_height(app);
   Pane *p=app->pane;
   int chat = source.kind == RF_ROWS_ENTRIES && (p->module == RF_MESS || p->session_detail);
-  int mess=chat && p->module==RF_MESS, floor=chat && p->module==RF_FLOOR;
-  RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
-  if (floor && p->win_n && !rf_store_same_version(p->chat_version,version)) {
-    /* Worker revisions can be deferred during a drag or arrive after
-     * SQLite commits. Reconcile the entry count and keep the reading ID. */
+  int mess=chat && p->module==RF_MESS, floor=floor_chat(p);
+  RFStoreVersion version=floor ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
+  if (floor && !rf_store_same_version(p->chat_version,version)) {
+    /* Worker revisions can be deferred during a drag or arrive after the
+     * commit. The stamp covers the count even when the window is empty. */
     refresh_visible_detail(app);
     source=row_source(app);
     repair_need=0;
@@ -1121,7 +1124,7 @@ refill:
                                  rf_rows_slot(source, (long)span.first) >= 0 &&
                                  rf_rows_slot(source, (long)span.end - 1) >= 0)) {
     if (chat && (p->chat_width != app->width || (!p->win_n && p->lv.measured != (int)p->pending_n))) {
-      p->chat_version=(RFStoreVersion){0};
+      if (!floor) p->chat_version=(RFStoreVersion){0};
       chat_measure(app, area, 0);
     }
     return;
@@ -1196,7 +1199,7 @@ refill:
       RFListView prior;
       if (floor) prior=p->lv;
       chat_measure(app, area, kept);
-      if (floor && !rf_store_same_version(version,rf_store_version(&app->store))) {
+      if (floor && !rf_store_same_version(version,rf_store_floor_version(&app->store))) {
         /* Entries, piece sets and carried layouts must describe the same
          * projection. A worker commit can land between those reads. */
         p->lv=prior;
@@ -1816,9 +1819,8 @@ static void sessions_rebuild(App *app)
   if (p->goal_open && !p->roots.count) (void)rf_store_roots(&app->store,&p->roots);
 #endif
   p->q.search = p->search;
-  RFStoreVersion version=rf_store_version(&app->store);
-  /* Search events and navigation can request the same committed model.
-   * Cache only exact query matches; writes on either connection invalidate. */
+  RFStoreVersion version=rf_store_floor_version(&app->store);
+  /* Reuse only exact query matches on the same committed FLOOR generation. */
   int same=rf_store_same_version(p->session_version,version) &&
     p->built_query.scope==p->q.scope && p->built_query.sort==p->q.sort &&
     p->built_query.unread==p->q.unread && !strcmp(p->built_search,p->search);
@@ -1895,6 +1897,7 @@ static void refresh_pending(App *app)
 static void refresh_detail(App *app)
 {
   Pane *p = app->pane;
+  RFStoreVersion version=floor_chat(p) ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
   if (p->session_detail) {
     RFRequest state;
     int active = p->request_id[0] && rf_store_request_state(&app->store, p->request_id,
@@ -1930,6 +1933,7 @@ static void refresh_detail(App *app)
     app->pane->notice = "Local database error";
   }
   refresh_pending(app);
+  p->chat_version=ok==SQLITE_OK ? version : (RFStoreVersion){0};
   app->pane->chat_width = 0;
   app->pane->win_first = 0;
   app->pane->win_n = app->pane->win_older = 0;
@@ -2075,19 +2079,7 @@ static void remember_reading(App *app)
     if (!next.id[0]) return;
   }
   if (p->reading.inset == next.inset && !strcmp(p->reading.id, next.id)) return;
-  int floor=p->module==RF_FLOOR;
-  RFStoreVersion before=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
-  if (rf_store_reading(&app->store,p->module,p->thread,&next,1)!=SQLITE_OK) return;
-  p->reading=next;
-  if (floor && before.valid) {
-    /* An anchor write changes the connection counter, not the projection.
-     * Never acknowledge a concurrent WAL commit along with it. */
-    RFStoreVersion after=rf_store_version(&app->store);
-    if (after.valid && before.external==after.external) {
-      if (rf_store_same_version(p->chat_version,before)) p->chat_version=after;
-      if (rf_store_same_version(p->reader.version,before)) p->reader.version=after;
-    }
-  }
+  if (rf_store_reading(&app->store,p->module,p->thread,&next,1)==SQLITE_OK) p->reading=next;
 }
 
 static void open_detail(App *app)
@@ -2707,7 +2699,13 @@ static void activate_control(App *app, int id)
         }
       }
       Pane *p = app->pane;
-      if (p->module == RF_FLOOR && (long)i >= p->count) {
+      int floor=p->module==RF_FLOOR;
+      RFStoreVersion version=floor ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
+      if (floor && !rf_store_same_version(p->chat_version,version)) {
+        app->dirty=1;
+        return;
+      }
+      if (floor && (long)i >= p->count) {
         size_t q = (size_t)(i-p->count);
         if (q < p->pending_n) {
           suspend_editor(app);
@@ -2719,12 +2717,6 @@ static void activate_control(App *app, int id)
       long slot = p->count - 1 - i - p->win_first;
       if (slot < 0 || slot >= p->win_n) return;
       const RFEntry *item = &p->win_entries[slot];
-      int floor=p->module==RF_FLOOR;
-      RFStoreVersion version=floor ? rf_store_version(&app->store) : (RFStoreVersion){0};
-      if (floor && !rf_store_same_version(p->chat_version,version)) {
-        app->dirty=1;
-        return;
-      }
       if (item->redacted) return;
       /* An event reached through the room and the thread has one URL. */
       snprintf(p->selection_root,sizeof p->selection_root,"%s",*p->view_root ? p->view_root : item->thread_root);
@@ -2745,7 +2737,7 @@ static void activate_control(App *app, int id)
         reader->text = sqlite3_mprintf("%s\n%s",item->author,item->context);
       }
       if (reader->text && (!entry_document(app,&reader->doc,item,reader->text,app->width,0) ||
-          (floor && !rf_store_same_version(version,rf_store_version(&app->store)))))
+          (floor && !rf_store_same_version(version,rf_store_floor_version(&app->store)))))
         reader_close(reader);
       if (!reader->text) p->notice = "Message unavailable";
       else {
@@ -3624,7 +3616,11 @@ static int advance(App *app, int snapshot_chat)
     }
     app->pane = &app->panes[app->leaf];
     if (app->pane->request_only && !app->captured && !pane_layer(app->pane)) navigation_promote_job(app);
-    if (app->pane->screen == DETAIL) refresh_visible_detail(app);
+    /* A global worker wake does not imply a changed FLOOR projection. */
+    Pane *p=app->pane;
+    if (p->screen==DETAIL && (!floor_chat(p) ||
+        !rf_store_same_version(p->chat_version,rf_store_floor_version(&app->store))))
+      refresh_visible_detail(app);
     /* Pack catalog/asset staging and the import re-fetch all bump the
      * revision; refresh the open picker from committed state here. */
     if (app->pane->picker_view) picker_refresh(app);

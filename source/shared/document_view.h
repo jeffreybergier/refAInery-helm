@@ -212,7 +212,7 @@ static void document_revalidate(App *a)
   RFReader *r=&p->reader;
   if (!r->text || !*r->selection) return;
   int floor=p->module==RF_FLOOR;
-  RFStoreVersion version=floor ? rf_store_version(&a->store) : (RFStoreVersion){0};
+  RFStoreVersion version=floor ? rf_store_floor_version(&a->store) : (RFStoreVersion){0};
   RFEntry item={0};
   int found=0;
   char *body=rf_store_reader_body(&a->store,p->module,r->source,p->view_root,r->selection);
@@ -257,7 +257,7 @@ static void document_revalidate(App *a)
     }
   }
   sqlite3_free(body);
-  if (floor && !rf_store_same_version(version,rf_store_version(&a->store))) valid=0;
+  if (floor && !rf_store_same_version(version,rf_store_floor_version(&a->store))) valid=0;
   if (valid) r->version=version;
   else {
     reader_close(r);

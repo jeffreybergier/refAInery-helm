@@ -53,8 +53,8 @@ int main(void)
   assert(rf_asset_schedule(&db, "A", "$sticker", -1, RF_OWNED));
   assert(rf_assets_clear(&db) && hit("$sticker", 43));
   /* Multiple authorized LINE rooms must not multiply pack storage. */
-  assert(sqlite3_exec(db.db, "CREATE TABLE noc_targets(module,id,provider,account);"
-    "INSERT INTO noc_targets VALUES(1,'A','line','one'),(1,'B','line','one'),(1,'C','line','two')",
+  assert(sqlite3_exec(db.db,
+    "INSERT INTO noc_targets VALUES(1,'A','line','one',1),(1,'B','line','one',1),(1,'C','line','two',1)",
     NULL, NULL, NULL) == SQLITE_OK);
   key.part = 0;
   put("pack:p/x", RF_OWNED, 50);

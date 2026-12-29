@@ -3,7 +3,8 @@
 #include <unistd.h>
 
 typedef struct {
-  unsigned sessions, pages, documents, bodies;
+  unsigned sessions, pages, documents, bodies, statements;
+  uint64_t vm_steps;
   int entry_page_steps;
   sqlite3 *redact_during_refill;
 } FloorWork;
@@ -14,10 +15,13 @@ static int floor_trace(unsigned event, void *context, void *stmt, void *sql)
   FloorWork *work=context;
   const char *query=sqlite3_sql(stmt);
   if (event==SQLITE_TRACE_PROFILE) {
+    int steps=sqlite3_stmt_status(stmt,SQLITE_STMTSTATUS_VM_STEP,1);
+    work->vm_steps+=(unsigned)steps;
     if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") && strstr(query,"LIMIT ?4 OFFSET ?3"))
-      work->entry_page_steps=sqlite3_stmt_status(stmt,SQLITE_STMTSTATUS_VM_STEP,0);
+      work->entry_page_steps=steps;
     return 0;
   }
+  ++work->statements;
   if (strstr(query,"FROM sessions ORDER BY modified DESC")) ++work->sessions;
   if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") &&
       (strstr(query,"LIMIT ?4 OFFSET ?3") || strstr(query,"FROM page p JOIN entries"))) ++work->pages;
@@ -39,7 +43,6 @@ static void floor_fixture(RFStore *store)
 {
   CHECK(!sqlite3_exec(store->db,
     "BEGIN;"
-    "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,tier INTEGER);"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) "
     "INSERT INTO requests(id,status,received,run,goal,root) "
     "SELECT printf('request-%04d',i),'running',"
@@ -51,7 +54,7 @@ static void floor_fixture(RFStore *store)
     "SELECT printf('%s-%04d',prefix,i),printf('%s session %04d',prefix,i),i,i%3=0,"
     "CASE WHEN kind!='' THEN printf('run-%04d',i) ELSE '' END,"
     "CASE WHEN kind!='' THEN printf('request-%04d',i) ELSE '' END,kind,prefix,root,1-root FROM n,k;"
-    "INSERT INTO noc_transcripts VALUES('root-0001',2),('child-0001',3);"
+    "INSERT INTO noc_transcripts VALUES('root-0001','',0,2),('child-0001','',0,3);"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<3600) "
     "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
     "SELECT 2,CASE WHEN i%3=0 THEN 'child-0001' ELSE 'root-0001' END,printf('%06d',i),i,"
@@ -312,7 +315,7 @@ static void floor_preview_limits(App *app,sqlite3 *writer)
 {
   CHECK(!sqlite3_exec(writer,
     "BEGIN; DELETE FROM entry_meta WHERE module=2 AND thread='pi-0001';"
-    "INSERT INTO noc_transcripts VALUES('pi-0001',2);"
+    "INSERT INTO noc_transcripts VALUES('pi-0001','',0,2);"
     "INSERT INTO documents VALUES"
     "(2,'pi-0001','000720','',0,'rf-md-1','desc:2',1,'',0,'## 観測 é 👩🏽‍🔬\n\n```\n'"
     "||'sample marker | stations 1, 2, 3, 4, 5, 6 | source: observatory survey' || '\n```','[]','',''),"
@@ -365,7 +368,7 @@ static void floor_preview_limits(App *app,sqlite3 *writer)
 static void floor_short_jumps(App *app)
 {
   CHECK(!sqlite3_exec(app->store.db,
-    "INSERT INTO noc_transcripts VALUES('short-jump',2);"
+    "INSERT INTO noc_transcripts VALUES('short-jump','',0,2);"
     "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<299) "
     "INSERT INTO entries(module,thread,id,time,body,author,card,occurred_ms) "
     "SELECT 2,'short-jump',printf('%06d',i),i,'','Tester','prompt',1700000000000+6000*i FROM n;"
@@ -397,6 +400,8 @@ static void floor_short_jumps(App *app)
   prepare_rows(app);
   CHECK(p->lv.pos==rf_list_max(&p->lv,&model,area));
 }
+
+#include "floor_churn_test.h"
 
 static void check_floor_load(int profile)
 {
@@ -475,6 +480,11 @@ static void check_floor_load(int profile)
   CHECK(app->leaf==DETAIL && !strcmp(pane->thread,"root-0001") && pane->count==2400);
   int k=floor_doc_slot(pane,"003599");
   CHECK(k>=0 && pane->documents[k].has_pieces && pane->documents[k].nblocks>=2 && pane->documents[k].blocks[1].code);
+  if (profile==2) {
+    app->slide=app->entering=0;
+    floor_churn(app,writer,&work,1);
+    goto cleanup;
+  }
   if (profile) printf("Goal open + first prepare: %.2f ms, %u docs queries, %u full body reads, %d rows\n",
                       open,work.documents-before.documents,work.bodies-before.bodies,pane->win_n);
   else {
@@ -502,6 +512,7 @@ static void check_floor_load(int profile)
     prepare_rows(app);
   }
   app->slide=app->entering=0;
+  if (!profile) floor_churn(app,writer,&work,0);
   before=work;
   floor_scroll_profile(app,&work,profile,"Single-session scroll");
   if (profile) printf("  %u docs queries, %u full body reads\n",work.documents-before.documents,work.bodies-before.bodies);
@@ -648,7 +659,15 @@ static void check_floor_load(int profile)
     rf_list_scroll_to(&pane->lv,&model,area,INT_MAX);
     floor_preview_limits(app,writer);
     floor_short_jumps(app);
+    /* Losing the last page must not stop observing this open conversation. */
+    CHECK(!sqlite3_exec(writer,"DELETE FROM entries WHERE module=2 AND thread='short-jump'",NULL,NULL,NULL));
+    prepare_rows(app);
+    CHECK(!pane->count && !pane->win_n);
+    CHECK(rf_store_entry(&app->store,RF_FLOOR,"short-jump","new-local",301,"Tester","First new card")==SQLITE_OK);
+    prepare_rows(app);
+    CHECK(pane->count==1 && pane->win_n==1 && !strcmp(pane->win_entries[0].id,"new-local"));
   }
+cleanup:
   chat_clear(pane);
   rf_session_clear(&app->panes[LIST].smodel);
   CHECK(sqlite3_close(writer)==SQLITE_OK);

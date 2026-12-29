@@ -5,12 +5,21 @@
 #include <SDL.h>
 #include <assert.h>
 #include <unistd.h>
-/* Capture the shared UI's worker request without starting a network client. */
+/* Exercise connected UI updates without starting a network client. */
 #define rf_noc_worker_mail capture_mail
+#define rf_noc_worker_revision synthetic_worker_revision
 #define main helm_main
 #include "../shared/main.c"
 #undef main
+#undef rf_noc_worker_revision
 #undef rf_noc_worker_mail
+
+static unsigned published;
+unsigned synthetic_worker_revision(RFNocWorker *worker)
+{
+  assert(!worker);
+  return published;
+}
 /* Count shaping work, not elapsed time; still use the real Pango backend. */
 static unsigned measures;
 int __real_rf_text_measure(const char *text,int size,int face);
@@ -127,6 +136,56 @@ static void check_floor_preview(App *a)
   assert(!strcmp(session_subtitle(model.units),s.answer));
   rf_session_clear(&model);
   assert(!rf_store_rollback(&a->store));
+}
+
+static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
+{
+  App *a=calloc(1,sizeof *a);
+  assert(a);
+  a->pane=a->panes;
+  a->window=window;
+  a->renderer=renderer;
+  a->networked=1;
+  a->theme=&rf_after_hours;
+  layout(a,window);
+  assert(rf_store_open(&a->store,":memory:")==SQLITE_OK);
+  assert(!sqlite3_exec(a->store.db,
+    "INSERT INTO sessions(key,title,modified) VALUES('rev-fixture','Test',1);"
+    "INSERT INTO entries(module,thread,id,time,author,body,card) VALUES(2,'rev-fixture','card',1,'Agent','fallback','answer');"
+    "INSERT INTO noc_transcripts VALUES('rev-fixture','',0,2);"
+    "INSERT INTO noc_targets VALUES(2,'rev-fixture','','',1);"
+    "INSERT INTO documents VALUES(2,'rev-fixture','card','',0,'rf-md-1','desc:2',1,'',7,'**Doc**','[]','','');",
+    NULL,NULL,NULL));
+  activate_control(a,ELEM_FLOOR);
+  Pane *list=a->pane;
+  list->q.scope=RF_SCOPE_ALL;
+  sessions_rebuild(a);
+  assert(a->leaf==LIST && list->count==1);
+  activate_control(a,ELEM_ROWS);
+  Pane *p=a->pane;
+  assert(a->leaf==DETAIL && p->can_queue && p->tier==2);
+  a->entering=a->slide=0;
+  assert(advance(a,0));
+  activate_control(a,ELEM_ROWS);
+  assert(p->reader.text && p->reader.doc.has_pieces && p->documents[0].serial);
+  unsigned report=p->reader.doc.serial,preview=p->documents[0].serial;
+
+  assert(!rf_store_entry(&a->store,RF_MESS,"other","beat",1,"Fixture","heartbeat"));
+  ++published;
+  assert(advance(a,0) && a->noc_revision==published);
+  assert(p->reader.doc.serial==report && p->documents[0].serial==preview);
+
+  /* A committed tier/permission change is visible before any notification. */
+  assert(!sqlite3_exec(a->store.db,"BEGIN; UPDATE noc_transcripts SET tier=1 WHERE id='rev-fixture';"
+    "UPDATE noc_targets SET enabled=0 WHERE id='rev-fixture'; COMMIT",NULL,NULL,NULL));
+  a->dirty=1;
+  assert(advance(a,0));
+  assert(!p->can_queue && !p->reader.text && p->win_entries[0].doc_state==RF_DOC_STALE);
+  chat_clear(p);
+  rf_session_clear(&list->smodel);
+  rf_store_close(&a->store);
+  published=0;
+  free(a);
 }
 
 /* VM work, not wall time: opening a populated list must not walk thousands
@@ -690,6 +749,7 @@ int main(void)
   check_reader_clip(a);
   mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
+  check_floor_notified(a->window,a->renderer);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a);
   check_rec_prefetch_after_commit();
   SDL_Quit();

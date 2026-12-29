@@ -123,6 +123,7 @@ static int exec(RFStore *store, const char *sql)
 }
 
 static int migrate(RFStore *store);
+static int migrate_floor(RFStore *store);
 
 void (*rf_store_trace)(const char *stage) = NULL;
 
@@ -144,6 +145,7 @@ int rf_store_open(RFStore *store, const char *path)
   if (rf_store_trace) rf_store_trace("schema");
   if (rc == SQLITE_OK) rc = migrate(store);
   if (rc == SQLITE_OK) rc = exec(store, document_schema);
+  if (rc == SQLITE_OK) rc = migrate_floor(store);
   if (rc == SQLITE_OK) rc = exec(store, bunk_schema);
   if (rf_store_trace) rf_store_trace("migrated");
   if (rc != SQLITE_OK) rf_store_close(store);
@@ -226,30 +228,86 @@ static int migrate(RFStore *store)
   return rc;
 }
 
+/* Dependencies of FLOOR counts, previews, reader authority, and controls.
+ * Keep these triggers with the store schema so all writers (including NOC's
+ * raw SQL) advance the same stamp in the transaction that changes the data.
+ * UPDATE checks both owners. Outbox uses an unscoped operation key, so a
+ * REPLACE by another module can also remove a FLOOR item. */
+#define FLOOR_CHANGE(table,tag,event,guard) \
+  "CREATE TRIGGER IF NOT EXISTS floor_change_" #table "_" #tag " " event " ON " #table \
+  " " guard " BEGIN UPDATE floor_generation SET generation=generation+1; END;"
+#define FLOOR_CHANGES(table,on_insert,on_update,on_delete) \
+  FLOOR_CHANGE(table,i,"AFTER INSERT",on_insert) FLOOR_CHANGE(table,u,"AFTER UPDATE",on_update) \
+  FLOOR_CHANGE(table,d,"AFTER DELETE",on_delete)
+#define FLOOR_MODULE(table) FLOOR_CHANGES(table,"WHEN new.module=2", \
+  "WHEN old.module=2 OR new.module=2","WHEN old.module=2")
+#define FLOOR_OUTBOX_REPLACE "EXISTS(SELECT 1 FROM outbox WHERE operation=new.operation AND module=2)"
+
+static int migrate_floor(RFStore *store)
+{
+  static const char *const triggers[]={
+    FLOOR_MODULE(entries), FLOOR_MODULE(entry_meta), FLOOR_MODULE(documents),
+    FLOOR_MODULE(threads), FLOOR_MODULE(thread_replies), FLOOR_MODULE(noc_targets),
+    FLOOR_CHANGES(sessions,"","",""), FLOOR_CHANGES(requests,"","",""),
+    FLOOR_CHANGE(outbox,i,"BEFORE INSERT","WHEN new.module=2 OR " FLOOR_OUTBOX_REPLACE)
+    FLOOR_CHANGE(outbox,u,"BEFORE UPDATE","WHEN old.module=2 OR new.module=2 OR "
+      "(old.operation IS NOT new.operation AND " FLOOR_OUTBOX_REPLACE ")")
+    FLOOR_CHANGE(outbox,d,"AFTER DELETE","WHEN old.module=2"),
+    /* Cursor/older progress alone does not change a transcript's tier. */
+    FLOOR_CHANGES(noc_transcripts,"","WHEN old.tier IS NOT new.tier OR old.id IS NOT new.id","")
+  };
+  int rc=rf_store_begin(store);
+  if (rc!=SQLITE_OK) return rc;
+  rc=exec(store,"CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
+    "enabled INTEGER,PRIMARY KEY(module,id));"
+    "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
+    "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
+    "CREATE TABLE IF NOT EXISTS floor_generation(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
+    "generation INTEGER NOT NULL);"
+    "INSERT OR IGNORE INTO floor_generation VALUES(1,0);");
+  /* Previous transcript projections and cursors were always tier 1. */
+  if (rc==SQLITE_OK) rc=add_column(store,"noc_transcripts","tier","INTEGER NOT NULL DEFAULT 1");
+  for (size_t i=0;rc==SQLITE_OK && i<sizeof triggers/sizeof *triggers;i++) rc=exec(store,triggers[i]);
+  if (rc==SQLITE_OK) rc=rf_store_commit(store);
+  if (rc!=SQLITE_OK) (void)rf_store_rollback(store);
+  return rc;
+}
+
+#undef FLOOR_OUTBOX_REPLACE
+#undef FLOOR_MODULE
+#undef FLOOR_CHANGES
+#undef FLOOR_CHANGE
+
 void rf_store_close(RFStore *store)
 {
   if (store->db) (void)sqlite3_close(store->db);
   store->db = NULL;
 }
 
-RFStoreVersion rf_store_version(RFStore *store)
+enum { VERSION_GLOBAL=1, VERSION_FLOOR };
+
+static RFStoreVersion store_version(RFStore *store,int kind)
 {
   RFStoreVersion v={0};
   sqlite3_stmt *q=NULL;
-  if (sqlite3_get_autocommit(store->db) &&
-      sqlite3_prepare_v2(store->db,"PRAGMA main.data_version",-1,&q,NULL)==SQLITE_OK &&
-      sqlite3_step(q)==SQLITE_ROW) {
-    v.external=sqlite3_column_int64(q,0);
-    v.local=sqlite3_total_changes(store->db);
-    v.valid=1;
+  int floor=kind==VERSION_FLOOR;
+  const char *sql=floor ? "SELECT generation FROM main.floor_generation WHERE singleton=1" :
+    "PRAGMA main.data_version";
+  if (sqlite3_get_autocommit(store->db) && sqlite3_prepare_v2(store->db,sql,-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_step(q)==SQLITE_ROW && sqlite3_column_type(q,0)==SQLITE_INTEGER) {
+    v.revision=sqlite3_column_int64(q,0);
+    v.local=floor ? 0 : sqlite3_total_changes(store->db);
+    v.kind=kind;
   }
-  sqlite3_finalize(q);
-  return v;
+  return sqlite3_finalize(q)==SQLITE_OK ? v : (RFStoreVersion){0};
 }
+
+RFStoreVersion rf_store_version(RFStore *store) { return store_version(store,VERSION_GLOBAL); }
+RFStoreVersion rf_store_floor_version(RFStore *store) { return store_version(store,VERSION_FLOOR); }
 
 int rf_store_same_version(RFStoreVersion a, RFStoreVersion b)
 {
-  return a.valid && b.valid && a.external==b.external && a.local==b.local;
+  return a.kind && a.kind==b.kind && a.revision==b.revision && a.local==b.local;
 }
 
 int rf_store_begin(RFStore *store) { return exec(store, "BEGIN IMMEDIATE"); }

@@ -19,8 +19,7 @@ static void reader_fixture_store(App *app,const char *body)
   strcpy(p->thread,"reader-fixture");
   CHECK(rf_store_open(&app->store,":memory:")==SQLITE_OK);
   CHECK(!sqlite3_exec(app->store.db,
-    "CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,tier INTEGER);"
-    "INSERT INTO noc_transcripts VALUES('reader-fixture',2);",NULL,NULL,NULL));
+    "INSERT INTO noc_transcripts VALUES('reader-fixture','',0,2);",NULL,NULL,NULL));
   sqlite3_stmt *insert=NULL;
   CHECK(!sqlite3_prepare_v2(app->store.db,
     "INSERT INTO documents VALUES(2,'reader-fixture',?1,'',0,'rf-md-1','desc:2',1,'',length(?2),?2,'[]','','')",

@@ -703,6 +703,83 @@ static void test_drafts(RFStore *store)
   assert(rf_store_draft_clear(store, RF_MESS, NULL) == SQLITE_RANGE);
 }
 
+/* Raw WAL statements exercise the same persistent triggers as the worker,
+ * and verify that version reads never bless an uncommitted UI projection. */
+static void test_floor_version(const char *path,RFStore *ui)
+{
+  sqlite3 *writer=NULL;
+  OK(sqlite3_open_v2(path,&writer,SQLITE_OPEN_READWRITE,NULL));
+  OK(sqlite3_exec(writer,"CREATE TABLE synthetic_rec(stamp INTEGER); INSERT INTO synthetic_rec VALUES(0)",NULL,NULL,NULL));
+  RFStoreVersion original=rf_store_floor_version(ui),global=rf_store_version(ui);
+  OK(sqlite3_exec(writer,"BEGIN; UPDATE synthetic_rec SET stamp=1;"
+    "INSERT INTO entries(module,thread,id,time,author,body) VALUES(1,'stamp-room','stamp-event',0,'','');"
+    "INSERT INTO entry_meta(module,thread,id,redacted) VALUES(1,'stamp-room','stamp-event',1);"
+    "INSERT INTO noc_targets VALUES(1,'stamp-room','','',1);"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-mess',1,'stamp-room','',1,0); COMMIT",
+    NULL,NULL,NULL));
+  assert(!rf_store_same_version(global,rf_store_version(ui)));
+  OK(rf_store_reading(ui,RF_FLOOR,"stamp-room",&(RFReading){.id="stamp-event",.inset=1},1));
+  OK(rf_store_draft_set(ui,RF_FLOOR,"stamp-room","not in the transcript"));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+
+  OK(sqlite3_exec(writer,"BEGIN; UPDATE entries SET module=2 WHERE thread='stamp-room'",NULL,NULL,NULL));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(sqlite3_exec(writer,"ROLLBACK",NULL,NULL,NULL));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(rf_store_begin(ui));
+  OK(rf_store_entry(ui,RF_FLOOR,"stamp-room","local-rollback",0,"","temporary"));
+  assert(!rf_store_same_version(original,rf_store_floor_version(ui)));
+  OK(rf_store_rollback(ui));
+  assert(rf_store_same_version(original,rf_store_floor_version(ui)));
+
+  const char *changes[]={
+    "UPDATE entries SET module=2 WHERE thread='stamp-room'",
+    "UPDATE entries SET body='updated' WHERE module=2 AND thread='stamp-room'",
+    "UPDATE entry_meta SET module=2 WHERE thread='stamp-room'",
+    "UPDATE entry_meta SET redacted=0 WHERE module=2 AND thread='stamp-room'",
+    "INSERT INTO documents VALUES(2,'stamp-room','stamp-event','',0,'rf-md-1','desc:2',1,'',0,'old','[]','','')",
+    "UPDATE documents SET markdown='new' WHERE owner='stamp-room'",
+    "INSERT INTO noc_transcripts VALUES('stamp-room','',0,2)",
+    "UPDATE noc_transcripts SET tier=1 WHERE id='stamp-room'",
+    "UPDATE noc_targets SET module=2 WHERE id='stamp-room'",
+    "UPDATE noc_targets SET enabled=0 WHERE id='stamp-room'",
+    "INSERT INTO sessions(key,title,modified) VALUES('stamp-room','',0)",
+    "UPDATE sessions SET m_run='regrouped' WHERE key='stamp-room'",
+    "INSERT INTO requests(id,status) VALUES('stamp-request','running')",
+    "UPDATE requests SET status='failed' WHERE id='stamp-request'",
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send',2,'stamp-room','',1,0)",
+    "INSERT OR REPLACE INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send',1,'stamp-room','',1,0)",
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('stamp-send-2',2,'stamp-room','',1,0)",
+    "UPDATE OR REPLACE outbox SET operation='stamp-send-2' WHERE operation='stamp-send'",
+    "DELETE FROM sessions WHERE key='stamp-room'",
+    "DELETE FROM requests WHERE id='stamp-request'",
+    "DELETE FROM noc_targets WHERE id='stamp-room'",
+    "DELETE FROM noc_transcripts WHERE id='stamp-room'",
+    "DELETE FROM documents WHERE owner='stamp-room'",
+    "DELETE FROM entry_meta WHERE thread='stamp-room'",
+    "UPDATE entries SET module=1 WHERE thread='stamp-room' AND module=2",
+    "INSERT INTO entries(module,thread,id,time,author,body) VALUES(2,'stamp-room','delete',0,'','')",
+    "DELETE FROM entries WHERE module=2 AND thread='stamp-room'"
+  };
+  for (size_t i=0;i<sizeof changes/sizeof *changes;i++) {
+    RFStoreVersion before=rf_store_floor_version(ui);
+    OK(sqlite3_exec(writer,changes[i],NULL,NULL,NULL));
+    assert(!rf_store_same_version(before,rf_store_floor_version(ui)));
+  }
+  OK(sqlite3_exec(writer,"INSERT INTO noc_transcripts VALUES('stamp-room','',0,2)",NULL,NULL,NULL));
+  RFStoreVersion quiet=rf_store_floor_version(ui);
+  OK(sqlite3_exec(writer,"UPDATE outbox SET state=1 WHERE operation='stamp-send-2';"
+    "DELETE FROM outbox WHERE operation='stamp-mess';"
+    "UPDATE noc_transcripts SET cursor='progress',older=1 WHERE id='stamp-room'",NULL,NULL,NULL));
+  assert(rf_store_same_version(quiet,rf_store_floor_version(ui)));
+  OK(rf_store_entry(ui,RF_FLOOR,"stamp-room","local-commit",0,"","committed"));
+  RFStoreVersion committed=rf_store_floor_version(ui);
+  assert(!rf_store_same_version(quiet,committed));
+  OK(rf_store_entry_meta(ui,RF_FLOOR,"stamp-room","local-commit",0,1,"","","",0,"",""));
+  assert(!rf_store_same_version(committed,rf_store_floor_version(ui)));
+  OK(sqlite3_close(writer));
+}
+
 int main(void)
 {
   char path[] = "/tmp/refainery-store-test-XXXXXX";
@@ -754,6 +831,7 @@ int main(void)
   assert(count == 2);
   OK(rf_store_thread_replies_at(&store, RF_MESS, "b", "$keep", 0, kept, 2, &n));
   assert(n == 2 && !strcmp(kept[0].id, "$k2") && !strcmp(kept[1].id, "$k1"));
+  test_floor_version(path,&store);
   rf_store_close(&store);
   assert(unlink(path) == 0);
   puts("store: counts, deep virtualized windows, sessions, rich meta, reply "

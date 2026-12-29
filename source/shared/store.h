@@ -39,9 +39,10 @@ typedef struct {
 typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3, RF_BUNK = 4 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
-/* A conservative cache stamp, comparable only on the same open connection. */
-typedef struct { sqlite3_int64 external; int local, valid; } RFStoreVersion;
+/* Cache stamps are comparable only within the same scope and open store. */
+typedef struct { sqlite3_int64 revision; int local, kind; } RFStoreVersion;
 RFStoreVersion rf_store_version(RFStore *store);
+RFStoreVersion rf_store_floor_version(RFStore *store);
 int rf_store_same_version(RFStoreVersion a, RFStoreVersion b);
 /* RECONNECT is a local mail projection, never a persisted wire state. */
 typedef enum { RF_DOC_RECONNECT=-1, RF_DOC_STALE=0, RF_DOC_READY, RF_DOC_PENDING, RF_DOC_UNAVAILABLE,

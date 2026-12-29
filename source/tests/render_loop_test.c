@@ -265,6 +265,15 @@ static void check_podcast_routes(void)
 }
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
 
+#include "../deps/md4c/md4c.h"
+static unsigned markdown_parses;
+int __real_md_parse(const MD_CHAR *,MD_SIZE,const MD_PARSER *,void *);
+int __wrap_md_parse(const MD_CHAR *text,MD_SIZE len,const MD_PARSER *parser,void *context)
+{
+  ++markdown_parses;
+  return __real_md_parse(text,len,parser,context);
+}
+
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
 #include "reader_modal_test.h"
@@ -277,6 +286,7 @@ int main(int argc, char **argv)
   if (argc==2 && !strcmp(argv[1],"--mess-only")) { check_mess_load(); return 0; }
   if (argc==1) check_mess_load();
   int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
+  if (argc==2 && !strcmp(argv[1],"--floor-churn-profile")) profile=2;
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
   int reader_bench=argc==2 && !strcmp(argv[1],"--reader-benchmark");
   int modal_profile=argc==2 && !strcmp(argv[1],"--reader-modal-profile");
@@ -1527,8 +1537,7 @@ int main(int argc, char **argv)
   activate_control(app, ELEM_CLOSE_TEXT);
   // @relation(RF-SW-TEST-HELM-DOC-001, RF-SW-TEST-HELM-DOC-007, scope=range_start, role=Test)
   CHECK(!sqlite3_exec(app->store.db,
-    "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,tier INTEGER);"
-    "INSERT INTO noc_transcripts(id,tier) VALUES('root',2);"
+    "INSERT INTO noc_transcripts VALUES('root','',0,2);"
     "INSERT INTO documents VALUES"
     "(2,'root','a','',0,'rf-md-1','desc:2',1,'',0,NULL,'[]','',''),"
     "(2,'root','a','',1,'rf-md-1','desc:2',1,'',0,'**Answer**','[]','',''),"

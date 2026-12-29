@@ -74,7 +74,6 @@ static void check_floor_anchor_replay(void)
   app->renderer=SDL_CreateRenderer(app->window,-1,SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   CHECK(rf_store_open(&app->store,":memory:")==SQLITE_OK);
-  CHECK(!sqlite3_exec(app->store.db,"CREATE TABLE noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT,older INT,tier INT)",NULL,NULL,NULL));
   CHECK(bench_floor_seed(&app->store));
   app->pane=&app->panes[HOME];
   app->theme=&rf_after_hours;

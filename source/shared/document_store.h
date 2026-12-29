@@ -16,13 +16,14 @@ static const char document_schema[] =
   "CREATE TRIGGER IF NOT EXISTS document_room_drop AFTER DELETE ON threads WHEN old.module=1 BEGIN "
   "DELETE FROM documents WHERE module=old.module AND owner=old.id; END;";
 
+#define DOC_OWNER " FROM documents WHERE module=?1 AND owner=?2 AND id=?3 AND box='' AND profile='rf-md-1'"
+#define DOC_FLOOR_TIER " AND ref=(SELECT 'desc:'||tier FROM noc_transcripts WHERE id=?2)"
+
 static sqlite3_stmt *doc_lookup(RFStore *db,RFModule module,const char *thread,const char *id,int slot,int compact)
 {
   sqlite3_stmt *q=NULL;
-  #define DOC_LOOKUP "SELECT state,CASE WHEN ?5 THEN substr(markdown,1,3072) ELSE markdown END " \
-    "FROM documents WHERE module=?1 AND owner=?2 AND id=?3 AND box='' AND slot=?4 AND profile='rf-md-1'"
-  const char *query=module==RF_FLOOR ?
-    DOC_LOOKUP " AND ref=(SELECT 'desc:'||tier FROM noc_transcripts WHERE id=?2)" : DOC_LOOKUP;
+  #define DOC_LOOKUP "SELECT state,CASE WHEN ?5 THEN substr(markdown,1,3072) ELSE markdown END" DOC_OWNER " AND slot=?4"
+  const char *query=module==RF_FLOOR ? DOC_LOOKUP DOC_FLOOR_TIER : DOC_LOOKUP;
   #undef DOC_LOOKUP
   if (sqlite3_prepare_v2(db->db,query,-1,&q,NULL)==SQLITE_OK &&
       sqlite3_bind_int(q,5,compact)==SQLITE_OK &&
@@ -49,6 +50,32 @@ int rf_doc_piece(RFStore *db,RFModule module,const char *thread,const char *id,i
   sqlite3_finalize(q);
   return art || *text!=NULL;
 }
+
+int rf_doc_floor_pieces(RFStore *store,const char *thread,const char *id,
+                        RFFloorPiece piece,void *context,int *count)
+{
+  *count=0;
+  sqlite3_stmt *q=NULL;
+  int rc=sqlite3_prepare_v2(store->db,"SELECT slot,state,markdown" DOC_OWNER DOC_FLOOR_TIER
+    " AND slot BETWEEN 0 AND 1023 ORDER BY slot",-1,&q,NULL);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,1,RF_FLOOR);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(q,2,thread);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(q,3,id);
+  while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
+    if (sqlite3_column_int(q,0)!=*count) { rc=SQLITE_OK; break; }
+    int is_null=sqlite3_column_type(q,2)==SQLITE_NULL;
+    const char *text=(const char *)sqlite3_column_text(q,2);
+    if ((!text && !is_null) || !piece(context,(RFDocState)sqlite3_column_int(q,1),text)) break;
+    ++*count;
+    rc=SQLITE_OK;
+  }
+  sqlite3_finalize(q);
+  /* Match the original slot loop: a gap ends the sequence, an exhausted
+   * bound or rejected piece uses the reader/preview fallback. */
+  return (rc==SQLITE_OK || rc==SQLITE_DONE) && *count<1024;
+}
+#undef DOC_OWNER
+#undef DOC_FLOOR_TIER
 
 // @relation(RF-SW-HELM-DOC-011, scope=line, role=Implementation)
 static RFDocState rec_document(RFStore *db,const char *id,const char *ref,const char *asset)

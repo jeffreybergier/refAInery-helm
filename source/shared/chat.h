@@ -173,6 +173,23 @@ static void chat_clear(Pane *p)
   }
 }
 
+/* Slot ownership follows the intersection of two pages of the same
+ * committed projection. MESS previews have separate gesture lifetimes. */
+static int chat_keep_overlap(Pane *p, int first, int n)
+{
+  int start=SDL_max(first,p->win_first);
+  int count=SDL_min(first+n,p->win_first+p->win_n)-start;
+  if (count<=0) return 0;
+  int from=start-p->win_first, to=start-first;
+  RFMarkdown *docs=p->documents;
+  for (int i=0;i<WIN_ROWS;i++)
+    if (i<from || i>=from+count) rf_markdown_clear(docs+i);
+  memmove(docs+to,docs+from,(size_t)count*sizeof *docs);
+  memset(docs,0,(size_t)to*sizeof *docs);
+  memset(docs+to+count,0,(size_t)(WIN_ROWS-to-count)*sizeof *docs);
+  return 1;
+}
+
 static int floor_mine(const RFEntry *e)
 {
   return !strcmp(e->card, "goal") || !strcmp(e->card, "prompt") ||
@@ -185,14 +202,14 @@ static int compact_card(const RFEntry *e)
     !strcmp(e->card,"spawn") || !strcmp(e->card,"activity") || !strcmp(e->card,"usage"));
 }
 
-static void chat_measure(App *app, int area)
+static void chat_measure(App *app, int area, int kept)
 {
   Pane *p = app->pane;
   RFListView *v = &p->lv;
   long total = p->count + (long)p->pending_n;
-  int old_max = rf_list_y(v, total, 86) - area;
-  long anchor = rf_list_index(v, (int)v->pos, 86);
-  int old_y = rf_list_y(v, anchor, 86);
+  int old_max = rf_list_y(v, total, CHAT_ESTIMATE) - area;
+  long anchor = rf_list_index(v, (int)v->pos, CHAT_ESTIMATE);
+  int old_y = rf_list_y(v, anchor, CHAT_ESTIMATE);
   int pinned = !p->down && !p->reader.text && v->pos >= old_max - 2;
   /* A background poll can rebuild the entire window during the double-tap
    * interval. Hold at most the tapped preview until its replacement is known. */
@@ -206,7 +223,7 @@ static void chat_measure(App *app, int area)
       break;
     }
   }
-  chat_clear(p);
+  if (!kept) chat_clear(p);
   v->first = p->count - p->win_first - p->win_n;
   v->measured = p->win_n + (!p->win_first ? (int)p->pending_n : 0);
   p->chat_width = app->width;
@@ -227,13 +244,18 @@ static void chat_measure(App *app, int area)
     RFMarkdown *doc=e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
       (!art || (*text && strcmp(text,e->media_name))) ? p->documents+k : NULL;
     ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 8};
-    if (doc) {
+    if (doc && !doc->serial) {
       char *full=NULL;
-      if (strlen(text)>=RF_TEXT_SIZE-4 && !group_view(p))
+      int truncated=strlen(text)>=RF_TEXT_SIZE-4;
+      int grouped=group_view(p);
+      /* Authorized FLOOR pieces supply their own text. A full body is
+       * useful only for the legacy literal or the MESS fallback. */
+      int uses_body=!floor || e->doc_state==RF_DOC_STALE;
+      if (truncated && uses_body && !grouped)
         full=rf_store_body(&app->store,p->module,p->thread,p->view_root,e->id);
       if (!entry_document(app,doc,e,full ? full : text,limit+40,1))
         p->notice="Document unavailable";
-      if (!full && strlen(text)>=RF_TEXT_SIZE-4) doc->incomplete=1;
+      if (truncated && !full && (uses_body || grouped)) doc->incomplete=1;
       sqlite3_free(full);
       if (tapped.serial && e->doc_state==RF_DOC_READY && !strcmp(p->tap_event,e->id) &&
           rf_md_same_preview(&tapped,doc)) {
@@ -242,7 +264,7 @@ static void chat_measure(App *app, int area)
         doc->frame=0;
         tapped=(RFMarkdown){0};
       }
-    } else chat_flow(&f, e, send, text);
+    } else if (!doc) chat_flow(&f, e, send, text);
     int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
     if (doc && doc->rows==1 && doc->count && !doc->blocks[0].overflow &&
         !doc->blocks[0].cols && !doc->blocks[0].rule && !doc->incomplete) {
@@ -263,15 +285,15 @@ static void chat_measure(App *app, int area)
       strcmp(e->author, p->win_entries[k+1].author));
     if (floor) v->name[i] = e && (!compact_card(e) || doc) && (!floor_mine(e) || !strcmp(e->card, "steering"));
     int lines = f.clipped ? f.max_lines : f.line + (f.used || !art);
-    int h = 35 + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
-    if (doc) h=35+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
+    int h = CHAT_MIN_HEIGHT + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
+    if (doc) h=CHAT_MIN_HEIGHT+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
     if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
     v->offset[i+1] = v->offset[i] + h;
   }
   rf_markdown_clear(&tapped);
   double prior = v->pos;
-  if (pinned) v->pos = fmax(0, rf_list_y(v, total, 86) - area);
-  else v->pos += rf_list_y(v, anchor, 86) - old_y;
+  if (pinned) v->pos = fmax(0, rf_list_y(v, total, CHAT_ESTIMATE) - area);
+  else v->pos += rf_list_y(v, anchor, CHAT_ESTIMATE) - old_y;
   v->drag_anchor += v->pos - prior;
 }
 

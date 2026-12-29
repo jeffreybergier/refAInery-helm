@@ -144,9 +144,13 @@ static void check_podcast_routes(void)
 
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
+#include "floor_load_test.h"
 
-int main(int argc,char **argv)
+int main(int argc, char **argv)
 {
+  int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
+  check_floor_load(profile);
+  if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_routes();
   check_podcast_routes();
   RFRoute rec_route;

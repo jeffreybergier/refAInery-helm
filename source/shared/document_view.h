@@ -99,6 +99,18 @@ static int artwork_slot(const RFPart *part,void *context)
   slots->slots[slots->index++]=*part;
   return 0;
 }
+typedef struct { RFMarkdown *doc; size_t left; } FloorDocument;
+static int floor_document_piece(void *context,RFDocState state,const char *value)
+{
+  FloorDocument *d=context;
+  int authored=value && state==RF_DOC_READY;
+  const char *text=!value ? "[Image]" : authored ? value : document_state(state);
+  size_t len=strlen(text);
+  if (len>d->left || !rf_md_piece(d->doc,text,authored,0)) return 0;
+  d->left-=len;
+  return 1;
+}
+
 /* Use only the authorized piece sequence, or the total body if there are
  * no pieces. Never concatenate Markdown across independent parser contexts. */
 static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
@@ -114,7 +126,10 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   ArtSlots art={0};
   if (!floor && *e->parts && rf_parts_walk(e->parts,artwork_slot,&art)) art.index=0;
   // @relation(RF-SW-DOC-001, scope=range_start, role=Implementation)
-  if (e->doc_state!=RF_DOC_STALE) {
+  if (e->doc_state!=RF_DOC_STALE && floor) {
+    FloorDocument build={d,(size_t)limit};
+    ok=rf_doc_floor_pieces(&a->store,thread,id,floor_document_piece,&build,&pieces);
+  } else if (e->doc_state!=RF_DOC_STALE) {
     for (;pieces<1024;pieces++) {
       char *value=NULL;
       RFDocState state;
@@ -132,8 +147,7 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
       const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
       size_t len=strlen(text);
       int authored=!emoji && value && state==RF_DOC_READY;
-      ok=len<=(size_t)limit && (floor ? rf_md_piece(d,text,authored,0) :
-                                      rf_md_chat_piece(d,text,authored,slot));
+      ok=len<=(size_t)limit && rf_md_chat_piece(d,text,authored,slot);
       sqlite3_free(value);
       if (!ok) break;
       limit-=(int)len;

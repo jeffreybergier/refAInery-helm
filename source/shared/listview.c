@@ -1,42 +1,25 @@
 #include "listview.h"
+#include "motion.h"
 
 #include <limits.h>
 #include <math.h>
 #include <string.h>
 
-#define FRICTION 2.002 /* -1000 * log(0.998): normal coast per millisecond */
-#define SPRING_RATE 16.0
-#define MAX_IMPACT_SPEED 3200.0
-#define FLING_MIN 60.0
 #define BAR_W 3
 #define BAR_MIN 28
-#define BAR_FADE_MS 270
-#define BAR_MAX 110
-#define ROW_STAGGER 1
-#define BOUNCE_FRAMES 10
 
-/* Low-overshoot back curve for the little settle when rows build in. */
-static double ease_drop(double p)
+int rf_list_drop(int phase)
 {
-  const double c1 = 0.7, c3 = c1 + 1.0;
-  double q = p - 1.0;
-  return 1.0 + c3 * q * q * q + c1 * q * q;
+  if (phase <= 0) return RF_ROW_DROP;
+  if (phase >= RF_ROW_PHASES) return 0;
+  double progress = rf_motion_row_entry((double)phase / RF_ROW_PHASES);
+  return (int)((1. - progress) * RF_ROW_DROP);
 }
-
-int rf_list_drop(int t)
-{
-  if (t <= 0) return 10;
-  if (t >= BOUNCE_FRAMES) return 0;
-  return (int)((1.0 - ease_drop((double)t / BOUNCE_FRAMES)) * 10.0);
-}
-
-/* Diminishing resistance past the ends, like pulling a rubber band. */
-static double soft(double d) { return d * 120.0 / (120.0 + d) * 1.6; }
 
 static double rubber(double pos, double max)
 {
-  if (pos > max) return max + soft(pos - max);
-  if (pos < 0) return -soft(-pos);
+  if (pos > max) return max + rf_motion_rubber(pos - max);
+  if (pos < 0) return -rf_motion_rubber(-pos);
   return pos;
 }
 
@@ -121,7 +104,7 @@ void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
   unsigned dt = now - view->last_move;
   if (dt > 0) {
     double inst = (double)dy * 1000.0 / dt;
-    view->velocity += (inst - view->velocity) * 0.35;
+    view->velocity += (inst - view->velocity) * RF_SCROLL_SAMPLE_WEIGHT;
   }
   view->last_move = now;
 }
@@ -130,7 +113,7 @@ void rf_list_release(RFListView *view, const RFListModel *model, int area)
 {
   double max = list_max(view, model, area);
   view->fling = view->pos < 0.0 || view->pos > max ||
-    fabs(view->velocity) >= FLING_MIN;
+    fabs(view->velocity) >= RF_SCROLL_FLING_MIN;
   if (!view->fling) view->velocity = 0;
 }
 
@@ -144,32 +127,32 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
   double target = pos < 0 ? 0 : max;
   if (pos >= 0 && pos <= max) {
     /* Integrate exponential drag exactly, splitting the frame at impact. */
-    double decay = exp(-FRICTION * dt);
-    double next = pos + v * (1 - decay) / FRICTION;
+    double decay = exp(-RF_SCROLL_FRICTION * dt);
+    double next = pos + v * (1 - decay) / RF_SCROLL_FRICTION;
     if (next >= 0 && next <= max) {
       view->pos = next;
       view->velocity = v * decay;
-      if (fabs(view->velocity) < 6.0) {
+      if (fabs(view->velocity) < RF_SCROLL_COAST_STOP) {
         view->velocity = 0;
         view->fling = 0;
       }
       return 1;
     }
     target = next < 0 ? 0 : max;
-    double impact = v - FRICTION * (target - pos);
-    dt += log(impact / v) / FRICTION;
+    double impact = v - RF_SCROLL_FRICTION * (target - pos);
+    dt += log(impact / v) / RF_SCROLL_FRICTION;
     pos = target;
     v = impact;
   }
   /* Critically damped return. Never turn a crossing into a new coast. */
   double offset = pos - target;
-  v = fmax(-MAX_IMPACT_SPEED, fmin(MAX_IMPACT_SPEED, v));
-  double step = (v + SPRING_RATE * offset) * dt;
-  double decay = exp(-SPRING_RATE * dt);
+  v = fmax(-RF_SCROLL_IMPACT_LIMIT, fmin(RF_SCROLL_IMPACT_LIMIT, v));
+  double step = (v + RF_SCROLL_SPRING * offset) * dt;
+  double decay = exp(-RF_SCROLL_SPRING * dt);
   pos = target + (offset + step) * decay;
-  v = (v - SPRING_RATE * step) * decay;
+  v = (v - RF_SCROLL_SPRING * step) * decay;
   if ((pos - target) * offset < 0 || pos == target ||
-      (fabs(pos - target) < 0.5 && fabs(v) < 8.0)) {
+      (fabs(pos - target) < RF_SCROLL_SNAP_DISTANCE && fabs(v) < RF_SCROLL_SPRING_STOP)) {
     pos = target;
     v = 0;
     view->fling = 0;
@@ -183,11 +166,10 @@ int rf_list_bar_tick(RFListView *view, int active, unsigned now)
 {
   int before = view->bar;
   if (active) {
-    view->bar = BAR_MAX;
+    view->bar = RF_BAR_ALPHA;
   } else if (before) {
     if (view->bar_active) view->bar_released = now;
-    unsigned age = now - view->bar_released;
-    view->bar = age >= BAR_FADE_MS ? 0 : BAR_MAX * (BAR_FADE_MS - age) / BAR_FADE_MS;
+    view->bar = rf_motion_bar_alpha(now - view->bar_released);
   }
   view->bar_active = active;
   return before != view->bar;
@@ -206,13 +188,9 @@ void rf_list_draw(const RFListView *view, const RFListModel *model,
   for (long i = (long)range.first; i < (long)range.end; ++i) {
     int y = top + rf_list_y(view, i, rh) - (int)view->pos;
     if (anim >= 0) {
-      y += rf_list_drop(anim - (int)i * ROW_STAGGER);
+      y += rf_list_drop(anim - (int)i * RF_ROW_STAGGER);
     } else if (exitp >= 0.0) {
-      double p = exitp * 1.5 - (double)i * 0.04;
-      if (p > 0.0) {
-        if (p > 1.0) p = 1.0;
-        y += (int)(p * p * 8.0);
-      }
+      y += rf_motion_row_exit(exitp, i);
     }
     model->draw_row(model->ctx, renderer, theme, (int)i, y, width, dx);
   }

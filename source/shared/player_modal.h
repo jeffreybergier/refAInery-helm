@@ -1,6 +1,6 @@
 /* The session outlives the presentation. No pane, list or platform player UI. */
 // @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
-enum { PLAYER_BAR=48, PLAYER_HIDE_MS=5000, PLAYER_FADE_MS=200 };
+enum { PLAYER_BAR=48 };
 static void dismiss_presentation(App *app,int id,Uint32 now);
 
 static void player_present(App *app)
@@ -145,8 +145,7 @@ static void player_controls(App *app,RFControls *pass)
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
     rf_fill(app->renderer,stage,(SDL_Color){0,0,0,video ? 0 : 255});
     if (bar) {
-      double t=(double)app->player.fade_ms/PLAYER_FADE_MS;
-      pass->paint->texture_fade=(Uint8)round(255*t*t*(3-2*t));
+      pass->paint->texture_fade=(Uint8)rf_motion_player_fade(app->player.fade_ms);
       SDL_Color black=player_ink(pass->paint,(SDL_Color){0,0,0,178});
       SDL_Color edge=player_ink(pass->paint,(SDL_Color){66,66,66,205});
       rf_fill(app->renderer,(SDL_Rect){0,0,w,bar},black);

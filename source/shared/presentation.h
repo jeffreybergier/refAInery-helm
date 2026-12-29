@@ -91,7 +91,7 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
     SDL_BlendMode mode=SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(app->renderer,&mode);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
-    Uint8 alpha=(Uint8)(136*(app->height-layer->offset)/app->height);
+    Uint8 alpha=(Uint8)(RF_BACKDROP_ALPHA*(app->height-layer->offset)/app->height);
     rf_fill(app->renderer,(SDL_Rect){0,0,viewport.w,app->height},(SDL_Color){7,7,17,alpha});
     SDL_SetRenderDrawBlendMode(app->renderer,mode);
   }

@@ -8,6 +8,7 @@
 #endif
 #include "bench.h"
 #include "listview.h"
+#include "motion.h"
 #include "parts.h"
 #include "screen_rows.h"
 #include "session_model.h"
@@ -79,11 +80,6 @@ extern int rf_web_media_namespace(char *,size_t);
 #include "mail.h"
 #include "markdown.h"
 #include "rec_store.h"
-#define FADE_FRAMES 7
-#define POP_FRAMES 10
-#define SLIDE_FRAMES 10
-#define ENTER_MAX 32
-enum { PRESENT_MS=340 };
 typedef struct {
   int kind, offset, moving, dismiss, resizing;
   double resize_remaining;
@@ -851,9 +847,6 @@ static size_t total_rows(const App *app)
   return app->pane->screen == DETAIL
     ? (size_t)(app->pane->count + (long)app->pane->pending_n) : (size_t)app->pane->count;
 }
-
-/* Gentle smoothstep for the slide. */
-static double ease(double p) { return p * p * (3.0 - 2.0 * p); }
 
 static SDL_Rect back_box(void) { return (SDL_Rect){ 0, 0, NAV_BAR_H, NAV_BAR_H }; }
 static SDL_Rect header_icon(const App *app, int slot)
@@ -2035,10 +2028,10 @@ static int go(App *app, int next)
   app->strip_shift = app->panel_gap = app->strip_from = 0;
   if (app->multi && app->animate_feedback) {
     app->strip_from = app->strip_shift = from - pane_x(app,HOME);
-    app->panel_gap = push ? 56 : 0;
+    app->panel_gap = push ? RF_PANEL_GAP : 0;
   }
   app->room_transition = next == HOME || origin->screen == HOME;
-  app->slide = app->multi ? 0 : SLIDE_FRAMES;
+  app->slide = app->multi ? 0 : rf_motion_slide_phases(app->room_transition);
   if (app->room_transition) wake_factory(app);
   app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
@@ -2181,7 +2174,7 @@ static void activate_control(App *app, int id)
       app->pane->notice = "Theme changed for this session only";
     wake_factory(app);
     if (app->animate_feedback) {
-      app->fade = FADE_FRAMES;
+      app->fade = RF_THEME_PHASES;
       app->fade_started = SDL_GetTicks();
     }
     app->dirty = 1;
@@ -3155,51 +3148,45 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   return 1;
 }
 
-/* Retain the artwork's nominal 60 Hz phases without counting draws or pumps. */
-static unsigned phase_at(Uint32 now, Uint32 start, unsigned limit)
-{
-  Uint32 elapsed = now - start;
-  return elapsed >= (limit * 1000 + 59) / 60 ? limit : elapsed * 60 / 1000;
-}
-
 static void advance_effects(App *app, Uint32 now)
 {
   if (app->factory_moving) {
     if (app->background || (!app->multi && app->leaf != HOME && !app->slide) ||
-        now - app->factory_start >= 4500) app->factory_moving = 0;
-    else if (app->factory_phase != now / 42) {
-      app->factory_phase = now / 42;
+        now - app->factory_start >= RF_FACTORY_ACTIVE_MS) app->factory_moving = 0;
+    else if (app->factory_phase != rf_motion_factory_phase(now)) {
+      app->factory_phase = rf_motion_factory_phase(now);
       app->dirty = 1;
     }
   }
   if (app->entering) {
-    unsigned age = phase_at(now, app->enter_started, ENTER_MAX);
+    unsigned limit = rf_motion_enter_limit();
+    unsigned age = rf_motion_phase(now - app->enter_started, limit);
     if (app->enter_t != age) app->dirty = 1;
     app->enter_t = age;
     if (app->multi) {
-      double left = 1.0 - ease(fmin(1.0,age/18.0));
+      double left = 1.0 - rf_motion_strip(fmin(1.0, (double)age / RF_STRIP_PHASES));
       app->strip_shift = (int)round(left*app->strip_from);
-      if (app->panel_gap) app->panel_gap = (int)round(56*left);
+      if (app->panel_gap) app->panel_gap = (int)round(RF_PANEL_GAP * left);
     }
     if (app->slide) {
-      unsigned step = app->room_transition ? age / 2 : age;
-      app->slide = step < SLIDE_FRAMES ? SLIDE_FRAMES - (int)step : 0;
+      unsigned duration = rf_motion_slide_phases(app->room_transition);
+      app->slide = age < duration ? (int)(duration - age) : 0;
       if (!app->slide) ghost_clear(&app->ghost);
     }
-    if (age == ENTER_MAX) app->entering = 0;
+    if (age == limit) app->entering = 0;
   }
   if (app->fade) {
-    int fade = FADE_FRAMES - (int)phase_at(now, app->fade_started, FADE_FRAMES);
+    int fade = RF_THEME_PHASES - (int)rf_motion_phase(now - app->fade_started, RF_THEME_PHASES);
     if (app->fade != fade) app->dirty = 1;
     app->fade = fade;
   }
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     Pane *pane = &app->panes[i];
     if (pane->pop_id != ELEM_NONE) {
-      int age = (int)phase_at(now, pane->pop_started, POP_FRAMES);
+      int age = (int)rf_motion_phase(now - pane->pop_started, RF_RING_PHASES);
       if (pane->pop_age != age) app->dirty = 1;
       pane->pop_age = age;
-      if (age == POP_FRAMES) pane->pop_id = ELEM_NONE;
+      if (age == RF_RING_PHASES) pane->pop_id = ELEM_NONE;
     }
     if (pane->toast_until && SDL_TICKS_PASSED(now,pane->toast_until)) {
       pane->toast_until=0;
@@ -3386,7 +3373,7 @@ static int advance(App *app, int snapshot_chat)
     Pane *pane = app->pane;
     double dt = pane->lv.fling ? (now - pane->tick_last) / 1000.0 : 0;
     pane->tick_last = now;
-    if (dt > 0.033) dt = 0.033;
+    if (dt > RF_SCROLL_MAX_DT) dt = RF_SCROLL_MAX_DT;
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     if (rf_list_physics(&pane->lv, &model, list_height(app), dt)) app->dirty = 1;

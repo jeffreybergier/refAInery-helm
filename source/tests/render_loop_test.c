@@ -230,7 +230,7 @@ int main(void)
   CHECK(!SDL_RenderSetLogicalSize(app->renderer, WIDTH, HEIGHT));
   rf_ui_purge(&app->ui);
   app->animate_feedback = 1; /* Normal foreground UI. */
-  app->enter_t = ENTER_MAX;
+  app->enter_t = rf_motion_enter_limit();
   layout(app, app->window);
   check_done(app);
 
@@ -283,6 +283,21 @@ int main(void)
   CHECK(app->ui.ink_bytes && app->ui.ink_bytes <= RF_TEXT_BYTES);
   CHECK(advance(app, 0) == 0 && app->frame == presents);
 
+  /* Motion policy: sample between endpoints, where the curves differ. */
+  CHECK(rf_motion_phase(166, rf_motion_slide_phases(0)) == 9);
+  CHECK(rf_motion_phase(167, rf_motion_slide_phases(0)) == 10);
+  CHECK(rf_motion_phase(333, rf_motion_slide_phases(1)) == 19);
+  CHECK(rf_motion_phase(334, rf_motion_slide_phases(1)) == 20);
+  CHECK(rf_motion_slide(.25) == .15625);
+  CHECK(rf_motion_strip(.75) == .84375);
+  CHECK(rf_motion_player_fade(50) == 40 && rf_motion_player_fade(150) == 215);
+  CHECK(rf_motion_theme_alpha(1) == 36);
+  CHECK(rf_motion_room_veil(.25) == 127 && rf_motion_room_veil(.5) == 255);
+  CHECK(fabs(rf_motion_room_pulse(16) - .11) < 1e-8);
+  CHECK(rf_motion_ring_alpha(5) == 55 && rf_motion_ring_growth(5) == 6);
+  CHECK(rf_motion_factory_phase(41) == 0 && rf_motion_factory_phase(42) == 1);
+  CHECK(rf_motion_factory_seconds(24) == 1.0);
+
   /* Effects and destructive confirmation expire even without rendering;
    * include a tick wraparound in the synthetic timeline. */
   Uint32 start = (Uint32)-80;
@@ -290,20 +305,23 @@ int main(void)
   app->pane->pop_started = app->fade_started = app->enter_started = start;
   app->enter_t = 0;
   app->entering = 1;
-  app->slide = SLIDE_FRAMES;
-  app->fade = FADE_FRAMES;
+  app->slide = RF_SLIDE_PHASES;
+  app->fade = RF_THEME_PHASES;
   app->pane->tier_open=1;
   app->animate_feedback=1;
   advance_effects(app,start);
   CHECK(app->pane->presentation.offset==app->height);
   advance_effects(app, start + 100);
   CHECK(app->slide == 4 && app->pane->pop_age == 6 && app->fade == 1);
+  advance_effects(app, start + 170);
+  CHECK(app->pane->presentation.offset == (int)round(app->height * .125));
+  CHECK(!app->slide && app->entering);
   advance_effects(app, start + 550);
-  CHECK(!animating(app) && app->enter_t == ENTER_MAX && !app->slide && !app->pane->presentation.offset);
+  CHECK(!animating(app) && app->enter_t == rf_motion_enter_limit() && !app->slide && !app->pane->presentation.offset);
   CHECK(dismiss_id(app->pane)==ELEM_LIST_DISMISS);
   dismiss_presentation(app,dismiss_id(app->pane),start+550);
-  advance_effects(app,start+710);
-  CHECK(app->pane->presentation.offset>0 && animating(app));
+  advance_effects(app,start+720);
+  CHECK(app->pane->presentation.offset == (int)round(app->height * .125) && animating(app));
   advance_effects(app,start+900);
   CHECK(!app->pane->tier_open && !animating(app) && app->frame==presents);
   app->animate_feedback=0;
@@ -603,13 +621,13 @@ int main(void)
   CHECK(advance(app,0)==1 && app->pane->reader.text);
   RFPresentation *slide=&app->pane->presentation;
   CHECK(slide->kind==PRESENT_TEXT && slide->moving && slide->offset==app->height);
-  advance_effects(app,slide->start+PRESENT_MS);
+  advance_effects(app,slide->start+RF_PRESENT_MS);
   CHECK(!slide->moving && !slide->offset);
   CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame));
   int done_x=frame.x+frame.w/2,done_y=frame.y+frame.h/2;
   route_pointer(app,0,done_x,done_y,1); route_pointer(app,2,done_x,done_y,1);
   CHECK(slide->moving && slide->dismiss==ELEM_CLOSE_TEXT);
-  advance_effects(app,slide->start+PRESENT_MS);
+  advance_effects(app,slide->start+RF_DISMISS_MS);
   CHECK(!app->pane->reader.text && !slide->kind && !slide->moving);
   app->animate_feedback=0;
   /* A poll can land between the first post-Done click and the end of
@@ -702,10 +720,11 @@ int main(void)
     int from=sheet_bounds(app).h,to=expand ? large.h : small.h;
     activate_control(app,ELEM_GRAB);
     CHECK(motion->moving && sheet_bounds(app).h==from);
-    tick_presentation(app,motion,PRESENT_PACKS,motion->start+PRESENT_MS/2);
+    tick_presentation(app,motion,PRESENT_PACKS,motion->start+RF_RESIZE_MS/2);
     SDL_Rect mid=sheet_bounds(app);
+    CHECK(abs(mid.h-to) == (int)round((large.h-small.h) * .125));
     CHECK(mid.h>small.h && mid.h<large.h && mid.y+mid.h==app->height && !motion->offset);
-    tick_presentation(app,motion,PRESENT_PACKS,motion->start+PRESENT_MS);
+    tick_presentation(app,motion,PRESENT_PACKS,motion->start+RF_RESIZE_MS);
     SDL_Rect end=sheet_bounds(app);
     CHECK(!motion->moving && end.h==to && end.y+end.h==app->height);
   }

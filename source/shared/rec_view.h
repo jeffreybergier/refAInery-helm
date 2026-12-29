@@ -68,9 +68,8 @@ static void rec_reader(App *app,Pane *p)
       if (!v->loaded || strcmp(ref,v->ref) || v->doc_state!=state) {
         sqlite3_snprintf(sizeof v->ref,v->ref,"%s",ref);
         v->doc_state=state;
-        loaded=state==RF_DOC_READY ?
-          rf_md_article(&v->document,rec_column(s,8),app->width,rec_declared,app) :
-          rf_md_literal(&v->document,rec_column(s,8),app->width);
+        loaded=rf_md_reading(&v->document,rec_column(s,8),app->width,
+                             state==RF_DOC_READY,rec_declared,app);
       } else if (v->document.width!=app->width) {
         loaded=rf_md_reflow(&v->document,app->width,&anchor);
         if (loaded) p->lv.pos+=(anchor-old)*RF_MD_LINE;
@@ -295,8 +294,17 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     const RFMarkdownRun *r=&d->runs[i];
     if (r->image) {
       int slot=r->texture-1;
-      /* A slot can be recycled between preparation and an outgoing frame. */
-      if (slot>=0 && rec_cached_picture(a,p,r->url,0)==slot) {
+      if (slot<0) continue;
+      /* The prepared slot is only a hint. Revalidate on the first painted
+       * slice, including outgoing panes. Slots are owned by the UI thread
+       * and don't change between slices in this paint. */
+      if (v->painted_art.frame!=a->frame || v->painted_art.serial!=d->serial || v->painted_art.run!=i) {
+        v->painted_art.frame=a->frame;
+        v->painted_art.serial=d->serial;
+        v->painted_art.run=i;
+        v->painted_art.slot=rec_cached_picture(a,p,r->url,0);
+      }
+      if (v->painted_art.slot==slot) {
         double scale=fmin((width-40.0)/a->media_w[slot],136.0/a->media_h[slot]);
         int w=(int)(a->media_w[slot]*scale),h=(int)(a->media_h[slot]*scale);
         SDL_Rect dest={x+(width-w)/2,y-(row-r->row)*24,w,h};

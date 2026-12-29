@@ -36,7 +36,10 @@ static void reader_close(RFReader *r)
 
 static size_t text_run(const char *s,size_t len,int limit,int *width);
 enum { READER_TOP=62, READER_SCROLL_SLICE=8 };
-static void reader_scroll(RFReader *r,int width,int height,int delta)
+/* Layout for paint can stop at a shorter frontier during the slide. A
+ * scroll request (including an anchor after reflow/replacement) still needs
+ * the full logical viewport to resolve its position and end clamp. */
+static void reader_advance(RFReader *r,int width,int height,int layout_bottom,int delta)
 {
   int row=r->scroll/RF_MD_LINE;
   if (!r->doc.serial) {
@@ -52,7 +55,7 @@ static void reader_scroll(RFReader *r,int width,int height,int delta)
     r->scroll=row*RF_MD_LINE+r->scroll%RF_MD_LINE;
   }
   long long wanted=SDL_max(0,SDL_min(INT_MAX,(long long)r->scroll+r->pending_scroll+delta));
-  int visible=SDL_max(1,height-READER_TOP);
+  int visible=SDL_max(1,(wanted ? height : layout_bottom)-READER_TOP);
   int bottom=(int)((wanted+visible+RF_MD_LINE-1)/RF_MD_LINE);
   /* A wheel jump or a sync replacement can point beyond the measured
    * prefix. Cover the laid-out viewport, then advance in small slices. */
@@ -65,6 +68,11 @@ static void reader_scroll(RFReader *r,int width,int height,int delta)
   int limit=SDL_max(0,r->doc.rows*RF_MD_LINE+READER_TOP-height+(r->doc.flow ? 0 : 12));
   r->scroll=(int)SDL_min(limit,wanted);
   r->pending_scroll=r->doc.flow ? (int)(wanted-r->scroll) : 0;
+}
+
+static void reader_scroll(RFReader *r,int width,int height,int delta)
+{
+  reader_advance(r,width,height,height,delta);
 }
 
 typedef struct {

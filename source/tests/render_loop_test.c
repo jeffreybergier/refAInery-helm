@@ -124,6 +124,39 @@ static void check_native_cadence(void)
   free(app);
 }
 
+/* A pending single activation must wake the native idle at the first tick
+ * that can dispatch it — strictly past the double-tap window — instead of a
+ * coarse 32 ms poll, and must never spin once the tap is held or overdue. */
+static void check_tap_deadline(void)
+{
+  App *app = calloc(1, sizeof *app);
+  CHECK(app);
+  app->leaf = LIST;
+  const Uint32 origin = UINT32_MAX - 57; /* Cross the clock wrap, as above. */
+  CHECK(document_wait_ms(app, origin) == -1); /* No pending tap: idle stays unbounded. */
+  app->panes[LIST].tap = (RFDocTap){.serial = 7, .when = origin};
+  /* Inside the window, sleep until the dispatch tick, not up to 32 ms. */
+  CHECK(document_wait_ms(app, origin + 100) == DOCUMENT_DOUBLE_MS + 1 - 100);
+  /* The window edge is still a double-tap: wait the final tick, never early. */
+  CHECK(document_wait_ms(app, origin + DOCUMENT_DOUBLE_MS) == 1);
+  /* Held past the deadline — finger down or a preview awaiting repaint —
+   * the coarse poll returns; a spin would starve the UI thread. */
+  CHECK(document_wait_ms(app, origin + DOCUMENT_DOUBLE_MS + 1) == 32);
+  CHECK(document_wait_ms(app, origin + 2 * DOCUMENT_DOUBLE_MS) == 32);
+  /* The nearest deadline among open panes wins, not the first. */
+  app->panes[HOME].tap = (RFDocTap){.serial = 8, .when = origin};
+  app->panes[LIST].tap = (RFDocTap){.serial = 9, .when = origin - 50};
+  CHECK(document_wait_ms(app, origin + 200) == DOCUMENT_DOUBLE_MS + 1 - 250);
+  app->panes[HOME].tap = (RFDocTap){0};
+  /* A deadline crossing the SDL clock wrap keeps the same semantics. */
+  const Uint32 wrap = UINT32_MAX - 100;
+  app->panes[LIST].tap = (RFDocTap){.serial = 10, .when = wrap};
+  CHECK(document_wait_ms(app, wrap + 200) == DOCUMENT_DOUBLE_MS + 1 - 200);
+  CHECK(document_wait_ms(app, wrap + DOCUMENT_DOUBLE_MS) == 1);
+  CHECK(document_wait_ms(app, wrap + DOCUMENT_DOUBLE_MS + 1) == 32);
+  free(app);
+}
+
 /* Sample the actual framebuffer, not the viewport SDL reports back. */
 static void check_sliding_layer(App *app)
 {
@@ -230,6 +263,7 @@ static void check_podcast_routes(void)
 
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
+#include "reader_modal_test.h"
 #include "floor_load_test.h"
 #include "mess_load_test.h"
 
@@ -239,10 +273,13 @@ int main(int argc, char **argv)
   if (argc==1) check_mess_load();
   int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
-  if (!reader_only && !(argc==2 && !strcmp(argv[1],"--reader-benchmark"))) check_floor_load(profile);
+  int reader_bench=argc==2 && !strcmp(argv[1],"--reader-benchmark");
+  int modal_profile=argc==2 && !strcmp(argv[1],"--reader-modal-profile");
+  if (!reader_only && !reader_bench && !modal_profile) check_floor_load(profile);
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_legacy_wait();
   check_native_cadence();
+  check_tap_deadline();
   check_routes();
   check_podcast_routes();
   RFRoute rec_route;
@@ -276,8 +313,9 @@ int main(int argc, char **argv)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_after_hours;
-  if (argc==2 && !strcmp(argv[1],"--reader-benchmark")) {
-    reader_benchmark(app);
+  if (reader_bench || modal_profile) {
+    if (modal_profile) reader_modal_profile(app);
+    else reader_benchmark(app);
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);
     free(app);
@@ -290,6 +328,10 @@ int main(int argc, char **argv)
   if (!probe || !strcmp(probe,"tap")) check_reader_scrolled_tap(app);
   if (!probe || !strcmp(probe,"resize")) check_reader_resize_frontier();
   if (!probe || !strcmp(probe,"blocks")) check_reader_large_blocks();
+  if (!probe || !strcmp(probe,"modal")) {
+    check_reader_modal_frames(app);
+    check_reader_modal_scroll(app);
+  }
   if (reader_only) {
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);
@@ -757,12 +799,16 @@ int main(int argc, char **argv)
    * start the slide before the reader is painted, not on the next input. */
   app->animate_feedback=1;
   pointer(app,0,pad_x,pad_y,1); pointer(app,2,pad_x,pad_y,1);
-  CHECK(!app->pane->reader.text);
-  app->pane->tap.when=SDL_GetTicks()-DOCUMENT_DOUBLE_MS-1;
+  CHECK(!app->pane->reader.text && app->pane->tap.serial);
+  document_tick(app,app->pane->tap.when+320);
+  CHECK(!app->pane->reader.text && app->pane->tap.serial);
+  app->pane->tap.when=SDL_GetTicks()-320-1;
   CHECK(advance(app,0)==1 && app->pane->reader.text);
   RFPresentation *slide=&app->pane->presentation;
   CHECK(slide->kind==PRESENT_TEXT && slide->moving && slide->offset==app->height);
-  advance_effects(app,slide->start+RF_PRESENT_MS);
+  advance_effects(app,slide->start+339);
+  CHECK(slide->moving);
+  advance_effects(app,slide->start+340);
   CHECK(!slide->moving && !slide->offset);
   CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame));
   int done_x=frame.x+frame.w/2,done_y=frame.y+frame.h/2;

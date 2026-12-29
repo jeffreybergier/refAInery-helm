@@ -34,6 +34,7 @@ typedef struct {
   RFDocState doc_state;
   unsigned revision;
   int page_version;
+  struct { unsigned frame,serial; int run,slot; } painted_art;
   int valid,first,n,automatic,seen,pending,loaded,present;
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */

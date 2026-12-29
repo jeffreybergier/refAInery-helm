@@ -88,7 +88,8 @@ build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
 build/render-loop-test: source/tests/render_loop_test.c source/tests/reader_benchmark.h \
-  source/tests/reader_layout_test.h source/tests/floor_load_test.h source/tests/mess_load_test.h $(GUI) $(HEADERS) | build
+  source/tests/reader_layout_test.h source/tests/reader_modal_test.h \
+  source/tests/floor_load_test.h source/tests/mess_load_test.h $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build
@@ -115,7 +116,7 @@ build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADER
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
-	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure -pthread -lm -o $@
 
 build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@

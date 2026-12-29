@@ -14,6 +14,7 @@ static int document_block(const RFMarkdown *d,int row)
   return lo<d->laid && row>=d->blocks[lo].row ? lo : -1;
 }
 
+enum { DOCUMENT_ROW_BLEED=2 };
 static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
                          const char *room,const char *event)
 {
@@ -21,11 +22,12 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   if (index<0) return;
   d->frame=a->frame;
   d->box=(SDL_Rect){x,y-row*RF_MD_LINE,width,d->rows*RF_MD_LINE};
-  SDL_Rect old,clip,band={x,y-2,width,RF_MD_LINE+4};
+  SDL_Rect old,clip,band={x,y-DOCUMENT_ROW_BLEED,width,RF_MD_LINE+2*DOCUMENT_ROW_BLEED};
   SDL_RenderGetClipRect(a->renderer,&old);
   int clipped=old.w>0 && old.h>0;
   if (clipped && !SDL_IntersectRect(&band,&old,&clip)) return;
-  SDL_RenderSetClipRect(a->renderer,clipped ? &clip : &band);
+  const SDL_Rect *paint=clipped ? &clip : &band;
+  SDL_RenderSetClipRect(a->renderer,paint);
   const RFBlock *b=d->blocks+index;
   const RFTheme *t=a->theme;
   int left=x-b->pan;
@@ -44,6 +46,9 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
     int space=d->runs[first].x-3;
     rf_right_label(&a->ui,(SDL_Rect){x,y,space,RF_MD_LINE},b->marker,14,t->brass);
   }
+  /* Unaligned rasters start at at; don't spend the bake budget on text
+   * to the right of a sliding pane's clip. Keep left-side overhang. */
+  int right=d->reading ? paint->x+paint->w : x+width;
   for (int i=first;i<d->count && d->runs[i].row==row;i++) {
     RFMarkdownRun *r=d->runs+i;
     if (r->grid) {
@@ -51,7 +56,7 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
       continue;
     }
     int at=left+r->x;
-    if (at>=x+width || at+r->w<=x) continue;
+    if (at>=right || at+r->w<=x) continue;
     if (r->art && room && event) {
       SDL_Rect box={at,y,21,21};
       if (chat_image(a,room,event,r->art-1,box)<=0 && r->n>0 && r->n<RF_MD_RUN) {
@@ -79,14 +84,21 @@ static void document_row(App *a,RFMarkdown *d,int row,int x,int y,int width,
   SDL_RenderSetClipRect(a->renderer,clipped ? &old : NULL);
 }
 
-static void reader_draw(App *a,RFReader *r,int width,int height)
+static void reader_draw(App *a,RFReader *r,int width,int height,int exposed)
 {
-  reader_scroll(r,width,height,0);
+  if (exposed<height && exposed<=READER_TOP-RF_TEXT_PAD && !r->scroll && !r->pending_scroll) return;
+  /* Use a one-row layout margin for the rising edge. Paint only bands
+   * that can contribute pixels; their ink can start above the row origin. */
+  int paint_bottom=SDL_min(height,exposed+DOCUMENT_ROW_BLEED);
+  int layout_bottom=SDL_min(height,paint_bottom+RF_MD_LINE);
+  reader_advance(r,width,height,layout_bottom,0);
   if (r->pending_scroll) a->ui.next_frame=1;
-  if (!r->doc.rows) rf_label(&a->ui,r->doc.serial && !r->doc.layout_failed ?
-                              "Empty body" : "Document unavailable",20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+  if (!r->doc.rows && exposed>READER_TOP-RF_TEXT_PAD) {
+    const char *status=r->doc.serial && !r->doc.layout_failed ? "Empty body" : "Document unavailable";
+    rf_label(&a->ui,status,20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+  }
   int y=READER_TOP-r->scroll%RF_MD_LINE;
-  for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<height;i++,y+=RF_MD_LINE)
+  for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<paint_bottom;i++,y+=RF_MD_LINE)
     document_row(a,&r->doc,i,20,y,width-40,r->source,r->selection);
 }
 

@@ -86,6 +86,11 @@ static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
   rf_round_fill(app->renderer,b,app->theme->plate,radius,square_bottom);
 }
 
+static int layer_exposed_height(const App *app,const RFPresentation *layer)
+{
+  return SDL_max(0,app->height-layer->offset);
+}
+
 static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
 {
   SDL_Rect viewport;
@@ -100,7 +105,7 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
   }
   SDL_Rect shifted=viewport;
   shifted.y+=layer->offset;
-  shifted.h=(int)fmax(1,app->height-layer->offset);
+  shifted.h=SDL_max(1,layer_exposed_height(app,layer));
   SDL_RenderSetViewport(app->renderer,&shifted);
   return viewport;
 }

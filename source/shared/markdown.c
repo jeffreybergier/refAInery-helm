@@ -418,13 +418,26 @@ int rf_md_chat_piece(RFMarkdown *d,const char *s,int authored,int art)
   return 1;
 }
 
-int rf_md_article(RFMarkdown *d,const char *body,int width,RFDeclared allowed,void *owner)
+static int layout_document(RFMarkdown *d,const char *body,int width,int authored,int reading,
+                           RFDeclared allowed,void *owner)
 {
   rf_markdown_clear(d);
+  d->reading=reading;
   Parser p={.d=d,.allowed=allowed,.owner=owner};
-  if (valid(body) && !parse(&p,body,strlen(body)) && rf_md_reflow(d,width,NULL)) return 1;
+  int ok=authored ? valid(body) && !parse(&p,body,strlen(body)) : rf_md_piece(d,body,0,0);
+  if (ok && rf_md_reflow(d,width,NULL)) return 1;
   rf_markdown_clear(d);
   return 0;
+}
+
+int rf_md_article(RFMarkdown *d,const char *body,int width,RFDeclared allowed,void *owner)
+{
+  return layout_document(d,body,width,1,0,allowed,owner);
+}
+
+int rf_md_reading(RFMarkdown *d,const char *body,int width,int authored,RFDeclared allowed,void *owner)
+{
+  return layout_document(d,body,width,authored,1,allowed,owner);
 }
 
 int rf_markdown(RFMarkdown *d,const char *body,int width)
@@ -434,10 +447,7 @@ int rf_markdown(RFMarkdown *d,const char *body,int width)
 
 int rf_md_literal(RFMarkdown *d,const char *body,int width)
 {
-  rf_markdown_clear(d);
-  if (rf_md_piece(d,body,0,0) && rf_md_reflow(d,width,NULL)) return 1;
-  rf_markdown_clear(d);
-  return 0;
+  return layout_document(d,body,width,0,0,NULL,NULL);
 }
 
 // @relation(RF-SW-HELM-DOC-002, RF-SW-HELM-DOC-003, scope=range_start, role=Implementation)
@@ -497,13 +507,46 @@ static int punctuation(const char *s,int n,const char *set)
   return 0;
 }
 
+enum { WRAP_CLUSTERS=160 };
+
+/* The grapheme search backs up to a space for printable ASCII. Search
+ * those boundaries directly, using exact shaped prefixes (not summed
+ * glyph widths). Keep the grapheme search for complex shaping and for a
+ * first word that doesn't fit, including long URLs and unbroken text. */
+static int word_fit(Flow *f,RFMarkdownRun r,int n,int limit,int full)
+{
+  if (limit<=0 || n<16) return 0;
+  const char *s=r.text;
+  int cuts[WRAP_CLUSTERS],count=0,guess=0;
+  int estimated=(int)((long long)n*limit/full);
+  for (int i=0;i<n;i++) {
+    if ((unsigned char)s[i]<32 || (unsigned char)s[i]>126) return 0;
+    if (s[i]==' ' && i+1<n) {
+      cuts[count++]=i+1;
+      if (i+1<=estimated) guess=count;
+    }
+  }
+  int lo=0,hi=count+1; /* Empty prefix fits; full prefix is too wide. */
+  int m=SDL_max(1,guess),near=1;
+  while (hi-lo>1) {
+    int width=measure(f,s,cuts[m-1],r.size,r.face);
+    if (width<0) return 0;
+    if (width<=limit) lo=m;
+    else hi=m;
+    /* Check the neighbor of the estimate first, then bisect if needed. */
+    m=near && hi-lo>1 ? m+(width<=limit ? 1 : -1) : (lo+hi)/2;
+    near=0;
+  }
+  return lo ? cuts[lo-1] : 0;
+}
+
 /* Find the largest fitting prefix, then prefer a word or Japanese
  * punctuation boundary. A code line is tiled, never wrapped. */
 static int fragment(Flow *f,RFMarkdownRun r,int available,int code)
 {
   const char *s=r.text;
   int ends[RF_MD_RUN]={0},count=0,n=0;
-  int cap=code ? 64 : SDL_min(160,available/3+4);
+  int cap=code ? 64 : SDL_min(WRAP_CLUSTERS,available/3+4);
   while (n<r.n && s[n]!='\n' && s[n]!='\t' && count<cap) {
     size_t bytes=text_cluster(s+n,(size_t)(r.n-n));
     if (!bytes || bytes>=RF_MD_RUN) return -1;
@@ -515,7 +558,12 @@ static int fragment(Flow *f,RFMarkdownRun r,int available,int code)
   if (!count) return -1;
   int lo=0,hi=count;
   int limit=code ? 640 : available;
-  if (measure(f,s,n,r.size,r.face)<=limit) lo=count;
+  int full=measure(f,s,n,r.size,r.face);
+  if (full<=limit) lo=count;
+  else if (f->d->reading && !code) {
+    int end=word_fit(f,r,n,limit,full);
+    if (end) lo=hi=end; /* Printable ASCII: one byte per grapheme. */
+  }
   while (lo<hi) {
     int m=(lo+hi+1)/2;
     if (measure(f,s,ends[m],r.size,r.face)<=limit) lo=m;

@@ -257,7 +257,7 @@ typedef struct {
   SDL_Renderer *renderer;
   RFFactory factory;
   Uint32 factory_start, factory_phase;
-  int factory_moving, room_transition;
+  int factory_moving, factory_reveal, room_transition;
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFNocWorker *noc;
@@ -2100,7 +2100,11 @@ static int go(App *app, int next)
 #ifdef RF_HELM_MEDIA
   podcast_cancel_load(app);
 #endif
-  if (!app->multi) freeze_outgoing(app);
+  int private_pop=module==RF_BUNK && !push;
+  if (private_pop) {
+    ghost_clear(&app->ghost);
+    memset(app->ghost.thread,0,sizeof app->ghost.thread);
+  } else if (!app->multi) freeze_outgoing(app);
   app->resume_editor=NULL;
   stop_text(app);
   origin->hover = origin->pressed = ELEM_NONE;
@@ -2131,7 +2135,10 @@ static int go(App *app, int next)
   }
   app->room_transition = next == HOME || origin->screen == HOME;
   /* A discarded private pane must never survive in an outgoing snapshot. */
-  app->slide = app->multi || (module==RF_BUNK && !push) ? 0 : rf_motion_slide_phases(app->room_transition);
+  app->slide = app->multi || private_pop ? 0 : rf_motion_slide_phases(app->room_transition);
+  /* A private exit has no outgoing animation. Paint public room snapshots
+   * on the first Home draw without changing the ambient clock. */
+  app->factory_reveal = private_pop && next==HOME && !app->multi;
   if (app->room_transition) wake_factory(app);
   app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
@@ -3373,7 +3380,6 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
-  if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK) bunk_poll(app);
   /* Keep the published revision pending through pointer release, momentum
    * and the indicator fade (including wheel bursts). The final fade tick
    * must also process deferred updates before the native loop sleeps. */
@@ -3505,9 +3511,16 @@ static int advance(App *app, int snapshot_chat)
 #endif
     }
   }
+  int prepared_bunk=0;
+#ifdef RF_NOC_CLIENT
+  if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK) {
+    bunk_frame(app);
+    prepared_bunk=1;
+  }
+#endif
   if (app->dirty && !app->background) {
     /* Reading anchors preserve scroll position only. Receipts require Read. */
-    for (int i = (int)app->leaf; i >= LIST; --i) {
+    for (int i = (int)app->leaf; !prepared_bunk && i >= LIST; --i) {
       if (i != (int)app->leaf && !app->multi) continue;
       int x = pane_x(app, i);
       if (x + app->width <= 0 || x >= app->viewport_w) continue;

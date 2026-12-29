@@ -14,7 +14,10 @@ int rf_bunk_invalidate(RFStore *store);
 int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *route, int continuation);
 /* One bounded manifest, metadata or body operation; -1 failed, 0 idle, >0 committed. */
 int rf_mail_step(const RFNoc *noc, RFStore *db, int manifest);
+/* Startup-only: SQLITE_OK when the REC schema and its projection are ready. */
 int rf_rec_init(RFStore *db);
+/* A paint-scheduling hint only. Connected startup must still run all migrations. */
+int rf_rec_list_indexed(RFStore *db);
 /* -2 absent, -1 stale, 0 unchanged, 1 applied, 2 more metadata. */
 int rf_rec_step(const RFNoc *noc, RFStore *db, int catalog, const char *selected);
 int rf_rec_queue(RFStore *db, const char *id, int read, const char *scope_cursor);

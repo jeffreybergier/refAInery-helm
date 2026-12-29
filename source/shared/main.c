@@ -260,6 +260,10 @@ typedef struct {
   Uint32 toast_until;
 } Pane;
 
+#ifdef RF_NOC_CLIENT
+typedef enum { CACHE_READY, CACHE_PRESENT, CACHE_WAIT, CACHE_BLOCKED } RFCacheBoot;
+#endif
+
 typedef struct {
   SDL_Window *window;
   SDL_Renderer *renderer;
@@ -268,6 +272,9 @@ typedef struct {
   int factory_moving, factory_reveal, room_transition;
   RFStore store;
 #ifdef RF_NOC_CLIENT
+  RFCacheBoot cache_boot;
+  int cache_rc, cache_pressed;
+  Uint32 cache_due;
   RFNocWorker *noc;
   Uint32 rec_poll;
 #ifdef RF_HELM_MEDIA
@@ -3270,8 +3277,22 @@ static void layout(App *app, SDL_Window *window)
   layout_surface(app, w, h, top);
 }
 
+static void first_home(App *app)
+{
+  wake_factory(app);
+  app->enter_started=app->pane->tick_last=SDL_GetTicks();
+  app->entering=app->dirty=1;
+}
+
+#ifdef RF_NOC_CLIENT
+#include "startup_cache.h"
+#endif
+
 static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
+#ifdef RF_NOC_CLIENT
+  if (app->cache_boot!=CACHE_READY && cache_boot_input(app,event)) return 1;
+#endif
   if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
     Pane *leaf=&app->panes[app->leaf];
 #ifdef RF_HELM_MEDIA
@@ -3582,7 +3603,16 @@ static int animating(const App *app)
 
 static int native_frame_wait(const App *app, Uint32 origin, Uint32 now, int present_vsync)
 {
-  if (app->background || (!app->dirty && !animating(app))) return -1;
+  if (app->background) return -1;
+#ifdef RF_NOC_CLIENT
+  if (app->cache_boot!=CACHE_READY) {
+    if (app->dirty) return 0;
+    if (app->cache_boot==CACHE_WAIT)
+      return SDL_TICKS_PASSED(now,app->cache_due) ? 0 : (int)(app->cache_due-now);
+    return -1;
+  }
+#endif
+  if (!app->dirty && !animating(app)) return -1;
   if (present_vsync) return 0;
   Uint32 sample = app->motion_sampled;
   if (app->entering) {
@@ -3644,6 +3674,11 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
+  if (app->cache_boot!=CACHE_READY) {
+    if (!app->background && app->cache_boot==CACHE_WAIT && SDL_TICKS_PASSED(SDL_GetTicks(),app->cache_due))
+      cache_boot_upgrade(app);
+    if (app->cache_boot!=CACHE_READY) return !app->background && app->dirty;
+  }
   /* Keep the published revision pending through pointer release, momentum
    * and the indicator fade (including wheel bursts). The final fade tick
    * must also process deferred updates before the native loop sleeps. */
@@ -3858,6 +3893,12 @@ static void benchmark_step(App *app, Uint32 now)
 /* Draw once. Snapshots read the backbuffer before SDL presents it. */
 static int render_frame(App *app, const char *snapshot)
 {
+#ifdef RF_NOC_CLIENT
+  if (app->cache_boot!=CACHE_READY) {
+    cache_boot_draw(app);
+    return 0;
+  }
+#endif
   int retry=floor_frame_authority(app);
 #ifdef RF_SYSTEM_TEST
   prepared_sql=ui_sql;
@@ -4349,34 +4390,21 @@ start_session: ;
 #endif
   rf_store_trace = NULL;
   boot("boot: store-open-ok\n");
-#ifdef RF_NOC_CLIENT
-  if (app->noc) {
-    if (!rf_noc_outbox_init(&app->store)) goto cleanup;
-    app->loader=loader_open(path);
-    if (!rf_noc_worker_start(app->noc)) app->pane->notice = "NOC worker unavailable";
-    boot("boot: worker-started\n");
-  }
-#endif
   if (!app->networked) (void)seed(&app->store);
   apply_theme(app, saved_theme(app));
-#ifdef RF_HELM_MEDIA
-  media_start(app);
-#ifdef RF_REC_BENCHMARK
+  app->animate_feedback = !snapshot;
+  layout(app, window);
+  SDL_StopTextInput();
+#ifdef RF_NOC_CLIENT
+  if (app->noc) cache_boot_begin(app);
+  else
+#endif
+    first_home(app);
+#if defined(RF_HELM_MEDIA) && defined(RF_REC_BENCHMARK)
   if (app->noc || app->media_worker || app->media_session || app->media_mounted) {
     bench_error(app,"unexpected connected startup"); goto cleanup;
   }
 #endif
-#endif
-  app->animate_feedback = !snapshot;
-  wake_factory(app);
-  app->enter_started = app->pane->tick_last = SDL_GetTicks();
-  app->entering = 1;
-  layout(app, window);
-  SDL_StopTextInput();
-  if (snapshot_chat) {
-    SDL_Rect card = card_box(app, 0);
-    click(app, card.x + 1, card.y + 1);
-  }
 #if defined(__EMSCRIPTEN__)
   if (!snapshot) {
     browser_app = app;
@@ -4403,8 +4431,18 @@ start_session: ;
 #endif
   SDL_RendererInfo info = { 0 };
   (void)SDL_GetRendererInfo(app->renderer, &info);
+  int enter_snapshot_chat=snapshot_chat;
   status = 0;
   for (;;) {
+    if (enter_snapshot_chat
+#ifdef RF_NOC_CLIENT
+        && app->cache_boot==CACHE_READY
+#endif
+       ) {
+      SDL_Rect card=card_box(app,0);
+      click(app,card.x+1,card.y+1);
+      enter_snapshot_chat=0;
+    }
 #if defined(RF_REC_BENCHMARK) || defined(RF_BENCHMARK)
     Uint32 started = SDL_GetTicks();
 #endif

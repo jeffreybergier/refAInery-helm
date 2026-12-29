@@ -166,7 +166,7 @@ static void podcast_projection(void)
   rf_store_close(&db);
   assert(rf_store_open(&db,file)==SQLITE_OK);
   assert(!sqlite3_set_authorizer(db.db,deny_backfill,NULL));
-  assert(!rf_rec_init(&db) && sqlite3_get_autocommit(db.db));
+  assert(rf_rec_init(&db)==SQLITE_AUTH && sqlite3_get_autocommit(db.db));
   assert(!sqlite3_set_authorizer(db.db,NULL,NULL));
   rf_store_close(&db);
   assert(rf_store_open(&db,file)==SQLITE_OK);
@@ -174,9 +174,9 @@ static void podcast_projection(void)
   assert(scalar(&db,"SELECT count(*) FROM rec_items")==2);
   assert(scalar(&db,"SELECT count(*) FROM rec_pending")==2);
   assert(rf_store_cursor_get(&db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,EPOCH "2"));
-  assert(rf_rec_init(&db));
+  assert(rf_rec_init(&db)==SQLITE_OK);
   rf_store_close(&db);
-  assert(rf_store_open(&db,file)==SQLITE_OK && rf_rec_init(&db));
+  assert(rf_store_open(&db,file)==SQLITE_OK && rf_rec_init(&db)==SQLITE_OK);
   assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==1);
   assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==1);
@@ -190,7 +190,7 @@ static void podcast_projection(void)
   exec(&db,"DELETE FROM rec_list_schema WHERE singleton=4;DROP TRIGGER rec_pending_list_delete;"
     "CREATE TRIGGER rec_pending_list_delete AFTER DELETE ON rec_pending BEGIN SELECT raise(ABORT,'old trigger');END;");
   assert(!sqlite3_set_authorizer(db.db,deny_backfill,NULL));
-  assert(rf_rec_init(&db));
+  assert(rf_rec_init(&db)==SQLITE_OK);
   assert(!sqlite3_set_authorizer(db.db,NULL,NULL));
   assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   sync_path="/api/rec/sync?format=doc-v1&cursor=" EPOCH "6:1";
@@ -261,6 +261,75 @@ static void replace_keeps_projection_and_buckets_in_sync(void)
     assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM2 "'")==1);
     rf_store_close(&db);
   }
+}
+
+static void check_legacy_upgrade_data(RFStore *db)
+{
+  char cursor[RF_CURSOR_SIZE];
+  assert(rf_store_cursor_get(db,RF_REC,cursor)==SQLITE_OK && !strcmp(cursor,EPOCH "70"));
+  assert(scalar(db,"SELECT count(*) FROM rec_items WHERE stage=0")==50000);
+  assert(scalar(db,"SELECT count(*) FROM rec_items WHERE stage=1 AND title='staged'")==1);
+  assert(scalar(db,"SELECT count(*) FROM rec_state WHERE stage=1 AND next='" EPOCH "90:2'")==1);
+  assert(scalar(db,"SELECT count(*) FROM rec_pending WHERE op='legacy' AND desired=1")==1);
+  assert(scalar(db,"SELECT count(*) FROM rec_bodies WHERE ref='body-ref' AND body='Cached story'")==1);
+  assert(scalar(db,"SELECT count(*) FROM outbox JOIN noc_intents USING(operation) WHERE operation='legacy' "
+    "AND module=3 AND state=0 AND body='" EPOCH "70' AND payload='{\"id\":\"kept\"}'")==1);
+  assert(scalar(db,"SELECT count(*) FROM threads WHERE module=2 AND id='floor' AND title='Cached run'")==1);
+}
+
+static void upgrade_retry_after_full(void)
+{
+  RFStore db; char file[]=".rec-full-test-XXXXXX", cap[64];
+  int fd=mkstemp(file);
+  assert(fd>=0 && !close(fd));
+  assert(rf_store_open(&db,file)==SQLITE_OK);
+  exec(&db,"BEGIN;"
+    "CREATE TABLE rec_items(stage INTEGER,id TEXT,source TEXT,stamp INTEGER,title TEXT,author TEXT,"
+    "url TEXT,summary TEXT,kind TEXT,ref TEXT,read INTEGER,PRIMARY KEY(stage,id));"
+    "CREATE INDEX rec_ref ON rec_items(stage,ref);"
+    "CREATE INDEX rec_order ON rec_items(stage,stamp DESC,id);"
+    "CREATE INDEX rec_source ON rec_items(stage,source,stamp DESC,id);"
+    "CREATE TABLE rec_pending(id TEXT,op TEXT,desired INTEGER,until TEXT,PRIMARY KEY(id,op));"
+    "CREATE TABLE rec_state(stage INTEGER PRIMARY KEY,status TEXT,next TEXT);"
+    "CREATE TABLE rec_bodies(ref TEXT PRIMARY KEY,body TEXT,bytes INTEGER);"
+    "CREATE TABLE rec_pod_schema(singleton INTEGER PRIMARY KEY,ready INTEGER NOT NULL);"
+    "INSERT INTO rec_pod_schema VALUES(1,1);"
+    "CREATE TABLE noc_intents(operation TEXT PRIMARY KEY,provider TEXT NOT NULL,"
+    "account TEXT NOT NULL,payload TEXT,receipt TEXT,checked INTEGER NOT NULL DEFAULT 0);"
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<50000) "
+    "INSERT INTO rec_items SELECT 0,printf('%064x',i),'" SRC "',100+i/4,'legacy','','','','full','body-ref',0 FROM seq;"
+    "INSERT INTO rec_items VALUES(1,'" ITEM "','" SRC "',100,'staged','','','','full','staged-ref',0);"
+    "INSERT INTO rec_pending VALUES(printf('%064x',1),'legacy',1,NULL);"
+    "INSERT INTO rec_state VALUES(0,'ready',NULL),(1,'setup','" EPOCH "90:2');"
+    "INSERT INTO rec_bodies VALUES('body-ref','Cached story',12);"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('legacy',3,'" SRC "','" EPOCH "70',123,0);"
+    "INSERT INTO noc_intents(operation,provider,account,payload) VALUES('legacy','','','{\"id\":\"kept\"}');"
+    "INSERT INTO threads(module,id,time,title) VALUES(2,'floor',123,'Cached run');"
+    "COMMIT;");
+  assert(rf_store_cursor_set(&db,RF_REC,EPOCH "70")==SQLITE_OK);
+  int limit=scalar(&db,"PRAGMA page_count")+512;
+  snprintf(cap,sizeof cap,"PRAGMA max_page_count=%d",limit);
+  assert(scalar(&db,cap)==limit);
+  assert(rf_noc_outbox_upgrade(&db)==SQLITE_FULL && sqlite3_get_autocommit(db.db));
+  assert(!scalar(&db,"SELECT count(*) FROM sqlite_master WHERE name LIKE 'rec_list_%'"));
+  check_legacy_upgrade_data(&db);
+  assert(scalar(&db,"SELECT quick_check='ok' FROM pragma_quick_check"));
+
+  /* Retry on the very same connection, then verify the published data from a
+   * new one. No cache re-seeding or outbox repair is allowed on either path. */
+  assert(scalar(&db,"PRAGMA max_page_count=1000000")==1000000);
+  assert(rf_noc_outbox_upgrade(&db)==SQLITE_OK);
+  rf_store_close(&db);
+  assert(rf_store_open(&db,file)==SQLITE_OK);
+  assert(rf_noc_outbox_upgrade(&db)==SQLITE_OK);
+  check_legacy_upgrade_data(&db);
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==50000);
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals")==50000);
+  assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_schema WHERE singleton=1")==1);
+  assert(scalar(&db,"SELECT quick_check='ok' FROM pragma_quick_check"));
+  rf_store_close(&db);
+  assert(!unlink(file));
 }
 
 static int ordinal(RFStore *db,const char *id)
@@ -386,7 +455,7 @@ static void podcast_queue_and_epoch(void)
 
 int main(void)
 {
-  news(); podcast_projection(); replace_keeps_projection_and_buckets_in_sync();
+  news(); podcast_projection(); upgrade_retry_after_full(); replace_keeps_projection_and_buckets_in_sync();
   podcast_outbox(); podcast_queue_and_epoch(); podcast_rejection();
   puts("rec-test ok");
 }

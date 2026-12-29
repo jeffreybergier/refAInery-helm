@@ -11,6 +11,7 @@
   "(source,stamp,seen,progress,history) IS NOT " \
   "(excluded.source,excluded.stamp,excluded.seen,excluded.progress,excluded.history);"
 #define REC_LIST_AUTO "NOT EXISTS(SELECT 1 FROM rec_list_batch)"
+#define REC_LIST_BACKFILLED "1"
 #define REC_LIST_REFRESH(id,guard) "DELETE FROM rec_list_keys WHERE id=" id guard \
   " AND NOT EXISTS(SELECT 1 FROM rec_items WHERE stage=0 AND id=" id ");" \
   REC_LIST_MERGE("id=" id guard)
@@ -73,12 +74,6 @@ static int rec_list_schema(RFStore *db)
     "date_key INTEGER AS (-stamp) VIRTUAL,history_key INTEGER AS (-history) VIRTUAL) WITHOUT ROWID;"
     "CREATE TABLE IF NOT EXISTS rec_list_totals(source TEXT,seen INTEGER,progress INTEGER,listened INTEGER,"
     "n INTEGER NOT NULL,PRIMARY KEY(source,seen,progress,listened)) WITHOUT ROWID;"
-    "CREATE INDEX IF NOT EXISTS rec_list_date ON rec_list_keys(date_key,id);"
-    "CREATE INDEX IF NOT EXISTS rec_list_seen ON rec_list_keys(seen,date_key,id);"
-    "CREATE INDEX IF NOT EXISTS rec_list_up_next ON rec_list_keys(stamp,id) WHERE seen=0;"
-    "CREATE INDEX IF NOT EXISTS rec_list_source_date ON rec_list_keys(source,date_key,id);"
-    "CREATE INDEX IF NOT EXISTS rec_list_progress ON rec_list_keys(date_key,id) WHERE progress=1;"
-    "CREATE INDEX IF NOT EXISTS rec_list_history ON rec_list_keys(history_key,date_key,id);"
     "CREATE INDEX IF NOT EXISTS rec_pending_latest ON rec_pending(id);"
     "CREATE VIEW IF NOT EXISTS rec_list_input AS SELECT i.id,i.source,i.stamp,"
     REC_PENDING_SEEN("i.id","i.read") " AS seen,"
@@ -110,9 +105,28 @@ static int rec_list_schema(RFStore *db)
       REC_PENDING_REFRESH("old.id"," AND old.id IS NOT new.id") REC_PENDING_REFRESH("new.id","") "END;"
     /* A one-time backfill in the schema transaction (even for empty stores).
      * Never rebuild a projection as part of opening a REC pane. */
-    "INSERT OR IGNORE INTO rec_list_schema VALUES(1);");
-  return ok && (!sqlite3_changes(db->db) || sql(db,"INSERT INTO rec_list_keys SELECT * FROM rec_list_input;"));
+    "INSERT OR IGNORE INTO rec_list_schema VALUES(" REC_LIST_BACKFILLED ");");
+  /* Build new secondary trees from sorted keys, not by splitting pages
+   * during backfill. Keep the same indexes and sort order; their creation,
+   * the buckets and the readiness marker commit (or roll back) together. */
+  return ok && (!sqlite3_changes(db->db) || sql(db,"INSERT INTO rec_list_keys SELECT * FROM rec_list_input;")) &&
+    sql(db,
+      "CREATE INDEX IF NOT EXISTS rec_list_date ON rec_list_keys(date_key,id);"
+      "CREATE INDEX IF NOT EXISTS rec_list_seen ON rec_list_keys(seen,date_key,id);"
+      "CREATE INDEX IF NOT EXISTS rec_list_up_next ON rec_list_keys(stamp,id) WHERE seen=0;"
+      "CREATE INDEX IF NOT EXISTS rec_list_source_date ON rec_list_keys(source,date_key,id);"
+      "CREATE INDEX IF NOT EXISTS rec_list_progress ON rec_list_keys(date_key,id) WHERE progress=1;"
+      "CREATE INDEX IF NOT EXISTS rec_list_history ON rec_list_keys(history_key,date_key,id);");
 }
+int rf_rec_list_indexed(RFStore *db)
+{
+  sqlite3_stmt *q=NULL;
+  int found=sqlite3_prepare_v2(db->db,"SELECT 1 FROM rec_list_schema WHERE singleton=" REC_LIST_BACKFILLED,
+                               -1,&q,NULL)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW;
+  sqlite3_finalize(q);
+  return found;
+}
+#undef REC_LIST_BACKFILLED
 #undef REC_BUCKET_ADD
 #undef REC_BUCKET_REMOVE
 #undef REC_BUCKET_KEY

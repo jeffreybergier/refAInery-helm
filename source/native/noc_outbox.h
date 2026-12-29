@@ -3,6 +3,8 @@
 #include "noc_sync.h"
 
 /* Shared by authenticated NOC clients. Targets and server policy govern actions. */
+/* Startup-only: returns a SQLite result code, preserved across rollback. */
+int rf_noc_outbox_upgrade(RFStore *db);
 int rf_noc_outbox_init(RFStore *db);
 int rf_noc_queue_goal(RFStore *db, const char *text, const RFRoots *options);
 int rf_goal_save(RFStore *db, const RFRoots *options);

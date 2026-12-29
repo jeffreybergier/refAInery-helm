@@ -3,6 +3,35 @@ import test from 'node:test';
 import { assembled } from '../../../../refAInery-rec/tests/assembled.mjs';
 import { withBrowser, match } from './browser.mjs';
 
+// Flat playlist metadata can identify a video without proving availability.
+// @relation(RF-SWT-MEDIA-HELM-008, scope=line, role=Test)
+test('unknown video availability offers explicit downloads without starting one', { timeout: 60000 }, async () => {
+  const rows = [
+    {type:'status', kind:'sync', state:'current', lastAttemptAt:null, lastSuccessAt:null, nextEligibleAt:null,
+      failure:null, historyEpoch:0, completeBytes:0, incompleteBytes:0},
+    {type:'playlist', id:'ytp_list', kind:'playlist', title:'Flat list', artworkId:null,
+      entryCount:1, downloadedCount:0, syncState:'current'},
+    {type:'video', id:'ytv_item', title:'Flat video', channel:null, durationMs:60000, publishedAt:null,
+      artworkId:null, availability:'unknown', file:null, view:{version:0, viewed:false, completed:false, positionMs:null}},
+    {type:'entry', id:'yte_entry', playlistId:'ytp_list', ordinal:0, videoId:'ytv_item', availability:'unknown', title:'Flat video'},
+  ];
+  const transfers = [];
+  const rec = {async callModule(role, method) {
+    if (method === 'rec.catalog') return {result:{cursor:null, next:null, rows}};
+    if (method === 'rec.control' || method === 'rec.file') transfers.push(method);
+    return {status:404};
+  }};
+  await withBrowser(async ({driver:d}) => {
+    await d.resize(320);
+    for (const target of ['REC', 'YouTube', 'Flat list', 'Flat video']) await d.click(target);
+    await d.label('Source availability unknown');
+    await d.label('Download on REC');
+    const screen = await d.label('Download to This Device');
+    assert.ok(!match(screen, 'Play from start'));
+    assert.deepEqual(transfers, []);
+  }, {rec});
+});
+
 // This fixture publishes four non-playback bytes through REC's library. The real
 // REC child, NOC HTTP routes, SDL worker and IndexedDB all handle the transfer.
 // @relation(RF-SWT-MEDIA-HELM-008, scope=line, role=Test)

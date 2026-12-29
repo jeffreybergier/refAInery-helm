@@ -261,11 +261,11 @@ RFMediaResult rf_media_device_admit(RFMediaLane *lane,RFMediaIntent *intent)
     if (rf_media_wire_copy(&row->rec_copy) && same_key(item,&row->rec_copy.item)) {
       intent->source=row->rec_copy; intent->acquisition=RF_MEDIA_JOB_COMPLETE;
     } else {
-      int available=row->source==RF_MEDIA_AVAILABLE;
+      int eligible=rf_media_can_attempt_acquisition(row->source);
       r=compatible_job(lane,intent,row);
       if (r==RF_MEDIA_MISSING) {
         intent->acquisition=RF_MEDIA_JOB_QUEUED;
-        r=!lane->can_write ? RF_MEDIA_DENIED : !available ? RF_MEDIA_MISSING : RF_MEDIA_OK;
+        r=!lane->can_write ? RF_MEDIA_DENIED : !eligible ? RF_MEDIA_MISSING : RF_MEDIA_OK;
       }
     }
     if (r==RF_MEDIA_OK) r=persist(lane,NULL,intent);

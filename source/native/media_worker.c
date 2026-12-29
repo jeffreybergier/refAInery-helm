@@ -410,7 +410,7 @@ static RFMediaResult authorize_row(Engine *e,RFMediaIntent *i)
   if (result==RF_MEDIA_OK) {
     switch (r->action) {
       case RF_MEDIA_ACQUIRE:
-        if (row->source==RF_MEDIA_AVAILABLE || row->rec_copy.bytes) allowed=BIT(ACQUIRE);
+        if (rf_media_can_attempt_acquisition(row->source) || row->rec_copy.bytes) allowed=BIT(ACQUIRE);
         break;
       case RF_MEDIA_ACQUIRE_PLAYLIST:
         if (row->source==RF_MEDIA_AVAILABLE) allowed=BIT(ACQUIRE_PLAYLIST);

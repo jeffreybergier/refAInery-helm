@@ -226,8 +226,8 @@ static int video(const cJSON *j,RFMediaRow *row,uint64_t epoch,unsigned actions)
   entry->bookmark_ms=!row->completed && duration>480000 && position>=0 && position*10>duration &&
     position*10<duration*9 ? position : -1;
   snprintf(entry->viewing_basis,sizeof entry->viewing_basis,"%" PRIu64 ":%" PRIu64,version,epoch);
-  if (row->rec_copy.bytes || ((actions&BIT(ACQUIRE)) && row->source==RF_MEDIA_AVAILABLE)) row->actions|=actions&BIT(DEVICE_DOWNLOAD);
-  if (row->source==RF_MEDIA_AVAILABLE) row->actions|=actions&BIT(ACQUIRE);
+  if (rf_media_can_attempt_acquisition(row->source)) row->actions|=actions&BIT(ACQUIRE);
+  if (row->rec_copy.bytes || (row->actions&BIT(ACQUIRE))) row->actions|=actions&BIT(DEVICE_DOWNLOAD);
   return 1;
 }
 

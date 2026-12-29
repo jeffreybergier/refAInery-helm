@@ -29,7 +29,10 @@ static const char absent_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
   "\"nextEligibleAt\":null,\"failure\":null,\"historyEpoch\":7,\"completeBytes\":0,\"incompleteBytes\":0},"
   "{\"type\":\"video\",\"id\":\"ytv_fixture\",\"title\":null,\"channel\":null,\"durationMs\":null,"
-  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"available\",\"file\":null,"
+  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"unknown\",\"file\":null,"
+  "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}},"
+  "{\"type\":\"video\",\"id\":\"ytv_private\",\"title\":null,\"channel\":null,\"durationMs\":null,"
+  "\"publishedAt\":null,\"artworkId\":null,\"availability\":\"private\",\"file\":null,"
   "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
 static const RFMediaKey video={"rec","ytv_fixture"};
 static const RFMediaCopy copy={.item={"rec","ytv_fixture"},.representation={"rec","rcf_fixture"},
@@ -526,15 +529,32 @@ static void repeated_offline_plays(RFNocProfile *p,int scenario)
 // @relation(RF-SWT-MEDIA-HELM-011, scope=range_start, role=Test)
 static void unaccepted_acquisition_can_be_cancelled(RFNocProfile *p)
 {
-  SDL_AtomicSet(&writes,1); SDL_AtomicSet(&online,1); SDL_AtomicSet(&reject_acquisition,1);
+  SDL_AtomicSet(&writes,0); SDL_AtomicSet(&online,1); SDL_AtomicSet(&reject_acquisition,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"rejected-acquire")==RF_MEDIA_OK);
   wait_current(w);
-  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   RFStore db={0}; RFMediaStore *store=NULL;
   assert(rf_store_open(&db,p->db)==SQLITE_OK);
   assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
   RFMediaRow row={0};
+  const RFMediaKey hidden={"rec","ytv_private"};
+  unsigned downloads=RF_MEDIA_ACTION_BIT(RF_MEDIA_ACQUIRE)|RF_MEDIA_ACTION_BIT(RF_MEDIA_DEVICE_DOWNLOAD);
+  assert(rf_media_store_get(store,RF_MEDIA_ITEMS,&video,&row)==RF_MEDIA_OK && !(row.actions&downloads));
+  uint64_t ticket=0;
+  const RFMediaRequest acquire={.action=RF_MEDIA_ACQUIRE,.key=video};
+  assert(rf_media_worker_post(w,&acquire,&ticket)==RF_MEDIA_DENIED && !ticket);
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video})==RF_MEDIA_DENIED);
+  close_worker(w);
+  SDL_AtomicSet(&writes,1);
+  assert(rf_media_worker_open(&w,p,"rejected-acquire")==RF_MEDIA_OK);
+  wait_current(w);
+  assert(rf_media_store_get(store,RF_MEDIA_ITEMS,&hidden,&row)==RF_MEDIA_OK && !(row.actions&downloads));
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=hidden})==RF_MEDIA_STALE);
+  assert(post_result(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=hidden})==RF_MEDIA_MISSING);
+  assert(rf_media_store_get(store,RF_MEDIA_ITEMS,&video,&row)==RF_MEDIA_OK && row.source==RF_MEDIA_UNKNOWN);
+  assert((row.actions&downloads)==downloads);
+  post(w,(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=video});
+  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   for (int n=0;n<500;++n) {
     if (rf_media_store_item_job(store,RF_MEDIA_DEVICE_JOBS,&video,0,&row)==RF_MEDIA_OK &&
         row.state==RF_MEDIA_JOB_FAILED) break;

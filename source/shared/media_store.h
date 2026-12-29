@@ -15,6 +15,13 @@ typedef enum {
   RF_MEDIA_JOB_FAILED, RF_MEDIA_JOB_COMPLETE, RF_MEDIA_JOB_CANCELLED
 } RFMediaJobState;
 typedef enum { RF_MEDIA_UNKNOWN, RF_MEDIA_AVAILABLE, RF_MEDIA_UNAVAILABLE } RFMediaAvailability;
+
+/* Flat playlists can omit availability. REC accepts an explicit acquisition
+ * attempt for these videos without claiming they are already playable. */
+static inline int rf_media_can_attempt_acquisition(RFMediaAvailability source)
+{
+  return source==RF_MEDIA_AVAILABLE || source==RF_MEDIA_UNKNOWN;
+}
 typedef enum { RF_MEDIA_REFRESH_UNKNOWN, RF_MEDIA_REFRESH_CURRENT,
   RF_MEDIA_REFRESH_RUNNING, RF_MEDIA_REFRESH_INCOMPLETE, RF_MEDIA_REFRESH_FAILED,
   RF_MEDIA_REFRESH_BACKOFF, RF_MEDIA_REFRESH_BLOCKED

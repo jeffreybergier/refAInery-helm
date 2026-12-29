@@ -89,6 +89,13 @@ def prepare_sdl():
             x += renderer->viewport.x;
         }
         data->glScissor(x, top - rect->y - rect->h, rect->w, rect->h);''')
+    # The media adapter routes legacy remote events at UIApplication, so
+    # backgrounding or changing the keyboard's first responder cannot steal
+    # transport. The benchmark omits the subclass and uses UIKit's default.
+    change(source, 'src/video/uikit/SDL_uikitappdelegate.m',
+           'UIApplicationMain(argc, argv, NULL, [SDLUIKitDelegate getAppDelegateClassName]);',
+           'NSString *principal = NSClassFromString(@"RFMediaApplication") ? @"RFMediaApplication" : nil;\n'
+           '    UIApplicationMain(argc, argv, principal, [SDLUIKitDelegate getAppDelegateClassName]);')
     change(source, 'src/video/uikit/SDL_uikitopenglview.m',
            '            return NO;', '            return nil;')
     change(source, 'src/video/uikit/SDL_uikitopengles.m',

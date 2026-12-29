@@ -7,6 +7,7 @@ or executes the ARM fixture binaries.
 """
 from pathlib import Path
 import os
+import plistlib
 import subprocess
 import sys
 
@@ -35,7 +36,9 @@ def check_workflow_ownership(arch):
     linked = symbols(PREVIEW / f'refAInery-{arch}', '-g')
     fork = '_OBJC_CLASS_$_RDLPDownloadedPlayerViewController'
     for symbol in ('_rf_media_session_start', '_rf_media_store_queue', '_rf_media_worker_open',
-                   '_rf_media_player_load', '_rf_ios_native_lease_acquire', fork):
+                   '_rf_media_player_load', '_rf_ios_native_lease_acquire',
+                   '_rf_media_session_podcast_start', '_rf_podcast_request', '_rf_podcast_wifi',
+                   '_OBJC_CLASS_$_RFMediaApplication', fork):
         assert symbol in linked, (arch, symbol)
     shared_ui = symbols(objects / 'source_shared_main.c.o', '-u')
     shared_session = symbols(objects / 'source_shared_media_session.c.o', '-u')
@@ -52,6 +55,10 @@ def check_workflow_ownership(arch):
                    for value in dependencies)
     print(f'PASS: {arch} shared UI/session -> adapter -> single-item fork, no legacy workflow',
           flush=True)
+    if arch == 'armv7':
+        assert '_OBJC_CLASS_$_AVAudioPlayer' in dependencies, 'missing legacy memory decoder'
+        assert '_CFDataCreateWithBytesNoCopy' in dependencies, 'missing leased memory input'
+        print('PASS: ARMv7 single-item fork links the legacy in-memory audio APIs', flush=True)
 # @relation(RF-SWT-MEDIA-HELM-000, scope=range_end)
 
 
@@ -59,6 +66,10 @@ def main():
     abi = Path(sys.argv[1]).resolve()
     if not (abi / 'media_adapter.h').is_file():
         raise SystemExit(f'Missing private test ABI in {abi}')
+    app = PREVIEW / 'Payload/refAInery.app'
+    with (app / 'Info.plist').open('rb') as manifest:
+        assert 'audio' in plistlib.load(manifest)['UIBackgroundModes']
+    assert (app / 'RDLPPlayer.bundle').is_dir() and (app / 'LICENSE-Retro-DLP.txt').is_file()
     OUT.mkdir(parents=True, exist_ok=True)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror',
                     '-I', abi, '-I', IOS, '-x', 'c', '-fsyntax-only', '-'],
@@ -73,7 +84,7 @@ def main():
                TESTS / 'media_adapter_test.m')
     frameworks = ('Foundation', 'UIKit', 'CoreGraphics', 'QuartzCore', 'CoreMedia',
                   'AVFoundation', 'MediaPlayer', 'OpenGLES', 'AudioToolbox',
-                  'CoreAudio', 'CoreFoundation')
+                  'CoreAudio', 'CoreFoundation', 'SystemConfiguration')
     for arch, minimum in [('armv7', '5.0'), ('arm64', '7.0')]:
         check_workflow_ownership(arch)
         compiler = ['clang', '-target', f'{arch}-apple-ios{minimum}', '-isysroot', SDK, '-B' + TOOLS]

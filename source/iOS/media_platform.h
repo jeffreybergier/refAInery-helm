@@ -8,12 +8,13 @@
 
 typedef struct SDL_Window SDL_Window;
 typedef struct SDL_Renderer SDL_Renderer;
-/* Storage owns the token and immutable, absolute filesystem path until release.
- * The path must keep naming this exact complete file until the decoder detaches,
- * even after removal from the storage index. No file:// or remote URL strings. */
+/* Storage owns the exact complete file or immutable bytes until release.
+ * Exactly one of path/memory is set. A path is absolute (never a URL);
+ * memory contains copy.bytes bytes. Removal cannot invalidate a live lease. */
 typedef struct {
   const char *path;
   void *token;
+  const unsigned char *memory;
 } RFIOSMediaLease;
 
 typedef struct {
@@ -21,7 +22,7 @@ typedef struct {
    * exact copy atomically (including length/revision) and refuses new leases
    * after deletion. No network or partial file. Inputs are borrowed for the call. */
   RFMediaResult (*acquire)(const char *, const RFMediaCopy *, RFIOSMediaLease *);
-  /* Any thread, nonblocking (defer filesystem cleanup if needed). Must not
+  /* Any thread, without filesystem I/O (defer cleanup if needed). Must not
    * need the app/worker to remain alive after session shutdown. */
   void (*release)(RFIOSMediaLease *);
 } RFIOSMediaFiles;

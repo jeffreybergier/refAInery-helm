@@ -24,4 +24,10 @@ static inline int rf_ios_media_has_started(int64_t anchor, int64_t actual, doubl
   return anchor >= 0 && actual > anchor && rate > 0;
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=line, role=Implementation)
+static inline int rf_ios_podcast_advanced(int64_t anchor, int64_t actual)
+{
+  return anchor >= 0 && actual > anchor;
+}
+
 #endif

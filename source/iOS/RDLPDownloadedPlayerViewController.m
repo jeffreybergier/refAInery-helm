@@ -1,7 +1,12 @@
 #import "RDLPDownloadedPlayerViewController.h"
 #import <QuartzCore/QuartzCore.h>
 #include "media_sample.h"
+#include "media_mp3.h"
+#include <dispatch/dispatch.h>
 #include <float.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* Selector-based AVAudioSession fallback for iOS 5. Use the weak-imported
  * notification only if its data symbol exists on the running system. */
@@ -48,18 +53,182 @@ static void enqueue_main(id target, SEL selector, id object)
   RFMediaResult result;
   RFIOSMediaLease lease;
   void (*relinquish)(RFIOSMediaLease *);
+  NSData *legacyFile;
+  size_t legacyOffset;
 }
 @end
 @implementation RFLocalResolution
 - (void)dealloc
 {
+  [legacyFile release];
   if (result == RF_MEDIA_OK) relinquish(&lease);
   [super dealloc];
 }
 @end
 
+// @relation(RF-SW-HELM-POD-002, RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+static NSString *memory_audio_type(const char *mime)
+{
+  return !strcmp(mime, "audio/mpeg") ? @"public.mp3" :
+         !strcmp(mime, "audio/mp4") ? @"public.mpeg-4-audio" :
+         !strcmp(mime, "audio/aac") ? @"public.aac-audio" :
+         !strcmp(mime, "audio/wav") ? @"com.microsoft.waveform-audio" :
+         !strcmp(mime, "audio/flac") ? @"org.xiph.flac" : nil;
+}
+
+/* The resolution owns both leased bytes and any mapped file. Keep it
+ * alive as long as even a decoder-retained NSData view needs those bytes. */
+static const void *retain_memory_lease(const void *lease) { return [(id)lease retain]; }
+static void release_memory_lease(const void *lease) { [(id)lease release]; }
+static void defer_memory_free(void *bytes, void *lease) { (void)bytes; (void)lease; }
+
+static CFDataRef new_memory_data(RFLocalResolution *local, const unsigned char *bytes,
+                                CFIndex length) CF_RETURNS_RETAINED;
+static CFDataRef new_memory_data(RFLocalResolution *local, const unsigned char *bytes,
+                                CFIndex length)
+{
+  CFAllocatorContext context = { .info = local, .retain = retain_memory_lease,
+    .release = release_memory_lease, .deallocate = defer_memory_free };
+  CFAllocatorRef owner = CFAllocatorCreate(NULL, &context);
+  if (!owner) return NULL;
+  CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, length, owner);
+  CFRelease(owner);
+  return data;
+}
+
+static NSURL *lease_url(RFLocalResolution *local)
+{
+  const char *path = local->lease.path;
+  if (local->lease.memory || !path || path[0] != '/') return nil;
+  NSString *filename = [NSString stringWithUTF8String:path];
+  return filename ? [NSURL fileURLWithPath:filename isDirectory:NO] : nil;
+}
+
+static void inspect_legacy_mp3(RFLocalResolution *local, uint64_t length)
+{
+  /* Map on the lease queue, never rewrite the retained file or create a
+   * second copy. If mapping is unavailable use the normal AVPlayer path. */
+  if (length > LONG_MAX) return;
+  NSURL *url = lease_url(local);
+  if (!url) return;
+  NSData *file = [[NSData alloc] initWithContentsOfURL:url options:NSDataReadingMappedAlways error:NULL];
+  if ([file length] == length)
+    local->legacyOffset = rf_ios_mp3_legacy_offset([file bytes], [file length]);
+  if (local->legacyOffset) local->legacyFile = file;
+  else [file release];
+}
+
+@protocol RFMemoryLoadRuntime
+- (BOOL)requestsAllDataToEndOfResource; /* optional on modern iOS */
+@end
+
+@interface RFMemoryAudio : NSObject <AVAssetResourceLoaderDelegate> {
+  RFLocalResolution *local_;
+  NSUInteger length_;
+  NSString *type_;
+}
+- (id)initWithLocal:(RFLocalResolution *)local length:(NSUInteger)length type:(NSString *)type;
+@end
+
+/* Use the resource loader and time pitch only when the iOS 7 selectors
+ * exist. Older devices open leased bytes with AVAudioPlayer instead. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability"
+static BOOL memory_playback_available(void)
+{
+  return [NSClassFromString(@"AVAssetResourceLoadingRequest")
+      instancesRespondToSelector:@selector(contentInformationRequest)] &&
+    [NSData instancesRespondToSelector:@selector(initWithBytesNoCopy:length:deallocator:)];
+}
+
+static void podcast_time_pitch(AVPlayerItem *item)
+{
+  if ([item respondsToSelector:@selector(setAudioTimePitchAlgorithm:)])
+    [item setAudioTimePitchAlgorithm:AVAudioTimePitchAlgorithmTimeDomain];
+}
+
+@implementation RFMemoryAudio
+- (id)initWithLocal:(RFLocalResolution *)local length:(NSUInteger)length type:(NSString *)type
+{
+  self = [super init];
+  if (self) {
+    type_ = [type copy];
+    length_ = length;
+    local_ = [local retain];
+  }
+  return self;
+}
+
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)loader
+    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request
+{
+  (void)loader;
+  if (![[[request request] URL] isEqual:[NSURL URLWithString:@"helm-podcast://memory/episode"]])
+    return NO;
+  AVAssetResourceLoadingContentInformationRequest *info = [request contentInformationRequest];
+  [info setContentType:type_];
+  [info setContentLength:(long long)length_];
+  [info setByteRangeAccessSupported:YES];
+  AVAssetResourceLoadingDataRequest *bytes = [request dataRequest];
+  if (bytes) {
+    long long requested = [bytes requestedOffset], current = [bytes currentOffset];
+    long long at = current > requested ? current : requested;
+    NSInteger count = [bytes requestedLength];
+    if (requested < 0 || at > (long long)length_ || count < 0) return NO;
+    long long left = (long long)length_ - at;
+    BOOL all = [bytes respondsToSelector:@selector(requestsAllDataToEndOfResource)] &&
+        [(id<RFMemoryLoadRuntime>)bytes requestsAllDataToEndOfResource];
+    long long remaining = count - (at - requested);
+    if (!all && remaining < left) left = remaining;
+    if (left > 0) {
+      /* AVFoundation can retain a response buffer past detach. Keep its
+       * backing lease alive until the last NSData view is done. MRC does
+       * not retain a __block object when copying the deallocator. */
+      __block RFLocalResolution *owner = [local_ retain];
+      NSData *data = [[NSData alloc] initWithBytesNoCopy:(void *)(owner->lease.memory + at)
+          length:(NSUInteger)left deallocator:^(void *unused, NSUInteger length) {
+        (void)unused; (void)length;
+        [owner release];
+        owner = nil;
+      }];
+      if (!data) { [owner release]; return NO; }
+      [bytes respondWithData:data];
+      [data release];
+    }
+  }
+  [request finishLoading];
+  return YES;
+}
+- (void)dealloc
+{
+  [type_ release];
+  [local_ release];
+  [super dealloc];
+}
+@end
+
+static AVURLAsset *local_asset(NSURL *url, RFMemoryAudio *memory, BOOL precise)
+{
+  AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{
+    AVURLAssetReferenceRestrictionsKey: @(AVAssetReferenceRestrictionForbidAll),
+    AVURLAssetPreferPreciseDurationAndTimingKey: @(precise)
+  }];
+  if (memory) [[asset resourceLoader] setDelegate:memory queue:dispatch_get_main_queue()];
+  return asset;
+}
+
+static void detach_memory_loader(AVURLAsset *asset)
+{
+  [[asset resourceLoader] setDelegate:nil queue:NULL];
+}
+#pragma clang diagnostic pop
+// @relation(RF-SW-HELM-POD-002, RF-SW-HELM-POD-003, scope=range_end)
+
 typedef enum { Resolving, Preparing, InitialSeek, Ready, Terminal } RFLoadPhase;
 typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
+
+@interface RDLPDownloadedPlayerViewController () <AVAudioPlayerDelegate>
+@end
 
 @implementation RDLPDownloadedPlayerViewController {
   uint64_t loadID_, serial_;
@@ -69,13 +238,15 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   RFMediaPlayerEventFn event_;
   void *context_;
   RFLocalResolution *local_;
+  RFMemoryAudio *memory_;
+  AVAudioPlayer *legacyAudio_;
   AVPlayerItem *item_;
   AVPlayer *player_;
   NSTimer *timer_;
   RFLoadPhase phase_;
   RFPendingControl pending_;
-  BOOL activeAudio_, interrupted_, wantsPlay_;
-  int64_t initial_, seekTarget_, anchor_;
+  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_;
+  int64_t initial_, seekTarget_, anchor_, endAnchor_;
   int64_t lastPosition_, lastDuration_;
   float selectedRate_;
   CFTimeInterval deadline_, lastSample_;
@@ -90,6 +261,8 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   if (self) {
     loadID_ = loadID;
     copy_ = *copy;
+    podcast_ = !strcmp(copy->item.scope, "podcast");
+    endAnchor_ = -1;
     initial_ = start;
     profile_ = [profile copy];
     files_ = *files;
@@ -105,16 +278,37 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 - (AVPlayer *)player { return player_; }
 - (int64_t)position
 {
+  if (legacyAudio_) return rf_ios_media_ms([legacyAudio_ currentTime]);
   return item_ ? rf_ios_media_ms(CMTimeGetSeconds([item_ currentTime])) : -1;
 }
 - (int64_t)duration
 {
+  if (legacyAudio_) return rf_ios_media_ms([legacyAudio_ duration]);
   return item_ ? rf_ios_media_ms(CMTimeGetSeconds([item_ duration])) : -1;
+}
+
+- (float)playingRate
+{
+  if (legacyAudio_) return [legacyAudio_ isPlaying] ? [legacyAudio_ rate] : 0;
+  return [player_ rate];
+}
+
+- (BOOL)setRunning:(BOOL)play
+{
+  if (!play) {
+    [legacyAudio_ pause];
+    [player_ pause];
+  } else if (legacyAudio_) {
+    return [legacyAudio_ play];
+  } else {
+    [player_ setRate:selectedRate_];
+  }
+  return YES;
 }
 
 - (RFMediaPlayerEvent)event:(RFMediaEventKind)kind serial:(uint64_t)serial
 {
-  float actualRate = [player_ rate];
+  float actualRate = [self playingRate];
   RFMediaPlayerEvent value = { .kind = kind, .load_id = loadID_, .serial = serial,
     .position_ms = [self position], .duration_ms = [self duration],
     .rate = actualRate > 0 ? actualRate : selectedRate_ };
@@ -155,10 +349,13 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   // @relation(RF-SW-MEDIA-HELM-023, scope=line, role=Implementation)
   RFMediaPlayerEvent value = [self event:kind serial:serial];
   value.error = error;
+  /* AVAudioPlayer can reset currentTime at EOF. Only its successful end
+   * delegate callback permits us to substitute the decoded duration. */
+  if (legacyAudio_ && kind == RF_MEDIA_ENDED) value.position_ms = value.duration_ms;
   phase_ = Terminal;
   wantsPlay_ = NO;
   [self stopTimer];
-  [player_ pause];
+  [self setRunning:NO];
   [item_ cancelPendingSeeks];
   [self emit:value];
 }
@@ -171,6 +368,8 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   if (local) {
     local->relinquish = files_.release;
     local->result = files_.acquire([profile_ UTF8String], &copy_, &local->lease);
+    if (local->result == RF_MEDIA_OK && podcast_ && !strcmp(copy_.mime, "audio/mpeg") &&
+        !memory_playback_available()) inspect_legacy_mp3(local, copy_.bytes);
     [self performSelectorOnMainThread:@selector(resolved:) withObject:local
                         waitUntilDone:NO modes:@[NSRunLoopCommonModes]];
     [local release];
@@ -192,6 +391,27 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   [op release];
 }
 
+// @relation(RF-SW-HELM-POD-002, RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+- (RFMediaResult)openLegacy:(RFLocalResolution *)local bytes:(const unsigned char *)bytes
+                   skipping:(size_t)offset
+{
+  CFDataRef data = new_memory_data(local, bytes + offset, (CFIndex)(copy_.bytes - offset));
+  if (!data) return RF_MEDIA_NOMEM;
+  legacyAudio_ = [[AVAudioPlayer alloc] initWithData:(NSData *)data error:NULL];
+  CFRelease(data);
+  if (!legacyAudio_ || [self duration] <= 0) {
+    [legacyAudio_ release]; legacyAudio_ = nil;
+    return RF_MEDIA_CORRUPT;
+  }
+  /* Configure speed before play prepares the engine. Do not warm up audio
+   * at READY: the shared session alone decides when to activate and play. */
+  [legacyAudio_ setEnableRate:YES];
+  [legacyAudio_ setDelegate:self];
+  return RF_MEDIA_OK;
+}
+
+// @relation(RF-SW-HELM-POD-002, RF-SW-HELM-POD-003, scope=range_end)
+
 // @relation(RF-SW-MEDIA-HELM-014, scope=range_start, role=Implementation)
 - (void)resolved:(RFLocalResolution *)local
 {
@@ -200,29 +420,59 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     [self finish:RF_MEDIA_FAILED error:(local->result < 0 ? local->result : RF_MEDIA_IO) serial:0];
     return;
   }
-  const char *path = local->lease.path;
-  NSString *filename = path && path[0] == '/' ? [NSString stringWithUTF8String:path] : nil;
-  if (!filename) {
+  NSURL *url = nil;
+  if (podcast_ && !local->lease.path && local->lease.memory &&
+      !strcmp(copy_.representation.scope, "podcast-stream")) {
+    NSString *type = memory_audio_type(copy_.mime);
+    if (!type || !copy_.bytes || copy_.bytes > RF_PODCAST_STREAM_MAX) {
+      [self finish:RF_MEDIA_FAILED error:RF_MEDIA_UNSUPPORTED serial:0];
+      return;
+    }
+    if (memory_playback_available()) {
+      memory_ = [[RFMemoryAudio alloc] initWithLocal:local length:(NSUInteger)copy_.bytes type:type];
+      if (!memory_) {
+        [self finish:RF_MEDIA_FAILED error:RF_MEDIA_NOMEM serial:0];
+        return;
+      }
+      url = [NSURL URLWithString:@"helm-podcast://memory/episode"];
+    } else {
+      size_t offset = !strcmp(copy_.mime, "audio/mpeg") ?
+        rf_ios_mp3_legacy_offset(local->lease.memory, (size_t)copy_.bytes) : 0;
+      RFMediaResult result = [self openLegacy:local bytes:local->lease.memory skipping:offset];
+      if (result != RF_MEDIA_OK) {
+        [self finish:RF_MEDIA_FAILED error:result serial:0];
+        return;
+      }
+    }
+  } else {
+    if (local->legacyFile)
+      (void)[self openLegacy:local bytes:[local->legacyFile bytes] skipping:local->legacyOffset];
+    if (!legacyAudio_) url = lease_url(local);
+  }
+  if (!url && !legacyAudio_) {
     [self finish:RF_MEDIA_FAILED error:RF_MEDIA_CORRUPT serial:0];
     return;
   }
   local_ = [local retain];
-  NSURL *url = [NSURL fileURLWithPath:filename isDirectory:NO];
-  AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{
-    AVURLAssetReferenceRestrictionsKey: @(AVAssetReferenceRestrictionForbidAll)
-  }];
-  item_ = asset ? [[AVPlayerItem alloc] initWithAsset:asset] : nil;
-  player_ = item_ ? [[AVPlayer alloc] initWithPlayerItem:item_] : nil;
-  if (!player_ || !item_) {
-    [self finish:RF_MEDIA_FAILED error:RF_MEDIA_NOMEM serial:0];
-    return;
-  }
-  [player_ setActionAtItemEnd:AVPlayerActionAtItemEndPause];
   NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-  [center addObserver:self selector:@selector(itemNotification:)
-                 name:AVPlayerItemDidPlayToEndTimeNotification object:item_];
-  [center addObserver:self selector:@selector(itemNotification:)
-                 name:AVPlayerItemFailedToPlayToEndTimeNotification object:item_];
+  if (url) {
+    /* Legacy AVPlayerItem can underestimate MP3 duration and clamp valid
+     * seeks. Ask the local decoder for an accurate timeline, not RSS time. */
+    BOOL precise = podcast_ && [url isFileURL] && !strcmp(copy_.mime, "audio/mpeg");
+    AVURLAsset *asset = local_asset(url, memory_, precise);
+    item_ = asset ? [[AVPlayerItem alloc] initWithAsset:asset] : nil;
+    player_ = item_ ? [[AVPlayer alloc] initWithPlayerItem:item_] : nil;
+    if (!player_ || !item_) {
+      [self finish:RF_MEDIA_FAILED error:RF_MEDIA_NOMEM serial:0];
+      return;
+    }
+    if (podcast_) podcast_time_pitch(item_);
+    [player_ setActionAtItemEnd:AVPlayerActionAtItemEndPause];
+    [center addObserver:self selector:@selector(itemNotification:)
+                   name:AVPlayerItemDidPlayToEndTimeNotification object:item_];
+    [center addObserver:self selector:@selector(itemNotification:)
+                   name:AVPlayerItemFailedToPlayToEndTimeNotification object:item_];
+  }
   NSString *name = interruption_name();
   if (name) [center addObserver:self selector:@selector(interruption:)
                            name:name object:[AVAudioSession sharedInstance]];
@@ -250,8 +500,36 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
     return;
   }
-  if (phase_ != Ready || !wantsPlay_ || pending_ == Seeking || interrupted_) return;
-  int64_t position = [self position];
+  [self confirmEndAt:[self position]];
+}
+
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)audio successfully:(BOOL)success
+{
+  enqueue_main(self, success ? @selector(deliverLegacyEnd:) : @selector(deliverLegacyFailure:), audio);
+}
+
+- (void)audioPlayerDecodeErrorDidOccur:(AVAudioPlayer *)audio error:(NSError *)error
+{
+  (void)error;
+  enqueue_main(self, @selector(deliverLegacyFailure:), audio);
+}
+
+- (void)deliverLegacyFailure:(AVAudioPlayer *)audio
+{
+  if (audio == legacyAudio_) [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
+}
+
+- (void)deliverLegacyEnd:(AVAudioPlayer *)audio
+{
+  /* A queued end cannot complete an item that has since resumed playing. */
+  if (audio == legacyAudio_ && ![audio isPlaying]) [self confirmEndAt:[self duration]];
+}
+
+- (void)confirmEndAt:(int64_t)position
+{
+  if (!event_ || phase_ != Ready || !wantsPlay_ || pending_ == Seeking || interrupted_) return;
+  if (podcast_ && !rf_ios_podcast_advanced(endAnchor_, position)) return;
   if (pending_ == Playing && (anchor_ < 0 || position <= anchor_)) return;
   /* Short items can reach EOF before the first timer sample. The actual end
    * and advanced playhead confirm that PLAY, even though rate is now zero. */
@@ -267,21 +545,32 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     [self finish:RF_MEDIA_ENDED error:RF_MEDIA_OK serial:0];
   [self release];
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 - (void)beginSeek:(int64_t)target
 {
   int64_t duration = [self duration];
-  CMTime time = CMTimeMake(target, 1000);
-  if (duration >= 0 && target >= duration) {
-    target = duration;
-    time = [item_ duration];
-  }
-  seekTarget_ = target;
+  BOOL atEnd = duration >= 0 && target >= duration;
+  seekTarget_ = atEnd ? duration : target;
   deadline_ = CACurrentMediaTime() + 10;
   if (rf_ios_media_seek_reached([self position], seekTarget_)) return;
-  /* Legacy path does not require Blocks. The one outstanding seek is
-   * acknowledged only after the paused engine reports the target time. */
-  [item_ seekToTime:time toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+  /* Acknowledge only after the paused engine reports the target time. */
+  if (legacyAudio_) {
+    [legacyAudio_ setCurrentTime:atEnd ? [legacyAudio_ duration] : target / 1000.0];
+  } else {
+    CMTime time = atEnd ? [item_ duration] : CMTimeMake(target, 1000);
+    [item_ seekToTime:time toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+  }
+}
+
+- (BOOL)seekReached:(int64_t)position
+{
+  if (rf_ios_media_seek_reached(position, seekTarget_)) return YES;
+  /* AVAudioPlayer can round either way to an MP3 packet (up to 72 ms
+   * at 8 kHz). Publish the actual sample and keep start and EOF strict. */
+  return legacyAudio_ && !strcmp(copy_.mime, "audio/mpeg") &&
+    seekTarget_ > 0 && seekTarget_ < [self duration] && position >= 0 &&
+    llabs(position - seekTarget_) <= 72;
 }
 
 - (void)sample:(NSTimer *)timer
@@ -293,12 +582,12 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     return;
   }
   CFTimeInterval now = CACurrentMediaTime();
-  if (phase_ == Preparing && [item_ status] == AVPlayerItemStatusReadyToPlay) {
+  if (phase_ == Preparing && (legacyAudio_ || [item_ status] == AVPlayerItemStatusReadyToPlay)) {
     phase_ = InitialSeek;
     [self beginSeek:initial_];
   }
   int64_t position = [self position];
-  if (phase_ == InitialSeek && rf_ios_media_seek_reached(position, seekTarget_)) {
+  if (phase_ == InitialSeek && [self seekReached:position]) {
     phase_ = Ready;
     [self emit:[self event:RF_MEDIA_READY serial:0]];
     return;
@@ -309,7 +598,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   }
 
   RFMediaEventKind kind = RF_MEDIA_POSITION;
-  float actualRate = [player_ rate];
+  float actualRate = [self playingRate];
   switch (pending_) {
   case Playing:
     if (!rf_ios_media_has_started(anchor_, position, actualRate)) goto waiting;
@@ -320,13 +609,20 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     kind = RF_MEDIA_PAUSED;
     break;
   case Seeking:
-    if (!rf_ios_media_seek_reached(position, seekTarget_)) goto waiting;
-    if (wantsPlay_ && !interrupted_) [player_ setRate:selectedRate_];
+    if (![self seekReached:position]) goto waiting;
+    /* At EOF AVAudioPlayer can wrap on play; leave it paused so the
+     * session can handle a seek to the end without completing the episode. */
+    if (wantsPlay_ && !interrupted_ && (!legacyAudio_ || seekTarget_ < [self duration]) &&
+        ![self setRunning:YES]) {
+      [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
+      return;
+    }
     break;
   case Rating:
     if (wantsPlay_ && actualRate != selectedRate_) goto waiting;
     break;
   case NoCommand:
+    if (legacyAudio_ && wantsPlay_ && !actualRate) return; /* await end/interruption callback */
     if (now - lastSample_ < 0.5 ||
         (position == lastPosition_ && [self duration] == lastDuration_)) return;
     lastSample_ = now;
@@ -346,6 +642,7 @@ waiting:
   if (now >= deadline_) [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 - (BOOL)activateAudio:(RFIOSMediaAudioLifetime *)lifetime
 {
   AVAudioSession *audio = [AVAudioSession sharedInstance];
@@ -359,6 +656,7 @@ waiting:
   rf_ios_media_audio_acquired(lifetime);
   return YES;
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 - (RFMediaResult)control:(const RFMediaCommand *)command serial:(uint64_t)serial
                    audio:(RFIOSMediaAudioLifetime *)audio
@@ -370,30 +668,44 @@ waiting:
     if (interrupted_) return RF_MEDIA_BUSY;
     anchor_ = [self position];
     if (anchor_ < 0) return RF_MEDIA_BUSY;
-    if (![self activateAudio:audio]) return RF_MEDIA_IO;
+    if (legacyAudio_ && anchor_ >= [self duration]) return RF_MEDIA_BUSY;
+    if (![self activateAudio:audio] || ![self setRunning:YES]) return RF_MEDIA_IO;
+    endAnchor_ = anchor_;
     wantsPlay_ = YES;
     pending_ = Playing;
-    [player_ setRate:selectedRate_];
     break;
   case RF_MEDIA_PAUSE:
     wantsPlay_ = NO;
     if (pending_ == Seeking) [item_ cancelPendingSeeks];
     pending_ = Pausing;
-    [player_ pause];
+    [self setRunning:NO];
     break;
   case RF_MEDIA_SEEK:
     if (command->position_ms < 0) return RF_MEDIA_INVALID;
     pending_ = Seeking;
-    [player_ pause];
+    [self setRunning:NO];
     [self beginSeek:command->position_ms];
+    endAnchor_ = seekTarget_;
     break;
   case RF_MEDIA_RATE: {
     if (!isfinite(command->rate) || command->rate < FLT_MIN || command->rate > FLT_MAX)
       return RF_MEDIA_INVALID;
     float rate = (float)command->rate;
-    if (rate > 1 && ![item_ canPlayFastForward]) return RF_MEDIA_UNSUPPORTED;
-    if (rate < 1 && (![item_ respondsToSelector:@selector(canPlaySlowForward)] ||
-                     ![(id<RFSlowPlaybackItem>)item_ canPlaySlowForward])) return RF_MEDIA_UNSUPPORTED;
+    if (podcast_ && (command->rate < 0.5 || command->rate > 3)) return RF_MEDIA_INVALID;
+    if (legacyAudio_) {
+      /* AVAudioPlayer documents 0.5–2x, not the full AVPlayer pitch range.
+       * Do not acknowledge a speed the decoder rejected or clamped. */
+      if (command->rate > 2) return RF_MEDIA_UNSUPPORTED;
+      [legacyAudio_ setRate:rate];
+      if ([legacyAudio_ rate] != rate) {
+        [legacyAudio_ setRate:selectedRate_];
+        return RF_MEDIA_UNSUPPORTED;
+      }
+    } else if (!podcast_ || ![item_ respondsToSelector:@selector(setAudioTimePitchAlgorithm:)]) {
+      if (rate > 1 && ![item_ canPlayFastForward]) return RF_MEDIA_UNSUPPORTED;
+      if (rate < 1 && (![item_ respondsToSelector:@selector(canPlaySlowForward)] ||
+                       ![(id<RFSlowPlaybackItem>)item_ canPlaySlowForward])) return RF_MEDIA_UNSUPPORTED;
+    }
     selectedRate_ = rate;
     if (!wantsPlay_ || interrupted_) {
       /* A paused speed selection is complete, but the acknowledgement still
@@ -404,7 +716,7 @@ waiting:
       return RF_MEDIA_OK;
     }
     pending_ = Rating;
-    [player_ setRate:selectedRate_];
+    [player_ setRate:selectedRate_]; /* legacyAudio_ already read back above */
     break;
   }
   default: return RF_MEDIA_INVALID;
@@ -414,6 +726,7 @@ waiting:
   return RF_MEDIA_OK;
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 // @relation(RF-SW-MEDIA-HELM-024, scope=range_start, role=Implementation)
 // @relation(RF-SW-MEDIA-HELM-026, scope=range_start, role=Implementation)
 - (void)interruption:(NSNotification *)note
@@ -445,7 +758,7 @@ waiting:
     if (pending_ == Seeking) [item_ cancelPendingSeeks];
     pending_ = NoCommand;
     serial_ = 0;
-    [player_ pause];
+    [self setRunning:NO];
   } else value.may_resume = [state boolValue];
   /* The session alone decides whether to request a new PLAY. */
   [self emit:value];
@@ -463,7 +776,12 @@ waiting:
   [item_ cancelPendingSeeks];
   [player_ replaceCurrentItemWithPlayerItem:nil];
   [player_ release]; player_ = nil;
+  if (memory_) detach_memory_loader((AVURLAsset *)[item_ asset]);
   [item_ release]; item_ = nil;
+  [memory_ release]; memory_ = nil;
+  [legacyAudio_ setDelegate:nil];
+  [legacyAudio_ stop];
+  [legacyAudio_ release]; legacyAudio_ = nil;
   [local_ release]; local_ = nil;
   if (activeAudio_) {
     AVAudioSession *audio = [AVAudioSession sharedInstance];
@@ -471,6 +789,7 @@ waiting:
     activeAudio_ = NO;
   }
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 - (void)dealloc
 {

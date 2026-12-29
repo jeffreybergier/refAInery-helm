@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "media_sample.h"
+#include "podcast_network.h"
 #include "window.h"
 
 static UIView *mountedHost;
@@ -70,13 +71,14 @@ RFMediaResult rf_ios_media_mount(SDL_Window *window, SDL_Renderer *renderer,
 enum { RFToggle = -1 };
 
 // @relation(RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
-@interface RFMediaRemoteTarget : UIView {
+@interface RFMediaRemoteTarget : NSObject {
   RFIOSMediaBridge *bridge_; /* only read or cleared on the main thread */
   uint64_t loadID_;
   id center_;
   BOOL legacy_;
 }
-- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID host:(UIView *)host;
+- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID;
+- (BOOL)acceptLegacyEvent:(UIEvent *)input;
 - (void)update:(const RFMediaNow *)now;
 - (void)invalidate;
 @end
@@ -96,7 +98,7 @@ enum { RFToggle = -1 };
   RFMediaSurface surface;
   RFMediaNow now;
   RFIOSMediaAudioLifetime audio;
-  BOOL foreground, active, picture, audioOnly, fullscreen, fill;
+  BOOL foreground, active, picture, podcast, audioOnly, fullscreen, fill;
 }
 - (void)updateSurface;
 - (void)clearNow;
@@ -116,10 +118,11 @@ enum { RFToggle = -1 };
 
 typedef struct { int kind; int64_t position; } RFSystemCommand;
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 @implementation RFMediaRemoteTarget
-- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID host:(UIView *)host
+- (id)initWithBridge:(RFIOSMediaBridge *)bridge loadID:(uint64_t)loadID
 {
-  self = [super initWithFrame:CGRectZero];
+  self = [super init];
   if (!self) return nil;
   bridge_ = bridge;
   loadID_ = loadID;
@@ -132,11 +135,8 @@ typedef struct { int kind; int64_t position; } RFSystemCommand;
     RF_SYSTEM_COMMANDS(REGISTER)
 #undef REGISTER
   } else {
-    /* iOS 5–7.0 delivers the supported UIEvent subtypes via the responder chain. */
     legacy_ = YES;
-    [host addSubview:self];
     [[UIApplication sharedApplication] beginReceivingRemoteControlEvents];
-    [self becomeFirstResponder];
   }
   return self;
 }
@@ -152,8 +152,6 @@ typedef struct { int kind; int64_t position; } RFSystemCommand;
          [command respondsToSelector:@selector(setEnabled:)] ? command : nil;
 }
 
-- (BOOL)canBecomeFirstResponder { return YES; }
-
 - (void)update:(const RFMediaNow *)now
 {
 #define ENABLE(command, handler, kind, enabled) \
@@ -166,10 +164,8 @@ typedef struct { int kind; int64_t position; } RFSystemCommand;
 {
   bridge_ = nil;
   if (legacy_) {
-    [self resignFirstResponder];
-    [[UIApplication sharedApplication] endReceivingRemoteControlEvents];
-    [self removeFromSuperview];
     legacy_ = NO;
+    [[UIApplication sharedApplication] endReceivingRemoteControlEvents];
   }
 #define REMOVE(command, handler, kind, enabled) do { \
   id<RFMediaRemoteRuntime> target = [self commandNamed:@#command]; \
@@ -216,9 +212,9 @@ RF_SYSTEM_COMMANDS(HANDLER)
 #pragma clang diagnostic pop
 #undef HANDLER
 
-- (void)remoteControlReceivedWithEvent:(UIEvent *)input
+- (BOOL)acceptLegacyEvent:(UIEvent *)input
 {
-  if ([input type] != UIEventTypeRemoteControl) return;
+  if (!legacy_ || [input type] != UIEventTypeRemoteControl) return NO;
   int kind;
   switch ([input subtype]) {
   case UIEventSubtypeRemoteControlPlay: kind = RF_MEDIA_PLAY; break;
@@ -227,11 +223,13 @@ RF_SYSTEM_COMMANDS(HANDLER)
   case UIEventSubtypeRemoteControlStop: kind = RF_MEDIA_STOP; break;
   case UIEventSubtypeRemoteControlPreviousTrack: kind = RF_MEDIA_PREV; break;
   case UIEventSubtypeRemoteControlNextTrack: kind = RF_MEDIA_NEXT; break;
-  default: return;
+  default: return NO;
   }
   [self enqueue:(RFSystemCommand){kind, -1}];
+  return YES;
 }
 @end
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 // @relation(RF-SW-MEDIA-HELM-025, scope=range_end)
 
 @implementation RFIOSMediaBridge
@@ -255,7 +253,7 @@ RF_SYSTEM_COMMANDS(HANDLER)
   CGRect bounds = [host bounds];
   CGRect frame = CGRectZero;
   int w = 0, h = 0;
-  if (load && picture && foreground && active && !audioOnly && surface.visible &&
+  if (load && picture && foreground && active && !podcast && !audioOnly && surface.visible &&
       surface.w > 0 && surface.h > 0) {
     if (fullscreen) frame = bounds;
     else if (!renderer || (SDL_GetRendererOutputSize(renderer, &w, &h) == 0 && w > 0 && h > 0)) {
@@ -304,6 +302,7 @@ RF_SYSTEM_COMMANDS(HANDLER)
   [self remote:RF_MEDIA_FULLSCREEN position:-1 loadID:[load loadID]];
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 - (void)remote:(int)kind position:(int64_t)position loadID:(uint64_t)loadID
 {
   if (!event || !loadID || loadID != [load loadID]) return;
@@ -382,6 +381,7 @@ static void deactivate_audio(void *context)
   }
 }
 // @relation(RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-024, scope=range_end)
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 - (void)dealloc
 {
@@ -393,6 +393,25 @@ static void deactivate_audio(void *context)
 
 struct RFMediaPlayer { RFIOSMediaBridge *bridge; };
 
+/* SDL starts this UIApplication subclass on iOS. Legacy transport must
+ * not depend on a player view retaining first responder while a native
+ * editor has focus or UIKit takes the window off-screen. Normal input and
+ * modern MPRemoteCommandCenter events keep their existing routes. */
+@interface RFMediaApplication : UIApplication
+@end
+@implementation RFMediaApplication
+- (void)sendEvent:(UIEvent *)event
+{
+  if (activePlayer && [activePlayer->bridge->remote acceptLegacyEvent:event]) return;
+  [super sendEvent:event];
+}
+- (void)remoteControlReceivedWithEvent:(UIEvent *)event
+{
+  if (activePlayer && [activePlayer->bridge->remote acceptLegacyEvent:event]) return;
+  [super remoteControlReceivedWithEvent:event];
+}
+@end
+
 static void player_event(void *context, const RFMediaPlayerEvent *value)
 {
   RFIOSMediaBridge *bridge = context;
@@ -401,8 +420,11 @@ static void player_event(void *context, const RFMediaPlayerEvent *value)
     bridge->picture = value->kind == RF_MEDIA_READY;
     [bridge updateSurface];
   }
+  /* Shared policy can unload synchronously or install a new load. */
+  [bridge retain];
   RFMediaPlayerEventFn sink = bridge->event;
   sink(bridge->context, value);
+  [bridge release];
 }
 
 RFMediaResult rf_media_player_open(RFMediaPlayer **out, RFMediaPlayerEventFn event, void *context)
@@ -458,6 +480,8 @@ RFMediaResult rf_media_player_load(RFMediaPlayer *player, uint64_t loadID,
   if (!load) return RF_MEDIA_NOMEM;
   [bridge unload];
   bridge->load = load;
+  // @relation(RF-SW-HELM-POD-003, scope=line, role=Implementation)
+  bridge->podcast = !strcmp(copy->item.scope, "podcast");
   [bridge updateSurface];
   [load prepareOnQueue:leaseQueue];
   return RF_MEDIA_OK;
@@ -471,7 +495,10 @@ RFMediaResult rf_media_player_control(RFMediaPlayer *player, uint64_t loadID,
   if (loadID != [bridge->load loadID]) return RF_MEDIA_STALE;
   switch (command->kind) {
   case RF_MEDIA_AUDIO_ONLY: bridge->audioOnly = command->enabled != 0; break;
-  case RF_MEDIA_FULLSCREEN: bridge->fullscreen = command->enabled != 0; break;
+  case RF_MEDIA_FULLSCREEN:
+    if (bridge->podcast && command->enabled) return RF_MEDIA_UNSUPPORTED;
+    bridge->fullscreen = command->enabled != 0;
+    break;
   case RF_MEDIA_FILL: bridge->fill = command->enabled != 0; break;
   case RF_MEDIA_PLAY: case RF_MEDIA_PAUSE: case RF_MEDIA_SEEK: case RF_MEDIA_RATE:
     return [bridge->load control:command serial:serial audio:&bridge->audio];
@@ -494,6 +521,7 @@ static void set_string(NSMutableDictionary *info, NSString *key, const char *tex
 }
 
 // @relation(RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 void rf_media_player_now(RFMediaPlayer *player, const RFMediaNow *now)
 {
   RFIOSMediaBridge *bridge = player->bridge;
@@ -521,9 +549,10 @@ void rf_media_player_now(RFMediaPlayer *player, const RFMediaNow *now)
   [[MPNowPlayingInfoCenter defaultCenter] setNowPlayingInfo:info];
   [info release];
   if (!bridge->remote) bridge->remote = [[RFMediaRemoteTarget alloc]
-    initWithBridge:bridge loadID:now->load_id host:bridge->host];
+    initWithBridge:bridge loadID:now->load_id];
   [bridge->remote update:now];
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 static MPMediaItemArtwork *newArtwork(const unsigned char *rgba,int w,int h)
 {
@@ -570,11 +599,14 @@ void rf_media_platform_artwork(unsigned slot,const RFMediaKey *key,const unsigne
 }
 // @relation(RF-SW-MEDIA-HELM-025, scope=range_end)
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 void rf_media_player_foreground(RFMediaPlayer *player, int foreground)
 {
+  /* Hide the surface without stopping the shared audio transport. */
   player->bridge->foreground = foreground != 0;
   [player->bridge updateSurface];
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 void rf_media_player_unload(RFMediaPlayer *player, uint64_t loadID)
 {

@@ -1,5 +1,6 @@
 #include "media_sample.h"
 #include "media_audio_lifetime.h"
+#include "media_mp3.h"
 #include <assert.h>
 #include <math.h>
 
@@ -32,9 +33,42 @@ static void audio_lifetime(void)
 }
 // @relation(RF-SWT-MEDIA-HELM-022, RF-SWT-MEDIA-HELM-023, RF-SWT-MEDIA-HELM-024, scope=range_end)
 
+static void legacy_cbr_info(void)
+{
+  /* MPEG-2 mono, 16 kHz: 180-byte Info frame (40 kb/s), then two
+   * 144-byte audio frames (32 kb/s). The original representation is intact. */
+  unsigned char bytes[45 + 180 + 2 * 144] = {
+    [0] = 'I', 'D', '3', 4, [9] = 35,
+    [45] = 0xff, 0xf3, 0x58, 0xc4,
+    [58] = 'I', 'n', 'f', 'o', [65] = 3, [69] = 2, [72] = 1, [73] = 212,
+    [225] = 0xff, 0xf3, 0x48, 0xc4,
+    [369] = 0xff, 0xf3, 0x48, 0xc4,
+  };
+  assert(rf_ios_mp3_legacy_offset(bytes, sizeof bytes) == 225);
+  assert(rf_ios_mp3_legacy_offset(bytes, sizeof bytes - 1) == 0); /* incomplete */
+  bytes[58] = 'X';
+  assert(rf_ios_mp3_legacy_offset(bytes, sizeof bytes) == 0); /* no CBR Info tag */
+  bytes[58] = 'I';
+  bytes[47] = 0x48;
+  assert(rf_ios_mp3_legacy_offset(bytes, sizeof bytes) == 0); /* leave ordinary MP3 alone */
+  bytes[47] = 0x58;
+  bytes[371] = 0x58;
+  assert(rf_ios_mp3_legacy_offset(bytes, sizeof bytes) == 0); /* variable audio bitrate */
+  bytes[371] = 0x48;
+  for (size_t i = 0; i < sizeof bytes; ++i)
+    assert(rf_ios_mp3_legacy_offset(bytes, i) == 0);
+}
+
 int main(void)
 {
   audio_lifetime();
+  legacy_cbr_info();
+  // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
+  assert(!rf_ios_podcast_advanced(500, 500)); /* seek directly to EOF */
+  assert(!rf_ios_podcast_advanced(-1, 500));  /* unknown playback anchor */
+  assert(!rf_ios_podcast_advanced(500, 499)); /* backward or invalid sample */
+  assert(rf_ios_podcast_advanced(499, 500));  /* no duration threshold */
+  // @relation(RF-SWT-HELM-POD-001, scope=range_end)
   // @relation(RF-SWT-MEDIA-HELM-016, scope=range_start, role=Test)
   assert(rf_ios_media_ms(NAN) == -1);
   assert(rf_ios_media_ms(INFINITY) == -1);

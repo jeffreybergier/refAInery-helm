@@ -87,16 +87,18 @@ static void bunk_erase(App *a)
   a->dirty=1;
 }
 
-/* Unlike background list refresh, revocation cannot wait for fling/drag. */
-static void bunk_poll(App *a)
+/* Unlike background list refresh, revocation cannot wait for fling/drag.
+ * Leave the cursor with the caller so paint preparation uses this same
+ * publication; input and clipboard operations still take fresh snapshots. */
+static sqlite3_stmt *bunk_poll(App *a,BunkMeta *meta)
 {
-  BunkMeta now;
-  sqlite3_finalize(bunk_snapshot(a,&now));
+  sqlite3_stmt *snapshot=bunk_snapshot(a,meta);
+  BunkMeta now=*meta;
   RFCivil today=rf_date_today();
   for (int i=WORKSPACE_DEPTH;i<=a->leaf;i++) {
     BunkView *v=&a->panes[i].bunk;
     /* A pending re-layout can mark a populated view invalid without freeing it. */
-    if (!now.ready && v->meta.ready) { bunk_erase(a); return; }
+    if (!now.ready && v->meta.ready) { bunk_erase(a); break; }
     if (!v->valid) continue;
     if (bunk_changed(v->meta,now)) {
       a->panes[i].pressed=ELEM_NONE;
@@ -105,6 +107,7 @@ static void bunk_poll(App *a)
     }
     if ((a->multi || i==a->leaf) && rf_date_compare(today,v->today)) a->dirty=1;
   }
+  return snapshot;
 }
 
 static SDL_Color bunk_color(const char *s,const char *id)
@@ -186,9 +189,35 @@ static int bunk_line(BunkView *v,const char *text,size_t n,int ordinal,int label
   return 1;
 }
 
+/* Repeated prefixes are common in labels and structured values. Memoize
+ * exact probes only within this card load; keep the same grapheme breaks
+ * and shaping decisions, including for non-monotonic shaped widths. */
+#define BUNK_PROBES 64
+#define BUNK_PROBE_BYTES 128
+typedef struct {
+  char text[BUNK_PROBE_BYTES];
+  size_t length;
+  int label, width;
+} BunkProbe;
+
+static int bunk_measure(BunkProbe *probes,char *text,size_t length,int label)
+{
+  text[length]=0;
+  int size=label ? 14 : 16;
+  if (length>=BUNK_PROBE_BYTES) return rf_text_measure(text,size,label);
+  unsigned hash=(2166136261u^(unsigned)label)*16777619u;
+  for (size_t i=0;i<length;i++) hash=(hash^(unsigned char)text[i])*16777619u;
+  BunkProbe *p=probes+(hash^(hash>>16))%BUNK_PROBES;
+  if (p->length==length && p->label==label && !memcmp(p->text,text,length)) return p->width;
+  memcpy(p->text,text,length);
+  p->length=length;
+  p->label=label;
+  return p->width=rf_text_measure(text,size,label);
+}
+
 /* Bound each shaping request, including a paragraph without whitespace.
  * Split only at grapheme boundaries, keeping explicit blank lines. */
-static int bunk_wrap(BunkView *v,const char *text,int ordinal,int label)
+static int bunk_wrap(BunkView *v,BunkProbe *probes,const char *text,int ordinal,int label)
 {
   size_t left=strlen(text);
   int width=v->width-40-(label && v->kind==LINK_CONTACT ? 64 : 0);
@@ -205,8 +234,8 @@ static int bunk_wrap(BunkView *v,const char *text,int ordinal,int label)
     size_t lo=0,hi=n;
     while (lo<hi) {
       size_t mid=(lo+hi+1)/2;
-      memcpy(buf,text,ends[mid]); buf[ends[mid]]=0;
-      if (rf_text_measure(buf,label ? 14 : 16,label)<=width) lo=mid;
+      memcpy(buf,text,ends[mid]);
+      if (bunk_measure(probes,buf,ends[mid],label)<=width) lo=mid;
       else hi=mid-1;
     }
     size_t used=ends[lo];
@@ -231,12 +260,13 @@ static int bunk_fields(App *a,Pane *p)
   sqlite3_stmt *s=bunk_query(a,"SELECT ordinal,label,value FROM bunk_fields "
     "WHERE id=?1 AND value<>'' ORDER BY ordinal",p->thread);
   if (!s) return 0;
+  BunkProbe probes[BUNK_PROBES]={0};
   int rc;
   while ((rc=sqlite3_step(s))==SQLITE_ROW) {
     int ordinal=sqlite3_column_int(s,0);
     const char *label=bunk_text(s,1);
-    if (!bunk_wrap(v,*label ? label : "Value",ordinal,1) ||
-        !bunk_wrap(v,bunk_text(s,2),ordinal,0)) break;
+    if (!bunk_wrap(v,probes,*label ? label : "Value",ordinal,1) ||
+        !bunk_wrap(v,probes,bunk_text(s,2),ordinal,0)) break;
   }
   sqlite3_finalize(s);
   p->count=v->length;
@@ -371,13 +401,11 @@ static void bunk_locate(App *a,Pane *p)
   p->bunk.locate=0;
 }
 
-static void bunk_prepare(App *a)
+static void bunk_prepare_observed(App *a,BunkMeta m)
 {
   Pane *p=a->pane;
   BunkView *v=&p->bunk;
   if (v->kind==LINK_BUNK) { p->count=2; return; }
-  BunkMeta m;
-  sqlite3_stmt *snapshot=bunk_snapshot(a,&m);
   if (!m.ready && v->meta.ready) bunk_erase(a);
   int reload=!v->valid || bunk_changed(m,v->meta) || v->width!=a->width;
   v->today=rf_date_today();
@@ -409,14 +437,38 @@ static void bunk_prepare(App *a)
     p->lv.pos=rf_scroll_clamp((int)p->lv.pos,list_height(a),bunk_height(v),(size_t)p->count);
   }
   if (v->locate && m.ready && v->length) bunk_locate(a,p);
-  if (!bunk_window(a,p)) goto error;
-  sqlite3_finalize(snapshot);
-  return;
+  if (bunk_window(a,p)) return;
 error:
-  sqlite3_finalize(snapshot);
   bunk_clear(v);
   p->count=0;
   v->message="Data unavailable";
+}
+
+static void bunk_prepare(App *a)
+{
+  BunkMeta m={0};
+  sqlite3_stmt *snapshot=a->pane->bunk.kind==LINK_BUNK ? NULL : bunk_snapshot(a,&m);
+  bunk_prepare_observed(a,m);
+  sqlite3_finalize(snapshot);
+}
+
+/* Sample readiness even when idle, and use one coherent read for every
+ * visible BUNK pane. No cursor survives into input, navigation or paint. */
+static void bunk_frame(App *a)
+{
+  BunkMeta m;
+  sqlite3_stmt *snapshot=bunk_poll(a,&m);
+  if (a->dirty && !a->background) {
+    for (int i=a->leaf;i>=LIST;--i) {
+      if (i!=a->leaf && !a->multi) continue;
+      int x=pane_x(a,i);
+      if (x+a->width<=0 || x>=a->viewport_w) continue;
+      a->pane=a->panes+i;
+      bunk_prepare_observed(a,m);
+    }
+  }
+  a->pane=a->panes+a->leaf;
+  sqlite3_finalize(snapshot);
 }
 // @relation(RF-SW-BUNK-UI, scope=range_end)
 #endif

@@ -192,17 +192,28 @@ static int factory_paint(RFFactory *f, int room, Uint32 phase)
     Point hub = wall_wheel_center();
     int r = 2*(WALL_WHEEL_RADIUS+2);
     patch = (SDL_Rect){sx(hub.x)-r,sy(hub.y)-r,2*r+1,2*r+1};
+  } else if (ready) {
+    /* Conservative motion bounds in 720x460 artwork coordinates. The
+     * hall lights/plants and REC lamp/steam/plant stay inside the middle
+     * band, including the wall wheel. FLOOR's smoke reaches higher than
+     * the Cleanroom conveyor and arm. Keep full rows (no GLES repacking). */
+    int top = room==RF_ROOM_FLOOR ? (cleanroom ? 152 : 24) : 56;
+    int end = room==RF_ROOM_FLOOR ? 384 : 376;
+    patch.y = top;
+    patch.h = end-top;
   }
   SDL_Rect dst = {patch.x,room*ROOM_H+patch.y,patch.w,patch.h};
   if (SDL_BlitSurface(f->shell,&patch,f->surface,&dst)) return 0;
   brush = f->brush;
   base_y = room*ROOM_H;
+  SDL_RenderSetClipRect(brush,&dst);
   clock_s = rf_motion_factory_seconds(phase);
   if (!cleanroom) wall_wheel(room);
   if (room==RF_ROOM_MESS) hall();
   else if (room==RF_ROOM_FLOOR) floor_room();
   else if (room==RF_ROOM_REC) recreation_room();
   else if (!ready) bunk_room();
+  SDL_RenderSetClipRect(brush,NULL);
   SDL_RenderPresent(brush);
   brush = NULL;
   if (factory_upload(f,dst)) {

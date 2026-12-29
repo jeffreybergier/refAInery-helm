@@ -47,7 +47,10 @@ static void home(App *app)
   int compact = app->height < 560;
   rf_label(&app->ui,"HELM",22,compact ? 6 : 18,160,1,RF_ACCENT);
   rf_wordmark(&app->ui,21,compact ? 26 : 42);
-  for (int i=0;i<room_count(app);i++) room_view(app,i,0,0);
+  /* Only the public atlas is reused; live chrome and overlays still draw. */
+  int snapshot = app->factory_reveal || app_layer(app);
+  for (int i=0;i<room_count(app);i++) room_view(app,i,0,snapshot);
+  app->factory_reveal=0;
 }
 
 static void draw_feedback(App *app)

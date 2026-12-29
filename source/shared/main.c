@@ -96,6 +96,13 @@ typedef struct {
 #define CTRL_H 34
 
 
+#ifdef RF_HELM_MEDIA
+typedef struct {
+  const char *state, *reason;
+  char last[64], next[64];
+} MediaSyncInfo;
+#endif
+
 typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
  * Home → MESS → Chats → conversation, or Mail → folders → envelopes → reader.
@@ -257,7 +264,9 @@ typedef struct {
   int media_video;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
-  uint64_t media_link_generation, media_ticket;
+  uint64_t media_link_generation, media_ticket, youtube_ticket;
+  const char *youtube_notice;
+  MediaSyncInfo youtube_sync;
   Uint32 media_next_poll, media_last_pump;
   struct {
     RFMediaKey key;
@@ -922,7 +931,7 @@ typedef enum {
   ELEM_QUOTE_TEXT, ELEM_MAIL_THREAD, ELEM_MAIL_PREV, ELEM_MAIL_NEXT,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
-  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
+  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK,
@@ -2147,6 +2156,10 @@ static void activate_control(App *app, int id)
   }
   if (id == ELEM_SYNC) {
     suspend_editor(app);
+#ifdef RF_HELM_MEDIA
+    app->youtube_notice=NULL;
+    app->youtube_sync.state=NULL;
+#endif
     app->sync_open=app->dirty=1;
     app->sync_pressed=0;
     return;
@@ -2728,6 +2741,9 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
         if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
         else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+#ifdef RF_HELM_MEDIA
+        else if (pass.result==ELEM_SYNC_YOUTUBE) media_refresh_youtube(app);
+#endif
 #ifdef RF_IOS_ACCOUNT
         else if (pass.result==ELEM_ACCOUNT) app->edit_account=1;
 #endif

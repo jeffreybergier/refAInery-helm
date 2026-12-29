@@ -52,7 +52,7 @@ static const struct { RFMediaTable table; const char *title; } media_downloads[]
   {RF_MEDIA_REC_COPIES,"On REC"}, {RF_MEDIA_DEVICE_COPIES,"On This Device"}
 };
 static const char *const media_actions[]={
-  [RF_MEDIA_REFRESH]="Refresh YouTube catalog", [RF_MEDIA_ACQUIRE]="Download on REC",
+  [RF_MEDIA_ACQUIRE]="Download on REC",
   [RF_MEDIA_ACQUIRE_PLAYLIST]="Download confirmed playlist on REC", [RF_MEDIA_DEVICE_DOWNLOAD]="Download to This Device",
   [RF_MEDIA_REC_PAUSE]="Pause REC job", [RF_MEDIA_REC_RESUME]="Resume REC job",
   [RF_MEDIA_REC_CANCEL]="Cancel REC job", [RF_MEDIA_REC_RETRY]="Retry REC job",
@@ -182,6 +182,7 @@ static void media_notice(App *app,const char *notice)
 
 static void media_invalidate(App *app)
 {
+  app->youtube_sync.state=NULL;
   for (int i=LIST;i<=app->leaf;i++) if (app->panes[i].media) app->panes[i].media->valid=0;
   app->dirty=1;
 }
@@ -352,28 +353,30 @@ static int media_local_ready(const App *app)
 }
 
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
-static int media_sync_read(App *app,RFMediaPane *v)
+static int media_sync_read(App *app,RFMediaRow *row)
 {
-  memset(&v->rows[MEDIA_SYNC_ROW],0,sizeof v->rows[MEDIA_SYNC_ROW]);
-  return app->media_store && app->media_status.access!=RF_ACCESS_REJECTED && rf_media_store_get(app->media_store,RF_MEDIA_SYNC,&RF_MEDIA_SYNC_KEY,
-    &v->rows[MEDIA_SYNC_ROW])==RF_MEDIA_OK;
+  memset(row,0,sizeof *row);
+  return app->media_store && app->media_status.access!=RF_ACCESS_REJECTED &&
+    rf_media_store_get(app->media_store,RF_MEDIA_SYNC,&RF_MEDIA_SYNC_KEY,row)==RF_MEDIA_OK;
 }
 
-static void media_show_sync(RFMediaPane *v)
+static MediaSyncInfo media_sync_info(App *app)
 {
-  const RFMediaRow *s=&v->rows[MEDIA_SYNC_ROW];
+  RFMediaRow row;
+  MediaSyncInfo info={0};
+  if (!media_sync_read(app,&row)) {
+    info.state=app->media_status.access==RF_ACCESS_REJECTED ? "Access denied" : "No sync data";
+    return info;
+  }
   static const char *const reasons[]={
     NULL,"Missing credentials","Invalid credentials","Expired credentials","Rejected credentials",
     "Extractor missing","Extraction failed","Provider throttled","Network failure","Incomplete provider pagination"
   };
-  media_info(v,s->refresh==RF_MEDIA_REFRESH_UNKNOWN ? "Never synchronized" : media_refresh(s->refresh),
-    reasons[s->sync_failure]);
-  char stamp[64]="";
-  media_date(stamp,sizeof stamp,s->refreshed_ms,1);
-  if (*stamp) media_info(v,"Last successful sync",stamp);
-  stamp[0]=0;
-  media_date(stamp,sizeof stamp,s->next_eligible_ms,1);
-  if (*stamp) media_info(v,"Next sync eligible",stamp);
+  info.state=row.refresh==RF_MEDIA_REFRESH_UNKNOWN ? "Never synchronized" : media_refresh(row.refresh);
+  info.reason=reasons[row.sync_failure];
+  if (row.refreshed_ms>0) media_date(info.last,sizeof info.last,row.refreshed_ms,1);
+  if (row.next_eligible_ms>0) media_date(info.next,sizeof info.next,row.next_eligible_ms,1);
+  return info;
 }
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-030, scope=range_end)
 
@@ -417,7 +420,7 @@ static void media_show_record(App *app,RFMediaPane *v,RFMediaTable table,int i,i
       break;
   }
   media_line(v,selectable ? MV_ROW : MV_INFO,i,i,media_title(r),detail);
-  if (table==RF_MEDIA_PLAYLISTS)
+  if (table==RF_MEDIA_PLAYLISTS && !selectable)
     media_info(v,media_playlist_kind(r->playlist_kind),media_refresh(r->refresh));
 }
 // @relation(RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-021, scope=range_end)
@@ -584,13 +587,9 @@ static void media_prepare(App *app)
       for (size_t i=0;i<SDL_arraysize(media_downloads);i++)
         media_line(v,MV_TABLE,media_downloads[i].table,-1,media_downloads[i].title,NULL);
     } else {
-      if (p->media_route==LINK_REC_YOUTUBE || app->media_status.access==RF_ACCESS_REJECTED ||
+      if (app->media_status.access==RF_ACCESS_REJECTED ||
           (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
-      if (p->media_route==LINK_REC_YOUTUBE || p->media_route==LINK_REC_PLAYLIST) {
-        if (media_sync_read(app,v)) media_show_sync(v);
-        if (p->media_route==LINK_REC_YOUTUBE) media_action(app,v,RF_MEDIA_PLAYLISTS,-1,RF_MEDIA_REFRESH);
-      }
       media_rows_read(app,p,v);
       if (v->object && p->media_route!=LINK_REC_PLAYLIST) media_show_item(app,v,v->table);
       else {
@@ -606,7 +605,7 @@ static void media_prepare(App *app)
         } else if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
-        if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,v))
+        if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,&v->rows[MEDIA_SYNC_ROW]))
           media_action(app,v,v->table,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
         if (v->after.key.id[0]) media_line(v,MV_FIRST,0,-1,"First page",NULL);
         RFMediaTable table=v->object ? RF_MEDIA_OCCURRENCES : v->table;
@@ -673,6 +672,21 @@ static void media_indicator(App *app,RFControls *pass)
   sqlite3_snprintf(sizeof title,title,"%s · %!.43s",media_playback(v.state),v.entry->label.title[0] ? v.entry->label.title : "Now Playing");
   int y=app->pane->screen==HOME ? (app->height<560 ? 65 : 100) : NAV_BAR_H;
   rf_button(pass,ELEM_MEDIA_NOW,(SDL_Rect){12,y+2,app->width-24,30},title);
+}
+
+static void media_refresh_youtube(App *app)
+{
+  RFMediaRequest request;
+  if (!app->sync_open || !app->media_worker || app->media_ticket || app->media_closing ||
+      !rf_media_ui_request(&request,rf_media_worker_status(app->media_worker).access,
+                           RF_MEDIA_PLAYLISTS,NULL,RF_MEDIA_REFRESH)) return;
+  uint64_t ticket=0;
+  RFMediaResult result=rf_media_worker_post(app->media_worker,&request,&ticket);
+  if (result==RF_MEDIA_PENDING && ticket) {
+    app->media_ticket=app->youtube_ticket=ticket;
+    app->youtube_notice=NULL;
+  } else app->youtube_notice=result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(result);
+  media_invalidate(app);
 }
 
 static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
@@ -950,7 +964,10 @@ static void media_update(App *app)
     for (unsigned i=0;i<16 && rf_media_worker_take(app->media_worker,&outcome)==RF_MEDIA_OK;i++) {
       if (!app->media_ticket || outcome.ticket!=app->media_ticket) continue;
       app->media_ticket=0;
-      media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Downloads or REC status for progress" : media_error(outcome.result));
+      if (app->youtube_ticket==outcome.ticket) {
+        app->youtube_ticket=0;
+        app->youtube_notice=outcome.result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(outcome.result);
+      } else media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Downloads or REC status for progress" : media_error(outcome.result));
       media_invalidate(app);
     }
     if (!app->background) media_art_take(app);

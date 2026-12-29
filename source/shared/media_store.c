@@ -4,9 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef enum { READ_PLAIN, READ_LOCAL, READ_PLAYLIST, READ_SHAPES } ReadShape;
+
 struct RFMediaStore {
   sqlite3 *db;
   RFMediaDisk *disk;
+  sqlite3_stmt *get[READ_SHAPES], *page[READ_SHAPES], *item_job, *video_count, *video_window;
   int staging;
 };
 
@@ -390,6 +393,11 @@ RFMediaResult rf_media_store_open(RFMediaStore **out, RFStore *db, RFMediaDisk *
   int rc = sql(s, "CREATE TABLE IF NOT EXISTS " ROWS COLUMNS ";"
                   "CREATE INDEX IF NOT EXISTS media_seek_v1 ON " ROWS "(kind,parent_scope,parent_id,seek);"
                   "CREATE INDEX IF NOT EXISTS media_job_item_v1 ON " ROWS "(kind,item_scope,item_id,seek);"
+                  "CREATE INDEX IF NOT EXISTS media_video_seek_v1 ON " ROWS "(parent_scope,parent_id,seek,item_id)"
+                  " WHERE kind=1 AND item_id<>'';"
+                  "CREATE INDEX IF NOT EXISTS media_video_item_v1 ON " ROWS "(parent_scope,parent_id,item_scope,item_id)"
+                  " WHERE kind=1 AND item_id<>'';"
+                  "CREATE INDEX IF NOT EXISTS media_playable_v1 ON " ROWS "(scope,id) WHERE kind=6 AND playable=1;"
                   "CREATE TABLE IF NOT EXISTS " CHECKPOINT "(slot INTEGER PRIMARY KEY,token TEXT NOT NULL);");
   if (rc == SQLITE_OK) *out = s;
   else free(s);
@@ -398,8 +406,30 @@ RFMediaResult rf_media_store_open(RFMediaStore **out, RFStore *db, RFMediaDisk *
 
 void rf_media_store_close(RFMediaStore *s)
 {
+  if (!s) return;
   rf_media_store_snapshot_abort(s);
+  for (int i=0;i<READ_SHAPES;++i) {
+    sqlite3_finalize(s->get[i]);
+    sqlite3_finalize(s->page[i]);
+  }
+  sqlite3_finalize(s->item_job);
+  sqlite3_finalize(s->video_count);
+  sqlite3_finalize(s->video_window);
   free(s);
+}
+
+/* Reuse the query, not its results or read snapshot. Every read resets its
+ * cursor and drops borrowed bindings before returning, including on errors. */
+static int prepare_read(RFMediaStore *s, sqlite3_stmt **st, const char *query)
+{
+  return *st ? SQLITE_OK : sqlite3_prepare_v2(s->db, query, -1, st, NULL);
+}
+
+static void reset_read(sqlite3_stmt *st)
+{
+  if (!st) return;
+  sqlite3_reset(st);
+  sqlite3_clear_bindings(st);
 }
 
 static int valid_table(RFMediaTable table)
@@ -612,18 +642,40 @@ static RFMediaResult read_row(sqlite3_stmt *st, int col, RFMediaRow *r)
 // @relation(RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-011, RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
 #define LOCAL_JOIN " JOIN " ROWS " d ON d.kind=6 AND d.playable=1 AND "
 #define LOCAL_BY_ITEM "d.scope=r.item_scope AND d.id=r.item_id"
+/* For a small local library, probe membership by playable item instead of
+ * visiting a large remote playlist. For larger local libraries, bound the
+ * work by the playlist instead. Both paths count occurrences, not items. */
+#define PLAYABLE_SCAN ROWS " c INDEXED BY media_playable_v1"
+#define VIDEO_ITEM_SCAN ROWS " o INDEXED BY media_video_item_v1"
+#define PLAYABLE_PRED "c.kind=6 AND c.playable=1"
+#define PLAYLIST_PRED "o.kind=1 AND o.item_id<>'' AND o.parent_scope=r.scope AND o.parent_id=r.id"
+#define COPY_MATCH "c.scope=o.item_scope AND c.id=o.item_id"
 // @relation(RF-SW-MEDIA-HELM-021, scope=line, role=Implementation)
-#define PROJECTION "SELECT r.payload,d.payload,CASE WHEN r.kind=0 THEN (SELECT COUNT(*) FROM " ROWS " o" \
-  " JOIN " ROWS " c ON c.kind=6 AND c.playable=1 AND c.scope=o.item_scope AND c.id=o.item_id" \
-  " WHERE o.kind=1 AND o.parent_scope=r.scope AND o.parent_id=r.id) END FROM " ROWS " r LEFT" LOCAL_JOIN \
-  "d.scope=CASE WHEN r.kind=2 THEN r.scope WHEN r.kind IN (1,7) THEN r.item_scope END AND " \
-  "d.id=CASE WHEN r.kind=2 THEN r.id WHEN r.kind IN (1,7) THEN r.item_id END"
+#define PLAYABLE_COUNT "CASE WHEN EXISTS (SELECT 1 FROM " PLAYABLE_SCAN \
+  " WHERE " PLAYABLE_PRED " LIMIT 1 OFFSET 127) THEN (SELECT count(*) FROM " VIDEO_ITEM_SCAN \
+  " CROSS JOIN " PLAYABLE_SCAN " WHERE " PLAYLIST_PRED " AND " PLAYABLE_PRED " AND " COPY_MATCH ")" \
+  " ELSE (SELECT count(*) FROM " PLAYABLE_SCAN " CROSS JOIN " VIDEO_ITEM_SCAN \
+  " WHERE " PLAYABLE_PRED " AND " PLAYLIST_PRED " AND " COPY_MATCH ") END"
+#define READ_QUERIES(filter) { \
+  [READ_PLAIN]="SELECT r.payload FROM " ROWS " r" filter, \
+  [READ_PLAYLIST]="SELECT r.payload," PLAYABLE_COUNT " FROM " ROWS " r" filter, \
+  [READ_LOCAL]="SELECT r.payload,d.payload FROM " ROWS " r LEFT" LOCAL_JOIN \
+    "d.scope=CASE WHEN r.kind=2 THEN r.scope ELSE r.item_scope END AND " \
+    "d.id=CASE WHEN r.kind=2 THEN r.id ELSE r.item_id END" filter \
+}
+
+static ReadShape read_shape(RFMediaTable table)
+{
+  if (table==RF_MEDIA_PLAYLISTS) return READ_PLAYLIST;
+  if (table==RF_MEDIA_ITEMS || table==RF_MEDIA_OCCURRENCES || table==RF_MEDIA_HISTORY) return READ_LOCAL;
+  return READ_PLAIN;
+}
 
 static RFMediaResult read_projection(sqlite3_stmt *st, RFMediaTable table, RFMediaRow *out)
 {
   RFMediaResult rc = read_row(st, 0, out);
   if (rc != RF_MEDIA_OK) return rc;
-  if (table == RF_MEDIA_PLAYLISTS) out->device_count = (uint64_t)sqlite3_column_int64(st, 2);
+  if (table == RF_MEDIA_PLAYLISTS) out->device_count = (uint64_t)sqlite3_column_int64(st, 1);
   if (table != RF_MEDIA_ITEMS && table != RF_MEDIA_OCCURRENCES && table != RF_MEDIA_HISTORY) return rc;
   out->device_playable = 0;
   out->entry.copy = (RFMediaCopy){0};
@@ -640,14 +692,16 @@ static RFMediaResult read_projection(sqlite3_stmt *st, RFMediaTable table, RFMed
 RFMediaResult rf_media_store_get(RFMediaStore *s, RFMediaTable table, const RFMediaKey *key, RFMediaRow *out)
 {
   if (!s || !out || !valid_table(table) || !valid_key(key, 1)) return RF_MEDIA_INVALID;
-  sqlite3_stmt *st = NULL;
-  int rc = sqlite3_prepare_v2(s->db, PROJECTION " WHERE r.kind=? AND r.scope=? AND r.id=?", -1, &st, NULL);
+  static const char *const queries[READ_SHAPES]=READ_QUERIES(" WHERE r.kind=? AND r.scope=? AND r.id=?");
+  ReadShape shape=read_shape(table);
+  int rc=prepare_read(s,&s->get[shape],queries[shape]);
+  sqlite3_stmt *st=s->get[shape];
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(st, 1, table);
   if (rc == SQLITE_OK) rc = bind_key(st, 2, key);
   if (rc == SQLITE_OK) rc = sqlite3_step(st);
   RFMediaResult result = rc == SQLITE_ROW ? read_projection(st, table, out) :
       rc == SQLITE_DONE ? RF_MEDIA_MISSING : db_result(rc);
-  sqlite3_finalize(st);
+  reset_read(st);
   return result;
 }
 
@@ -662,9 +716,11 @@ RFMediaResult rf_media_store_page(RFMediaStore *s, const RFMediaQuery *q, const 
   *count = 0;
   unsigned char seek[SEEK_MAX];
   size_t len = after ? seek_key(q->table, after, seek) : 0;
-  sqlite3_stmt *st = NULL;
-  int rc = sqlite3_prepare_v2(s->db, PROJECTION
-      " WHERE r.kind=? AND r.parent_scope=? AND r.parent_id=? AND r.seek>? ORDER BY r.seek LIMIT ?", -1, &st, NULL);
+  static const char *const queries[READ_SHAPES]=READ_QUERIES(
+    " WHERE r.kind=? AND r.parent_scope=? AND r.parent_id=? AND r.seek>? ORDER BY r.seek LIMIT ?");
+  ReadShape shape=read_shape(q->table);
+  int rc=prepare_read(s,&s->page[shape],queries[shape]);
+  sqlite3_stmt *st=s->page[shape];
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(st, 1, q->table);
   if (rc == SQLITE_OK) rc = bind_key(st, 2, &q->parent);
   if (rc == SQLITE_OK) rc = sqlite3_bind_blob(st, 4, seek, (int)len, SQLITE_STATIC);
@@ -679,7 +735,7 @@ RFMediaResult rf_media_store_page(RFMediaStore *s, const RFMediaQuery *q, const 
     }
     if (result == RF_MEDIA_OK) result = db_result(rc);
   }
-  sqlite3_finalize(st);
+  reset_read(st);
   if (result == RF_MEDIA_OK) {
     *count = n;
     if (n) *next = (RFMediaCursor){.ordinal = rows[n-1].ordinal, .time_ms = rows[n-1].activity_ms, .key = rows[n-1].key};
@@ -693,9 +749,9 @@ RFMediaResult rf_media_store_item_job(RFMediaStore *s,RFMediaTable table,const R
 {
   if (!s || !out || !valid_key(item,1) ||
       (table!=RF_MEDIA_REC_JOBS && (table!=RF_MEDIA_DEVICE_JOBS || active_only))) return RF_MEDIA_INVALID;
-  sqlite3_stmt *st=NULL;
-  int rc=sqlite3_prepare_v2(s->db,"SELECT payload FROM " ROWS
-    " WHERE kind=? AND item_scope=? AND item_id=? ORDER BY seek",-1,&st,NULL);
+  int rc=prepare_read(s,&s->item_job,"SELECT payload FROM " ROWS
+    " WHERE kind=? AND item_scope=? AND item_id=? ORDER BY seek");
+  sqlite3_stmt *st=s->item_job;
   if (rc==SQLITE_OK) rc=sqlite3_bind_int(st,1,table);
   if (rc==SQLITE_OK) rc=bind_key(st,2,item);
   RFMediaResult result=db_result(rc);
@@ -707,20 +763,22 @@ RFMediaResult rf_media_store_item_job(RFMediaStore *s,RFMediaTable table,const R
     } while (result==RF_MEDIA_OK && active_only && out->state!=RF_MEDIA_JOB_QUEUED &&
       out->state!=RF_MEDIA_JOB_ACQUIRING && out->state!=RF_MEDIA_JOB_PROCESSING && out->state!=RF_MEDIA_JOB_PAUSED);
   }
-  sqlite3_finalize(st);
+  reset_read(st);
   return result;
 }
 // @relation(RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-009, RF-SW-MEDIA-HELM-011, scope=range_end)
 
 /* Rank only actual videos, not unavailable membership placeholders. Keep
- * OFFSET inside the indexed membership scan: never decode or join skipped rows. */
-#define VIDEO_MEMBERS " FROM " ROWS " WHERE kind=1 AND parent_scope=? AND parent_id=? AND item_id<>''"
+ * OFFSET on rowids in the membership index, so only the selected rows reach
+ * the payload and job joins. */
+#define VIDEO_MEMBERS " FROM " ROWS " INDEXED BY media_video_seek_v1" \
+  " WHERE kind=1 AND item_id<>'' AND parent_scope=? AND parent_id=?"
 RFMediaResult rf_media_store_video_count(RFMediaStore *s,const RFMediaKey *playlist,int *total)
 {
   if (!s || !valid_key(playlist,1) || !total) return RF_MEDIA_INVALID;
   *total=0;
-  sqlite3_stmt *st=NULL;
-  int rc=sqlite3_prepare_v2(s->db,"SELECT count(*)" VIDEO_MEMBERS,-1,&st,NULL);
+  int rc=prepare_read(s,&s->video_count,"SELECT count(*)" VIDEO_MEMBERS);
+  sqlite3_stmt *st=s->video_count;
   if (rc==SQLITE_OK) rc=bind_key(st,1,playlist);
   if (rc==SQLITE_OK) rc=sqlite3_step(st);
   if (rc==SQLITE_ROW) {
@@ -728,7 +786,7 @@ RFMediaResult rf_media_store_video_count(RFMediaStore *s,const RFMediaKey *playl
     if (n>INT_MAX) rc=SQLITE_TOOBIG;
     else *total=(int)n;
   }
-  sqlite3_finalize(st);
+  reset_read(st);
   return db_result(rc);
 }
 
@@ -746,15 +804,16 @@ RFMediaResult rf_media_store_video_window(RFMediaStore *s,const RFMediaKey *play
   *loaded=0;
   unsigned char seek[SEEK_MAX];
   size_t len=anchor ? seek_key(RF_MEDIA_OCCURRENCES,anchor,seek) : 0;
-  sqlite3_stmt *st=NULL;
 #define LATEST_JOB(kind_id) "(SELECT payload FROM " ROWS " WHERE kind=" kind_id \
   " AND item_scope=r.item_scope AND item_id=r.item_id ORDER BY seek LIMIT 1)"
-  int rc=sqlite3_prepare_v2(s->db,
+  int rc=prepare_read(s,&s->video_window,
     "SELECT r.payload,d.payload,i.payload," LATEST_JOB("4") "," LATEST_JOB("3")
-    " FROM (SELECT payload,item_scope,item_id,seek" VIDEO_MEMBERS " AND seek>=? ORDER BY seek LIMIT ? OFFSET ?) r"
+    " FROM (SELECT rowid,seek" VIDEO_MEMBERS " AND seek>=? ORDER BY seek LIMIT ? OFFSET ?) w"
+    " CROSS JOIN " ROWS " r ON r.rowid=w.rowid"
     " LEFT" LOCAL_JOIN LOCAL_BY_ITEM
-    " LEFT JOIN " ROWS " i ON i.kind=2 AND i.scope=r.item_scope AND i.id=r.item_id ORDER BY r.seek",-1,&st,NULL);
+    " LEFT JOIN " ROWS " i ON i.kind=2 AND i.scope=r.item_scope AND i.id=r.item_id ORDER BY w.seek");
 #undef LATEST_JOB
+  sqlite3_stmt *st=s->video_window;
   if (rc==SQLITE_OK) rc=bind_key(st,1,playlist);
   if (rc==SQLITE_OK) rc=sqlite3_bind_blob(st,3,seek,(int)len,SQLITE_STATIC);
   if (rc==SQLITE_OK) rc=sqlite3_bind_int(st,4,capacity);
@@ -787,7 +846,7 @@ RFMediaResult rf_media_store_video_window(RFMediaStore *s,const RFMediaKey *play
     }
   }
   if (result==RF_MEDIA_OK) result=db_result(rc);
-  sqlite3_finalize(st);
+  reset_read(st);
   if (result==RF_MEDIA_OK) *loaded=n;
   return result;
 }

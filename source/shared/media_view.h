@@ -23,7 +23,7 @@ typedef struct RFMediaPane {
     RFMediaRow rows[MEDIA_DEVICE_JOB_ROW+1];
     struct {
       RFMediaVideo videos[VIDEO_WINDOW], target;
-      struct { int width, split; } titles[VIDEO_WINDOW];
+      struct { char text[RF_MEDIA_TEXT_CAP]; int width, split; } titles[VIDEO_WINDOW];
       int first, loaded, target_index;
       uint64_t catalog_revision;
     };

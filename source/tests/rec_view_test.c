@@ -324,6 +324,7 @@ static void check_podcasts(App *a)
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
 
 #include "rec_async_test.h"
+#include "rec_news_scope_test.h"
 
 static void same_geometry(const RFMarkdown *d,const RFMarkdown *ref)
 {
@@ -531,9 +532,14 @@ static void check_rec_prefetch_web(void)
 }
 
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
-int main(void)
+int main(int argc,char **argv)
 {
-  assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
+  if (argc==2 && !strcmp(argv[1],"--news-scopes")) {
+    check_news_scope_scaling();
+    check_news_deep_ties();
+    return 0;
+  }
+  assert(argc==1 && SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
   const char *async=getenv("RF_REC_ASYNC_CASE");
   if (async) {
     if (!strcmp(async,"page")) {
@@ -759,6 +765,8 @@ int main(void)
   mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
   rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a);
+  check_news_scope_scaling();
+  check_news_deep_ties();
   check_rec_prefetch_after_commit();
   check_rec_prefetch_web();
   SDL_Quit();

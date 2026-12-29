@@ -713,7 +713,12 @@ waiting:
 - (BOOL)activateAudio:(RFIOSMediaAudioLifetime *)lifetime
 {
   AVAudioSession *audio = [AVAudioSession sharedInstance];
+#ifdef RF_BENCH_PLAYERS
+  /* Play the silent fixture without interrupting other apps' audio. */
+  if (![audio setCategory:AVAudioSessionCategoryAmbient error:NULL]) return NO;
+#else
   if (![audio setCategory:AVAudioSessionCategoryPlayback error:NULL]) return NO;
+#endif
   if (!interruption_name()) [audio performSelector:@selector(setDelegate:) withObject:self];
   if (![audio setActive:YES error:NULL]) {
     if (!interruption_name()) [audio performSelector:@selector(setDelegate:) withObject:nil];

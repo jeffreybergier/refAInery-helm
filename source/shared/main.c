@@ -4168,7 +4168,14 @@ start_session: ;
     app->networked = mode;
 #endif
     if (!app || !app->networked) {
+#if defined(RF_BENCH_PLAYERS)
+      int length = snprintf(local_path, sizeof local_path, "%sfixture-extras-player.sqlite", pref);
+#elif defined(RF_BENCH_EXTRAS)
+      /* Supplemental fixture mutations must not change the other HELMbench sweeps. */
+      int length = snprintf(local_path, sizeof local_path, "%sfixture-extras.sqlite", pref);
+#else
       int length = snprintf(local_path, sizeof local_path, "%sfixture.sqlite", pref);
+#endif
       if (length < 0 || (size_t)length >= sizeof local_path) goto cleanup;
     }
     ensure_dir(pref);

@@ -2,16 +2,30 @@
 # Physical benchmark only. Never take a destination from an argument or env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-deep=0
+variant=standard
 build_env=(-e HELM_BENCHMARK=rec)
 ipa=build/ios-bench/HELMbench.ipa
-if [[ ${HELM_BENCH_DEEP:-} == 1 ]]; then
-  deep=1
+if [[ ${HELM_BENCH_DEEP:-} == 1 && ${HELM_BENCH_EXTRAS:-} == 1 ]]; then
+  echo 'Select only one HELMbench variant' >&2; exit 2
+elif [[ ${HELM_BENCH_DEEP:-} == 1 ]]; then
+  variant=deep
   build_env+=(-e HELM_BENCH_DEEP=1)
   ipa=build/ios-bench-deep/HELMbench.ipa
+elif [[ ${HELM_BENCH_EXTRAS:-} == 1 ]]; then
+  variant=extras
+  build_env+=(-e HELM_BENCH_EXTRAS=1)
+  ipa=build/ios-bench-extras/HELMbench.ipa
+fi
+if [[ ${HELM_BENCH_PLAYERS:-} == 1 ]]; then
+  [[ $variant == extras ]] || { echo 'HELM_BENCH_PLAYERS requires HELM_BENCH_EXTRAS=1' >&2; exit 2; }
+  variant=extras-player
+  ipa=build/ios-bench-extras-player/HELMbench.ipa
 fi
 reuse=no
 if [[ ${1:-} == --reuse ]]; then reuse=yes; shift; fi
+if [[ $variant == extras-player && $reuse == no ]]; then
+  echo 'Build extras-player offline first (docs/kuromame.md), then pass --reuse' >&2; exit 2
+fi
 runs=${1:-1}
 if [[ $# -gt 1 || ! $runs =~ ^[1-9][0-9]?$ ]]; then
   echo 'usage: bash scripts/bench_kuromame.sh [--reuse] [1..99]' >&2; exit 2
@@ -22,14 +36,16 @@ flock -n 9 || { echo 'kuromame benchmark already running' >&2; exit 1; }
 if [[ $reuse == no ]]; then
   podman compose run --rm "${build_env[@]}" ios-preview
 fi
-python3 - "$ipa" "$deep" <<'PY'
+python3 - "$ipa" "$variant" <<'PY'
 import plistlib, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as ipa:
     info = plistlib.loads(ipa.read('Payload/HELMbench.app/Info.plist'))
     if info['CFBundleIdentifier'] != 'test.refainery.helmbench' or info['CFBundleExecutable'] != 'HELMbench':
         sys.exit('Refusing non-benchmark IPA')
-    if info.get('HELMbenchDeep', False) is not (sys.argv[2] == '1'):
-        sys.exit('IPA benchmark variant does not match HELM_BENCH_DEEP')
+    if (info.get('HELMbenchDeep', False) is not (sys.argv[2] == 'deep') or
+            info.get('HELMbenchExtras', False) is not (sys.argv[2] in ('extras', 'extras-player')) or
+            info.get('HELMbenchPlayers', False) is not (sys.argv[2] == 'extras-player')):
+        sys.exit(f'IPA benchmark variant does not match {sys.argv[2]}')
 PY
 
 phone() {
@@ -52,7 +68,7 @@ mkdir -p build/kuromame
 out=$(mktemp -d build/kuromame/"$(date -u +%Y%m%dT%H%M%SZ)"-XXXXXX)
 echo "Evidence: $out"
 {
-  echo "reuse=$reuse deep=$deep host checkout at run time:"
+  echo "reuse=$reuse variant=$variant host checkout at run time:"
   git rev-parse HEAD
   git status --porcelain
   sha256sum "$ipa"
@@ -90,6 +106,6 @@ for ((i=1; i<=runs; ++i)); do
     done
     echo "No fresh completed trace on kuromame" >&2; exit 1
   ' > "$log"
-  python3 scripts/rec_benchmark.py "$log"
+  python3 scripts/rec_benchmark.py --expect-variant "$variant" "$log"
 done
-python3 scripts/rec_benchmark.py --json "$out"/run-*.log > "$out/summary.json"
+python3 scripts/rec_benchmark.py --expect-variant "$variant" --json "$out"/run-*.log > "$out/summary.json"

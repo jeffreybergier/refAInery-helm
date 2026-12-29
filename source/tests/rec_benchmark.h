@@ -50,11 +50,18 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
 #define BENCH_TRACE_VERSION "v3"
+#elif defined(RF_BENCH_EXTRAS)
+#define STRESS(name, leg, layer)
+#ifdef RF_BENCH_PLAYERS
+#define BENCH_TRACE_VERSION "v5"
+#else
+#define BENCH_TRACE_VERSION "v4"
+#endif
 #else
 #define STRESS(name, leg, layer)
 #define BENCH_TRACE_VERSION "v2"
 #endif
-enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1 };
+enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
 enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
 typedef struct {
   const char *name;
@@ -76,7 +83,7 @@ static int bench_sync(App *app)
 
 /* Targets are real control IDs or geometry from the painted document/chat.
  * A drag specifies finger direction; layer describes the destination surface. */
-static const BenchStep journey[] = {
+static const BenchStep journey_controls[] = {
   {"rec", BENCH_ROOM, ELEM_REC, bench_rec_menu, 0, 0},
   {"podcasts", BENCH_SLIDE, ELEM_ROWS+1, bench_podcasts, 0, 0},
   {"up-next", BENCH_SLIDE, ELEM_ROWS, bench_episodes, 0, 0},
@@ -91,6 +98,9 @@ static const BenchStep journey[] = {
   {"podcasts-warm", BENCH_SLIDE, ELEM_ROWS+1, bench_podcasts, 0, 0},
   /* Compare with back-to-rec: a blocked UI thread must miss the whole slide. */
   {"control-back", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 220},
+};
+
+static const BenchStep journey[] = {
   {"youtube", BENCH_SLIDE, ELEM_ROWS+2, bench_youtube, 0, 0},
   {"youtube-playlist", BENCH_SLIDE, ELEM_ROWS, bench_playlist, 0, 0},
   {"youtube-playlist-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_playlist, 0, 0},
@@ -216,18 +226,41 @@ static const BenchStep journey_tail[] = {
   {"sync-done", BENCH_TAP, ELEM_SYNC_CLOSE, bench_home, 0, 0}
 };
 
+#ifdef RF_BENCH_EXTRAS
+#include "bench_extras.h"
+#ifdef RF_BENCH_PLAYERS
+#include "bench_players.h"
+#endif
+#endif
+
+/* The normal comparison actions and both delay controls are shared. */
 static unsigned bench_action_count(void)
 {
-#ifdef RF_BENCH_DEEP
-  return SDL_arraysize(journey);
+  unsigned common=SDL_arraysize(journey_controls);
+#if defined(RF_BENCH_PLAYERS)
+  return common+SDL_arraysize(journey_extras)+SDL_arraysize(journey_players);
+#elif defined(RF_BENCH_EXTRAS)
+  return common+SDL_arraysize(journey_extras);
+#elif defined(RF_BENCH_DEEP)
+  return common+SDL_arraysize(journey);
 #else
-  return SDL_arraysize(journey)+SDL_arraysize(journey_tail);
+  return common+SDL_arraysize(journey)+SDL_arraysize(journey_tail);
 #endif
 }
 
 static const BenchStep *bench_step(unsigned i)
 {
-  return i<SDL_arraysize(journey) ? journey+i : journey_tail+(i-SDL_arraysize(journey));
+  if (i<SDL_arraysize(journey_controls)) return journey_controls+i;
+  i-=SDL_arraysize(journey_controls);
+#ifdef RF_BENCH_EXTRAS
+#ifdef RF_BENCH_PLAYERS
+  if (i>=SDL_arraysize(journey_extras)) return journey_players+(i-SDL_arraysize(journey_extras));
+#endif
+  return journey_extras+i;
+#else
+  if (i>=SDL_arraysize(journey)) return journey_tail+(i-SDL_arraysize(journey));
+  return journey+i;
+#endif
 }
 
 /* State 0: not ready, 1: intended content shown, 2: shown and settled. */
@@ -260,6 +293,12 @@ static int bench_seed(App *app, const char *path)
   RFStore *store=&app->store;
   if (!rf_noc_outbox_init(store) || !bench_rec_seed(app) || !bench_floor_seed(store) ||
       !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
+#ifdef RF_BENCH_EXTRAS
+  if (!bench_extras_seed(store)) return 0;
+#endif
+#ifdef RF_BENCH_PLAYERS
+  if (!bench_players_reset(app)) return 0;
+#endif
   app->networked=1;
   app->loader=loader_open(path);
   if (!app->loader) return 0;
@@ -311,8 +350,17 @@ static void bench_flush(App *app)
   }
 }
 
-static void bench_complete(void)
+static void bench_complete(App *app)
 {
+  (void)app;
+#ifdef RF_BENCH_PLAYERS
+  if (app->media_session) {
+    /* Done dismisses the screen, not the session. End the synthetic audio
+     * once observations are finished, including on a benchmark error. */
+    (void)rf_media_session_command(app->media_session,&(RFMediaCommand){.kind=RF_MEDIA_STOP});
+    if (app->player.open) player_done(app);
+  }
+#endif
   rec_bench.state=FINISHED;
 #ifdef __IPHONEOS__
   (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"0");
@@ -331,10 +379,17 @@ static void bench_error(App *app, const char *reason)
              rec_bench.deep.origin,rec_bench.deep.first,rec_bench.deep.refills,
              rec_bench.deep.missing,rec_bench.deep.marks,rec_bench.deep.strokes);
 #endif
+#ifdef RF_BENCH_PLAYERS
+  if (app->media_session || app->media_player_error<0) {
+    RFMediaSessionView v=player_view(app);
+    snprintf(progress,sizeof progress," player state=%d error=%d adapter=%d pos=%lld rate=%g notice=%.48s",
+             v.state,v.error,app->media_player_error,(long long)v.position_ms,v.rate,p->notice ? p->notice : "");
+  }
+#endif
   boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d overlay=%d rows=%ld)%s\n",
        rec_bench.action,s->name,reason,p->screen,p->module,p->workspace,
        pane_layer(p),app_layer(app),p->count,progress);
-  bench_complete();
+  bench_complete(app);
 }
 
 static int bench_position(const App *app, const BenchStep *s)
@@ -353,10 +408,20 @@ static int bench_press_point(App *app, const BenchStep *s)
     int bottom=s->layer==PRESENT_TEXT ? reader_height(app) : footer_top(app);
     int inset=SDL_min(30,(bottom-top)/5); /* Calendar can leave only one agenda row. */
     rec_bench.x=app->width/2;
-    rec_bench.y=direction==BENCH_SWIPE_UP ? bottom-inset : top+inset;
-    rec_bench.travel=direction*(bottom-top-2*inset);
+    rec_bench.y=direction>0 ? bottom-inset : top+inset;
+    /* Expose the first podcast show just below the menu, without flinging
+     * past its known row. Still use real moves on the same 400 ms grid. */
+    rec_bench.travel=direction==BENCH_NUDGE_UP ? 48 : direction*(bottom-top-2*inset);
     return bottom-top>60;
   }
+#ifdef RF_BENCH_PLAYERS
+  if (app_layer(app)==PRESENT_PLAYER) {
+    if (app->overlay.moving || !bench_player_box(app,s->target,&box)) return 0;
+    rec_bench.x=box.x+box.w/2;
+    rec_bench.y=box.y+box.h/2;
+    return 1;
+  }
+#endif
   if (s->target==BENCH_DOCUMENT) {
     if (!bench_markdown_point(app,&box)) return 0;
   } else if (s->target==BENCH_CHAT_BUBBLE) {
@@ -399,6 +464,14 @@ static void bench_tick(App *app, Uint32 now)
   }
   if (!SDL_TICKS_PASSED(now,rec_bench.due)) return;
   if (rec_bench.state==PAUSE) {
+#ifdef RF_BENCH_PLAYERS
+    if (s==journey_players) {
+      if (!bench_players_start(app)) {
+        bench_error(app,"could not publish or mount the offline playback fixtures"); return;
+      }
+      now=SDL_GetTicks(); /* Fixture setup is outside the measured gesture. */
+    }
+#endif
     if (!bench_press_point(app,s)) { bench_error(app,"touch target missing or not visible"); return; }
     if (!drag) {
       route_pointer(app,0,rec_bench.x,rec_bench.y,0);
@@ -518,6 +591,9 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   content=onscreen && s->content(app);
   int settled=content && target && !app->slide && !p->presentation.moving && !app->overlay.moving &&
     !app->captured && !p->lv.fling && (s->layer!=PRESENT_TEXT || !p->reader.pending_scroll);
+#ifdef RF_BENCH_EXTRAS
+  if (s->target==ELEM_FINISH && app->fade) settled=0;
+#endif
   f.state=settled ? 2 : content;
   rec_bench.frames[rec_bench.n++]=f;
   ui_sql=0;
@@ -533,7 +609,7 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (++rec_bench.action==bench_action_count()) {
     bench_flush(app);
     boot("perf: end %u %u\n",rec_bench.action,rec_bench.n);
-    bench_complete();
+    bench_complete(app);
   } else {
     rec_bench.state=PAUSE;
     rec_bench.due=SDL_GetTicks()+700;

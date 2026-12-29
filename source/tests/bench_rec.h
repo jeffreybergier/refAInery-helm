@@ -6,6 +6,12 @@
 #define BENCH_VIDEO_TITLE "Synthetic video 000: Observatory camera"
 #define BENCH_JOB "ytj_bench_failed"
 #define BENCH_JOB_TITLE "Synthetic export: Thermal camera"
+#ifdef RF_BENCH_EXTRAS
+#define BENCH_DEVICE_JOB "ytj_bench_device"
+#define BENCH_POD_PLAYED 1
+#else
+#define BENCH_POD_PLAYED 0
+#endif
 enum { BENCH_EPISODES=6144, BENCH_PLAYLISTS=32, BENCH_VIDEOS=96, BENCH_HISTORY=16 };
 
 static int bench_youtube_seed(App *app)
@@ -37,6 +43,17 @@ static int bench_youtube_seed(App *app)
     RFMediaChange changes[]={{RF_MEDIA_ITEMS,item.key,0,&item},{RF_MEDIA_OCCURRENCES,member.key,0,&member},
       {RF_MEDIA_HISTORY,history.key,0,&history}};
     ok=rf_media_store_apply(writer,changes,i<BENCH_HISTORY ? SDL_arraysize(changes) : 2,NULL)==RF_MEDIA_OK;
+#ifdef RF_BENCH_EXTRAS
+    /* A device job can fail before acquiring a REC copy. Keep its item
+     * reference and error in the same shape as the worker's projection. */
+    if (ok && i==0) {
+      RFMediaRow device={.key={"device",BENCH_DEVICE_JOB},.entry=item.entry,
+        .activity_ms=1704153600000LL,.state=RF_MEDIA_JOB_FAILED,.acquisition=RF_MEDIA_JOB_FAILED,
+        .error=RF_MEDIA_MISSING,.eta_seconds=-1};
+      RFMediaChange change={RF_MEDIA_DEVICE_JOBS,device.key,0,&device};
+      ok=rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK;
+    }
+#endif
   }
   if (ok) {
     RFMediaRow job={.key={"rec",BENCH_JOB},.entry.label.title=BENCH_JOB_TITLE,
@@ -91,7 +108,7 @@ static int bench_episodes(App *app)
 {
   const Pane *p=app->pane;
   if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast ||
-      strcmp(p->thread,"up-next") || p->count!=BENCH_EPISODES) return 0;
+      strcmp(p->thread,"up-next") || p->count!=BENCH_EPISODES-BENCH_POD_PLAYED) return 0;
   RFRange rows=rf_list_range(&p->lv,list_height(app),row_height(app),total_rows(app));
   return bench_window_contains(rows,p->rec.first,p->rec.n) &&
     !strncmp(p->rec.rows[rows.first-(size_t)p->rec.first].title,"Synthetic episode ",18);

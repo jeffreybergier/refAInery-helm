@@ -232,18 +232,31 @@ demo: all
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-benchmark build/rec-benchmark-deep: source/tests/rec_benchmark.h $(wildcard source/tests/bench_*.h) $(MEDIA_APP) | build/LICENSE-c-dt.txt
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(if $(filter %-deep,$@),-DRF_BENCH_DEEP) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+build/rec-benchmark-extras: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS
+build/rec-benchmark-extras-player: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS -DRF_BENCH_PLAYERS -Ibuild/helmbench-player
+build/rec-benchmark-deep: REC_BENCH_FLAGS := -DRF_BENCH_DEEP
+build/rec-benchmark build/rec-benchmark-deep build/rec-benchmark-extras build/rec-benchmark-extras-player: source/tests/rec_benchmark.h $(wildcard source/tests/bench_*.h) $(MEDIA_APP) | build/LICENSE-c-dt.txt
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(REC_BENCH_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter %.c,$^) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
-REC_BENCH_SUFFIX := $(if $(filter 1,$(HELM_BENCH_DEEP)),-deep)
+build/helmbench-player/fixtures.h: scripts/prepare_bench_players.py
+	python3 -B $< "$(FFMPEG)"
+
+build/rec-benchmark-extras-player: build/helmbench-player/fixtures.h
+
+REC_BENCH_EXTRAS := $(if $(filter 1,$(HELM_BENCH_PLAYERS)),extras-player,extras)
+REC_BENCH_VARIANTS := $(if $(filter 1,$(HELM_BENCH_DEEP)),deep) $(if $(filter 1,$(HELM_BENCH_EXTRAS)),$(REC_BENCH_EXTRAS))
+REC_BENCH_VARIANT := $(or $(strip $(REC_BENCH_VARIANTS)),standard)
+REC_BENCH_SUFFIX := $(addprefix -,$(filter-out standard,$(REC_BENCH_VARIANT)))
 REC_BENCH_LOG := build/rec-bench$(REC_BENCH_SUFFIX).log
 .PHONY: bench-rec
+bench-rec: $(if $(word 2,$(REC_BENCH_VARIANTS)),$(error Select only one HELMbench variant))
+bench-rec: $(if $(and $(filter 1,$(HELM_BENCH_PLAYERS)),$(filter-out extras-player,$(REC_BENCH_VARIANT))),$(error HELM_BENCH_PLAYERS requires HELM_BENCH_EXTRAS=1))
 bench-rec: build/rec-benchmark$(REC_BENCH_SUFFIX)
 	@set -e; state=$$(mktemp -d "$(CURDIR)/build/bench-state.XXXXXX"); trap 'rm -rf "$$state"' EXIT; \
 	  HELM_BENCH_STATE="$$state" SDL_VIDEODRIVER=dummy $< >$(REC_BENCH_LOG) 2>&1 || \
 	  { grep '^perf: error ' $(REC_BENCH_LOG) >&2 || :; exit 1; }
-	python3 scripts/rec_benchmark.py $(REC_BENCH_LOG)
+	python3 scripts/rec_benchmark.py --expect-variant $(REC_BENCH_VARIANT) $(REC_BENCH_LOG)
 
 bench: build/helm-benchmark
 	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1

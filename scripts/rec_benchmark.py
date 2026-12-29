@@ -74,6 +74,11 @@ def action(name, phases, stall, kind, spec, frames, hz):
             raise ValueError(f'{name}: missing or premature settle')
         first_ready = next(i for i, s in enumerate(state) if s)
         result['ready_ms'] = round(elapsed[first_ready]*1000/hz, 3)
+        if kind == 'slide':
+            # An entering pane can pass its content check while most of it is
+            # still clipped or veiled. Report the first ready full-pane frame too.
+            full = next(t for t, remaining, s in zip(elapsed, slide, state) if not remaining and s)
+            result['unclipped_ready_ms'] = round(full*1000/hz, 3)
         if kind == 'tap':
             # Report the input-to-first-present wait and all gaps before/into
             # readiness separately from the historical post-ready cadence.

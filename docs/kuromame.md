@@ -27,7 +27,10 @@ slide phase counts and injected stalls). It validates the positive controls and 
 performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
 
 - **Action rows** show launch medians for first, ready and settle times, and the
-  worst pre-ready wait for a tap. Wait is separate from cadence: v2 taps use
+  worst pre-ready wait for a tap. For slides, `unclipped_ready_med_ms` uses
+  the first ready present with no remaining slide, rather than treating an
+  early, partially visible pane as fully readable. Wait is separate from
+  cadence: v2 taps use
   every post-ready gap, while drags and slides use all their inter-present gaps.
   Consecutive scripted taps are separate actions, 700 ms apart after settlement;
   adjacency says nothing about whether either tap waited for disambiguation.

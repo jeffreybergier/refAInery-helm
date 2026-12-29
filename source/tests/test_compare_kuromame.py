@@ -116,6 +116,16 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         self.assertEqual(tap['a_all_gap_max_ms'], '')
         self.assertEqual(tap['a_cadence_gap_max_ms'], '')
 
+    def test_slide_readiness_distinguishes_partial_visibility_from_full_pane(self):
+        a = self.dir_with('a', trace())
+        b = self.dir_with('b', trace().replace('1 0 0 1 1', '0 0 0 1 1'))
+        rows, _, _ = self.report(a, b)
+        slide = rows['action', 'swipe']
+        self.assertEqual((slide['a_ready_med_ms'], slide['b_ready_med_ms']), ('105.0', '105.0'))
+        self.assertEqual((slide['a_unclipped_ready_med_ms'], slide['b_unclipped_ready_med_ms']),
+                         ('155.0', '105.0'))
+        self.assertEqual(rows['action', 'tapdone']['a_unclipped_ready_med_ms'], '')
+
     def test_mixed_full_partial_and_complete_slide_coverage_is_reported(self):
         partial = SLIDE.replace('1 0 0 1 1', '2 0 0 1 1')
         complete = SLIDE.replace('2 0 9 24 0', '3 0 9 24 0').replace('1 0 0 1 1', '0 0 0 1 1')
@@ -144,7 +154,8 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         a = self.dir_with('a', trace(legacy, header=header))
         rows, _, _ = self.report(a, a)
         swipe = rows['action', 'swipe']
-        self.assertEqual((swipe['a_ready_med_ms'], swipe['a_pre_ready_wait_max_ms']), ('', ''))
+        self.assertEqual((swipe['a_ready_med_ms'], swipe['a_pre_ready_wait_max_ms'],
+                          swipe['a_unclipped_ready_med_ms']), ('', '', ''))
         self.assertEqual(float(swipe['a_settle_med_ms']), 155)
 
     def test_tsv_is_rectangular_deterministic_and_controls_are_not_perf(self):

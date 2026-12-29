@@ -273,7 +273,7 @@ int main(void)
     const RFTheme *theme=dark ? &rf_after_hours : &rf_cleanroom;
     rf_factory_draw(&a->factory,a->renderer,theme,2,rec,24);
     SDL_Surface *atlas=a->factory.surface;
-    assert(atlas && atlas->h==3*460);
+    assert(atlas && atlas->h==RF_ROOM_COUNT*460);
     size_t bytes=(size_t)atlas->pitch*460;
     const char *rooms=atlas->pixels;
     assert(memcmp(rooms,rooms+2*bytes,bytes) && memcmp(rooms+bytes,rooms+2*bytes,bytes));

@@ -12,12 +12,12 @@ static void room_view(App *app, int i, double zoom)
 {
   SDL_Rect box = card_box(app,i);
   if (box.h < 1) return;
-  static const char *const title[RF_ROOM_COUNT]={"MESS","FLOOR","REC"};
-  static const char *const caption[RF_ROOM_COUNT]={"Chats & Mail","Sessions","News & media"};
+  static const char *const title[RF_ROOM_COUNT]={"MESS","FLOOR","REC","BUNK"};
+  static const char *const caption[RF_ROOM_COUNT]={"Chats & Mail","Sessions","News & media","Contacts & dates"};
   int tower = app->theme == &rf_after_hours;
   int side = tower || card_box(app,1).h < 140;
   RFState state = state_for(app,room_element(i));
-  int w = (int)fmin(box.w - (side ? 102 : 0), (box.h - (side ? 0 : 32))*1.62);
+  int w = (int)fmin(box.w - (side ? 102 : 0), (box.h - (side ? 0 : 32))*1.55);
   int x = box.x + box.w/2 + (side ? 42 : 0);
   int y = box.y + box.h/2 - (side ? 0 : 16);
   if (state != RF_STATE_NORMAL) w += RF_ROOM_HOVER_GROW;
@@ -46,7 +46,7 @@ static void home(App *app)
   int compact = app->height < 560;
   rf_label(&app->ui,"HELM",22,compact ? 6 : 18,160,1,RF_ACCENT);
   rf_wordmark(&app->ui,21,compact ? 26 : 42);
-  for (int i=0;i<(app->networked ? RF_ROOM_COUNT : 2);i++) room_view(app,i,0);
+  for (int i=0;i<room_count(app);i++) room_view(app,i,0);
 }
 
 static void draw_feedback(App *app)
@@ -83,6 +83,9 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     int left = app->multi ? 20 : back_box().w + 4;
     const Pane *column=&app->panes[v->depth];
     const char *heading = module_name(v->module);
+    #ifdef RF_NOC_CLIENT
+    if (v->module==RF_BUNK) heading=bunk_heading(&column->bunk);
+#endif
     if (v->module==RF_REC) {
       if (column->workspace==REC_SOURCES && column->rec.podcast) heading="Podcasts";
       else if (column->workspace!=REC_SOURCES) heading=column->workspace==REC_READER ?
@@ -233,6 +236,7 @@ static void draw_pane(App *app)
         app->sync.rec.state<0 ? (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
         *p->rec.status ? p->rec.status : NULL;
     }
+    if (p->module==RF_BUNK) hint=p->bunk.hint;
     if (p->mail.draft && !p->mail.token[0]) {
       const RFMailDraft *d=p->mail.draft;
       sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);

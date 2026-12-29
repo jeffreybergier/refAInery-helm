@@ -52,10 +52,8 @@ static void document_feedback(App *app,const char *message)
   app->dirty=1;
 }
 
-static void document_copy(App *app,RFMarkdown *d,int block)
+static void copy_plain_text(App *app,const char *text)
 {
-  const char *text=rf_md_copy(d,block);
-  if (!text) { document_feedback(app,"Expand to copy"); return; }
 #ifdef __EMSCRIPTEN__
   static unsigned token;
   int result=document_write(text,++token);
@@ -66,6 +64,13 @@ static void document_copy(App *app,RFMarkdown *d,int block)
   int result=SDL_SetClipboardText(text)==0 ? 1 : -1;
 #endif
   document_feedback(app,!result ? "Copying…" : result>0 ? "Copied" : "Copy failed");
+}
+
+static void document_copy(App *app,RFMarkdown *d,int block)
+{
+  const char *text=rf_md_copy(d,block);
+  if (text) copy_plain_text(app,text);
+  else document_feedback(app,"Expand to copy");
 }
 
 /* A poll can replace the window even before pointer-up. Bind the press

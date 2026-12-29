@@ -140,6 +140,88 @@ static void recreation_room(void) {
     plant(226, 66);
 }
 // @relation(RF-SW-REC-011, scope=range_end)
+
+// @relation(RF-SW-BUNK-ART, scope=range_start, role=Implementation)
+/* Lit beveled upholstery in the same projected space as the joinery. */
+static void bunk_cushion(double x, double y, double z, double w, double d,
+                         double h, double bevel, Color cloth) {
+    double t = z+h, f = y+d, r = x+w;
+    box(x, y, z, w, d, h-bevel, cloth);
+    Point a = project(x+bevel,y+bevel,t), b = project(r-bevel,y+bevel,t),
+          c = project(r-bevel,f-bevel,t), e = project(x+bevel,f-bevel,t);
+    Point u = project(x,y,t-bevel), v = project(r,y,t-bevel),
+          s = project(r,f,t-bevel), n = project(x,f,t-bevel);
+    face(u,v,b,a,mix(cloth,0xffffff,.10));
+    face(n,u,a,e,mix(cloth,0xffffff,.20));
+    face(v,s,c,b,mix(cloth,0x122234,.25));
+    face(s,n,e,c,mix(cloth,0x122234,.10));
+    face(a,b,c,e,mix(cloth,0xffffff,.12));
+}
+
+static void bunk_room(void) {
+    Color wood = cleanroom ? 0xa78468 : 0xb77857;
+    Color end = mix(wood,p.deep,.36), edge = mix(wood,0xffefd2,.30);
+    Color ticking = cleanroom ? 0xe3dfd7 : 0xe9cbb0;
+    Color linen = cleanroom ? 0xfff9ec : 0xffedd5;
+    Color quilt[] = {cleanroom ? 0x4f79ac : 0x575d9b, cleanroom ? 0x357f7c : 0x3b9388};
+
+    // A quiet wall insert frames the beds against the factory's lit windows.
+    Color wall = mix(p.wall,p.deep,cleanroom ? .25 : .47);
+    box(45,9,7,171,4,59,wall);
+    box(44,8,66,173,6,3,mix(wall,p.metal,.45));
+    for (int i=0; i<2; ++i) {
+        int z=42+28*i;
+        box(52,13,z,30,3,4,p.deep);
+        box(54,16,z,26,1,2,p.lamp);
+        glow(project(67,16,z),18);
+    }
+    // Contact shadow on the deck, behind the legs and the ladder.
+    for (int i=0; i<5; ++i)
+        oval(project(136,53,.5),91-3*i,18-2*i,p.deep,.12);
+
+    // Rear uprights and the back of the top guard, behind both mattresses.
+    for (int x=57; x<=202; x+=145)
+        box(x,24,0,6,6,105,end);
+    box(60,25,90,145,4,5,end);
+    box(60,24,101,145,6,4,wood);
+    for (int i=0; i<2; ++i) {
+        int z=13+57*i;
+        box(57,25,z,151,48,8,wood);
+        box(59,72,z+5,147,2,2,edge);
+        bunk_cushion(62,28,z+8,141,43,8,2,ticking);
+        bunk_cushion(65,31,z+16,30,35,9,3,linen);
+        bunk_cushion(97,28,z+14,106,46,6,2,quilt[i]);
+        // Folded cuff and subtle quilt seams continuing down the front.
+        box(98,28,z+19,10,46,2,mix(quilt[i],linen,.46));
+        for (int x=119; x<200; x+=16) {
+            Color seam = mix(quilt[i],linen,.25);
+            rod(project(x,31,z+20),project(x,71,z+20),.9,seam);
+            rod(project(x,74,z+18),project(x,74,z+14),.9,seam);
+        }
+    }
+    // Front uprights, open top guard and a ladder leaning out onto the deck.
+    for (int x=57; x<=202; x+=145) {
+        box(x,68,0,6,7,105,wood);
+        box(x,68,103,6,7,2,edge);
+        box(x,68,0,6,7,4,end);
+    }
+    box(57,28,92,6,41,5,wood);
+    box(202,28,92,6,41,5,wood);
+    box(106,69,78,4,5,22,wood);
+    box(153,69,78,4,5,22,wood);
+    box(105,68,97,54,7,5,edge);
+    for (int x=172; x<=196; x+=24) {
+        rod(project(x,92,1),project(x,72,100),6.5,end);
+        rod(project(x-1,92,2),project(x-1,72,99),2.8,edge);
+    }
+    for (int i=0; i<5; ++i) {
+        int z=12+16*i;
+        double y=92-.2*z;
+        box(172,y-2,z,24,5,5,edge);
+    }
+}
+// @relation(RF-SW-BUNK-ART, scope=range_end)
+
 static void floor_room(void) {
     if (cleanroom) {
         for (int i = 0; i < 3; i++) {

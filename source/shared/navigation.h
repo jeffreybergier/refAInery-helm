@@ -9,7 +9,11 @@ static int navigation_url(const Pane *p,char *url)
   const RFMailQuery *q=&p->mail.query;
   const RFReader *reader=&p->reader;
   if (p->screen==HOME) r.kind=LINK_HOME;
-  else if (p->module==RF_REC) {
+  else if (p->module==RF_BUNK) {
+    r.kind=p->bunk.kind;
+    if (r.kind==LINK_DAY) rf_date_format(p->bunk.day,r.id[0]);
+    else if (bunk_detail(&p->bunk)) strcpy(r.id[0],p->thread);
+  } else if (p->module==RF_REC) {
 #ifdef RF_HELM_MEDIA
     if (p->workspace==REC_MEDIA) {
       r.kind=p->media_route;
@@ -187,9 +191,33 @@ static int navigation_mail(App *app,const RFRoute *r)
   return p==app->pane ? -1 : 0;
 }
 
+// @relation(RF-SW-BUNK-UI, scope=range_start, role=Implementation)
+/* The replica is complete, including unvisited records. A cold destination
+ * stays bound to its ID during initial sync, not to a provisional row. */
+static int navigation_bunk(App *a,const RFRoute *r)
+{
+  RFCivil day=rf_date_parse(r->id[0]);
+  RFCivil grid[42];
+  if (!a->networked || !rf_route_bunk_valid(r) ||
+      (r->kind==LINK_DAY && !rf_date_grid(day,0,grid))) return -1;
+  activate_control(a,ELEM_BUNK);
+  if (a->leaf!=LIST || a->pane->module!=RF_BUNK) return -1;
+  if (r->kind==LINK_BUNK) return 1;
+  int contact=r->kind==LINK_CONTACTS || r->kind==LINK_CONTACT;
+  if (!bunk_open(a,contact ? LINK_CONTACTS : LINK_DAY,NULL)) return -1;
+  if (r->kind==LINK_DAY) { bunk_select(a,day); bunk_prepare(a); }
+  if (r->kind!=LINK_CONTACT && r->kind!=LINK_OCCURRENCE) return 1;
+  if (!bunk_open(a,r->kind,r->id[0])) return -1;
+  a->pane->bunk.locate=1;
+  bunk_prepare(a);
+  return 1;
+}
+// @relation(RF-SW-BUNK-UI, scope=range_end)
+
 static int navigation_start(App *app,const RFRoute *r)
 {
   if (r->kind==LINK_HOME) return 1;
+  if (r->kind>=LINK_BUNK && r->kind<LINK_COUNT) return navigation_bunk(app,r);
   if (r->kind>=LINK_REC) {
     activate_control(app,ELEM_REC);
     if (app->leaf!=LIST) return -1;
@@ -346,6 +374,29 @@ static void navigation_tick(App *app)
       player_done(app);
     }
 #endif
+    /* Browser Back to an existing reader retains its exact scroll inset.
+     * A link to a different object still rebuilds from authoritative IDs. */
+    if (!result && r->kind>=LINK_BUNK && app->leaf>=WORKSPACE_DEPTH &&
+        app->panes[LIST].module==RF_BUNK) {
+      /* Forward after Back keeps even a multi-day occurrence on the day
+       * it came from. Only reuse the exact prior choice in this reader. */
+      BunkView *parent=&app->pane->bunk;
+      if (app->leaf==WORKSPACE_DEPTH && parent->panel==BUNK_MAIN &&
+          ((parent->kind==LINK_CONTACTS && r->kind==LINK_CONTACT) ||
+           (parent->kind==LINK_DAY && r->kind==LINK_OCCURRENCE)) &&
+          !strcmp(parent->selected,r->id[0]) && bunk_open(app,r->kind,r->id[0])) {
+        app->navigation.pending=app->sync_open=0;
+        strcpy(current,url);
+        return;
+      }
+      for (int i=app->leaf-1;i>=LIST;i--) {
+        if (navigation_url(&app->panes[i],current) && !strcmp(current,url) && go(app,i)) {
+          app->navigation.pending=app->sync_open=0;
+          select_screen(app);
+          return;
+        }
+      }
+    }
     if (app->leaf!=HOME && !go(app,HOME)) {
       app->navigation.pending=0;
       app->navigation.write(current,1);

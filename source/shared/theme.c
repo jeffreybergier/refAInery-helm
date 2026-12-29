@@ -128,6 +128,7 @@ void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
       shell(i);
       if (i==RF_ROOM_MESS) hall();
       else if (i==RF_ROOM_FLOOR) floor_room();
+      else if (i==RF_ROOM_BUNK) bunk_room();
       else recreation_room();
     }
     SDL_RenderPresent(brush);

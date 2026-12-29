@@ -81,6 +81,7 @@ extern int rf_web_media_namespace(char *,size_t);
 #include "mail.h"
 #include "markdown.h"
 #include "rec_store.h"
+#include "bunk_ui.h"
 typedef struct {
   int kind, offset, moving, dismiss, resizing;
   double resize_remaining;
@@ -142,6 +143,7 @@ typedef struct {
   RFWorkspace workspace;
   RFMailView mail;
   RFRecView rec;
+  BunkView bunk;
 #ifdef RF_HELM_MEDIA
   struct RFMediaPane *media;
   RFDestination media_route;
@@ -485,7 +487,7 @@ static void start_text(App *app, SDL_Rect box)
 
 static const char *module_name(RFModule module)
 {
-  return module == RF_REC ? "REC" : module == RF_MESS ? "MESS" : "FLOOR";
+  return module == RF_BUNK ? "BUNK" : module == RF_REC ? "REC" : module == RF_MESS ? "MESS" : "FLOOR";
 }
 
 static void destroy_texture(SDL_Texture *texture)
@@ -725,6 +727,7 @@ static void fmt_age(char *out, size_t size, int64_t t)
 
 static int pane_row_height(const Pane *p)
 {
+  if (p->module==RF_BUNK) return bunk_height(&p->bunk);
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA && p->media_route==LINK_REC_PLAYLIST) return 86;
 #endif
@@ -781,6 +784,7 @@ static int composer_extra(const App *app)
 
 static int footer_top(const App *app)
 {
+  if (app->pane->module==RF_BUNK) return app->height-BUNK_FOOTER_H;
   if (app->pane->module==RF_REC && app->pane->screen==LIST) {
     int actions=app->pane->workspace==REC_READER ||
       (app->pane->workspace==REC_ITEMS && strlen(app->pane->thread)==64);
@@ -825,6 +829,7 @@ static int service_filter_on(const App *app)
 
 static int list_top(const App *app)
 {
+  if (app->pane->module==RF_BUNK) return bunk_top(&app->pane->bunk,app->height);
   if (app->pane->screen == DETAIL) return detail_top(app);
   return NAV_BAR_H;
 }
@@ -859,14 +864,23 @@ static size_t total_rows(const App *app)
 static SDL_Rect back_box(void) { return (SDL_Rect){ 0, 0, NAV_BAR_H, NAV_BAR_H }; }
 static SDL_Rect header_icon(const App *app, int slot)
 { return (SDL_Rect){ app->width - 54 - slot*46, 0, 44, NAV_BAR_H }; }
+static int room_count(const App *app)
+{
+  if (!app->networked) return 2;
+#ifdef RF_NOC_CLIENT
+  if (!rf_noc_bunk_eligible(app->noc)) return RF_ROOM_BUNK;
+#endif
+  return RF_ROOM_COUNT;
+}
 static SDL_Rect card_box(const App *app, int i)
 {
   int top = app->height < 560 ? 65 : 100;
   int end=footer_top(app)-8;
   if (app->networked) {
     int span=end-top+6;
-    int y=top+span*i/RF_ROOM_COUNT;
-    return (SDL_Rect){14,y,app->width-28,top+span*(i+1)/RF_ROOM_COUNT-6-y};
+    int rooms=room_count(app);
+    int y=top+span*i/rooms;
+    return (SDL_Rect){14,y,app->width-28,top+span*(i+1)/rooms-6-y};
   }
   int mid = app->height / 2;
   int y = i ? mid + 3 : top;
@@ -940,9 +954,9 @@ typedef enum {
 } Elem;
 
 static int room_element(int room)
-{ return room==RF_ROOM_REC ? ELEM_REC : room==RF_ROOM_FLOOR ? ELEM_FLOOR : ELEM_MESS; }
+{ return room==RF_ROOM_BUNK ? ELEM_BUNK : room==RF_ROOM_REC ? ELEM_REC : room==RF_ROOM_FLOOR ? ELEM_FLOOR : ELEM_MESS; }
 static int module_room(RFModule module)
-{ return module==RF_REC ? RF_ROOM_REC : module==RF_FLOOR ? RF_ROOM_FLOOR : RF_ROOM_MESS; }
+{ return module==RF_BUNK ? RF_ROOM_BUNK : module==RF_REC ? RF_ROOM_REC : module==RF_FLOOR ? RF_ROOM_FLOOR : RF_ROOM_MESS; }
 
 static RFState state_for(const App *app, int id)
 {
@@ -998,6 +1012,7 @@ static long reading_position(App *app, const char *id)
 static void chat_measure(App *app, int area);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
+static void bunk_prepare(App *app);
 typedef struct RFListLoader RFListLoader;
 #include "list_prefetch.h"
 #endif
@@ -1006,6 +1021,7 @@ typedef struct RFListLoader RFListLoader;
 static void prepare_window(App *app)
 {
 #ifdef RF_NOC_CLIENT
+  if (app->pane->module==RF_BUNK) { bunk_prepare(app); return; }
   if (app->pane->module==RF_REC && app->pane->screen==LIST) { rec_prepare(app); return; }
 #endif
   RFRowSource source = row_source(app);
@@ -1152,6 +1168,9 @@ static void open_document_url(App *app,const char *url)
   app->dirty=1;
 }
 #include "rec_view.h"
+#ifdef RF_NOC_CLIENT
+#include "bunk_view.h"
+#endif
 
 static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
                      int row, int y, int width, int dx)
@@ -1163,6 +1182,9 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
   const RFRowSource rows = rc->view->rows;
   if (rows.kind == RF_ROWS_NONE && rc->view->screen == LIST) {
 #ifdef RF_NOC_CLIENT
+    if (rc->view->module==RF_BUNK) {
+      bunk_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row)); return;
+    }
     if (rc->view->module==RF_REC) {
       rec_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row)); return;
     }
@@ -1529,6 +1551,9 @@ static int hit(App *app, int x, int y)
     RFListModel model = make_model(&rc);
     int i = rf_list_row_at(&app->pane->lv, &model, list_top(app), y,
                            list_height(app));
+    if (p->module==RF_BUNK && bunk_detail(&p->bunk) &&
+        (p->bunk.kind!=LINK_CONTACT || x<app->width-78 || i<0 || i>=p->bunk.length ||
+         !p->bunk.lines[i].label)) return ELEM_NONE;
     if (i>=0 && p->module==RF_MESS && row_source(app).kind==RF_ROWS_ENTRIES &&
         !chat_bubble_hit(app,i,x,y)) return ELEM_NONE;
     if (i >= 0) return ELEM_ROWS + i;
@@ -1588,6 +1613,10 @@ static void draw_panes(App *app)
 
 static void draw(App *app)
 {
+#ifdef RF_NOC_CLIENT
+  if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK &&
+      app->panes[app->leaf].bunk.meta.ready && bunk_denied(app)) bunk_erase(app);
+#endif
   ++app->frame;
 #ifdef RF_SYSTEM_TEST
   rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
@@ -1678,6 +1707,7 @@ static void sessions_rebuild(App *app)
 
 static void refresh_list(App *app)
 {
+  if (app->pane->module==RF_BUNK) { app->pane->count=2; return; }
   if (app->pane->workspace != CHAT_LIST) {
     if (app->pane->workspace == MESS_MENU) app->pane->count = SDL_arraysize(workspaces);
     return;
@@ -2005,6 +2035,13 @@ static int go(App *app, int next)
   int push = next > depth || (next == depth && origin->screen == DETAIL);
   /* A late worker outcome must not populate a replacement column. */
   int discarded = push ? next : next+1;
+#ifdef RF_NOC_CLIENT
+  if (discarded<=WORKSPACE_DEPTH && app->leaf>=WORKSPACE_DEPTH &&
+      app->panes[LIST].module==RF_BUNK) bunk_purge_text(app);
+#endif
+  for (int i=discarded;i<=app->leaf;i++) {
+    if (app->panes[i].module==RF_BUNK) bunk_clear(&app->panes[i].bunk);
+  }
   if (app->leaf>=discarded && leaf->mail.token[0]) {
     leaf->mail.token[0]=0;
     reader_close(&leaf->reader);
@@ -2044,7 +2081,8 @@ static int go(App *app, int next)
     app->panel_gap = push ? RF_PANEL_GAP : 0;
   }
   app->room_transition = next == HOME || origin->screen == HOME;
-  app->slide = app->multi ? 0 : rf_motion_slide_phases(app->room_transition);
+  /* A discarded private pane must never survive in an outgoing snapshot. */
+  app->slide = app->multi || (module==RF_BUNK && !push) ? 0 : rf_motion_slide_phases(app->room_transition);
   if (app->room_transition) wake_factory(app);
   app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
@@ -2149,6 +2187,10 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
   open_detail(app);
   return 1;
 }
+
+#ifdef RF_NOC_CLIENT
+#include "bunk_input.h"
+#endif
 
 static void activate_control(App *app, int id)
 {
@@ -2287,11 +2329,16 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == HOME) {
-    if (id == ELEM_FLOOR || id == ELEM_MESS || (id==ELEM_REC && app->networked)) {
-      RFModule module = id==ELEM_REC ? RF_REC : id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
-      if (reveal_existing(app, LIST, module, NULL)) return;
+    if (id == ELEM_FLOOR || id == ELEM_MESS || (id==ELEM_REC && app->networked) ||
+        (id==ELEM_BUNK && room_count(app)>RF_ROOM_BUNK)) {
+      RFModule module = id==ELEM_BUNK ? RF_BUNK : id==ELEM_REC ? RF_REC : id == ELEM_FLOOR ? RF_FLOOR : RF_MESS;
+      if (module!=RF_BUNK && reveal_existing(app, LIST, module, NULL)) return;
       if (!go(app, LIST)) return;
       app->pane->module = module;
+      if (module == RF_BUNK) {
+        app->pane->workspace=BUNK_VIEW;
+        app->pane->bunk.kind=LINK_BUNK;
+      }
       if (module == RF_MESS) app->pane->workspace = MESS_MENU;
       if (module == RF_REC) {
 #ifdef RF_HELM_MEDIA
@@ -2309,6 +2356,7 @@ static void activate_control(App *app, int id)
     return;
   }
 #ifdef RF_NOC_CLIENT
+  if (app->pane->module==RF_BUNK && id!=ELEM_BACK) { bunk_activate(app,id); return; }
   if (app->pane->module==RF_REC && id!=ELEM_BACK) { rec_activate(app,id); return; }
 #endif
   /* @relation(RF-SW-HELM-006, scope=line, role=Implementation) */
@@ -2664,7 +2712,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     } else if (!app->pane->down && mouse) {
       int id = hit(app, x, y);
       if (id != app->pane->hover) {
-        if (id == ELEM_MESS || id == ELEM_FLOOR || id == ELEM_REC) wake_factory(app);
+        if (id == ELEM_MESS || id == ELEM_FLOOR || id == ELEM_REC || id == ELEM_BUNK) wake_factory(app);
         app->pane->hover = id;
         app->dirty = 1;
       }
@@ -3118,7 +3166,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         pan_to(app, app->offset + (event->key.keysym.sym == SDLK_LEFT ? -app->width : app->width));
       }
       else if (app->pane->screen == HOME && event->key.keysym.sym>=SDLK_1 &&
-               event->key.keysym.sym<=(app->networked ? SDLK_3 : SDLK_2)) {
+               event->key.keysym.sym<SDLK_1+room_count(app)) {
         SDL_Rect card = card_box(app, event->key.keysym.sym-SDLK_1);
         click(app, card.x + 1, card.y + 1);
       }
@@ -3275,6 +3323,7 @@ static int advance(App *app, int snapshot_chat)
     if (!input(app, app->window, &event)) return -1;
   }
 #ifdef RF_NOC_CLIENT
+  if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK) bunk_poll(app);
   /* Keep the published revision pending through pointer release, momentum
    * and the indicator fade (including wheel bursts). The final fade tick
    * must also process deferred updates before the native loop sleeps. */
@@ -4029,6 +4078,8 @@ start_session: ;
     }
     if (!app->background) {
       if (app->sync_open && (wait<0 || wait>1000)) wait=1000;
+      if (app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].module==RF_BUNK &&
+          (wait<0 || wait>250)) wait=250;
       for (int i=HOME;i<=app->leaf;++i) {
         Pane *p=&app->panes[i];
         if ((p->tap.serial || p->copy_result || p->copy_token) && (wait<0 || wait>32)) wait=32;
@@ -4089,6 +4140,7 @@ cleanup:
 #endif
       reader_close(&app->panes[i].reader);
       rf_markdown_clear(&app->panes[i].rec.document);
+      bunk_clear(&app->panes[i].bunk);
       mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].mail.rows);
     }

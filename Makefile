@@ -100,6 +100,9 @@ build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c
 build/assets-test: source/tests/assets_test.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
+build/bunk-art-test: source/tests/bunk_art_test.c $(GUI) $(HEADERS) $(GFX) source/deps/stb/stb_truetype.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
+
 build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
@@ -190,7 +193,7 @@ build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text
 build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all test-media build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/document-test
@@ -204,6 +207,7 @@ test: all test-media build/document-test build/document-store-test build/rec-tes
 	build/parts-test
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
+	SDL_VIDEODRIVER=dummy build/bunk-art-test
 	build/noc-worker-test
 	build/backfill-test
 	build/rec-test
@@ -248,8 +252,7 @@ test-date: build/helm-date-test
 	  printf '%s: ' "$$zone"; TZ="$$zone" $<; \
 	done
 
-
-test: test-date test-bunk-sync
+test: test-date test-bunk-view test-bunk-sync
 
 .PHONY: test-bunk-sync
 test-bunk-sync: | build
@@ -258,3 +261,14 @@ test-bunk-sync: | build
 	  source/native/noc_worker.c source/native/noc_media.c source/shared/store.c $(HELM_DATE_CORE) \
 	  $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) $(SDL_LIBS) -lm -o build/bunk-sync-test
 	TZ=Asia/Tokyo build/bunk-sync-test
+
+build/bunk-view-test: source/tests/bunk_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+  $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
+  source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+
+.PHONY: test-bunk-view
+test-bunk-view: build/bunk-view-test
+	SDL_VIDEODRIVER=dummy $<

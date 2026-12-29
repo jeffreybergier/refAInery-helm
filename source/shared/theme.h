@@ -18,7 +18,7 @@ void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme,
               RFState state);
 void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color,
              Uint8 alpha);
-enum { RF_ROOM_MESS, RF_ROOM_FLOOR, RF_ROOM_REC, RF_ROOM_COUNT };
+enum { RF_ROOM_MESS, RF_ROOM_FLOOR, RF_ROOM_REC, RF_ROOM_BUNK, RF_ROOM_COUNT };
 typedef struct {
   SDL_Texture *texture;
   SDL_Surface *surface;

@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import compare_kuromame as cmp
+from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PLAYER, supplemental_trace
 
 TARGET = '''reuse=no host checkout at run time:
 0123456789abcdef0123456789abcdef01234567
@@ -182,7 +183,7 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         standard = self.dir_with('standard', trace())
         self.assertNotIn('missing_content', self.report(standard, standard)[1])
 
-    def test_target_accepts_prefixed_ipa_paths_for_both_variants(self):
+    def test_target_accepts_prefixed_ipa_paths_for_standard_and_deep(self):
         for label, metadata, data in (
             ('standard', TARGET, trace()),
             ('deep', DEEP_TARGET, trace(DEEP, CONTROLS, header=DEEP_HEADER)),
@@ -191,6 +192,42 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
                 target = metadata.replace('  build/', '  /old checkout/build/')
                 directory = self.dir_with(label, data, target=target)
                 self.assertTrue(self.report(directory, directory)[0])
+
+    def test_historical_supplemental_paths_accept_relative_and_prefixed_ipas(self):
+        for variant, data in [('extras', supplemental_trace('v4', (), 91)),
+                              ('extras-player', supplemental_trace('v5', PLAYER, 110))]:
+            target = TARGET.replace('/ios-bench/', f'/ios-bench-{variant}/')
+            relative = self.dir_with(variant, data, target=target)
+            absolute = self.dir_with(variant + '-absolute', data,
+                                     target=target.replace('  build/', '  /old checkout/build/'))
+            rows, _, _ = self.report(relative, absolute)
+            self.assertIn(('run', 'run-1'), rows)
+            self.assertNotIn(('action', 'control-back'), rows)
+
+    def test_rejects_mixed_versions_even_if_actions_and_variant_match(self):
+        for variant, version, previous, checkpoints, count in [
+            ('extras', 'v6', 'v4', COVERAGE, 116),
+            ('extras-player', 'v7', 'v5', EXPANDED_PLAYER, 144),
+        ]:
+            target = TARGET.replace('/ios-bench/', f'/ios-bench-{variant}/')
+            current = supplemental_trace(version, checkpoints, count)
+            old = current.replace(f' {version} ', f' {previous} ')
+            a = self.dir_with(variant + '-current', current, target=target)
+            b = self.dir_with(variant + '-old', old, target=target)
+            mixed = self.dir_with(variant + '-mixed', current, old, target=target)
+            for left, right in [(a, b), (mixed, mixed)]:
+                with self.subTest(variant=variant, left=left.name), self.assertRaisesRegex(ValueError, 'version'):
+                    cmp.compare_dirs(left, right)
+
+    def test_supplemental_bad_trace_is_rejected_before_report(self):
+        target = TARGET.replace('/ios-bench/', '/ios-bench-extras/')
+        data = supplemental_trace('v6', COVERAGE, 116)
+        a = self.dir_with('a', data, target=target)
+        for label, bad in [('stall', data.replace('112000 101000', '21666 1000')),
+                           ('checkpoint', data.replace('news-unread', 'wrong-unread')),
+                           ('error', data + '\nperf: error wrong screen')]:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, label):
+                cmp.compare_dirs(a, self.dir_with(label, bad, target=target))
 
     def test_deep_rejects_different_fixture_variant_or_leg_contract(self):
         good = trace(DEEP, CONTROLS, header=DEEP_HEADER)

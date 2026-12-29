@@ -24,7 +24,8 @@ DEEP_COLUMNS = COLUMNS + tuple(f'{side}_{f}' for side in 'ab' for f in DEEP_FIEL
 def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
-    ipa_paths = ('build/ios-bench/HELMbench.ipa', 'build/ios-bench-deep/HELMbench.ipa')
+    ipa_paths = tuple(f'build/ios-bench{suffix}/HELMbench.ipa'
+                      for suffix in ('', '-deep', '-extras', '-extras-player'))
     ipa = next((i for i, line in enumerate(lines)
                 if len(parts := line.split(maxsplit=1)) == 2 and
                 any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)
@@ -37,7 +38,7 @@ def device_identity(directory):
 
 def run_key(run):
     # timer_ns is measured clock overhead, not a run condition.
-    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'variant'))
+    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'version'))
 
 
 def action_sequence(run):
@@ -130,7 +131,7 @@ def compare_dirs(dir_a, dir_b):
     for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
         for name, run in runs.items():
             if run_key(run) != run_key(first):
-                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or variant differ')
+                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or trace version differ')
             if action_sequence(run) != sequence:
                 raise ValueError(f'{directory}/{name}.log: action order, kind, controls, phases or deep targets differ')
 

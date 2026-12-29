@@ -3,6 +3,15 @@
 #define EXTRA_CHILD_NOTE "Ridge samples reconciled by the review worker."
 #define EXTRA_MAIL_HEAD "Archive follow-up"
 #define EXTRA_MAIL_SUBJECT "Synthetic reply: Ridge survey"
+#define EXTRA_JOB "request-bench-0383"
+#define EXTRA_JOB_TITLE "Queued ridge calibration"
+#define EXTRA_RUN "bench-run-0382"
+#define EXTRA_RUN_SESSION "bench-root-0382"
+#define EXTRA_RUN_TITLE "Run-only calibration"
+#define EXTRA_RUN_NOTE "Calibration completed at the north ridge."
+#define EXTRA_ARCHIVE_FEED "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+#define EXTRA_ARCHIVE_TITLE "Archived dispatch: Instrument setup"
+enum { EXTRA_COMBINED_ROW=1, EXTRA_RUN_ROW=2, EXTRA_JOB_ROW=3 };
 
 static int bench_extras_seed(RFStore *store)
 {
@@ -21,6 +30,22 @@ static int bench_extras_seed(RFStore *store)
      * that would leave the same 383 rows in order after flipping the selector. */
     "UPDATE requests SET received=strftime('%Y-%m-%dT%H:%M:%SZ',1704067200+"
     "CAST(substr(id,-4) AS INTEGER),'unixepoch') WHERE id GLOB 'request-bench-[0-9]*';"
+    /* Replace two read, non-leading goals with a request-only and a run-only
+     * row. All scope exposes both, the rich combined unit, and the Pi row. */
+    "DELETE FROM sessions WHERE key='bench-root-0383';"
+    "UPDATE requests SET status='queued',received='2024-01-01T23:59:58Z',run='',"
+    "goal='" EXTRA_JOB_TITLE "' WHERE id='" EXTRA_JOB "';"
+    "DELETE FROM requests WHERE id='request-bench-0382';"
+    "UPDATE sessions SET m_request='',m_run='" EXTRA_RUN "',m_kind='lead',modified=1704153599,"
+    "title='" EXTRA_RUN_TITLE "' WHERE key='" EXTRA_RUN_SESSION "';"
+    "INSERT OR REPLACE INTO noc_transcripts VALUES('" EXTRA_RUN_SESSION "','fixture',0,2);"
+    "INSERT OR REPLACE INTO entries(module,thread,id,time,author,body,card) VALUES"
+    "(2,'" EXTRA_RUN_SESSION "','bench-run-note',1704067500,'Survey agent','" EXTRA_RUN_NOTE "','answer');"
+    "UPDATE rec_items SET read=0 WHERE stage=0 AND id IN (printf('%064x',21095),printf('%064x',21093));"
+    "INSERT OR REPLACE INTO rec_sources VALUES(0,'" EXTRA_ARCHIVE_FEED "','Archived Dispatches',0,0,1);"
+    "INSERT OR REPLACE INTO rec_news_known VALUES(0,'" EXTRA_ARCHIVE_FEED "');"
+    "INSERT OR REPLACE INTO rec_items VALUES(0,printf('%064x',21100),'" EXTRA_ARCHIVE_FEED "',"
+    "1700010000000,'" EXTRA_ARCHIVE_TITLE "','Reporter','','Retired feed','full','bench-news-body',1);"
     "UPDATE rec_items SET read=1 WHERE stage=0 AND id=printf('%064x',1002);"
     "UPDATE rec_podcasts SET listened=1704153600200,completed=1704153600200"
     " WHERE stage=0 AND id=printf('%064x',1002);"
@@ -121,6 +146,59 @@ static int extra_goal_rows(App *app,int unread)
 
 static int extra_oldest(App *a) { return extra_goal_rows(a,0); }
 static int extra_unread(App *a) { return extra_goal_rows(a,1); }
+
+static int extra_scope_menu(App *app)
+{
+  RFMenuItem items[RF_ROOT_LIMIT];
+  if (!bench_scope(app)) return 0;
+  RFMenu menu=floor_menu(app->pane,items);
+  return menu.count==3 && items[RF_SCOPE_MANAGED].checked && !items[RF_SCOPE_ALL].checked &&
+    !strcmp(items[RF_SCOPE_ALL].title,"All") && extra_control(app,ELEM_SCOPE_OPTION+RF_SCOPE_ALL);
+}
+
+static int extra_floor_all(App *app)
+{
+  const Pane *p=app->pane;
+  int count=BENCH_GOALS+BENCH_PI_SESSIONS;
+  RFRange visible=bench_visible_rows(app);
+  if (!sessions_mode(app) || p->q.scope!=RF_SCOPE_ALL || p->q.sort!=RF_SORT_NEWEST || p->q.unread ||
+      p->count!=count || p->smodel.count!=(size_t)count || visible.first || visible.end<=EXTRA_JOB_ROW) return 0;
+  const RFUnit *u=p->smodel.units;
+  return !u[0].managed && !strcmp(u[0].session_key,BENCH_PI) &&
+    !strcmp(u[EXTRA_COMBINED_ROW].request_id,BENCH_GOAL) &&
+    !strcmp(u[EXTRA_COMBINED_ROW].run_id,"bench-rich-run") &&
+    !strcmp(u[EXTRA_COMBINED_ROW].session_key,BENCH_ROOT) &&
+    !strcmp(u[EXTRA_RUN_ROW].run_id,EXTRA_RUN) && !*u[EXTRA_RUN_ROW].request_id &&
+    !strcmp(u[EXTRA_RUN_ROW].session_key,EXTRA_RUN_SESSION) &&
+    !strcmp(u[EXTRA_JOB_ROW].request_id,EXTRA_JOB) && !u[EXTRA_JOB_ROW].has_session &&
+    extra_control(app,ELEM_ROWS+EXTRA_JOB_ROW);
+}
+
+static int extra_combined_detail(App *app)
+{
+  const Pane *p=app->pane;
+  return bench_chat(app) && p->floor_destination==LINK_JOB && !strcmp(p->floor_id,BENCH_GOAL);
+}
+
+static int extra_run_detail(App *app)
+{
+  const Pane *p=app->pane;
+  RFRange rows=bench_visible_rows(app);
+  return p->module==RF_FLOOR && p->screen==DETAIL && p->session_detail && p->session_managed &&
+    !p->request_only && !*p->request_id && p->floor_destination==LINK_RUN && !strcmp(p->floor_id,EXTRA_RUN) &&
+    !strcmp(p->thread,EXTRA_RUN_SESSION) && !strcmp(p->title,EXTRA_RUN_TITLE) &&
+    p->count==1 && p->win_n==1 && rows.end>rows.first &&
+    !strcmp(p->win_entries[0].id,"bench-run-note") && !strcmp(p->win_entries[0].text,EXTRA_RUN_NOTE);
+}
+
+static int extra_job_detail(App *app)
+{
+  const Pane *p=app->pane;
+  return p->module==RF_FLOOR && p->screen==DETAIL && p->session_detail && p->session_managed &&
+    p->request_only && p->floor_destination==LINK_JOB && !strcmp(p->floor_id,EXTRA_JOB) &&
+    !strcmp(p->thread,EXTRA_JOB) && !strcmp(p->request_id,EXTRA_JOB) && !strcmp(p->title,EXTRA_JOB_TITLE) &&
+    !p->count && !strcmp(p->toast,"Waiting for session") && extra_control(app,ELEM_BACK);
+}
 
 static int extra_more(App *app)
 {
@@ -278,6 +356,70 @@ static int extra_mail_message(App *a) { return extra_mail(a,0); }
 static int extra_mail_first(App *a)   { return extra_mail(a,1); }
 static int extra_mail_second(App *a)  { return extra_mail(a,2); }
 
+static int extra_calendar_day(App *app,RFCivil day)
+{
+  const Pane *p=app->pane;
+  const BunkView *v=&p->bunk;
+  if (!rf_date_compare(day,bench_day)) return bench_calendar(app);
+  if (p->module!=RF_BUNK || p->workspace!=BUNK_VIEW || v->kind!=LINK_DAY || v->panel!=BUNK_MAIN ||
+      !v->valid || !v->meta.ready || rf_date_compare(v->day,day) || !bunk_covered(v,day) ||
+      p->count || !v->message || strcmp(v->message,"No visible events")) return 0;
+  for (int i=0;i<v->days;i++)
+    if (!rf_date_compare(v->grid[i],day)) return !v->dots[i] && extra_control(app,BUNK_DAY+i);
+  return 0;
+}
+
+static int extra_calendar_prev(App *a)
+{ return extra_calendar_day(a,rf_date_add_months(bench_day,-1)); }
+
+/* Returning with the arrow preserves the day clamped by the previous month. */
+static RFCivil extra_calendar_returned(void)
+{ return rf_date_add_months(rf_date_add_months(bench_day,-1),1); }
+
+static int extra_calendar_next(App *a)
+{ return extra_calendar_day(a,extra_calendar_returned()); }
+
+/* Select a different, visible month in the same year, including December. */
+static int extra_month_choice(void) { return bench_day.month==12 ? 11 : bench_day.month+1; }
+static int extra_month_control(void) { return ELEM_ROWS+extra_month_choice()-1; }
+static int extra_month_picker(App *a)
+{ return bench_months(a) && extra_control(a,extra_month_control()); }
+static int extra_month_selected(App *a)
+{ return extra_calendar_day(a,rf_date_add_months(extra_calendar_returned(),extra_month_choice()-bench_day.month)); }
+
+static int extra_news_menu(App *app)
+{
+  const RFRecView *v=&app->pane->rec;
+  return bench_news_feeds(app) && v->rows[0].role==REC_ALL && v->rows[1].role==REC_UNREAD &&
+    v->rows[2].role==REC_HISTORY && !strcmp(v->rows[0].id,"all") && !strcmp(v->rows[1].id,"unread") &&
+    !strcmp(v->rows[2].id,"history") && extra_control(app,ELEM_ROWS+2);
+}
+
+static int extra_news(App *app,const char *scope,const char *title,int count)
+{
+  const Pane *p=app->pane;
+  const RFRecView *v=&p->rec;
+  RFRange rows=bench_visible_rows(app);
+  if (p->module!=RF_REC || p->workspace!=REC_ITEMS || v->podcast || strcmp(p->thread,scope) ||
+      strcmp(p->title,title) || p->count!=count || rows.first || !bench_window_contains(rows,v->first,v->n)) return 0;
+  int history=!strcmp(scope,"history"), unread=!strcmp(scope,"unread");
+  for (size_t i=0;i<rows.end;i++) {
+    int n=history ? 100 : unread ? 95-2*(int)i : BENCH_NEWS-(int)i;
+    char id[65], expected[RF_TITLE_SIZE];
+    snprintf(id,sizeof id,"%064x",21000+n);
+    if (history) strcpy(expected,EXTRA_ARCHIVE_TITLE);
+    else snprintf(expected,sizeof expected,"Synthetic news %03d: Survey notebook",n);
+    const RFRecRow *r=&v->rows[i];
+    if (strcmp(r->id,id) || strcmp(r->title,expected) || r->unread!=(n==95 || n==93) ||
+        !strstr(r->sub,history ? "Archived Dispatches" : "Field Station Dispatches")) return 0;
+  }
+  return extra_control(app,ELEM_BACK);
+}
+
+static int extra_news_all(App *a) { return extra_news(a,"all","All articles",BENCH_NEWS); }
+static int extra_news_unread(App *a) { return extra_news(a,"unread","Unread",2); }
+static int extra_news_history(App *a) { return extra_news(a,"history","History",1); }
+
 static int extra_cleanroom(App *a)
 { return bench_home(a) && a->theme==&rf_cleanroom && a->ui.theme==a->theme && extra_control(a,ELEM_FINISH); }
 static int extra_after_hours(App *a)
@@ -315,8 +457,33 @@ static const BenchStep journey_extras[] = {
   TAP("floor-participant-picker",ELEM_AGENTS,extra_roster,PRESENT_AGENTS),
   SLIDE("floor-select-participant",ELEM_AGENT+1,extra_child),
   SLIDE("floor-participant-back-to-goals",ELEM_BACK,bench_goals),
+  TAP("floor-all-scope-menu",ELEM_SCOPE,extra_scope_menu,PRESENT_MENU),
+  TAP("floor-all",ELEM_SCOPE_OPTION+RF_SCOPE_ALL,extra_floor_all,0),
+  SLIDE("floor-combined-detail",ELEM_ROWS+EXTRA_COMBINED_ROW,extra_combined_detail),
+  SLIDE("floor-combined-back",ELEM_BACK,extra_floor_all),
+  SLIDE("floor-run-detail",ELEM_ROWS+EXTRA_RUN_ROW,extra_run_detail),
+  SLIDE("floor-run-back",ELEM_BACK,extra_floor_all),
+  SLIDE("floor-job-detail",ELEM_ROWS+EXTRA_JOB_ROW,extra_job_detail),
+  SLIDE("floor-job-back",ELEM_BACK,extra_floor_all),
   ROOM("extras-floor-home",ELEM_BACK,bench_home),
+  ROOM("extras-bunk",ELEM_BUNK,bench_bunk_menu),
+  SLIDE("extras-bunk-calendar",ELEM_ROWS+1,bench_calendar),
+  TAP("bunk-prev-month",BUNK_PREV,extra_calendar_prev,0),
+  TAP("bunk-next-month",BUNK_NEXT,extra_calendar_next,0),
+  TAP("extras-bunk-month-picker",BUNK_MONTH,extra_month_picker,0),
+  TAP("bunk-select-month",BENCH_MONTH_CHOICE,extra_month_selected,0),
+  TAP("extras-bunk-today",BUNK_TODAY,bench_calendar,0),
+  TAP("extras-bunk-calendar-back",ELEM_BACK,bench_bunk_menu,0),
+  TAP("extras-bunk-home",ELEM_BACK,bench_home,0),
   ROOM("extras-rec",ELEM_REC,bench_rec_menu),
+  SLIDE("extras-news",ELEM_ROWS,extra_news_menu),
+  SLIDE("news-all",ELEM_ROWS,extra_news_all),
+  SLIDE("news-all-back",ELEM_BACK,extra_news_menu),
+  SLIDE("news-unread",ELEM_ROWS+1,extra_news_unread),
+  SLIDE("news-unread-back",ELEM_BACK,extra_news_menu),
+  SLIDE("news-history",ELEM_ROWS+2,extra_news_history),
+  SLIDE("news-history-back",ELEM_BACK,extra_news_menu),
+  SLIDE("extras-news-back",ELEM_BACK,bench_rec_menu),
   SLIDE("extras-podcasts",ELEM_ROWS+1,bench_podcasts),
   SLIDE("podcast-in-progress",ELEM_ROWS+1,extra_progress),
   SLIDE("progress-back",ELEM_BACK,bench_podcasts),

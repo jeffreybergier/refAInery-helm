@@ -78,15 +78,16 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #elif defined(RF_BENCH_EXTRAS)
 #define STRESS(name, leg, layer)
 #ifdef RF_BENCH_PLAYERS
-#define BENCH_TRACE_VERSION "v5"
+#define BENCH_TRACE_VERSION "v9"
 #else
-#define BENCH_TRACE_VERSION "v4"
+#define BENCH_TRACE_VERSION "v8"
 #endif
 #else
 #define STRESS(name, leg, layer)
 #define BENCH_TRACE_VERSION "v2"
 #endif
-enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
+enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3, BENCH_PHOTO_BUBBLE=-4,
+       BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
 enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
 typedef struct {
   const char *name;
@@ -319,7 +320,7 @@ static int bench_seed(App *app, const char *path)
   if (!rf_noc_outbox_init(store) || !bench_rec_seed(app) || !bench_floor_seed(store) ||
       !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
 #ifdef RF_BENCH_EXTRAS
-  if (!bench_extras_seed(store)) return 0;
+  if (!bench_extras_seed(store) || !bench_photo_seed(app)) return 0;
 #endif
 #ifdef RF_BENCH_PLAYERS
   if (!bench_players_reset(app)) return 0;
@@ -447,16 +448,23 @@ static int bench_press_point(App *app, const BenchStep *s)
     return 1;
   }
 #endif
-  if (s->target==BENCH_DOCUMENT) {
+  int target=s->target;
+#ifdef RF_BENCH_EXTRAS
+  if (target==BENCH_MONTH_CHOICE) target=extra_month_control();
+  if (target==BENCH_PHOTO_BUBBLE) {
+    if (!bench_photo_point(app,&box)) return 0;
+  } else
+#endif
+  if (target==BENCH_DOCUMENT) {
     if (!bench_markdown_point(app,&box)) return 0;
-  } else if (s->target==BENCH_CHAT_BUBBLE) {
+  } else if (target==BENCH_CHAT_BUBBLE) {
     if (!bench_mess_reply_point(app,&box)) return 0;
   } else if (app_layer(app)==PRESENT_SYNC) {
-    RFControls pass={.find_id=s->target};
+    RFControls pass={.find_id=target};
     sync_dialog(app,&pass);
     if (!pass.result) return 0;
     box=pass.frame;
-  } else if (!box_for(app,s->target,&box)) return 0;
+  } else if (!box_for(app,target,&box)) return 0;
   rec_bench.x=box.x+box.w/2;
   rec_bench.y=box.y+box.h/2;
   if (rec_bench.x<0 || rec_bench.x>=app->width || rec_bench.y<0 || rec_bench.y>=app->height) return 0;
@@ -466,7 +474,7 @@ static int bench_press_point(App *app, const BenchStep *s)
     return pass.result==s->target;
   }
   int id=hit(app,rec_bench.x,rec_bench.y);
-  return s->target<0 ? id>=ELEM_ROWS : id==s->target;
+  return target<0 ? id>=ELEM_ROWS : id==target;
 }
 
 /* Taps start at release, not the preceding press highlight. Drive a fixed

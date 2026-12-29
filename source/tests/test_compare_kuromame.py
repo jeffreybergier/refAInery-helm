@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import compare_kuromame as cmp
+from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PHOTO_STEPS, PLAYER, supplemental_trace
 
 TARGET = '''reuse=no host checkout at run time:
 0123456789abcdef0123456789abcdef01234567
@@ -115,6 +116,16 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         self.assertEqual(tap['a_all_gap_max_ms'], '')
         self.assertEqual(tap['a_cadence_gap_max_ms'], '')
 
+    def test_slide_readiness_distinguishes_partial_visibility_from_full_pane(self):
+        a = self.dir_with('a', trace())
+        b = self.dir_with('b', trace().replace('1 0 0 1 1', '0 0 0 1 1'))
+        rows, _, _ = self.report(a, b)
+        slide = rows['action', 'swipe']
+        self.assertEqual((slide['a_ready_med_ms'], slide['b_ready_med_ms']), ('105.0', '105.0'))
+        self.assertEqual((slide['a_unclipped_ready_med_ms'], slide['b_unclipped_ready_med_ms']),
+                         ('155.0', '105.0'))
+        self.assertEqual(rows['action', 'tapdone']['a_unclipped_ready_med_ms'], '')
+
     def test_mixed_full_partial_and_complete_slide_coverage_is_reported(self):
         partial = SLIDE.replace('1 0 0 1 1', '2 0 0 1 1')
         complete = SLIDE.replace('2 0 9 24 0', '3 0 9 24 0').replace('1 0 0 1 1', '0 0 0 1 1')
@@ -143,7 +154,8 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         a = self.dir_with('a', trace(legacy, header=header))
         rows, _, _ = self.report(a, a)
         swipe = rows['action', 'swipe']
-        self.assertEqual((swipe['a_ready_med_ms'], swipe['a_pre_ready_wait_max_ms']), ('', ''))
+        self.assertEqual((swipe['a_ready_med_ms'], swipe['a_pre_ready_wait_max_ms'],
+                          swipe['a_unclipped_ready_med_ms']), ('', '', ''))
         self.assertEqual(float(swipe['a_settle_med_ms']), 155)
 
     def test_tsv_is_rectangular_deterministic_and_controls_are_not_perf(self):
@@ -182,7 +194,7 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         standard = self.dir_with('standard', trace())
         self.assertNotIn('missing_content', self.report(standard, standard)[1])
 
-    def test_target_accepts_prefixed_ipa_paths_for_both_variants(self):
+    def test_target_accepts_prefixed_ipa_paths_for_standard_and_deep(self):
         for label, metadata, data in (
             ('standard', TARGET, trace()),
             ('deep', DEEP_TARGET, trace(DEEP, CONTROLS, header=DEEP_HEADER)),
@@ -191,6 +203,46 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
                 target = metadata.replace('  build/', '  /old checkout/build/')
                 directory = self.dir_with(label, data, target=target)
                 self.assertTrue(self.report(directory, directory)[0])
+
+    def test_historical_supplemental_paths_accept_relative_and_prefixed_ipas(self):
+        for variant, data in [('extras', supplemental_trace('v4', (), 91)),
+                              ('extras-player', supplemental_trace('v5', PLAYER, 110))]:
+            target = TARGET.replace('/ios-bench/', f'/ios-bench-{variant}/')
+            relative = self.dir_with(variant, data, target=target)
+            absolute = self.dir_with(variant + '-absolute', data,
+                                     target=target.replace('  build/', '  /old checkout/build/'))
+            rows, _, _ = self.report(relative, absolute)
+            self.assertIn(('run', 'run-1'), rows)
+            self.assertNotIn(('action', 'control-back'), rows)
+
+    def test_matches_each_supplemental_version_but_never_mixes_them(self):
+        for variant, runs in [
+            ('extras', [('v4', (), 91), ('v6', COVERAGE, 116), ('v8', COVERAGE + PHOTO_STEPS, 126)]),
+            ('extras-player', [('v5', PLAYER, 110), ('v7', EXPANDED_PLAYER, 144),
+                               ('v9', COVERAGE + PHOTO_STEPS + EXPANDED_PLAYER[len(COVERAGE):], 154)]),
+        ]:
+            target = TARGET.replace('/ios-bench/', f'/ios-bench-{variant}/')
+            traces = [supplemental_trace(*run) for run in runs]
+            directories = [self.dir_with(run[0], data, target=target) for run, data in zip(runs, traces)]
+            for directory in directories:
+                with self.subTest(version=directory.name):
+                    self.assertIn(('run', 'run-1'), self.report(directory, directory)[0])
+            for a, b in zip(directories, directories[1:]):
+                with self.subTest(a=a.name, b=b.name), self.assertRaisesRegex(ValueError, 'version'):
+                    cmp.compare_dirs(a, b)
+            mixed = self.dir_with(variant + '-mixed', *traces, target=target)
+            with self.assertRaisesRegex(ValueError, 'version'):
+                cmp.compare_dirs(mixed, mixed)
+
+    def test_supplemental_bad_trace_is_rejected_before_report(self):
+        target = TARGET.replace('/ios-bench/', '/ios-bench-extras/')
+        data = supplemental_trace('v6', COVERAGE, 116)
+        a = self.dir_with('a', data, target=target)
+        for label, bad in [('stall', data.replace('112000 101000', '21666 1000')),
+                           ('checkpoint', data.replace('news-unread', 'wrong-unread')),
+                           ('error', data + '\nperf: error wrong screen')]:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, label):
+                cmp.compare_dirs(a, self.dir_with(label, bad, target=target))
 
     def test_deep_rejects_different_fixture_variant_or_leg_contract(self):
         good = trace(DEEP, CONTROLS, header=DEEP_HEADER)

@@ -27,6 +27,8 @@ typedef struct {
 int rf_noc_worker_outcome(RFNocWorker *worker, char *out, size_t size, RFNocReport *report);
 void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thread);
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
+/* Also changes when backfill retires a source outside the selected history. */
+unsigned rf_noc_worker_photo_revision(RFNocWorker *worker);
 int rf_noc_bunk_eligible(const RFNocWorker *worker);
 /* Fail closed even while a busy database defers the durable invalidation. */
 int rf_noc_bunk_revoked(RFNocWorker *worker);
@@ -59,9 +61,11 @@ int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
  * picker reaps the ready buffer into its own bounded texture cache. */
 int rf_noc_worker_pack_media_request(RFNocWorker *worker, const char *room,
                                      const char *pack, const char *asset);
+/* Transfers the decoded buffer to the caller. A positive photo_source
+ * identifies the committed MESS source even for a failed decode. */
 int rf_noc_worker_media_take(RFNocWorker *worker, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
-                             int *height);
+                             int *height, int64_t *photo_source);
 /* Build the worker's artwork fetch path for one enqueued request; part < 0
  * omits the part index. An event with the "pack:" prefix (parts.h) builds
  * the LINE pack-media path instead, ignoring part. Returns the path length,

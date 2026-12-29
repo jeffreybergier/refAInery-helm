@@ -22,13 +22,16 @@ python3 -B scripts/rec_benchmark.py --json "$BEFORE"/run-1.log
 ```
 
 The comparison matches device, run filenames, renderer, VSync flag, viewport,
-fixture counts, and the ordered actions (including their slide phase counts and
-injected stalls). It validates the positive controls and excludes them from all
+fixture counts, exact trace version, and the ordered actions (including their
+slide phase counts and injected stalls). It validates the positive controls and excludes them from all
 performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
 
 - **Action rows** show launch medians for first, ready and settle times, and the
-  worst pre-ready wait for a tap. Wait is separate from cadence: v2 taps use
-  every post-ready gap, while drags and slides use all their inter-present gaps.
+  worst pre-ready wait for a tap. For slides, `unclipped_ready_med_ms` uses
+  the first ready present with no remaining slide, rather than treating an
+  early, partially visible pane as fully readable. Wait is separate from
+  cadence: v2 taps use every post-ready gap, while drags and slides use all
+  their inter-present gaps.
   Consecutive scripted taps are separate actions, 700 ms apart after settlement;
   adjacency says nothing about whether either tap waited for disambiguation.
   `all_gap_max_ms` also includes pre-ready inter-present gaps, but not time to
@@ -98,15 +101,18 @@ HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh 3   # build/install, 3 launch
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh --reuse 3
 ```
 
-Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa` and checks both the IPA variant and the returned trace variant. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
+Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh v8 (extras) or v9 (extras-player) trace after launch, even with `--reuse`. Standard and deep still require v2 and v3. Historical traces can still be analyzed separately without `--expect-current`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
 
-The 91-action v4 journey uses the normal REC warm/cold path and both injected delay controls, then covers:
+The 126-action v8 journey keeps all 116 v6 actions (including the original 91 v4 actions, the normal REC warm/cold path, and both injected delay controls). It covers:
 
 | Area | Supplemental checks |
 | --- | --- |
-| FLOOR | Blank New Goal and disabled Submit; agent, priority, time-limit and thinking choices with local selection reflected in the form; Cancel; oldest/newest and unread on/off against the visible goals; More open and cancel; transcript tier choices (keep Conversation); Agents roster and the selected worker's transcript; real offline Statistics screen. |
+| FLOOR | Blank New Goal and disabled Submit; agent, priority, time-limit and thinking choices with local selection reflected in the form; Cancel; oldest/newest and unread on/off against the visible goals; More open and cancel; transcript tier choices (keep Conversation); Agents roster and the selected worker's transcript; real offline Statistics screen. Switch Goals → All and open the combined job/run/session transcript, the run-only transcript and the queued job's waiting detail from their rows. Two ordinary goals become the run-only and job-only fixtures, keeping the managed unit count unchanged. |
+| BUNK | Calendar previous/next month, select a different month in the picker, then return to the populated launch day via Today. Empty adjacent agendas are real; no calendar visibility or week-start preference changes. |
+| News | All Articles, Unread (two active articles), and History (one article from a known inactive feed). Check displayed IDs, titles and unread state without opening or marking any article. |
 | Podcasts | In Progress, Unplayed, empty Downloaded, listening History → notes, Played, All Episodes, and a swipe to the first show and its episodes. |
 | YouTube downloads | REC Jobs, a cached failed This Device job, its detail and linked video, and the empty On REC / On This Device copy lists. |
+| MESS photos | Open two synthetic conversations from Chats, tap the visible media bubble to open its photo, then tap Done and return to the chat list. The two decoded patterns are 256×192 and 1024×768; both textures are uploaded before the sweep. This measures warm presentation and dismissal, not download, storage, decoding, or upload latency. |
 | Mail | Cached original message → Thread → Next → Previous → Message. The two thread members intentionally share a message ID across Inbox and Archive but have distinct rendered bodies; the end controls must be disabled. |
 | Home | After Hours → Cleanroom → After Hours, including settling of the palette transition. |
 
@@ -119,7 +125,7 @@ HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 make -j4 bench-rec
 # Trace: build/rec-bench-extras-player.log
 ```
 
-This v5 run keeps all 91 original extras actions and appends 19. It mounts the local player only after the original extras checks, including the empty copy lists. It taps a playable YouTube playlist row, verifies playing and a visible video surface, hides and restores the chrome, pauses, and taps Done back to the playlist. It opens a downloaded episode's notes and taps Play, waits for playback, pauses, opens the rate menu, selects 1.25×, resumes, and checks that Done returns to those notes without stopping the session. The driver then stops synthetic playback. No navigation is invoked directly. This is not a download, seek, end-of-item, remote-control, interruption, or pixel/compositor test.
+The 154-action v9 run adds the v8 photo leg to all 144 v7 actions, including the 28 player actions. It mounts the local player only after the 126 extras actions, including the empty copy lists. It taps a playable YouTube playlist row, verifies playing and a visible video surface, hides and restores the chrome, then pauses. It taps Scale Fill/Fit and Audio Only/Show Video, checks the session flags and whether the video surface is visible, and taps Done back to the playlist. It opens a downloaded episode's notes and taps Play, waits for playback, pauses, opens the rate menu, selects 1.25×, resumes, and checks that Done returns to those notes without stopping the session. It backs out to REC and opens the actual Now Playing row, checking that the same episode is still playing at 1.25× without rewinding. Done closes the player again, then the driver stops synthetic playback. This is not a download, seek, end-of-item, remote-control, interruption, or pixel/compositor test.
 
 The fixed fixtures are a 32×32 H.264 pattern with no audio track and a silent AAC podcast, each 32 seconds and at most 32 KiB. They are generated with local `ffmpeg` (lavfi, libx264 and AAC); only `build/helmbench-player/fixtures.h` is retained. The app publishes exact copies into an isolated media namespace and uses the normal podcast cache, playlist loader, leases and shared session. iOS uses its own `helmbench-extras-player.sqlite` within the disposable HELMbench sandbox, not the normal app's database. No worker, credentials, transfer, progress outbox, background audio mode, or system Now Playing publication. The native adapter uses a mixing ambient audio session for this build. Linux uses the existing host adapter: it tests leases, app state and rendering, not decoding or device timing.
 
@@ -134,7 +140,7 @@ podman image exists "$ALTIVEC_IMAGE" && podman volume exists refainery-helm_alti
   HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh 3
 ```
 
-The builder verifies the SDL 2.0.3 archive and signs the armv7 + arm64 benchmark IPA. If you choose to run it on the designated phone, use `HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh --reuse 3`. This installs/relaunches **only HELMbench**; the runner needs SSH for deployment and trace retrieval, not media or app traffic. Native decoding/compositing, sandbox lease behavior and 1.25× acknowledgement need on-phone confirmation. A missing fixture, unavailable decoder or rejected control fails the trace; nothing falls back to remote media or downgrades to v4. Omit `HELM_BENCH_PLAYERS` for the original extras suite.
+The builder verifies the SDL 2.0.3 archive and signs the armv7 + arm64 benchmark IPA. If you choose to run it on the designated phone, use `HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh --reuse 3`. This installs/relaunches **only HELMbench**; the runner needs SSH for deployment and trace retrieval, not media or app traffic. Native decoding/compositing, sandbox lease behavior and 1.25× acknowledgement need on-phone confirmation. A missing fixture, unavailable decoder or rejected control fails the trace; nothing falls back to remote media. Omit `HELM_BENCH_PLAYERS` for the v8 extras suite.
 
 ## Reading a trace
 
@@ -144,7 +150,7 @@ The builder verifies the SDL 2.0.3 archive and signs the armv7 + arm64 benchmark
 - **first motion** (ms, slides only): first presented phase past the start. For a skipped slide this is already the endpoint. `0/9 SKIPPED` catches a main-thread stall even if the next two presents are close together. Distinct intermediate phases exclude both endpoints. Drag travel is the range of presented logical list or reader positions; the driver also checks net movement from the starting position.
 - **gap**: nearest-rank p50/p95/p99 and maximum between consecutive presents *within one action*. For historical comparison, `interval_ms` still starts at readiness for non-slide taps. Use `all_interval_ms` (**all max** in the table) for cadence from the first present, and **to-ready max** for taps: the longest wait from tap release to the first present or between any two presents through the ready frame, whichever is larger. This includes intentional waits such as Markdown tap disambiguation, not just work on the UI thread. No press hold or inter-action pause is counted. An action with only one present has no inter-present interval. `over_budget` counts strict gaps over 1000/60 ms, including small scheduling jitter. `estimated_misses` sums `max(0, round(gap / budget) - 1)`; neither measures dropped hardware frames. RF-SW-HELM-020 scroll targets: p95 ≤16.67 ms and p99 ≤33.33 ms.
 - **update / draw / present**: wall time before draw (including dispatch, effects and preparation), inside draw, and in `SDL_RenderPresent` for rendered iterations. These are separate distributions, not additive percentiles. Gaps also include waits. SQL counts UI connection statements, not worker queries or SQL duration. Bakes count text cache misses. The trace callback, clock reads and sample copies have nonzero overhead; the clock figure is not a correction for the whole probe. Existing application logging stays enabled.
-- Raw v2 `perf: frame` fields: elapsed, update, draw and present in counter ticks (frequency in `perf: begin`), slide phases remaining, scroll position, UI SQL statements since the previous sample, text bakes and readiness (`0` waiting, `1` ready, `2` settled). Actions declare `slide`, `tap` or `drag`; the header records the fixture sizes. The v3 deep header retains the same fixture fields. Its `deep` actions append a signed one-based target, minimum directional window changes and required Markdown bitmask. Only deep frames append the clipped first/end rows, window origin or laid-out prefix size, missing flag and visible Markdown bitmask. The v4 extras and v5 extras-player traces use the v2 frame layout, with distinct version markers. No message text or SQL is exported from the phone. The analyzer also reads the original REC-only trace format.
+- Raw v2 `perf: frame` fields: elapsed, update, draw and present in counter ticks (frequency in `perf: begin`), slide phases remaining, scroll position, UI SQL statements since the previous sample, text bakes and readiness (`0` waiting, `1` ready, `2` settled). Actions declare `slide`, `tap` or `drag`; the header records the fixture sizes. The v3 deep header retains the same fixture fields. Its `deep` actions append a signed one-based target, minimum directional window changes and required Markdown bitmask. Only deep frames append the clipped first/end rows, window origin or laid-out prefix size, missing flag and visible Markdown bitmask. All supplemental versions retain the v2 frame layout. The analyzer still reads historical v4/v5 (91/110 actions) and v6/v7 (116/144 actions) captures. New v8/v9 captures require the complete in-order photo leg. The comparer only pairs identical trace versions, even within one variant. No message text or SQL is exported from the phone. The analyzer also reads the original REC-only trace format.
 
 ## Reference run before optimization
 

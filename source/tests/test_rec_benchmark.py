@@ -50,12 +50,66 @@ perf: frame 72000 1000 1000 1000 0 6200 0 0 2 83 88 90 0 0
 perf: end 5 13''')
 
 
+COVERAGE = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
+            'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
+            'news-all', 'news-unread', 'news-history')
+PLAYER = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show',
+          'player-youtube-pause', 'player-youtube-done', 'player-podcast-open',
+          'player-podcast-pause', 'player-podcast-rate-menu', 'player-podcast-rate',
+          'player-podcast-resume', 'player-podcast-done')
+EXPANDED_PLAYER = (COVERAGE + PLAYER[:4] +
+                   ('player-scale-fill', 'player-scale-fit', 'player-audio-only', 'player-show-video') +
+                   PLAYER[4:] + ('player-now-playing', 'player-now-playing-done'))
+
+
+PHOTO_STEPS = ('extras-mess', 'photo-chats', 'photo-small-chat', 'photo-small-open',
+               'photo-small-done', 'photo-small-back', 'photo-large-chat', 'photo-large-open',
+               'photo-large-done', 'photo-large-back', 'photo-back-to-mess', 'extras-mail-accounts')
+
+
+def supplemental_trace(version, names, total):
+    prefix = SWEEP_TRACE.replace(' v2 ', f' {version} ').rsplit('perf: end', 1)[0]
+    names = (*names, *(f'other-{i}' for i in range(total - 4 - len(names))))
+    actions = ''.join(f'perf: action {name} 0 0 tap\n'
+                      'perf: frame 5000 1000 2000 1000 0 0 0 0 2\n' for name in names)
+    return prefix + actions + f'perf: end {4+len(names)} {8+len(names)}'
+
+
 class TestBenchmark(unittest.TestCase):
+    def test_expanded_suites_require_coverage_and_complete_action_counts(self):
+        for version, variant, names, total in [('v6', 'extras', COVERAGE, 116),
+                                               ('v7', 'extras-player', EXPANDED_PLAYER, 144)]:
+            data = bench.summarize(supplemental_trace(version, names, total), variant)
+            self.assertEqual(data['version'], version)
+            self.assertEqual(len(data['actions']), total)
+            for checkpoints, count in [(names[:-1], total), (names[::-1], total), (names, total - 1)]:
+                with self.subTest(version=version, count=count), self.assertRaises(ValueError):
+                    bench.summarize(supplemental_trace(version, checkpoints, count), variant)
+
+    def test_photo_suites_require_complete_ordered_photo_leg_before_mail(self):
+        for version, variant, prefix, tail, total in [
+            ('v8', 'extras', COVERAGE, (), 126),
+            ('v9', 'extras-player', COVERAGE, EXPANDED_PLAYER[len(COVERAGE):], 154),
+        ]:
+            valid = supplemental_trace(version, prefix + PHOTO_STEPS + tail, total)
+            self.assertEqual(len(bench.summarize(valid, variant)['actions']), total)
+            for photos, count in [(PHOTO_STEPS[:-2] + PHOTO_STEPS[-1:], total),
+                                  (PHOTO_STEPS[::-1], total), (PHOTO_STEPS, total-1)]:
+                with self.subTest(version=version, photos=photos, count=count), self.assertRaises(ValueError):
+                    bench.summarize(supplemental_trace(version, prefix + photos + tail, count), variant)
+
+    def test_history_rejects_truncated_or_photo_mislabeled_supplemental_runs(self):
+        for version, names, total in [('v4', (), 91), ('v5', PLAYER, 110),
+                                      ('v6', COVERAGE, 116), ('v7', EXPANDED_PLAYER, 144)]:
+            for actions, count in [(names, total-1), (names + PHOTO_STEPS, total)]:
+                with self.subTest(version=version, count=count), self.assertRaises(ValueError):
+                    bench.summarize(supplemental_trace(version, actions, count))
+
     def test_extras_trace_uses_v2_samples_and_requires_both_controls(self):
-        extras = SWEEP_TRACE.replace(' v2 ', ' v4 ')
+        extras = supplemental_trace('v4', (), 91)
         data = bench.summarize(extras, expected_variant='extras')
         self.assertEqual(data['variant'], 'extras')
-        self.assertEqual(data['actions'], bench.summarize(SWEEP_TRACE)['actions'])
+        self.assertEqual(data['actions'][:4], bench.summarize(SWEEP_TRACE)['actions'])
         for trace, variant in [(extras, 'standard'), (SWEEP_TRACE, 'extras'),
                                (DEEP_TRACE, 'extras'), (extras.replace('control-scroll', 'scroll'), 'extras'),
                                (extras.replace('220 slide', '0 slide'), 'extras')]:
@@ -63,23 +117,19 @@ class TestBenchmark(unittest.TestCase):
                 bench.summarize(trace, expected_variant=variant)
 
     def test_player_trace_is_distinct_and_requires_both_playback_paths(self):
-        checkpoints = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show',
-                       'player-youtube-pause', 'player-youtube-done', 'player-podcast-open',
-                       'player-podcast-pause', 'player-podcast-rate-menu', 'player-podcast-rate',
-                       'player-podcast-resume', 'player-podcast-done')
-
-        def trace(names):
-            prefix = SWEEP_TRACE.replace(' v2 ', ' v5 ').rsplit('perf: end', 1)[0]
-            actions = ''.join(f'perf: action {name} 0 0 tap\n'
-                              'perf: frame 5000 1000 2000 1000 0 0 0 0 2\n' for name in names)
-            return prefix + actions + f'perf: end {4+len(names)} {8+len(names)}'
-
-        self.assertEqual(bench.summarize(trace(checkpoints), 'extras-player')['variant'], 'extras-player')
+        historical = supplemental_trace('v5', PLAYER, 110)
+        self.assertEqual(bench.summarize(historical, 'extras-player')['variant'], 'extras-player')
         with self.assertRaises(ValueError):
-            bench.summarize(trace(checkpoints), 'extras')
-        for names in (checkpoints[:5], checkpoints[5:], tuple(reversed(checkpoints))):
+            bench.summarize(historical, 'extras')
+        for names in (PLAYER[:5], PLAYER[5:], PLAYER[::-1]):
             with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'player checkpoints'):
-                bench.summarize(trace(names), 'extras-player')
+                bench.summarize(supplemental_trace('v5', names, 110), 'extras-player')
+
+    def test_explicit_version_check_allows_archives_without_accepting_substitution(self):
+        historical = supplemental_trace('v5', PLAYER, 110)
+        self.assertEqual(bench.summarize(historical, 'extras-player', expected_version='v5')['version'], 'v5')
+        with self.assertRaisesRegex(ValueError, 'expected v9 benchmark, got v5'):
+            bench.summarize(historical, 'extras-player', expected_version='v9')
 
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)

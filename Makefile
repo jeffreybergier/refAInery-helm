@@ -188,8 +188,10 @@ build/media-fixture.mp4: Makefile | build
 	$(FFMPEG) -nostdin -v error -y -f lavfi -i testsrc2=s=32x32:r=8 \
 	  -f lavfi -i anullsrc=r=44100:cl=mono -t 0.5 -c:v libx264 -profile:v baseline -c:a aac $@
 
-test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
+test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/photo-refresh-test build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
+	@set -eu; for case in opening open dismiss held-done loading closed coalesced foreground released evicted backfill-denied backfill-pending; do \
+	  SDL_VIDEODRIVER=dummy build/photo-refresh-test "$$case"; done
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
 	@set -eu; state=$$(mktemp -d); trap 'rm -rf "$$state"' EXIT; \
@@ -210,7 +212,7 @@ build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) s
 build/bench-state-test: source/tests/bench_state_test.c source/tests/bench_state.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@
 
-test: all test-media build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-writes-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/bench-photo-test build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-writes-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/text-ios-pixels-test
@@ -226,6 +228,7 @@ test: all test-media build/bench-state-test build/text-ios-pixels-test build/bun
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	build/bench-state-test
+	SDL_VIDEODRIVER=dummy build/bench-photo-test
 	python3 -B source/tests/test_kuromame_runner.py
 	python3 -B source/tests/test_rec_benchmark.py
 	python3 -B source/tests/test_compare_kuromame.py
@@ -244,6 +247,17 @@ demo: all
 
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
+
+build/bench-photo-test: $(MEDIA_UI)/bench_photo_test.c source/tests/bench_photo.h $(MEDIA_APP) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+
+build/photo-refresh-test: $(MEDIA_UI)/photo_refresh_test.c $(MEDIA_APP) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c source/native/noc_worker.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) \
+	  $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) \
+	  -Wl,--wrap=rf_noc_request -pthread -lm -o $@
 
 build/rec-benchmark-extras: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS
 build/rec-benchmark-extras-player: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS -DRF_BENCH_PLAYERS -Ibuild/helmbench-player
@@ -269,7 +283,7 @@ bench-rec: build/rec-benchmark$(REC_BENCH_SUFFIX)
 	@set -e; state=$$(mktemp -d "$(CURDIR)/build/bench-state.XXXXXX"); trap 'rm -rf "$$state"' EXIT; \
 	  HELM_BENCH_STATE="$$state" SDL_VIDEODRIVER=dummy $< >$(REC_BENCH_LOG) 2>&1 || \
 	  { grep '^perf: error ' $(REC_BENCH_LOG) >&2 || :; exit 1; }
-	python3 scripts/rec_benchmark.py --expect-variant $(REC_BENCH_VARIANT) $(REC_BENCH_LOG)
+	python3 -B scripts/rec_benchmark.py --expect-variant $(REC_BENCH_VARIANT) --expect-current $(REC_BENCH_LOG)
 
 bench: build/helm-benchmark
 	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1

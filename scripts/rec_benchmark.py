@@ -74,6 +74,11 @@ def action(name, phases, stall, kind, spec, frames, hz):
             raise ValueError(f'{name}: missing or premature settle')
         first_ready = next(i for i, s in enumerate(state) if s)
         result['ready_ms'] = round(elapsed[first_ready]*1000/hz, 3)
+        if kind == 'slide':
+            # An entering pane can pass its content check while most of it is
+            # still clipped or veiled. Report the first ready full-pane frame too.
+            full = next(t for t, remaining, s in zip(elapsed, slide, state) if not remaining and s)
+            result['unclipped_ready_ms'] = round(full*1000/hz, 3)
         if kind == 'tap':
             # Report the input-to-first-present wait and all gaps before/into
             # readiness separately from the historical post-ready cadence.
@@ -103,7 +108,49 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-def summarize(log, expected_variant=None):
+TRACE_VARIANTS = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
+                  'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
+CURRENT_VERSIONS = {'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
+EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
+                      'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
+                      'news-all', 'news-unread', 'news-history')
+VIDEO_CHECKPOINTS = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show', 'player-youtube-pause')
+PLAYER_TAIL = ('player-youtube-done', 'player-podcast-open', 'player-podcast-pause',
+               'player-podcast-rate-menu', 'player-podcast-rate', 'player-podcast-resume', 'player-podcast-done')
+EXPANDED_PLAYER = (VIDEO_CHECKPOINTS +
+                   ('player-scale-fill', 'player-scale-fit', 'player-audio-only', 'player-show-video') +
+                   PLAYER_TAIL + ('player-now-playing', 'player-now-playing-done'))
+PHOTO_LEG = ('extras-mess', 'photo-chats', 'photo-small-chat', 'photo-small-open',
+             'photo-small-done', 'photo-small-back', 'photo-large-chat', 'photo-large-open',
+             'photo-large-done', 'photo-large-back', 'photo-back-to-mess', 'extras-mail-accounts')
+COVERAGE_CHECKPOINTS = {
+    'v5': VIDEO_CHECKPOINTS + PLAYER_TAIL,
+    'v6': EXTRAS_CHECKPOINTS,
+    'v7': EXTRAS_CHECKPOINTS + EXPANDED_PLAYER,
+    'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
+    'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
+}
+COVERAGE_COUNTS = {'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+
+
+def check_supplemental(version, actions):
+    if len(actions) != COVERAGE_COUNTS[version]:
+        raise ValueError(f'{version}: expected {COVERAGE_COUNTS[version]} actions')
+    names = tuple(a['name'] for a in actions)
+    checkpoints = COVERAGE_CHECKPOINTS.get(version, ())
+    if tuple(name for name in names if name in checkpoints) != checkpoints:
+        label = 'player' if version == 'v5' else version
+        raise ValueError(f'missing or unordered {label} checkpoints')
+    photos = tuple(name for name in names if name.startswith('photo-'))
+    if version in ('v8', 'v9'):
+        first = names.index(PHOTO_LEG[0])  # Required by checkpoints above.
+        if names[first:first+len(PHOTO_LEG)] != PHOTO_LEG or photos != PHOTO_LEG[1:-1]:
+            raise ValueError(f'{version}: invalid photo leg')
+    elif photos:
+        raise ValueError(f'{version}: unexpected photo actions')
+
+
+def summarize(log, expected_variant=None, *, expected_version=None):
     lines = [s.split()[1:] for s in log.splitlines() if s.startswith('perf: ')]
     for line in lines:
         if line and line[0] == 'error':
@@ -112,12 +159,14 @@ def summarize(log, expected_variant=None):
         raise ValueError('incomplete benchmark')
     _, hz, renderer, vsync, width, height, size, timer_ns, *version = lines[0]
     fixture = {}
-    variants = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player'}
-    variant = variants.get(version[0]) if version else 'legacy'
+    trace_version = version[0] if version else 'v1'
+    variant = TRACE_VARIANTS.get(trace_version) if version else 'legacy'
     if variant is None:
         raise ValueError('unknown trace version')
     if expected_variant and variant != expected_variant:
         raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
+    if expected_version and trace_version != expected_version:
+        raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
     deep = variant == 'deep'
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
@@ -153,18 +202,12 @@ def summarize(log, expected_variant=None):
                           controls.get('control-back') != ('slide', 220)))):
         raise ValueError('incomplete benchmark or missing control')
     result = dict(renderer=renderer, vsync=bool(int(vsync)), width=int(width), height=int(height),
-                  episodes=int(size), timer_ns=int(timer_ns), actions=actions)
+                  episodes=int(size), timer_ns=int(timer_ns), version=trace_version, actions=actions)
     if version:
         result['fixture'] = fixture
     if variant in ('extras', 'extras-player'):
         result['variant'] = variant
-    if variant == 'extras-player':
-        checkpoints = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show',
-                       'player-youtube-pause', 'player-youtube-done', 'player-podcast-open',
-                       'player-podcast-pause', 'player-podcast-rate-menu', 'player-podcast-rate',
-                       'player-podcast-resume', 'player-podcast-done')
-        if tuple(a['name'] for a in actions if a['name'] in checkpoints) != checkpoints:
-            raise ValueError('missing or unordered player checkpoints')
+        check_supplemental(trace_version, actions)
     if deep:
         legs = [a for a in actions if a['kind'] == 'deep']
         if not legs:
@@ -179,7 +222,7 @@ def report(path, data):
     if 'fixture' in data:
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
     if data.get('variant') in ('extras', 'extras-player'):
-        print(f"{data['variant']}: {len(data['actions'])} actions")
+        print(f"{data['variant']} {data['version']}: {len(data['actions'])} actions")
     if data.get('variant') == 'deep':
         print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
@@ -214,10 +257,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', type=Path, nargs='+')
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras', 'extras-player'))
+    parser.add_argument('--expect-variant', choices=CURRENT_VERSIONS)
+    version = parser.add_mutually_exclusive_group()
+    version.add_argument('--expect-version', choices=('v1', *TRACE_VARIANTS))
+    version.add_argument('--expect-current', action='store_true',
+                         help='require the current trace version for --expect-variant')
     args = parser.parse_args()
+    if args.expect_current and not args.expect_variant:
+        parser.error('--expect-current requires --expect-variant')
+    expected_version = CURRENT_VERSIONS[args.expect_variant] if args.expect_current else args.expect_version
     try:
-        results = {str(path): summarize(path.read_text(), args.expect_variant) for path in args.logs}
+        results = {str(path): summarize(path.read_text(), args.expect_variant,
+                                       expected_version=expected_version) for path in args.logs}
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
     if args.json:

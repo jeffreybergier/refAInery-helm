@@ -22,6 +22,7 @@ if [[ ${HELM_BENCH_PLAYERS:-} == 1 ]]; then
   build_env+=(-e HELM_BENCH_PLAYERS=1)
   ipa=build/ios-bench-extras-player/HELMbench.ipa
 fi
+validate=(python3 -B scripts/rec_benchmark.py --expect-variant "$variant" --expect-current)
 reuse=no
 if [[ ${1:-} == --reuse ]]; then reuse=yes; shift; fi
 runs=${1:-1}
@@ -156,6 +157,6 @@ for ((i=1; i<=runs; ++i)); do
     if [ -n "$fresh" ]; then grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :; fi
     echo "No fresh completed trace on kuromame" >&2; exit 1
   ' > "$log"
-  python3 scripts/rec_benchmark.py --expect-variant "$variant" "$log"
+  "${validate[@]}" "$log"
 done
-python3 scripts/rec_benchmark.py --expect-variant "$variant" --json "$out"/run-*.log > "$out/summary.json"
+"${validate[@]}" --json "$out"/run-*.log > "$out/summary.json"

@@ -21,6 +21,7 @@
 #include "store.h"
 
 #ifdef RF_NOC_CLIENT
+#include "noc_assets.h"
 #include "noc_worker.h"
 #ifdef RF_REC_BENCHMARK
 #include "../tests/bench_isolation.h"
@@ -65,6 +66,7 @@ extern int rf_web_media_namespace(char *,size_t);
 #define MIN_PANE 360
 #define MAX_PANE 440
 #define MEDIA_CACHE 24
+#define FAILED_MEDIA_CACHE 16
 /* Bounded LINE pack preview cache; covers the picker's visible rows on
  * every realistic screen height and stays fixed regardless of catalog size. */
 #define PICKER_MEDIA_CACHE 24
@@ -242,6 +244,9 @@ typedef struct {
   RFDestination floor_destination;
   char floor_id[RF_OPERATION_SIZE];
   char photo[RF_ID_SIZE], selection_root[RF_ID_SIZE];
+#ifdef RF_NOC_CLIENT
+  int64_t photo_source;
+#endif
   double parent_pos;
   RFReading parent_anchor;
   char reply_author[RF_TITLE_SIZE];
@@ -307,7 +312,8 @@ typedef struct {
 #endif
   struct RFListLoader *loader;
   unsigned next_generation;
-  unsigned noc_revision;
+  unsigned noc_revision, photo_revision;
+  int photo_check;
   struct {
     int (*read)(char *,int);
     void (*write)(const char *,int);
@@ -359,8 +365,11 @@ typedef struct {
   int media_w[MEDIA_CACHE], media_h[MEDIA_CACHE];
   unsigned media_tick[MEDIA_CACHE];
   unsigned media_clock;
-  char failed_media[16][MEDIA_KEY_SIZE];
+  char failed_media[FAILED_MEDIA_CACHE][MEDIA_KEY_SIZE];
   unsigned failed_next;
+#ifdef RF_NOC_CLIENT
+  int64_t media_photo_source[MEDIA_CACHE], failed_photo_source[FAILED_MEDIA_CACHE];
+#endif
 #ifdef RF_BENCHMARK
   RFBench bench;
 #endif
@@ -524,6 +533,9 @@ static void release_textures(App *app)
   rf_ui_purge(&app->ui);
   for (int i = 0; i < MEDIA_CACHE; ++i) {
     destroy_texture(app->media_tex[i]); app->media_tex[i] = NULL;
+#ifdef RF_NOC_CLIENT
+    app->media_photo_source[i] = 0;
+#endif
   }
   for (int i = 0; i < PICKER_MEDIA_CACHE; ++i) {
     destroy_texture(app->picker_tex[i]); app->picker_tex[i] = NULL;
@@ -563,12 +575,12 @@ static int media_cache_find(const App *app, const char *key)
   return -1;
 }
 
-static void media_cache_put(App *app, const char *key, unsigned char *rgba,
-                            int w, int h)
+static int media_cache_put(App *app, const char *key, unsigned char *rgba,
+                           int w, int h)
 {
   int slot = texture_slot(app->media_tex, app->media_tick, app->media_w, app->media_h,
                           MEDIA_CACHE, w, h);
-  if (slot < 0) { free(rgba); return; }
+  if (slot < 0) { free(rgba); return -1; }
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
   int ok = tex && SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4) == 0;
@@ -576,7 +588,7 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
   if (!ok) {
     boot("media: upload failed: %s\n", SDL_GetError());
     destroy_texture(tex);
-    return;
+    return -1;
   }
 #ifdef RF_TRACE_FRAMES
   boot("media: uploaded %dx%d\n", w, h);
@@ -588,6 +600,8 @@ static void media_cache_put(App *app, const char *key, unsigned char *rgba,
   app->media_w[slot] = w;
   app->media_h[slot] = h;
   app->media_tick[slot] = ++app->media_clock;
+  app->media_photo_source[slot] = 0;
+  return slot;
 }
 
 /* LINE pack preview cache: the same bounded LRU shape as the message
@@ -658,8 +672,16 @@ static int pf_part(const RFPart *p, void *ctx)
  * decoding so the render loop stays free of network I/O. */
 static int media_failed(App *app, const char *key)
 {
-  for (int i = 0; i < 16; ++i) if (!strcmp(app->failed_media[i], key)) return 1;
+  for (int i = 0; i < FAILED_MEDIA_CACHE; ++i) if (!strcmp(app->failed_media[i], key)) return 1;
   return 0;
+}
+
+static void media_note_failure(App *app, const char *key, int64_t photo_source)
+{
+  unsigned i = app->failed_next++ % FAILED_MEDIA_CACHE;
+  snprintf(app->failed_media[i], MEDIA_KEY_SIZE, "%s", key);
+  app->failed_photo_source[i] = photo_source;
+  app->dirty = 1;
 }
 
 static int pack_texture(App *app, const char *room, const char *pack, const char *asset, int fetch)
@@ -706,28 +728,40 @@ static void reap_media(App *app)
   char thread[RF_ID_SIZE], event[512], key[MEDIA_KEY_SIZE];
   int part, w, h;
   unsigned char *rgba = NULL;
+  int64_t photo_source;
   while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
-                                  &w, &h)) {
-    /* Pack previews route to the picker's own bounded cache; message
-     * artwork keeps its existing reap path untouched. */
+                                  &w, &h, &photo_source)) {
+    if (photo_source && !rf_asset_photos_live(&app->store, &photo_source, 1)) {
+      free(rgba);
+      continue;
+    }
+    if (rf_media_key_of(key, sizeof key, thread, event, part)) {
+      free(rgba);
+      continue;
+    }
+    /* Pack previews stay in their own bounded picker cache. */
     if (rf_pack_media_event_is(event)) {
-      (void)rf_media_key_of(key, sizeof key, thread, event, part);
-      if (!rgba) {
-        snprintf(app->failed_media[app->failed_next++ % 16], MEDIA_KEY_SIZE, "%s", key);
-        app->dirty = 1;
-      } else if (picker_cache_find(app, key) >= 0) free(rgba);
+      if (!rgba) media_note_failure(app, key, 0);
+      else if (picker_cache_find(app, key) >= 0) free(rgba);
       else {
         picker_cache_put(app, key, rgba, w, h);
         app->dirty = 1; /* redraw the picker row with the fresh thumbnail */
       }
       continue;
     }
-    (void)rf_media_key_of(key, sizeof key, thread, event, part);
-    if (!rgba) {
-      snprintf(app->failed_media[app->failed_next++ % 16], MEDIA_KEY_SIZE, "%s", key);
-      app->dirty = 1;
-    } else if (media_cache_find(app, key) >= 0) free(rgba);
-    else media_cache_put(app, key, rgba, w, h);
+    if (!rgba) media_note_failure(app, key, photo_source);
+    else if (media_cache_find(app, key) >= 0) free(rgba);
+    else {
+      int slot = media_cache_put(app, key, rgba, w, h);
+      if (slot >= 0 && photo_source) {
+        app->media_photo_source[slot] = photo_source;
+        for (int i = LIST; i <= app->leaf; ++i) {
+          Pane *p = &app->panes[i];
+          if (!p->photo_source && p->photo[0] && !strcmp(p->thread, thread) && !strcmp(p->photo, event))
+            p->photo_source = photo_source;
+        }
+      }
+    }
   }
 }
 #endif
@@ -2406,7 +2440,14 @@ static void activate_control(App *app, int id)
     app->dirty=1;
     return;
   }
-  if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
+  if (id==ELEM_PHOTO_DONE) {
+    app->pane->photo[0]=0;
+#ifdef RF_NOC_CLIENT
+    app->pane->photo_source=0;
+#endif
+    app->dirty=1;
+    return;
+  }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
   if (app->pane->video_dialog) { video_dialog_action(app,id); return; }
@@ -2796,7 +2837,10 @@ static void activate_control(App *app, int id)
         suspend_editor(app);
         snprintf(p->photo,sizeof p->photo,"%s",item->id);
 #ifdef RF_NOC_CLIENT
-        if (app->noc) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
+        char key[MEDIA_KEY_SIZE];
+        int slot=rf_media_key_of(key,sizeof key,p->thread,item->id,-1) ? -1 : media_cache_find(app,key);
+        p->photo_source=slot>=0 ? app->media_photo_source[slot] : 0;
+        if (app->noc && slot<0) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
 #endif
         app->dirty = 1;
         return;
@@ -3021,6 +3065,10 @@ static void cancel_pointer(App *app)
   }
   app->gesture = 0;
 }
+
+#ifdef RF_NOC_CLIENT
+#include "photo_refresh.h"
+#endif
 
 /* Lock the axis once past slop. A vertical drag stays with its original pane
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
@@ -3288,6 +3336,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       break;
     case SDL_APP_DIDENTERFOREGROUND:
       app->background = 0;
+#ifdef RF_NOC_CLIENT
+      app->photo_check = 1;
+#endif
 #ifdef RF_HELM_MEDIA
       media_foreground(app,1);
 #endif
@@ -3670,6 +3721,12 @@ static int advance(App *app, int snapshot_chat)
   }
   if (app->networked && !scrolling) mail_updates(app);
   unsigned revision = rf_noc_worker_revision(app->noc);
+  unsigned photo_revision = rf_noc_worker_photo_revision(app->noc);
+  if (app->photo_check || photo_revision != app->photo_revision) {
+    app->photo_check = 0;
+    app->photo_revision = photo_revision;
+    photo_refresh(app);
+  }
   if (!scrolling && revision != app->noc_revision) {
     app->noc_revision = revision;
     app->dirty = 1;
@@ -3940,6 +3997,9 @@ static EM_BOOL browser_visibility(int type,const EmscriptenVisibilityChangeEvent
   App *app=data;
   if (!app->media_closing) {
     app->background=!!event->hidden;
+#ifdef RF_NOC_CLIENT
+    if (!event->hidden) app->photo_check=app->dirty=1;
+#endif
     media_foreground(app,!event->hidden);
   }
   return EM_FALSE;
@@ -4168,10 +4228,14 @@ int main(int argc, char **argv)
 #endif
 #ifdef RF_REC_BENCHMARK
   if (argc > 1) return 2; /* Never populate a user-supplied database. */
+  (void)argv;
 #endif
+#if !defined(RF_REC_BENCHMARK) || defined(__IPHONEOS__)
   const char *path = ":memory:";
+#endif
   const char *snapshot = NULL;
   int snapshot_chat = 0;
+#ifndef RF_REC_BENCHMARK
   for (int i = 1; i < argc; ++i) {
     if (!strcmp(argv[i], "--preview-db") && i + 1 < argc) path = argv[++i];
     else if (!strcmp(argv[i], "--snapshot") && i + 1 < argc) snapshot = argv[++i];
@@ -4183,6 +4247,7 @@ int main(int argc, char **argv)
       return 2;
     }
   }
+#endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
     SDL_Log("SDL init: %s", SDL_GetError());
     return 1;
@@ -4225,7 +4290,7 @@ start_session: ;
 #endif
 #if defined(RF_REC_BENCHMARK) && !defined(__IPHONEOS__)
   if (!bench_host_path(local_path,sizeof local_path)) goto cleanup;
-  path = local_path;
+  const char *path = local_path;
 #endif
 #if defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT)
   if (!app) goto cleanup;

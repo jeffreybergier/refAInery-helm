@@ -9,7 +9,7 @@ from pathlib import Path
 import rec_benchmark
 
 FIELDS = (
-    'first_med_ms', 'first_spread_ms', 'ready_med_ms', 'pre_ready_wait_max_ms',
+    'first_med_ms', 'first_spread_ms', 'ready_med_ms', 'unclipped_ready_med_ms', 'pre_ready_wait_max_ms',
     'settle_med_ms', 'all_gap_max_ms', 'cadence_p95_med_ms', 'cadence_p99_med_ms',
     'cadence_gap_max_ms', 'cadence_gap_action',
     'peak_update_ms', 'peak_draw_ms', 'peak_present_ms', 'sql_med', 'bakes_med',
@@ -24,7 +24,8 @@ DEEP_COLUMNS = COLUMNS + tuple(f'{side}_{f}' for side in 'ab' for f in DEEP_FIEL
 def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
-    ipa_paths = ('build/ios-bench/HELMbench.ipa', 'build/ios-bench-deep/HELMbench.ipa')
+    ipa_paths = tuple(f'build/ios-bench{suffix}/HELMbench.ipa'
+                      for suffix in ('', '-deep', '-extras', '-extras-player'))
     ipa = next((i for i, line in enumerate(lines)
                 if len(parts := line.split(maxsplit=1)) == 2 and
                 any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)
@@ -37,7 +38,7 @@ def device_identity(directory):
 
 def run_key(run):
     # timer_ns is measured clock overhead, not a run condition.
-    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'variant'))
+    return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'version'))
 
 
 def action_sequence(run):
@@ -85,7 +86,8 @@ def action_metrics(actions):
     for stage in ('update', 'draw', 'present'):
         result[f'peak_{stage}_ms'] = max(a[f'{stage}_ms']['max'] for a in actions)
     if actions[0]['kind'] == 'slide':
-        result.update(interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
+        result.update(unclipped_ready_med_ms=median(a.get('unclipped_ready_ms') for a in actions),
+                      interior_med=median(a['interior'] for a in actions), **skip_counts(actions))
     elif actions[0]['kind'] in ('drag', 'deep'):
         result['distance_med'] = median(a['distance'] for a in actions)
     if actions[0]['kind'] == 'deep':
@@ -130,7 +132,7 @@ def compare_dirs(dir_a, dir_b):
     for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
         for name, run in runs.items():
             if run_key(run) != run_key(first):
-                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or variant differ')
+                raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or trace version differ')
             if action_sequence(run) != sequence:
                 raise ValueError(f'{directory}/{name}.log: action order, kind, controls, phases or deep targets differ')
 

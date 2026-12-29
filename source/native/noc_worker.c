@@ -21,7 +21,7 @@ struct RFNocWorker {
   char selected[RF_ID_SIZE];
   SDL_mutex *lock;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision, refresh, bunk_revoked;
+  SDL_atomic_t stop, revision, photo_revision, refresh, bunk_revoked;
   RFSyncStatus sync;
   Uint32 wake_event;
   RFModule module;
@@ -38,6 +38,7 @@ struct RFNocWorker {
   struct {
     char thread[RF_ID_SIZE]; char event[512]; int part;
     unsigned char *rgba; int w, h;
+    int64_t photo_source;
   } m_ready[4];
   int m_req_n, m_ready_n;
 };
@@ -78,6 +79,7 @@ static void wake_ui(RFNocWorker *w)
 static void publish_revision(void *context)
 {
   RFNocWorker *w = context;
+  SDL_AtomicIncRef(&w->photo_revision);
   SDL_AtomicIncRef(&w->revision);
   wake_ui(w);
 }
@@ -154,10 +156,14 @@ static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
   else {
     char path[4096];
     RFResponse response = {0};
-    if (rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
+    int64_t source = key.part == -1 ? rf_asset_photo_acquire(db, &key) : 0;
+    if ((source || key.part != -1) &&
+        rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
         rf_noc_request(noc, path, NULL, &response) && response.status == 200 &&
-        rf_media_pixels((const unsigned char *)response.data, response.length))
-      ok = rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+        rf_media_pixels((const unsigned char *)response.data, response.length)) {
+      ok = source ? rf_asset_photo_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES, source) :
+        rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+    }
     rf_noc_response_free(&response);
     if (ok) return 1;
   }
@@ -285,6 +291,43 @@ static void bunk_tick(BunkWorker *b,const RFNoc *noc,int poll,int manual)
   if (result==1 || result<0) publish_revision(b->worker);
 }
 // @relation(RF-SW-BUNK-SYNC, scope=range_end)
+
+static void backfill_asset_change(void *context, int op, const char *schema,
+                                  const char *table, sqlite3_int64 id)
+{
+  (void)id;
+  if (op == SQLITE_DELETE && !strcmp(schema,"main") && !strcmp(table,"noc_assets"))
+    *(int *)context = 1;
+}
+
+static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistoryChange *change)
+{
+  /* A page can revoke an off-screen photo, and a denied page can purge it
+   * without reporting a history change. Watch asset deletions (including
+   * photos not yet decoded) on this worker-owned connection. Notify only
+   * after the page returns; rollback may cause harmless revalidation. */
+  int retired = 0;
+  sqlite3_update_hook(db->db, backfill_asset_change, &retired);
+  int backlog = rf_noc_backfill(noc, db, (int64_t)time(NULL), change);
+  sqlite3_update_hook(db->db, NULL, NULL);
+  /* Recheck selection after I/O. Only a committed page starts the public
+   * backfill indicator, and an empty work queue clears it. */
+  SDL_LockMutex(w->lock);
+  int backfilling=backlog && (*change->id || w->sync.backfilling);
+  int activity_changed=w->sync.backfilling!=backfilling;
+  w->sync.backfilling=backfilling;
+  int relevant = *change->id && change->module == w->module && *w->selected;
+  char current[RF_ID_SIZE];
+  snprintf(current,sizeof current,"%s",w->selected);
+  SDL_UnlockMutex(w->lock);
+  if (relevant && (!strcmp(change->id,current) || (change->module == RF_FLOOR &&
+      rf_noc_tier(db,current) >= 3 && rf_group_contains(db,current,change->id)))) publish_revision(w);
+  else {
+    if (retired) SDL_AtomicIncRef(&w->photo_revision);
+    if (activity_changed || retired) wake_ui(w);
+  }
+  return backlog;
+}
 
 static int work(void *opaque)
 {
@@ -474,13 +517,14 @@ static int work(void *opaque)
       char path[4096];
       if (rf_media_request_path(path, sizeof path, req_thread, req_event,
                                 req_part)) {
-        if (!strncmp(req_event,"rec:",4)) {
+        int rec=!strncmp(req_event,"rec:",4), podcast=!strncmp(req_event,"podart:",7);
+        if (rec) {
           char ref[65];
           memcpy(ref,req_event+4,64);
           ref[64]=0;
           if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) continue;
         }
-        if (!strncmp(req_event,"podart:",7)) {
+        if (podcast) {
           /* Podcast artwork has its own item-scoped key, not a document
            * asset. Revalidate before reading even an already-cached copy. */
           sqlite3_stmt *s=NULL;
@@ -493,6 +537,11 @@ static int work(void *opaque)
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);
         memcpy(key.event, req_event, sizeof key.event);
+        int64_t photo_source = 0;
+        if (req_part == -1 && !rec && !podcast && !rf_pack_media_event_is(req_event)) {
+          photo_source = rf_asset_photo_acquire(&db, &key);
+          if (!photo_source) continue;
+        }
         RFResponse response = { 0 };
         int64_t now = (int64_t)time(NULL);
         response.data = rf_asset_read(&db, &key, now, &response.length);
@@ -509,8 +558,10 @@ static int work(void *opaque)
           if (rf_media_decode((const unsigned char *)response.data, response.length,
                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
             if (!cached) {
-              (void)rf_asset_save(&db, &key, response.data, response.length, now,
-                                  key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES);
+              int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
+              if (photo_source)
+                (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
+              else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
             }
           }
         }
@@ -526,6 +577,7 @@ static int work(void *opaque)
           w->m_ready[i].rgba = rgba;
           w->m_ready[i].w = rw;
           w->m_ready[i].h = rh;
+          w->m_ready[i].photo_source = photo_source;
           SDL_UnlockMutex(w->lock);
           wake_ui(w);
         }
@@ -587,21 +639,7 @@ static int work(void *opaque)
       assets = enrich(&noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
-      backlog = rf_noc_backfill(&noc, &db, (int64_t)time(NULL), &change);
-      /* Recheck selection after I/O. Unrelated commits must not redraw the UI. */
-      SDL_LockMutex(w->lock);
-      /* backlog is speculative on each list poll. Only committed history
-       * starts the indicator, and an empty work queue clears it. */
-      int backfilling=backlog && (*change.id || w->sync.backfilling);
-      int activity_changed=w->sync.backfilling!=backfilling;
-      w->sync.backfilling=backfilling;
-      int relevant = *change.id && change.module == w->module && *w->selected;
-      char current[RF_ID_SIZE];
-      snprintf(current,sizeof current,"%s",w->selected);
-      SDL_UnlockMutex(w->lock);
-      if (activity_changed) wake_ui(w);
-      if (relevant && (!strcmp(change.id,current) || (change.module == RF_FLOOR &&
-          rf_noc_tier(&db,current) >= 3 && rf_group_contains(&db,current,change.id)))) publish_revision(w);
+      backlog = backfill_turn(w, &noc, &db, &change);
       /* Skip only the idle delay. Recheck stop, foreground requests, poll
        * deadlines and the durable fair queue before fetching another page. */
       if (change.more) continue;
@@ -741,6 +779,11 @@ unsigned rf_noc_worker_revision(RFNocWorker *w)
   return w ? (unsigned)SDL_AtomicGet(&w->revision) : 0;
 }
 
+unsigned rf_noc_worker_photo_revision(RFNocWorker *w)
+{
+  return w ? (unsigned)SDL_AtomicGet(&w->photo_revision) : 0;
+}
+
 int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
                                 const char *event, int part)
 {
@@ -777,7 +820,7 @@ int rf_noc_worker_pack_media_request(RFNocWorker *w, const char *room,
 
 int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
-                             int *height)
+                             int *height, int64_t *photo_source)
 {
   if (!w) return 0;
   SDL_LockMutex(w->lock);
@@ -789,6 +832,7 @@ int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
     if (rgba) *rgba = w->m_ready[0].rgba;
     if (width) *width = w->m_ready[0].w;
     if (height) *height = w->m_ready[0].h;
+    if (photo_source) *photo_source = w->m_ready[0].photo_source;
     for (int i = 1; i < w->m_ready_n; ++i) w->m_ready[i - 1] = w->m_ready[i];
     w->m_ready_n--;
   }

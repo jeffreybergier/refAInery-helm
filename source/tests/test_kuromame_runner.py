@@ -1,13 +1,15 @@
 import os
 from pathlib import Path
 import plistlib
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+
+from test_rec_benchmark import (COVERAGE, DEEP_TRACE, EXPANDED_PLAYER, PHOTO_STEPS,
+                                PLAYER, SWEEP_TRACE, supplemental_trace)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,34 +44,42 @@ class TestKuromameRunner(unittest.TestCase):
                     'compose', 'run', '--rm', '-e', 'HELM_BENCHMARK=rec', *flags, 'ios-preview',
                 ])
 
-    def run_on_minimal_phone(self, work, listing_fails=False):
+    def run_on_minimal_phone(self, work, listing_fails=False, *, variant='standard',
+                             log=SWEEP_TRACE, fixture_variant=None):
         host_bin = work / 'host-bin'
         phone_bin = work / 'phone-bin'
         data = work / 'Containers/Data/Application/synthetic'
-        for d in (host_bin, phone_bin, data / 'Documents', work / 'scripts', work / 'build/ios-bench'):
+        ipa_dir = work / ('build/ios-bench' + ('' if variant == 'standard' else '-' + variant))
+        for d in (host_bin, phone_bin, data / 'Documents', work / 'scripts', ipa_dir):
             d.mkdir(parents=True)
         trace = data / 'Documents/test.refainery.helmbench.trace'
-        store = data / 'Library/Application Support/helmbench-standard.sqlite'
-        expected_trace = f'bench: pid 317\nbench: fresh-db {store}\nperf: end 113 0\n'
-        shutil.copy(ROOT / 'scripts/bench_kuromame.sh', work / 'scripts')
-        with zipfile.ZipFile(work / 'build/ios-bench/HELMbench.ipa', 'w') as ipa:
+        store = data / f'Library/Application Support/helmbench-{fixture_variant or variant}.sqlite'
+        expected_trace = f'bench: pid 317\nbench: fresh-db {store}\n{log}\n'
+        for script in ('bench_kuromame.sh', 'rec_benchmark.py'):
+            shutil.copy(ROOT / 'scripts' / script, work / 'scripts')
+        deep, extras, players = variant == 'deep', variant.startswith('extras'), variant == 'extras-player'
+        with zipfile.ZipFile(ipa_dir / 'HELMbench.ipa', 'w') as ipa:
             ipa.writestr('Payload/HELMbench.app/Info.plist', plistlib.dumps({
                 'CFBundleIdentifier': 'test.refainery.helmbench', 'CFBundleExecutable': 'HELMbench',
+                'HELMbenchDeep': deep, 'HELMbenchExtras': extras, 'HELMbenchPlayers': players,
             }))
-        # The synthetic trace exercises the transport; the real analyzer has its own tests.
-        (work / 'scripts/rec_benchmark.py').write_text('print("{}")\n')
         subprocess.run(['git', 'init', '-q', str(work)], check=True)
         subprocess.run(['git', '-C', str(work), '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                         'commit', '-q', '--allow-empty', '-m', 'test'], check=True)
         for name in ('cat', 'grep', 'mktemp', 'rm', 'rmdir'):
             (phone_bin / name).symlink_to(shutil.which(name))
+        podman = host_bin / 'podman'
+        podman.write_text('#!/bin/sh\nexit 98\n')  # --reuse must not attempt a build.
+        podman.chmod(0o700)
+        (work / 'fixture.log').write_text(expected_trace)
         (work / 'SystemVersion.plist').write_text('ProductVersion\n8.4.1\n')
         for name, script in {
             'sysctl': 'case "$2" in kern.hostname) echo Kuromame;; hw.machine) echo iPhone5,2;; esac',
             'appinst': 'echo installed > "$WORK/installed"',
             'sleep': ':',
             'activator': 'echo springboard',
-            'uiopen': f'echo active > "$WORK/active"; printf %s {shlex.quote(expected_trace)} > "$TRACE"',
+            'uiopen': '[ "$1" = refainery-helmbench://run ] || exit 71; '
+                      'echo active > "$WORK/active"; cat "$WORK/fixture.log" > "$TRACE"',
             'launchctl': '''[ -z "$LISTING_FAILS" ] || exit 69
 printf '111\\t0\\tUIKitApplication:test.refainery.helmbench-other[0x1]\\n'
 if [ -f "$WORK/active" ]; then
@@ -84,9 +94,11 @@ fi''',
         fake = host_bin / 'ssh'
         fake.write_text(f'''#!{sys.executable}
 import os, sys
-assert sys.argv[-2] == 'kuromame'
+assert sys.argv[1:-1] == ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+                          '-o', 'StrictHostKeyChecking=yes', 'kuromame']
 script = sys.argv[-1].replace('/var/mobile/Containers/Data', os.environ['WORK'] + '/Containers/Data')
 script = script.replace('/System/Library/CoreServices/SystemVersion.plist', os.environ['WORK'] + '/SystemVersion.plist')
+script = script.replace('/tmp/helmbench.', os.environ['WORK'] + '/helmbench.')
 script = 'kill() {{ [ "$2" = 317 ] || exit 70; rm "$WORK/active"; }}\\n' + script
 os.environ['PATH'] = os.environ['WORK'] + '/phone-bin'
 os.execv('/bin/sh', ['/bin/sh', '-c', script])
@@ -94,7 +106,9 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
         fake.chmod(0o700)
         env = {k: v for k, v in os.environ.items() if not k.startswith('HELM_BENCH_')}
         env.update(PATH=f'{host_bin}:{env["PATH"]}', WORK=str(work), TRACE=str(trace),
-                   XDG_RUNTIME_DIR=str(work), LISTING_FAILS='1' if listing_fails else '')
+                   XDG_RUNTIME_DIR=str(work), TMPDIR=str(work),
+                   HELM_BENCH_DEEP=str(int(deep)), HELM_BENCH_EXTRAS=str(int(extras)),
+                   HELM_BENCH_PLAYERS=str(int(players)), LISTING_FAILS='1' if listing_fails else '')
         result = subprocess.run(['bash', 'scripts/bench_kuromame.sh', '--reuse', '1'],
                                 cwd=work, env=env, capture_output=True, text=True, timeout=10)
         evidence, = (work / 'build/kuromame').iterdir()
@@ -108,6 +122,42 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
             self.assertEqual((evidence / 'run-1.log').read_text(), trace)
             self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
             self.assertFalse((work / 'active').exists())
+
+    def test_reuse_accepts_only_the_current_trace_for_each_variant(self):
+        for variant, version, log in (
+            ('standard', 'v2', SWEEP_TRACE), ('deep', 'v3', DEEP_TRACE),
+            ('extras', 'v8', supplemental_trace('v8', COVERAGE + PHOTO_STEPS, 126)),
+            ('extras-player', 'v9', supplemental_trace(
+                'v9', COVERAGE + PHOTO_STEPS + EXPANDED_PLAYER[len(COVERAGE):], 154)),
+        ):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as path:
+                result, evidence, trace = self.run_on_minimal_phone(Path(path), variant=variant, log=log)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((evidence / 'run-1.log').read_text(), trace)
+                self.assertIn(f'"version": "{version}"', (evidence / 'summary.json').read_text())
+                self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
+
+    def test_reuse_rejects_old_same_variant_traces_and_keeps_raw_evidence(self):
+        for variant, current, stale, actions, count in (
+            ('extras', 'v8', 'v4', (), 91), ('extras', 'v8', 'v6', COVERAGE, 116),
+            ('extras-player', 'v9', 'v5', PLAYER, 110),
+            ('extras-player', 'v9', 'v7', EXPANDED_PLAYER, 144),
+        ):
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as path:
+                result, evidence, trace = self.run_on_minimal_phone(
+                    Path(path), variant=variant, log=supplemental_trace(stale, actions, count))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'expected {current} benchmark, got {stale}', result.stderr)
+                self.assertEqual((evidence / 'run-1.log').read_text(), trace)
+                self.assertFalse((evidence / 'summary.json').exists())
+                self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
+
+    def test_current_trace_cannot_substitute_another_variants_fixture_database(self):
+        with tempfile.TemporaryDirectory() as path:
+            result, evidence, _ = self.run_on_minimal_phone(Path(path), fixture_variant='deep')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Missing or mismatched HELMbench fixture path', result.stderr)
+            self.assertFalse((evidence / 'summary.json').exists())
 
     def test_failed_process_listing_does_not_install_or_claim_shutdown(self):
         with tempfile.TemporaryDirectory() as path:

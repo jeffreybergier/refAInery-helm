@@ -6,6 +6,7 @@ enum { RF_MD_LINE=24, RF_MD_BYTES=2097152, RF_MD_RUN=512 };
 typedef struct {
   int start,end,first,limit,row,bottom,quote,level,heading,task,code,rule,cols;
   int pan,overflow,cell,partial;
+  int code_width; /* Widest measured code line, excluding indent. */
   char marker[16];
 } RFBlock;
 typedef struct {
@@ -50,6 +51,12 @@ int rf_md_same_source(const RFMarkdown *a,const RFMarkdown *b);
 int rf_md_reflow(RFMarkdown *d,int width,int *anchor);
 int rf_md_reflow_reader(RFMarkdown *d,int width,int *anchor);
 int rf_md_pan(RFMarkdown *d,int block,int delta);
+/* Paint and hit testing use the measured extent; a partial code block
+ * may still grow enough to satisfy the retained pan request. */
+static inline int rf_md_visible_pan(const RFBlock *b)
+{
+  return SDL_min(b->pan,b->overflow);
+}
 int rf_md_first(const RFMarkdown *d,int row);
 int rf_md_hit(const RFMarkdown *d,int row,int x);
 const char *rf_md_copy(const RFMarkdown *d,int block);

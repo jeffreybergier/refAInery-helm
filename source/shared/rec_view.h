@@ -19,13 +19,13 @@ static int rec_can_mark(const App *a,const Pane *p,int bulk)
   if (p->rec.podcast && (a->sync.rec_absent || podcast_rejected(a))) return 0;
 #endif
   return a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
-    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.scope_cursor && p->count :
+    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.snapshot.cursor && p->count :
       p->workspace==REC_READER && (p->rec.podcast ? p->rec.present : p->rec.loaded));
 }
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
   if (!rec_can_mark(app,p,bulk)) return;
-  if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.scope_cursor : NULL)) {
+  if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.snapshot.cursor : NULL)) {
     p->notice=bulk ? "List changed · Check it and retry" : p->rec.podcast ?
       "Could not queue played state" : "Could not queue reading state";
     rec_invalidate(app); return;
@@ -137,7 +137,7 @@ static void rec_refresh_collection(App *app)
     int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
     if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
   }
-  if (rf_store_cursor_get(&app->store,RF_REC,v->scope_cursor)!=SQLITE_OK) v->scope_cursor[0]=0;
+  v->snapshot=rec_page_snapshot(&app->store,p->thread,v->podcast);
   v->pending=rec_scalar(&app->store,v->podcast ?
     "SELECT EXISTS(SELECT 1 FROM rec_pending) OR EXISTS(SELECT 1 FROM rec_pod_pending)" :
     "SELECT EXISTS(SELECT 1 FROM rec_pending)","");

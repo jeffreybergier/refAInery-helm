@@ -4,7 +4,7 @@
 // @relation(RF-SW-HELM-DOC-009, RF-SW-HELM-DOC-008, scope=range_start, role=Implementation)
 /* A delayed single activation retains no URL, body, row pointer or cache
  * address. Require the very same laid-out document at dispatch. */
-enum { DOCUMENT_DOUBLE_MS=320 };
+enum { DOCUMENT_DOUBLE_MS=320, DOCUMENT_MORE_RUN=-2 };
 
 static int document_contains(SDL_Rect r,int x,int y)
 {
@@ -37,6 +37,8 @@ static RFDocTap document_target(App *app,int x,int y,int id)
 {
   RFMarkdown *d=document_at(app,x,y);
   if (!d || (id && id<ELEM_ROWS)) return (RFDocTap){0};
+  if (app->pane->module==RF_FLOOR && document_contains(d->bubble,x,y))
+    return (RFDocTap){d->serial,-1,DOCUMENT_MORE_RUN,x,y,id,SDL_GetTicks()};
   /* Padding belongs to the nearest displayed block, never to a link. */
   int row=SDL_max(0,SDL_min(y-d->box.y,d->box.h-1))/RF_MD_LINE;
   int run=document_contains(d->box,x,y) ? rf_md_hit(d,row,x-d->box.x) : -1;
@@ -81,10 +83,34 @@ static int floor_document_current(App *app,const RFMarkdown *doc)
 
 static void document_copy(App *app,RFMarkdown *d,int block)
 {
-  if (!floor_document_current(app,d)) return;
+  if (!floor_document_current(app,d)) {
+    Pane *p=app->pane;
+    if (d!=&p->reader.doc || !p->reader.selection[0]) return;
+    /* Keep the copy within the input event. Only continue if revalidation
+     * confirms the open reader still has the same authorized source. */
+    if (!document_revalidate(app) || !floor_document_current(app,d)) return;
+  }
   const char *text=rf_md_copy(d,block);
   if (text) copy_plain_text(app,text);
   else document_feedback(app,"Expand to copy");
+}
+
+static int document_chat_slot(const Pane *p,int id)
+{
+  if (p->screen!=DETAIL || id<ELEM_ROWS || pane_layer(p)) return -1;
+  long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
+  return slot>=0 && slot<p->win_n && !p->win_entries[slot].redacted &&
+    p->win_entries[slot].doc_state==RF_DOC_READY ? (int)slot : -1;
+}
+
+static int document_same_target(const Pane *p,int old,int id,const RFMarkdown *doc)
+{
+  if (!*p->tap_event) return id==old;
+  /* Backfill can renumber rows even when the painted entry did not move. */
+  int slot=document_chat_slot(p,id);
+  return slot>=0 && doc==p->documents+slot && !strcmp(p->tap_event,p->win_entries[slot].id) &&
+    !strcmp(p->tap_room,p->thread) && !strcmp(p->tap_root,p->view_root) &&
+    (p->module!=RF_FLOOR || p->tap_tier==p->tier) && SDL_RectEquals(&p->tap_box,&doc->box);
 }
 
 /* A poll can replace the window even before pointer-up. Bind the press
@@ -96,14 +122,14 @@ static void document_press(App *app,int x,int y,int id)
   if (p->press.serial && p->press.serial==p->tap.serial) return;
   p->tap=(RFDocTap){0};
   p->tap_event[0]=0;
-  if (!p->press.serial || p->module!=RF_MESS || p->screen!=DETAIL || id<ELEM_ROWS || pane_layer(p)) return;
-  long slot=p->count-1-(id-ELEM_ROWS)-p->win_first;
-  if (slot>=0 && slot<p->win_n && p->documents[slot].serial==p->press.serial &&
-      p->win_entries[slot].doc_state==RF_DOC_READY) {
+  if (!p->press.serial || (p->module!=RF_MESS && p->module!=RF_FLOOR)) return;
+  int slot=document_chat_slot(p,id);
+  if (slot>=0 && p->documents[slot].serial==p->press.serial) {
     strcpy(p->tap_room,p->thread);
     strcpy(p->tap_root,p->view_root);
     strcpy(p->tap_event,p->win_entries[slot].id);
     p->tap_box=p->documents[slot].box;
+    p->tap_tier=p->tier;
   }
 }
 
@@ -113,10 +139,10 @@ static int document_release(App *app,int x,int y,int id)
   RFDocTap tap=document_target(app,x,y,id),prev=p->tap;
   p->tap=(RFDocTap){0};
   if (!p->press.serial) return 0;
-  if (p->press.serial!=tap.serial || p->press.block!=tap.block || p->press.id!=id) return 1;
+  if (p->press.serial!=tap.serial || p->press.block!=tap.block) return 1;
   RFMarkdown *d=document_at(app,x,y);
-  if (*p->tap_event && !SDL_RectEquals(&p->tap_box,&d->box)) return 1;
-  if (prev.serial==tap.serial && prev.block==tap.block &&
+  if (!document_same_target(p,p->press.id,id,d)) return 1;
+  if (tap.run!=DOCUMENT_MORE_RUN && prev.serial==tap.serial && prev.block==tap.block &&
       tap.when-prev.when<=DOCUMENT_DOUBLE_MS && abs(tap.x-prev.x)<=24 && abs(tap.y-prev.y)<=24) {
     document_copy(app,d,tap.block);
   } else p->tap=tap;
@@ -148,7 +174,7 @@ static void document_tick(App *app,Uint32 now)
     p->copy_result=NULL; app->dirty=1;
   }
   RFDocTap tap=p->tap;
-  if (!tap.serial || p->down || now-tap.when<=DOCUMENT_DOUBLE_MS) return;
+  if (!tap.serial || p->down || (tap.run!=DOCUMENT_MORE_RUN && now-tap.when<=DOCUMENT_DOUBLE_MS)) return;
   /* A preserved preview has no hit geometry until the next paint. Wait
    * briefly for that paint, but never replay an old tap on a hidden pane. */
   if (*p->tap_event && !app->background && !app_layer(app) && !pane_layer(p) &&
@@ -162,19 +188,24 @@ static void document_tick(App *app,Uint32 now)
   }
   p->tap=(RFDocTap){0};
   RFMarkdown *d=document_at(app,tap.x,tap.y);
-  if (!d || d->serial!=tap.serial || app_layer(app) || app->background ||
-      (*p->tap_event && !SDL_RectEquals(&p->tap_box,&d->box)) ||
-      tap.id!=hit(app,tap.x,tap.y)) return;
+  if (!d || d->serial!=tap.serial || app_layer(app) || app->background) return;
+  int id=hit(app,tap.x,tap.y);
+  if (!document_same_target(p,tap.id,id,d)) return;
   /* A pinned layout can survive a vertical scroll or horizontal pan. The
    * original run must still be under the pointer, not just in the arena. */
-  RFDocTap current=document_target(app,tap.x,tap.y,tap.id);
+  RFDocTap current=document_target(app,tap.x,tap.y,id);
   if (current.block!=tap.block || current.run!=tap.run || !current.serial) return;
+  if (!floor_document_current(app,d)) {
+    /* A commit can land just before dispatch. Let a freshly prepared
+     * preview prove the same event and gesture; never act on the old one. */
+    if (*p->tap_event && now-tap.when<=2*DOCUMENT_DOUBLE_MS) p->tap=tap;
+    return;
+  }
   if (tap.run>=0 && d->runs[tap.run].url) {
-    if (!floor_document_current(app,d)) return;
     open_document_url(app,d->runs[tap.run].url);
-  } else if (p->screen==DETAIL && tap.id>=ELEM_ROWS && !pane_layer(p)) {
+  } else if (p->screen==DETAIL && id>=ELEM_ROWS && !pane_layer(p)) {
     p->open_body=1;
-    activate_control(app,tap.id);
+    activate_control(app,id);
     p->open_body=0;
   }
 }

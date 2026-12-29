@@ -8,6 +8,7 @@
 /* A replaceable workspace page and, if requested, a podcast Play snapshot.
  * Neither is a queue. Only the worker touches the second connection.
  * Neither SQLite nor a wait for I/O runs under the mailbox mutex. */
+enum { REC_PAGE_STALE=-2 };
 struct RFListLoader {
   SDL_Thread *thread;
   Uint32 wake;
@@ -19,11 +20,37 @@ struct RFListLoader {
   unsigned generation;
   char scope[RF_ID_SIZE];
   RFRecSeek seek;
+  RFRecSnapshot snapshot;
 #ifdef RF_HELM_MEDIA
   RFPodLoader podcast;
 #endif
   union { RFThread rooms[WIN_ROWS]; RFRecRow items[WIN_ROWS]; } rows;
 };
+static int load_rec_page(RFListLoader *l)
+{
+  RFStore *db=&l->store;
+  if (sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) return -1;
+  RFRecSnapshot version=rec_page_snapshot(db,l->scope,l->articles==2);
+  const RFRecSnapshot *expected=&l->snapshot;
+  int n=-1;
+  if (version.valid && expected->valid) {
+    n=REC_PAGE_STALE;
+    if (version.pending==expected->pending && version.downloaded==expected->downloaded &&
+        !strcmp(version.cursor,expected->cursor))
+      n=rec_collection_fetch(db,l->rows.items,l->limit,l->scope,l->first,l->seek,l->articles==2);
+  }
+  if (rf_store_commit(db)!=SQLITE_OK) {
+    rf_store_rollback(db);
+    return -1;
+  }
+  return n;
+}
+
+static int list_motion(const Pane *p)
+{
+  return p->down || p->lv.fling || p->lv.bar;
+}
+
 static int load_pages(void *context)
 {
   RFListLoader *l=context;
@@ -41,7 +68,7 @@ static int load_pages(void *context)
 #endif
     {
       SDL_UnlockMutex(l->lock);
-      if (l->articles) l->n=rec_collection_fetch(&l->store,l->rows.items,l->limit,l->scope,l->first,l->seek,l->articles==2);
+      if (l->articles) l->n=load_rec_page(l);
       else {
         size_t n=0;
         int rc=rf_store_threads_at_service(&l->store,RF_MESS,l->scope,l->first,l->rows.rooms,WIN_ROWS,&n);
@@ -106,12 +133,17 @@ static int prefetch_page(App *a,RFRange visible,int articles)
   if (l->state==PAGE_READY) {
     int current=l->generation==p->generation && l->articles==articles;
     if (current && articles) {
-      /* Only the UI consumes READY; the worker cannot touch the result until
-       * another request. Do not read SQLite under the mailbox lock. */
-      SDL_UnlockMutex(l->lock);
-      int version=rec_scalar(&a->store,"PRAGMA data_version","");
-      SDL_LockMutex(l->lock);
-      if (!version || version!=p->rec.page_version) {
+      int stale=l->n==REC_PAGE_STALE;
+      /* During motion accept only a page read from the model's projection.
+       * At rest also recheck for a commit since the worker read it. READY is
+       * owned by the UI; neither path reads under the mailbox lock. */
+      if (!stale && !list_motion(p)) {
+        SDL_UnlockMutex(l->lock);
+        int version=rec_scalar(&a->store,"PRAGMA data_version","");
+        SDL_LockMutex(l->lock);
+        stale=!version || version!=p->rec.page_version;
+      }
+      if (stale) {
         l->state=PAGE_IDLE;
         SDL_UnlockMutex(l->lock);
         return -1;
@@ -139,6 +171,7 @@ static int prefetch_page(App *a,RFRange visible,int articles)
     l->limit=SDL_min(WIN_ROWS,p->count-want);
     snprintf(l->scope,sizeof l->scope,"%s",articles ? p->thread : p->service);
     l->seek=(RFRecSeek){0};
+    if (articles) l->snapshot=p->rec.snapshot;
     int anchor=want-*first+(want<*first ? WIN_ROWS-1 : 0);
     if (articles && *l->scope && anchor>=0 && anchor<*n) {
       const RFRecRow *row=&p->rec.rows[anchor];

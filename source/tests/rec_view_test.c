@@ -320,6 +320,13 @@ static int wait_rec_page(RFListLoader *loader)
   return 0;
 }
 
+static int count_page_sql(unsigned kind,void *context,void *statement,void *text)
+{
+  (void)kind; (void)statement; (void)text;
+  ++*(int *)context;
+  return 0;
+}
+
 static void check_rec_prefetch_after_commit(void)
 {
   char path[]="build/rec-page-XXXXXX";
@@ -358,17 +365,35 @@ static void check_rec_prefetch_after_commit(void)
   a->loader=loader_open(path);
   assert(a->loader);
   strcpy(p->thread,"up-next");
-  p->rec.page_version=rec_scalar(&a->store,"PRAGMA data_version","");
-  rec_window(&a->store,&p->rec,p->thread,0,64);
+  p->screen=LIST; p->workspace=REC_ITEMS; p->module=RF_REC;
+  a->height=600; a->width=360; a->networked=1;
+  rec_refresh_collection(a);
+  assert(p->count==200 && p->rec.first==0 && p->rec.n==64);
+  p->lv.bar=1;
+  /* An unrelated commit must not invalidate the REC snapshot. */
+  assert(rf_store_cursor_set(&writer,RF_MESS,"new-mess-cursor")==SQLITE_OK);
   const RFRange scroll[]={{56,63},{36,43}};
   for (size_t i=0;i<SDL_arraysize(scroll);++i) {
+    int ui_statements=0;
+    assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_STMT,count_page_sql,&ui_statements));
     assert(prefetch_page(a,scroll[i],2)==1 && wait_rec_page(a->loader));
     assert(prefetch_page(a,scroll[i],2)==1);
+    assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+    assert(ui_statements==0);
     assert(p->rec.first==(int)scroll[i].first-WIN_OVER);
     RFRecRow expect;
     assert(rec_collection_fetch(&a->store,&expect,1,p->thread,(int)scroll[i].first,(RFRecSeek){0},1)==1);
     assert(!strcmp(expect.id,p->rec.rows[scroll[i].first-p->rec.first].id));
   }
+  /* A concurrent overlay changes offsets without changing the server cursor.
+   * Do not merge rows from that snapshot into the viewport's old window. */
+  int first=p->rec.first;
+  RFRecRow old=p->rec.rows[0];
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending VALUES(printf('%064x',1),'played',1,NULL)",NULL,NULL,NULL));
+  RFRange after={82,89};
+  assert(prefetch_page(a,after,2)==1 && wait_rec_page(a->loader));
+  assert(prefetch_page(a,after,2)==-1);
+  assert(p->rec.first==first && !strcmp(p->rec.rows[0].id,old.id));
   loader_close(a->loader);
   rf_store_close(&writer);
   rf_store_close(&a->store);

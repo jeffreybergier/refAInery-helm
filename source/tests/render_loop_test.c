@@ -289,7 +289,10 @@ int main(int argc, char **argv)
   const char *probe=reader_only && argc>2 ? argv[2] : NULL;
   if (!probe || !strcmp(probe,"tap")) check_reader_scrolled_tap(app);
   if (!probe || !strcmp(probe,"resize")) check_reader_resize_frontier();
-  if (!probe || !strcmp(probe,"blocks")) check_reader_large_blocks();
+  if (!probe || !strcmp(probe,"blocks")) {
+    check_reader_large_blocks();
+    check_reader_max_document_jump();
+  }
   if (reader_only) {
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);

@@ -171,6 +171,7 @@ typedef struct {
   RFDocTap tap,press;
   char tap_room[RF_ID_SIZE],tap_root[RF_ID_SIZE],tap_event[RF_ID_SIZE];
   SDL_Rect tap_box;
+  int tap_tier;
   const char *copy_result;
   Uint32 copy_until;
   unsigned copy_token;
@@ -1025,7 +1026,7 @@ static void chat_clear(Pane *p);
 static void chat_measure(App *app, int area, int kept);
 static int chat_keep_overlap(Pane *p, int first, int n);
 static void refresh_visible_detail(App *app);
-static void document_revalidate(App *app);
+static int document_revalidate(App *app);
 #ifdef RF_NOC_CLIENT
 static void rec_prepare(App *app);
 static void bunk_prepare(App *app);
@@ -3494,7 +3495,7 @@ static int advance(App *app, int snapshot_chat)
   int scrolling=0;
   for (int i=LIST;i<=app->leaf;i++) {
     const Pane *p=&app->panes[i];
-    if (p->screen==LIST && (p->down || p->lv.fling || p->lv.bar)) scrolling=1;
+    if (p->screen==LIST && list_motion(p)) scrolling=1;
   }
   if (app->networked && !scrolling) {
     RFSyncStatus old=app->sync;

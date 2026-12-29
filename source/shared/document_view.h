@@ -192,14 +192,27 @@ static int entry_document(App *a,RFMarkdown *d,const RFEntry *e,const char *body
   return entry_document_at(a,d,e,body,slash ? e->origin : p->thread,slash ? slash+1 : e->id,width,compact);
 }
 
+static void document_carry_reader_taps(Pane *p,unsigned serial)
+{
+  RFMarkdown *doc=&p->reader.doc;
+  RFDocTap *gesture[]={&p->press,&p->tap};
+  for (size_t i=0;i<SDL_arraysize(gesture);i++) {
+    RFDocTap *g=gesture[i];
+    if (g->serial==doc->serial &&
+        (g->run<0 || (g->run<doc->count && !doc->runs[g->run].url)))
+      g->serial=serial;
+  }
+}
+
 /* The modal owns its layout but not its authority. An edit, redaction or
- * tier change can invalidate it even when the row is no longer visible. */
-static void document_revalidate(App *a)
+ * tier change can invalidate it even when the row is no longer visible.
+ * Return whether the exact FLOOR layout survived a fresh authority check. */
+static int document_revalidate(App *a)
 {
   Pane *p=a->pane;
   RFReader *r=&p->reader;
-  if (!r->text || !*r->selection) return;
-  int floor=p->module==RF_FLOOR;
+  if (!r->text || !*r->selection) return 0;
+  int floor=p->module==RF_FLOOR, retained=0;
   RFStoreVersion version=floor ? rf_store_version(&a->store) : (RFStoreVersion){0};
   RFEntry item={0};
   int found=0;
@@ -228,8 +241,10 @@ static void document_revalidate(App *a)
       RFMarkdown updated={0};
       valid=entry_document_at(a,&updated,&item,body,r->source,r->selection,a->width,0);
       if (valid && r->state==item.doc_state && rf_md_same_source(&r->doc,&updated)) {
-        /* The same authorized projection can keep its exact scroll frontier.
-         * Never keep a gesture issued before revalidation. */
+        /* Keep the scroll frontier. Only carry non-link gestures into an
+         * exact FLOOR layout; a cached link tap never survives revalidation. */
+        retained=floor && r->doc.width==updated.width;
+        if (retained) document_carry_reader_taps(p,updated.serial);
         r->doc.serial=updated.serial;
         r->doc.frame=0;
         rf_markdown_clear(&updated);
@@ -251,6 +266,7 @@ static void document_revalidate(App *a)
     reader_close(r);
     p->notice="Message no longer available";
   }
+  return valid && retained;
 }
 // @relation(RF-SW-HELM-DOC-007, RF-SW-HELM-DOC-011, scope=range_end)
 #endif

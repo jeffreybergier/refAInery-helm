@@ -26,6 +26,11 @@ typedef struct {
   RFPodEpisode episode;
 } RFRecRow;
 typedef struct {
+  char cursor[RF_CURSOR_SIZE];
+  sqlite3_int64 pending,downloaded;
+  int valid;
+} RFRecSnapshot;
+typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
   RFPodEpisode episode;
   RFPodSettings settings;
@@ -34,10 +39,11 @@ typedef struct {
   RFDocState doc_state;
   unsigned revision;
   int page_version;
+  RFRecSnapshot snapshot;
   int valid,first,n,automatic,seen,pending,loaded,present;
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
-  char ref[65],url[2049],details[RF_TITLE_SIZE],status[128],scope_cursor[RF_CURSOR_SIZE];
+  char ref[65],url[2049],details[RF_TITLE_SIZE],status[128];
 } RFRecView;
 #ifdef RF_NOC_CLIENT
 static const char *rec_column(sqlite3_stmt *s,int col)
@@ -57,6 +63,35 @@ static int rec_scalar(RFStore *db,const char *query,const char *id)
   sqlite3_stmt *s=rec_query(db,query,id);
   int value=s && sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : 0;
   sqlite3_finalize(s); return value;
+}
+static int rec_version_counter(RFStore *db,const char *query,sqlite3_int64 *version)
+{
+  sqlite3_stmt *s=rec_query(db,query,"");
+  int ok=s && sqlite3_step(s)==SQLITE_ROW;
+  if (ok) *version=sqlite3_column_int64(s,0);
+  sqlite3_finalize(s);
+  return ok;
+}
+
+static int rec_downloaded_version(RFStore *db,sqlite3_int64 *version)
+{
+  /* The device lane may not have initialized storage yet. */
+  sqlite3_stmt *s=rec_query(db,"SELECT 1 FROM sqlite_master WHERE name='podcast_ready_version' AND type='table'","");
+  int rc=s ? sqlite3_step(s) : SQLITE_ERROR;
+  sqlite3_finalize(s);
+  return rc==SQLITE_ROW ? rec_version_counter(db,"SELECT version FROM podcast_ready_version",version) : rc==SQLITE_DONE;
+}
+
+/* Read with the counts or page, in the same transaction. Unlike a connection's
+ * data_version, these values can be compared across the UI and list worker. */
+static RFRecSnapshot rec_page_snapshot(RFStore *db,const char *scope,int podcast)
+{
+  RFRecSnapshot version={0};
+  int uses_downloads=podcast && (!*scope || !strcmp(scope,"downloaded"));
+  if (rf_store_cursor_get(db,RF_REC,version.cursor)!=SQLITE_OK) version.cursor[0]=0;
+  else version.valid=rec_version_counter(db,"SELECT version FROM rec_list_pending_version",&version.pending) &&
+    (!uses_downloads || rec_downloaded_version(db,&version.downloaded));
+  return version;
 }
 #define REC_NEWS_SOURCE " CROSS JOIN rec_sources s ON s.stage=0 AND s.id=i.source "
 static const char *rec_filter(const char *scope)

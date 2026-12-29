@@ -8,24 +8,16 @@ static int rec_key(const char *key)
 
 static int rec_overlay(RFStore *db,const RFSend *send)
 {
-  int bulk=send->text[1]!=0;
-  char saved[RF_CURSOR_SIZE];
-  if (bulk && (rf_store_cursor_get(db,RF_REC,saved)!=SQLITE_OK || strcmp(saved,send->text))) return 0;
-  /* A feed scope has the same canonical items in either collection. Folder
-   * IDs are collection-qualified; walk each collection independently. */
-  const char *query=bulk ?
-    "WITH RECURSIVE news(id) AS (SELECT ?3 UNION SELECT f.id FROM rec_folders f JOIN news n ON f.parent=n.id WHERE f.stage=0),"
-    "pod(id) AS (SELECT ?3 UNION SELECT f.id FROM rec_show_folders f JOIN pod p ON f.parent=p.id WHERE f.stage=0),"
-    "sources(id) AS (SELECT id FROM rec_sources WHERE stage=0 AND active=1 AND (id=?3 OR id IN "
-    "(SELECT source FROM rec_folders WHERE stage=0 AND id IN news)) UNION "
-    "SELECT id FROM rec_shows WHERE stage=0 AND active=1 AND (id=?3 OR id IN "
-    "(SELECT source FROM rec_show_folders WHERE stage=0 AND id IN pod))) "
-    "INSERT INTO rec_pending SELECT id,?1,?2,NULL FROM rec_items WHERE stage=0 AND source IN sources" :
-    "INSERT INTO rec_pending SELECT id,?1,?2,NULL FROM rec_visible WHERE id=?3";
+  if (send->text[1]) {
+    char saved[RF_CURSOR_SIZE];
+    return rf_store_cursor_get(db,RF_REC,saved)==SQLITE_OK && !strcmp(saved,send->text) &&
+      rf_rec_mark_scope(db,send->thread,send->operation);
+  }
+  const char *query="INSERT INTO rec_pending SELECT id,?1,?2,NULL FROM rec_visible WHERE id=?3";
   sqlite3_stmt *s=NULL;
   int ok=sqlite3_prepare_v2(db->db,query,-1,&s,NULL)==SQLITE_OK &&
     sqlite3_bind_text(s,1,send->operation,-1,SQLITE_STATIC)==SQLITE_OK &&
-    sqlite3_bind_int(s,2,bulk || send->text[0]=='1')==SQLITE_OK &&
+    sqlite3_bind_int(s,2,send->text[0]=='1')==SQLITE_OK &&
     sqlite3_bind_text(s,3,send->thread,-1,SQLITE_STATIC)==SQLITE_OK &&
     sqlite3_step(s)==SQLITE_DONE && sqlite3_changes(db->db)>0;
   sqlite3_finalize(s); return ok;
@@ -90,7 +82,8 @@ static int podcast_overlay(RFStore *db,const RFSend *send,const PodcastIntent *i
 
 static int rec_record(RFStore *db,const char *op,RFSendState next,const char *cursor)
 {
-  char *query=next==RF_FAILED ? sqlite3_mprintf("DELETE FROM rec_pending WHERE op=%Q;DELETE FROM rec_pod_pending WHERE op=%Q",op,op) :
+  if (next==RF_FAILED && !rf_rec_reject_read(db,op)) return 0;
+  char *query=next==RF_FAILED ? sqlite3_mprintf("DELETE FROM rec_pod_pending WHERE op=%Q",op) :
     sqlite3_mprintf("UPDATE rec_pending SET until=%Q WHERE op=%Q;UPDATE rec_pod_pending SET until=%Q WHERE op=%Q",cursor,op,cursor,op);
   int ok=query && sqlite3_exec(db->db,query,NULL,NULL,NULL)==SQLITE_OK;
   sqlite3_free(query);

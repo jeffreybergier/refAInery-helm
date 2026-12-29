@@ -16,8 +16,16 @@ elif [[ ${HELM_BENCH_EXTRAS:-} == 1 ]]; then
   build_env+=(-e HELM_BENCH_EXTRAS=1)
   ipa=build/ios-bench-extras/HELMbench.ipa
 fi
+if [[ ${HELM_BENCH_PLAYERS:-} == 1 ]]; then
+  [[ $variant == extras ]] || { echo 'HELM_BENCH_PLAYERS requires HELM_BENCH_EXTRAS=1' >&2; exit 2; }
+  variant=extras-player
+  ipa=build/ios-bench-extras-player/HELMbench.ipa
+fi
 reuse=no
 if [[ ${1:-} == --reuse ]]; then reuse=yes; shift; fi
+if [[ $variant == extras-player && $reuse == no ]]; then
+  echo 'Build extras-player offline first (docs/kuromame.md), then pass --reuse' >&2; exit 2
+fi
 runs=${1:-1}
 if [[ $# -gt 1 || ! $runs =~ ^[1-9][0-9]?$ ]]; then
   echo 'usage: bash scripts/bench_kuromame.sh [--reuse] [1..99]' >&2; exit 2
@@ -35,7 +43,8 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     if info['CFBundleIdentifier'] != 'test.refainery.helmbench' or info['CFBundleExecutable'] != 'HELMbench':
         sys.exit('Refusing non-benchmark IPA')
     if (info.get('HELMbenchDeep', False) is not (sys.argv[2] == 'deep') or
-            info.get('HELMbenchExtras', False) is not (sys.argv[2] == 'extras')):
+            info.get('HELMbenchExtras', False) is not (sys.argv[2] in ('extras', 'extras-player')) or
+            info.get('HELMbenchPlayers', False) is not (sys.argv[2] == 'extras-player')):
         sys.exit(f'IPA benchmark variant does not match {sys.argv[2]}')
 PY
 

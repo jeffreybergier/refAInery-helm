@@ -27,10 +27,14 @@ BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
 DEEP_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1'
 EXTRAS_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_EXTRAS') == '1'
+PLAYER_BENCH = os.environ.get('HELM_BENCH_PLAYERS') == '1'
+PLAYER_FIXTURES = ROOT / 'build/helmbench-player'
 if DEEP_BENCH and EXTRAS_BENCH:
     raise SystemExit('Select only one HELMbench variant')
+if PLAYER_BENCH and not EXTRAS_BENCH:
+    raise SystemExit('HELM_BENCH_PLAYERS requires HELM_BENCHMARK=rec and HELM_BENCH_EXTRAS=1')
 if REC_BENCH:
-    suffix = '-deep' if DEEP_BENCH else '-extras' if EXTRAS_BENCH else ''
+    suffix = '-extras-player' if PLAYER_BENCH else '-deep' if DEEP_BENCH else '-extras' if EXTRAS_BENCH else ''
     OUT = ROOT / f'build/ios-bench{suffix}'
     NAME = 'HELMbench'
     BUNDLE_ID = 'test.refainery.helmbench'
@@ -247,6 +251,8 @@ def build():
         raise SystemExit('The Altivec modern iOS SDK and Core phone libraries are required.')
     if not (ROOT / 'source/deps/stb/stb_image.h').is_file():
         raise SystemExit('Missing stb: run git submodule update --init --recursive')
+    if PLAYER_BENCH and not (PLAYER_FIXTURES / 'fixtures.h').is_file():
+        raise SystemExit('Run python3 scripts/prepare_bench_players.py locally before building extras-player')
     sdl = prepare_sdl()
     external = ['-isystem', str(sdl / 'include'), '-isystem', str(CORE / 'include')]
     native = [ROOT / 'source/native' / (name + '.c') for name in ('noc_transport', 'noc_sync', 'noc_outbox', 'noc_assets')]
@@ -314,6 +320,8 @@ def build():
             flags.append('-DRF_BENCH_DEEP')
         if EXTRAS_BENCH:
             flags.append('-DRF_BENCH_EXTRAS')
+        if PLAYER_BENCH:
+            flags.extend(['-DRF_BENCH_PLAYERS', '-I', str(PLAYER_FIXTURES)])
         app = []
         for source in sources:
             unit_flags = [*flags, '-fno-objc-arc'] if source.suffix == '.m' else flags
@@ -381,9 +389,10 @@ def build():
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
-        **({'UIBackgroundModes': ['audio']} if media else {}),
+        **({'UIBackgroundModes': ['audio']} if media and not PLAYER_BENCH else {}),
         **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
         **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
+        **({'HELMbenchPlayers': True} if PLAYER_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],

@@ -52,7 +52,11 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #define BENCH_TRACE_VERSION "v3"
 #elif defined(RF_BENCH_EXTRAS)
 #define STRESS(name, leg, layer)
+#ifdef RF_BENCH_PLAYERS
+#define BENCH_TRACE_VERSION "v5"
+#else
 #define BENCH_TRACE_VERSION "v4"
+#endif
 #else
 #define STRESS(name, leg, layer)
 #define BENCH_TRACE_VERSION "v2"
@@ -224,13 +228,18 @@ static const BenchStep journey_tail[] = {
 
 #ifdef RF_BENCH_EXTRAS
 #include "bench_extras.h"
+#ifdef RF_BENCH_PLAYERS
+#include "bench_players.h"
+#endif
 #endif
 
 /* The normal comparison actions and both delay controls are shared. */
 static unsigned bench_action_count(void)
 {
   unsigned common=SDL_arraysize(journey_controls);
-#ifdef RF_BENCH_EXTRAS
+#if defined(RF_BENCH_PLAYERS)
+  return common+SDL_arraysize(journey_extras)+SDL_arraysize(journey_players);
+#elif defined(RF_BENCH_EXTRAS)
   return common+SDL_arraysize(journey_extras);
 #elif defined(RF_BENCH_DEEP)
   return common+SDL_arraysize(journey);
@@ -244,6 +253,9 @@ static const BenchStep *bench_step(unsigned i)
   if (i<SDL_arraysize(journey_controls)) return journey_controls+i;
   i-=SDL_arraysize(journey_controls);
 #ifdef RF_BENCH_EXTRAS
+#ifdef RF_BENCH_PLAYERS
+  if (i>=SDL_arraysize(journey_extras)) return journey_players+(i-SDL_arraysize(journey_extras));
+#endif
   return journey_extras+i;
 #else
   if (i>=SDL_arraysize(journey)) return journey_tail+(i-SDL_arraysize(journey));
@@ -283,6 +295,9 @@ static int bench_seed(App *app, const char *path)
       !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
 #ifdef RF_BENCH_EXTRAS
   if (!bench_extras_seed(store)) return 0;
+#endif
+#ifdef RF_BENCH_PLAYERS
+  if (!bench_players_reset(app)) return 0;
 #endif
   app->networked=1;
   app->loader=loader_open(path);
@@ -335,8 +350,17 @@ static void bench_flush(App *app)
   }
 }
 
-static void bench_complete(void)
+static void bench_complete(App *app)
 {
+  (void)app;
+#ifdef RF_BENCH_PLAYERS
+  if (app->media_session) {
+    /* Done dismisses the screen, not the session. End the synthetic audio
+     * once observations are finished, including on a benchmark error. */
+    (void)rf_media_session_command(app->media_session,&(RFMediaCommand){.kind=RF_MEDIA_STOP});
+    if (app->player.open) player_done(app);
+  }
+#endif
   rec_bench.state=FINISHED;
 #ifdef __IPHONEOS__
   (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"0");
@@ -355,10 +379,17 @@ static void bench_error(App *app, const char *reason)
              rec_bench.deep.origin,rec_bench.deep.first,rec_bench.deep.refills,
              rec_bench.deep.missing,rec_bench.deep.marks,rec_bench.deep.strokes);
 #endif
+#ifdef RF_BENCH_PLAYERS
+  if (app->media_session || app->media_player_error<0) {
+    RFMediaSessionView v=player_view(app);
+    snprintf(progress,sizeof progress," player state=%d error=%d adapter=%d pos=%lld rate=%g notice=%.48s",
+             v.state,v.error,app->media_player_error,(long long)v.position_ms,v.rate,p->notice ? p->notice : "");
+  }
+#endif
   boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d overlay=%d rows=%ld)%s\n",
        rec_bench.action,s->name,reason,p->screen,p->module,p->workspace,
        pane_layer(p),app_layer(app),p->count,progress);
-  bench_complete();
+  bench_complete(app);
 }
 
 static int bench_position(const App *app, const BenchStep *s)
@@ -383,6 +414,14 @@ static int bench_press_point(App *app, const BenchStep *s)
     rec_bench.travel=direction==BENCH_NUDGE_UP ? 48 : direction*(bottom-top-2*inset);
     return bottom-top>60;
   }
+#ifdef RF_BENCH_PLAYERS
+  if (app_layer(app)==PRESENT_PLAYER) {
+    if (app->overlay.moving || !bench_player_box(app,s->target,&box)) return 0;
+    rec_bench.x=box.x+box.w/2;
+    rec_bench.y=box.y+box.h/2;
+    return 1;
+  }
+#endif
   if (s->target==BENCH_DOCUMENT) {
     if (!bench_markdown_point(app,&box)) return 0;
   } else if (s->target==BENCH_CHAT_BUBBLE) {
@@ -425,6 +464,14 @@ static void bench_tick(App *app, Uint32 now)
   }
   if (!SDL_TICKS_PASSED(now,rec_bench.due)) return;
   if (rec_bench.state==PAUSE) {
+#ifdef RF_BENCH_PLAYERS
+    if (s==journey_players) {
+      if (!bench_players_start(app)) {
+        bench_error(app,"could not publish or mount the offline playback fixtures"); return;
+      }
+      now=SDL_GetTicks(); /* Fixture setup is outside the measured gesture. */
+    }
+#endif
     if (!bench_press_point(app,s)) { bench_error(app,"touch target missing or not visible"); return; }
     if (!drag) {
       route_pointer(app,0,rec_bench.x,rec_bench.y,0);
@@ -562,7 +609,7 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (++rec_bench.action==bench_action_count()) {
     bench_flush(app);
     boot("perf: end %u %u\n",rec_bench.action,rec_bench.n);
-    bench_complete();
+    bench_complete(app);
   } else {
     rec_bench.state=PAUSE;
     rec_bench.due=SDL_GetTicks()+700;

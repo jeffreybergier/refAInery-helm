@@ -586,6 +586,10 @@ static void set_string(NSMutableDictionary *info, NSString *key, const char *tex
 void rf_media_player_now(RFMediaPlayer *player, const RFMediaNow *now)
 {
   RFIOSMediaBridge *bridge = player->bridge;
+#ifdef RF_BENCH_PLAYERS
+  /* The standalone benchmark must not take ownership of system media controls. */
+  now = NULL;
+#endif
   if (!now) { [bridge clearNow]; return; }
   if (!now->load_id || now->load_id != [bridge->load loadID]) return;
   if (bridge->now.load_id != now->load_id) [bridge clearNow];

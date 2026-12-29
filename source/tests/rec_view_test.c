@@ -683,8 +683,13 @@ static void check_rec_prefetch_web(void)
   RFRange after={82,89};
   assert(prefetch_page(a,after,2)==1);
   async_wait_ready(a->loader,0);
-  assert(prefetch_page(a,after,2)==-1);
-  assert(p->rec.first==first && !strcmp(p->rec.rows[0].id,old.id));
+  assert(prefetch_page(a,after,2)==1);
+  assert(p->count==200 && p->rec.first==first && !strcmp(p->rec.rows[0].id,old.id));
+  p->lv.pos=83*RF_CELL_HEIGHT;
+  async_wait_ready(a->loader,0);
+  rec_prepare(a);
+  assert(p->count==199 && list_display_pos(a)==p->lv.pos);
+  check_async_rows(a,"Episode",1);
   loader_close(a->loader);
   rf_store_close(&writer);
   rf_store_close(&a->store);
@@ -717,8 +722,16 @@ int main(int argc,char **argv)
       check_rec_settle_after_shrink();
       check_rec_stale_row_action();
       check_rec_wheel_bursts();
+      check_rec_rebuild_snapshot(0);
+      check_rec_rebuild_snapshot(1);
       check_rec_superseded_motion();
     } else if (!strcmp(async,"first-window")) check_rec_first_visible_window();
+    else if (!strcmp(async,"fallback")) check_rec_fallback_motion();
+    else if (!strcmp(async,"deep-probe")) check_rec_deep_probe();
+    else if (!strcmp(async,"rebuild-snapshot")) {
+      check_rec_rebuild_snapshot(0);
+      check_rec_rebuild_snapshot(1);
+    }
 #ifdef RF_HELM_MEDIA
     else if (!strcmp(async,"cancel")) check_cancel_playlist();
     else if (!strcmp(async,"settings-start")) check_settings_before_storage();
@@ -740,9 +753,13 @@ int main(int argc,char **argv)
   check_rec_first_visible_window();
   check_rec_published_in_motion();
   check_rec_motion_without_ready();
+  check_rec_fallback_motion();
+  check_rec_deep_probe();
   check_rec_settle_after_shrink();
   check_rec_stale_row_action();
   check_rec_wheel_bursts();
+  check_rec_rebuild_snapshot(0);
+  check_rec_rebuild_snapshot(1);
   check_rec_superseded_motion();
   check_original_button(1);
   check_rec_reader_authority("link");

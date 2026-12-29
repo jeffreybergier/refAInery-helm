@@ -2,13 +2,15 @@
  * any request; all barrier state is worker-owned or read after handoff/join. */
 #define ASYNC_SLOT_SQL "SELECT i.id,CASE WHEN"
 #define ASYNC_PAGE_SQL "SELECT i.id,b.title"
+#define ASYNC_COUNT_SQL "SELECT sum(i.n) FROM rec_list_totals"
 #define ASYNC_VERSION_SQL "SELECT coalesce((SELECT cursor FROM cursors"
+#include "bench_list_viewport.h"
 
 typedef struct {
   SDL_sem *entered,*release;
   const char *pause_sql;
   int pause_begin;
-  int slots,pages;
+  int slots,pages,counts;
 } RecReadBarrier;
 
 typedef struct {
@@ -51,6 +53,7 @@ static int async_trace(unsigned event,void *context,void *statement,void *unused
   if (!sql) return 0;
   if (event==SQLITE_TRACE_ROW && strstr(sql,ASYNC_SLOT_SQL)) ++b->slots;
   if (event==SQLITE_TRACE_STMT && strstr(sql,ASYNC_PAGE_SQL)) ++b->pages;
+  if (event==SQLITE_TRACE_STMT && strstr(sql,ASYNC_COUNT_SQL)) ++b->counts;
   /* When the token returns its row, SQLite has pinned the WAL snapshot.
    * For cancellation tests this can also stop inside the playlist VM. */
   if (event==SQLITE_TRACE_ROW && b->pause_sql && strstr(sql,b->pause_sql)) {
@@ -281,7 +284,7 @@ static RFRange async_displayed_range(App *a)
   return rf_visible(pos,list_height(a),pane_row_height(a->pane),total_rows(a));
 }
 
-static void check_async_coverage(App *a,const char *title)
+static void check_async_rows(App *a,const char *title,int removed)
 {
   Pane *p=a->pane;
   RFRange visible=async_displayed_range(a);
@@ -289,10 +292,15 @@ static void check_async_coverage(App *a,const char *title)
     visible.end<=(size_t)(p->rec.first+p->rec.n));
   for (size_t i=visible.first;i<visible.end;++i) {
     char expected[65];
-    snprintf(expected,sizeof expected,"%064zx",i+1);
+    snprintf(expected,sizeof expected,"%064zx",i+1+removed);
     const RFRecRow *row=&p->rec.rows[i-p->rec.first];
     assert(!strcmp(row->id,expected) && !strcmp(row->title,title));
   }
+}
+
+static void check_async_coverage(App *a,const char *title)
+{
+  check_async_rows(a,title,0);
 }
 
 /* READY built before motion, during an active writer, or published while the
@@ -347,35 +355,86 @@ static void check_rec_published_in_motion(void)
 
 static void check_rec_motion_without_ready(void)
 {
-  for (int fallback=0;fallback<2;++fallback) {
-    RecAsyncFixture f={0};
-    async_fixture_open(&f,200);
-    App *a=f.app;
-    RFListLoader *loader=a->loader;
-    Pane *p=a->pane;
-    a->height=600; a->width=360; a->networked=1;
-    async_window(a,0);
-    if (fallback) {
-      a->loader=NULL; /* Failed to open the secondary connection. */
-      p->lv.pos=144*RF_CELL_HEIGHT;
-    }
-    p->lv.bar=1;
-    RecUIWork work={0};
-    assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
-    rec_prepare(a);
-    async_sql(&f.writer,"BEGIN; UPDATE rec_items SET title='At rest' WHERE source='show';"
-      "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT;");
-    rec_prepare(a);
-    assert(work.statements==0);
-    check_async_coverage(a,"Episode");
-    p->lv.bar=0;
-    rec_prepare(a);
-    check_async_coverage(a,"At rest");
-    if (fallback) assert(p->rec.first>0);
-    assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
-    a->loader=loader;
-    async_fixture_close(&f);
-  }
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  a->height=600; a->width=360; a->networked=1;
+  async_window(a,0);
+  p->lv.bar=1;
+  RecUIWork work={0};
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+  rec_prepare(a);
+  async_sql(&f.writer,"BEGIN; UPDATE rec_items SET title='At rest' WHERE source='show';"
+    "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT;");
+  rec_prepare(a);
+  assert(work.statements==0);
+  check_async_coverage(a,"Episode");
+  p->lv.bar=0;
+  rec_prepare(a);
+  check_async_coverage(a,"At rest");
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  async_fixture_close(&f);
+}
+
+static void check_rec_deep_probe(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  a->height=600; a->width=360; a->networked=1;
+  async_window(a,0);
+  a->pane->lv.pos=144*RF_CELL_HEIGHT;
+  SDL_Rect row;
+  assert(box_for(a,ELEM_ROWS,&row));
+  int shown=list_top(a)+4-row.y;
+  BenchViewport sample=deep_list_rows(a);
+  assert(sample.first==shown/RF_CELL_HEIGHT);
+  assert(sample.end==(shown+list_height(a)+RF_CELL_HEIGHT-1)/RF_CELL_HEIGHT);
+  assert(sample.missing); /* The painted rows exist, but not at the requested position. */
+  a->pane->lv.pos=0;
+  sample=deep_list_rows(a);
+  assert(sample.first==0 && !sample.missing);
+  async_fixture_close(&f);
+}
+
+static void check_rec_fallback_motion(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  a->height=600; a->width=360; a->networked=1;
+  async_window(a,0);
+  loader_close(a->loader);
+  a->loader=NULL;
+  p->lv.bar=1;
+  async_sql(&f.writer,"BEGIN; DELETE FROM rec_items WHERE id=printf('%064x',1);"
+    "UPDATE rec_items SET title='Committed' WHERE source='show';"
+    "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT;");
+  assert(sqlite3_busy_timeout(f.writer.db,0)==SQLITE_OK);
+  async_sql(&f.writer,"BEGIN IMMEDIATE; UPDATE rec_items SET title='Uncommitted' WHERE source='show'");
+  RecUIWork work={0};
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+  rec_prepare(a);
+  assert(work.statements==0 && p->count==200);
+  check_async_coverage(a,"Episode");
+  p->lv.pos=144*RF_CELL_HEIGHT;
+  rec_prepare(a);
+  printf("REC no loader while moving: SQL=%d desired=%.0f presented=%.0f count=%ld\n",
+    work.statements,p->lv.pos,list_display_pos(a),p->count);
+  fflush(stdout);
+  assert(list_display_pos(a)==144*RF_CELL_HEIGHT && p->count==199 && work.statements>0);
+  check_async_rows(a,"Committed",1);
+  /* A commit after the last input still needs checking when motion stops. */
+  async_sql(&f.writer,"UPDATE rec_items SET title='Settled' WHERE source='show';"
+    "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT");
+  assert(sqlite3_wal_checkpoint_v2(f.writer.db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL)==SQLITE_OK);
+  p->lv.bar=0;
+  rec_prepare(a);
+  check_async_rows(a,"Settled",1);
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  async_fixture_close(&f);
 }
 
 static void check_rec_settle_after_shrink(void)
@@ -403,6 +462,69 @@ static void check_rec_settle_after_shrink(void)
   async_fixture_close(&f);
 }
 
+/* The entire replacement must use one committed snapshot, even if a writer
+ * commits across its count/fetch. READY must not keep a reader pinned. */
+static void check_rec_rebuild_snapshot(int reversed)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  a->height=600; a->width=360; a->networked=1;
+  async_window(a,0);
+  p->lv.bar=1;
+  p->lv.pos=144*RF_CELL_HEIGHT;
+  async_sql(&f.writer,"BEGIN; DELETE FROM rec_items WHERE source='show' AND id>printf('%064x',30);"
+    "UPDATE rec_items SET title='Thirty' WHERE source='show'; UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT");
+  RecUIWork work={0};
+  assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+  rec_prepare(a);
+  async_wait_ready(a->loader,0);
+  f.barrier.pause_sql=ASYNC_VERSION_SQL;
+  rec_prepare(a);
+  assert(SDL_SemWaitTimeout(f.barrier.entered,5000)==0);
+  assert(p->count==200 && work.statements==0);
+  check_async_coverage(a,"Episode");
+
+  assert(sqlite3_busy_timeout(f.writer.db,0)==SQLITE_OK);
+  async_sql(&f.writer,"BEGIN IMMEDIATE; DELETE FROM rec_items WHERE source='show' AND id>printf('%064x',10);"
+    "UPDATE rec_items SET title='Ten' WHERE source='show'; UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT");
+  assert(SDL_SemPost(f.barrier.release)==0);
+  async_wait_ready(a->loader,0);
+  assert(sqlite3_wal_checkpoint_v2(f.writer.db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL)==SQLITE_OK);
+  if (reversed) p->lv.pos=0; /* This viewport is still covered by the old page. */
+  rec_prepare(a);
+  if (reversed) {
+    assert(p->count==200 && list_display_pos(a)==0);
+    check_async_coverage(a,"Episode");
+  } else {
+    assert(p->count==30 && list_display_pos(a)==30*RF_CELL_HEIGHT-list_height(a));
+    check_async_coverage(a,"Thirty");
+    rec_activate(a,ELEM_ROWS+29);
+    assert(a->leaf==LIST);
+  }
+  assert(work.statements==0);
+  p->lv.bar=0;
+  if (!reversed) {
+    rec_activate(a,ELEM_ROWS+29); /* The painted item was deleted after the read. */
+    assert(a->leaf==LIST);
+  }
+  rec_prepare(a);
+  assert(p->count==10 && list_display_pos(a)==(reversed ? 0 : 10*RF_CELL_HEIGHT-list_height(a)));
+  check_async_coverage(a,"Ten");
+  assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+  async_fixture_close(&f);
+}
+
+static void check_wheel_rows(App *a,sqlite3_int64 published,int updates)
+{
+  const Pane *p=a->pane;
+  const char *const titles[]={"Episode","Update A","Update B","Update C"};
+  int removed=(int)(p->rec.snapshot.published-published);
+  assert(removed>=0 && removed<=updates && p->count==360-removed);
+  check_async_rows(a,titles[removed],removed);
+}
+
 static void check_rec_wheel_bursts(void)
 {
   for (int churn=0;churn<2;++churn) {
@@ -413,47 +535,86 @@ static void check_rec_wheel_bursts(void)
     a->height=a->viewport_h=568;
     a->width=a->viewport_w=320;
     a->networked=1;
+    a->theme=&rf_after_hours;
+    a->window=SDL_CreateWindow("REC motion",0,0,a->width,a->height,SDL_WINDOW_HIDDEN);
+    assert(a->window);
+    a->renderer=SDL_CreateRenderer(a->window,-1,SDL_RENDERER_SOFTWARE);
+    assert(a->renderer);
     async_window(a,0);
+    sqlite3_int64 published=p->rec.snapshot.published;
     RecUIWork work={0};
     assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
     assert(sqlite3_busy_timeout(f.writer.db,0)==SQLITE_OK);
     for (int direction=-1;direction<=1;direction+=2) {
-      /* Hold a real writer across many page reads/paints. In the churn
-       * case publish before reversal so the old window cannot be extended. */
-      async_sql(&f.writer,"BEGIN IMMEDIATE; INSERT INTO unrelated VALUES(1)");
+      int origin=(int)list_display_pos(a), before=origin, blocked=0, streak=0, longest=0, clipped=0;
+      int publishing=churn && direction>0;
+      /* Commit on the other connection during both legs, and keep a writer
+       * open across page reads. Relevant publications also change rank/count. */
       for (int step=0;step<86;++step) {
+        if (step%10==0) {
+          if (publishing && step<=20) {
+            const char *title=step==0 ? "Update A" : step==10 ? "Update B" : "Update C";
+            char sql[320];
+            snprintf(sql,sizeof sql,"BEGIN IMMEDIATE; DELETE FROM rec_items WHERE id=printf('%%064x',%d);"
+              "UPDATE rec_items SET title='%s' WHERE source='show';"
+              "UPDATE cursors SET cursor=cursor WHERE module=3; COMMIT",1+step/10,title);
+            async_sql(&f.writer,sql);
+          }
+          async_sql(&f.writer,"BEGIN IMMEDIATE; INSERT INTO unrelated VALUES(1)");
+        }
         wheel_at(a,100,0,direction);
         rec_prepare(a);
-        SDL_LockMutex(a->loader->lock);
-        int pending=a->loader->state!=PAGE_IDLE;
-        SDL_UnlockMutex(a->loader->lock);
-        if (pending) {
+        assert(render_frame(a,NULL)==0);
+        clipped+=deep_list_rows(a).missing;
+        check_wheel_rows(a,published,publishing ? 3 : 0);
+        /* Allow any requested refill to finish. This measures continuity
+         * after READY, not wall-clock presentation intervals. */
+        int handed_off=0;
+        for (int handoff=0;handoff<3;++handoff) {
+          SDL_LockMutex(a->loader->lock);
+          int pending=a->loader->state!=PAGE_IDLE;
+          SDL_UnlockMutex(a->loader->lock);
+          if (!pending) break;
           async_wait_ready(a->loader,0);
           rec_prepare(a);
+          handed_off=1;
+        }
+        if (handed_off) {
+          assert(render_frame(a,NULL)==0);
+          check_wheel_rows(a,published,publishing ? 3 : 0);
         }
         assert(p->lv.bar);
-        check_async_coverage(a,"Episode");
-        int row=(int)list_display_pos(a)/RF_CELL_HEIGHT;
-        assert(hit(a,100,list_top(a))==ELEM_ROWS+row);
+        int presented=(int)list_display_pos(a);
+        assert(hit(a,100,list_top(a))==ELEM_ROWS+presented/RF_CELL_HEIGHT);
+        blocked+=deep_list_rows(a).missing;
+        streak=presented!=(int)p->lv.pos && presented==before ? streak+1 : 0;
+        longest=SDL_max(longest,streak);
+        before=presented;
+        if (step%10==9 || step==85) async_sql(&f.writer,"COMMIT");
       }
-      if (direction<0) {
-        assert(p->lv.pos>60*RF_CELL_HEIGHT && p->rec.first>0);
-        assert(list_display_pos(a)==p->lv.pos);
-        if (churn) async_sql(&f.writer,"UPDATE rec_items SET title='Churn' WHERE source='show';"
-          "UPDATE cursors SET cursor=cursor WHERE module=3");
-      } else {
-        assert(p->lv.pos==0);
-        if (churn) assert(p->rec.page_stale && p->rec.first>0 && list_display_pos(a)>0);
-        else assert(p->rec.first==0);
-      }
-      async_sql(&f.writer,"COMMIT");
+      SDL_LockMutex(a->loader->lock);
+      assert(a->loader->state==PAGE_IDLE);
+      int counts=f.barrier.counts;
+      SDL_UnlockMutex(a->loader->lock);
+      printf("REC wheel %s %s: 86/86 covered, requested=%.0f travel=%d px, "
+        "clamped before/after READY=%d/%d, longest frozen=%d, UI SQL=%d, reader counts=%d\n",
+        churn ? "publish" : "control",direction<0 ? "out" : "back",p->lv.pos,
+        before-origin,clipped,blocked,longest,work.statements,counts);
+      fflush(stdout);
+      assert(work.statements==0);
+      assert(before==(int)p->lv.pos && abs(before-origin)==86*48 && !blocked);
+      assert(counts==publishing && (clipped>0)==publishing);
+      if (direction>0) assert(p->rec.first==0 && p->count==(churn ? 357 : 360));
+      assert(sqlite3_wal_checkpoint_v2(f.writer.db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL)==SQLITE_OK);
     }
-    assert(work.statements==0);
     p->lv.bar=0;
     rec_prepare(a);
-    assert(!p->rec.page_stale && p->rec.first==0);
-    check_async_coverage(a,churn ? "Churn" : "Episode");
+    assert(p->rec.first==0);
+    check_async_rows(a,churn ? "Update C" : "Episode",churn ? 3 : 0);
     assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+    rf_ui_purge(&a->ui);
+    SDL_DestroyRenderer(a->renderer);
+    SDL_DestroyWindow(a->window);
     async_fixture_close(&f);
   }
 }

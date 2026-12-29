@@ -3,20 +3,7 @@
 enum { DEEP_TABLE=1, DEEP_CODE=2, DEEP_HEAD=4, DEEP_TAIL=8, DEEP_ENDPOINTS=12 };
 enum { DEEP_STROKE_MS=200, DEEP_MAX_STROKES=40, DEEP_MIN_ROWS=12 };
 
-typedef struct {
-  int first, end, window, missing, wrong, marks;
-} BenchViewport;
-
-static BenchViewport deep_list_rows(const App *app)
-{
-  const Pane *p=app->pane;
-  int height=list_height(app), rh=row_height(app), pos=(int)p->lv.pos;
-  RFRange drawn=rf_list_range(&p->lv,height,rh,total_rows(app));
-  /* The range iterator can include a fully clipped row at either edge. */
-  while (drawn.first<drawn.end && rf_list_y(&p->lv,(long)drawn.first+1,rh)<=pos) ++drawn.first;
-  while (drawn.first<drawn.end && rf_list_y(&p->lv,(long)drawn.end-1,rh)>=pos+height) --drawn.end;
-  return (BenchViewport){.first=(int)drawn.first,.end=(int)drawn.end,.missing=drawn.first==drawn.end};
-}
+#include "bench_list_viewport.h"
 
 static BenchViewport deep_episodes(const App *app)
 {

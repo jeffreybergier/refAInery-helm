@@ -102,7 +102,19 @@ static void podcast_play(App *a,const char *id,const char *scope)
     podcast_request_load(a,load.request);
     return;
   }
-  if (*scope) load.status=podcast_snapshot(&a->store,scope,id,&load.slots,&load.count,&load.start);
+  if (*scope) {
+    /* Loader unavailable: choose the scope and read its rows from the same
+     * fresh snapshot. End the read before playback can enqueue a write. */
+    RFStore *db=&a->store;
+    load.status=RF_MEDIA_IO;
+    if (sqlite3_get_autocommit(db->db) && sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK) {
+      load.status=podcast_snapshot(db,scope,id,&load.slots,&load.count,&load.start);
+      if (rf_store_commit(db)!=SQLITE_OK) {
+        rf_store_rollback(db);
+        load.status=RF_MEDIA_IO;
+      }
+    }
+  }
   podcast_start(a,&load);
   free(load.slots);
 }

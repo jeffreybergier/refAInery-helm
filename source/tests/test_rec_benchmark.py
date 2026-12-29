@@ -46,7 +46,11 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual((modal['first_ms'], modal['ready_ms'], modal['finish_ms']), (5, 350, 502))
         self.assertEqual(modal['kind'], 'tap')
         self.assertNotIn('distance', modal)
-        self.assertEqual(modal['interval_ms']['max'], 152)  # exclude pre-ready wait for sheet taps
+        self.assertEqual(modal['interval_ms']['max'], 152)  # historical post-ready cadence
+        self.assertEqual(modal['all_interval_ms']['max'], 345)
+        self.assertEqual(modal['release_to_ready_max_ms'], 345)
+        self.assertEqual(drag['all_interval_ms'], drag['interval_ms'])
+        self.assertNotIn('release_to_ready_max_ms', drag)
         self.assertEqual(drag['distance'], 280)
         self.assertEqual(drag['interval_ms']['max'], 395)
 
@@ -56,6 +60,8 @@ class TestBenchmark(unittest.TestCase):
         trace[2:5] = [tap]
         modal = bench.summarize('\n'.join(trace).replace('end 4 8', 'end 4 6'))['actions'][0]
         self.assertEqual((modal['first_ms'], modal['ready_ms'], modal['finish_ms']), (7000, 7000, 7000))
+        self.assertIsNone(modal['all_interval_ms'])  # no artificial frame at release
+        self.assertEqual(modal['release_to_ready_max_ms'], 7000)
 
     def test_slide_can_finish_animating_before_content_is_ready(self):
         trace = SWEEP_TRACE.replace('floor-markdown 0 0 tap', 'floor-goal 10 0 slide')

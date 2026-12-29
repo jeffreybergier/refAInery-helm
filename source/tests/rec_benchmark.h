@@ -22,11 +22,32 @@ static int bench_window_contains(RFRange rows, int first, int count)
     rows.first>=(size_t)first && rows.end<=(size_t)first+(size_t)count;
 }
 
+static int bench_sql(RFStore *store,const char *sql)
+{
+  int ok=sqlite3_exec(store->db,sql,NULL,NULL,NULL)==SQLITE_OK;
+  if (!ok) boot("fixture: %s\n",sqlite3_errmsg(store->db));
+  return ok;
+}
+
+static RFRange bench_visible_rows(const App *app)
+{ return rf_list_range(&app->pane->lv,list_height(app),row_height(app),total_rows(app)); }
+
+static int bench_document_content(const App *app,const RFMarkdown *doc,const char *head,const char *tail)
+{
+  if (!doc || doc->frame!=app->frame || doc->nblocks<32 || !doc->blocks[0].heading) return 0;
+  const char *first=rf_md_copy(doc,0),*last=rf_md_copy(doc,doc->nblocks-1);
+  return first && last && !strcmp(first,head) && !strcmp(last,tail);
+}
+
 #include "bench_floor.h"
 #include "bench_rec.h"
+#include "bench_news.h"
+#include "bench_mess.h"
+#include "bench_bunk.h"
 
 enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG };
-enum { BENCH_DOCUMENT=-1, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1 };
+enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1 };
+enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
 typedef struct {
   const char *name;
   int kind, target;
@@ -36,7 +57,16 @@ typedef struct {
 
 static int bench_home(App *app) { return app->pane->screen==HOME; }
 
-/* Targets are real control IDs (or the current painted Markdown block).
+static int bench_sync(App *app)
+{
+  /* The stopped controls cannot be hit-tested. Wait until the whole sheet
+   * (including the cached YouTube failure near the bottom) is on screen. */
+  return bench_home(app) && !app->noc && !app->media_worker && app->sync.stopped &&
+    !app->overlay.offset && app->youtube_sync.last[0] && app->youtube_sync.reason &&
+    !strcmp(app->youtube_sync.reason,"Network failure");
+}
+
+/* Targets are real control IDs or geometry from the painted document/chat.
  * A drag specifies finger direction; layer describes the destination surface. */
 static const BenchStep journey[] = {
   {"rec", BENCH_ROOM, ELEM_REC, bench_rec_menu, 0, 0},
@@ -75,7 +105,85 @@ static const BenchStep journey[] = {
   {"floor-pi-session", BENCH_SLIDE, ELEM_ROWS, bench_pi, 0, 0},
   {"floor-back-to-sessions", BENCH_SLIDE, ELEM_BACK, bench_sessions, 0, 0},
   {"floor-sessions-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_sessions, 0, 0},
-  {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0}
+  {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0},
+  {"mess", BENCH_ROOM, ELEM_MESS, bench_mess_menu, 0, 0},
+  {"mess-chats", BENCH_SLIDE, ELEM_ROWS, bench_mess_list, 0, 0},
+  {"mess-chat", BENCH_SLIDE, ELEM_ROWS, bench_mess_chat, 0, 0},
+  {"mess-message", BENCH_TAP, BENCH_CHAT_BUBBLE, bench_mess_body, PRESENT_TEXT, 0},
+  {"mess-quote", BENCH_TAP, ELEM_QUOTE, bench_mess_quote, PRESENT_REPLY, 0},
+  {"mess-thread", BENCH_TAP, ELEM_THREADOPEN, bench_mess_thread, 0, 0},
+  {"mess-thread-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_mess_thread, 0, 0},
+  {"mess-back-to-chat", BENCH_TAP, ELEM_BACK, bench_mess_chat, 0, 0},
+  {"mess-chat-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_mess_chat, 0, 0},
+  {"mess-back-to-chats", BENCH_SLIDE, ELEM_BACK, bench_mess_list, 0, 0},
+  {"mess-chats-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_mess_list, 0, 0},
+  {"mess-back-to-menu", BENCH_SLIDE, ELEM_BACK, bench_mess_menu, 0, 0},
+  {"mail-accounts", BENCH_SLIDE, ELEM_ROWS+1, bench_mail_accounts, 0, 0},
+  {"mail-folders", BENCH_SLIDE, ELEM_ROWS, bench_mail_folders, 0, 0},
+  {"mail-inbox", BENCH_SLIDE, ELEM_ROWS, bench_mail_inbox, 0, 0},
+  {"mail-reader", BENCH_SLIDE, ELEM_ROWS, bench_mail_reader, 0, 0},
+  {"mail-reader-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_mail_reader, 0, 0},
+  {"mail-back-to-inbox", BENCH_SLIDE, ELEM_BACK, bench_mail_inbox, 0, 0},
+  {"mail-inbox-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_mail_inbox, 0, 0},
+  {"mail-back-to-folders", BENCH_SLIDE, ELEM_BACK, bench_mail_folders, 0, 0},
+  {"mail-back-to-accounts", BENCH_SLIDE, ELEM_BACK, bench_mail_accounts, 0, 0},
+  {"mail-back-to-mess", BENCH_SLIDE, ELEM_BACK, bench_mess_menu, 0, 0},
+  {"mess-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0},
+  {"bunk", BENCH_ROOM, ELEM_BUNK, bench_bunk_menu, 0, 0},
+  {"bunk-contacts", BENCH_SLIDE, ELEM_ROWS, bench_contacts, 0, 0},
+  {"bunk-contact-sections", BENCH_TAP, BUNK_INDEX, bench_sections, 0, 0},
+  {"bunk-sections-done", BENCH_TAP, BUNK_DONE, bench_contacts, 0, 0},
+  {"bunk-contact", BENCH_SLIDE, ELEM_ROWS, bench_contact, 0, 0},
+  {"bunk-contact-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_contact, 0, 0},
+  /* BUNK pops intentionally discard the outgoing private surface, without a slide. */
+  {"bunk-back-to-contacts", BENCH_TAP, ELEM_BACK, bench_contacts, 0, 0},
+  {"bunk-contacts-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_contacts, 0, 0},
+  {"bunk-contacts-back", BENCH_TAP, ELEM_BACK, bench_bunk_menu, 0, 0},
+  {"bunk-calendar", BENCH_SLIDE, ELEM_ROWS+1, bench_calendar, 0, 0},
+  {"bunk-calendar-sources", BENCH_TAP, BUNK_CALENDARS, bench_calendars, 0, 0},
+  {"bunk-sources-done", BENCH_TAP, BUNK_DONE, bench_calendar, 0, 0},
+  {"bunk-month-picker", BENCH_TAP, BUNK_MONTH, bench_months, 0, 0},
+  {"bunk-month-picker-done", BENCH_TAP, BUNK_DONE, bench_calendar, 0, 0},
+  {"bunk-occurrence", BENCH_SLIDE, ELEM_ROWS, bench_occurrence, 0, 0},
+  {"bunk-back-to-calendar", BENCH_TAP, ELEM_BACK, bench_calendar, 0, 0},
+  {"bunk-agenda-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_calendar, 0, 0},
+  {"bunk-calendar-back", BENCH_TAP, ELEM_BACK, bench_bunk_menu, 0, 0},
+  {"bunk-home", BENCH_TAP, ELEM_BACK, bench_home, 0, 0},
+  {"rec-extras", BENCH_ROOM, ELEM_REC, bench_rec_menu, 0, 0},
+  {"news-feeds", BENCH_SLIDE, ELEM_ROWS, bench_news_feeds, 0, 0},
+  {"news-feed", BENCH_SLIDE, ELEM_ROWS+3, bench_news_articles, 0, 0},
+  {"news-article", BENCH_SLIDE, ELEM_ROWS, bench_article, 0, 0},
+  {"news-article-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_article, 0, 0},
+  {"news-back-to-feed", BENCH_SLIDE, ELEM_BACK, bench_news_articles, 0, 0},
+  {"news-feed-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_news_articles, 0, 0},
+  {"news-back-to-feeds", BENCH_SLIDE, ELEM_BACK, bench_news_feeds, 0, 0},
+  {"news-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
+  {"podcasts-for-settings", BENCH_SLIDE, ELEM_ROWS+1, bench_podcasts, 0, 0},
+  {"podcast-settings", BENCH_SLIDE, ELEM_ROWS+SDL_arraysize(rec_podcast_menu)-1, bench_podcast_settings, 0, 0},
+  {"podcast-allow-other", BENCH_TAP, ELEM_ROWS+POD_SETTINGS_OTHER, bench_podcast_other, 0, 0},
+  {"podcast-wifi-only", BENCH_TAP, ELEM_ROWS+POD_SETTINGS_OTHER, bench_podcast_settings, 0, 0},
+  {"settings-back-to-podcasts", BENCH_SLIDE, ELEM_BACK, bench_podcasts, 0, 0},
+  {"settings-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
+  {"youtube-for-dialog", BENCH_SLIDE, ELEM_ROWS+2, bench_youtube, 0, 0},
+  {"youtube-dialog-playlist", BENCH_SLIDE, ELEM_ROWS, bench_playlist, 0, 0},
+  {"youtube-video-dialog", BENCH_TAP, ELEM_ROWS, bench_video_dialog, PRESENT_VIDEO, 0},
+  {"youtube-dialog-cancel", BENCH_TAP, ELEM_VIDEO_DISMISS, bench_playlist, 0, 0},
+  {"dialog-back-to-youtube", BENCH_SLIDE, ELEM_BACK, bench_youtube, 0, 0},
+  {"dialog-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
+  {"youtube-history", BENCH_SLIDE, ELEM_ROWS+4, bench_history, 0, 0},
+  {"youtube-history-detail", BENCH_SLIDE, ELEM_ROWS, bench_history_detail, 0, 0},
+  {"back-to-youtube-history", BENCH_SLIDE, ELEM_BACK, bench_history, 0, 0},
+  {"youtube-history-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_history, 0, 0},
+  {"history-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
+  {"youtube-downloads", BENCH_SLIDE, ELEM_ROWS+3, bench_downloads, 0, 0},
+  {"youtube-rec-jobs", BENCH_SLIDE, ELEM_ROWS+1, bench_jobs, 0, 0},
+  {"youtube-rec-job-detail", BENCH_SLIDE, ELEM_ROWS, bench_job_detail, 0, 0},
+  {"back-to-youtube-rec-jobs", BENCH_SLIDE, ELEM_BACK, bench_jobs, 0, 0},
+  {"back-to-youtube-downloads", BENCH_SLIDE, ELEM_BACK, bench_downloads, 0, 0},
+  {"downloads-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
+  {"rec-extras-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0},
+  {"sync-status", BENCH_TAP, ELEM_SYNC, bench_sync, PRESENT_SYNC, 0},
+  {"sync-done", BENCH_TAP, ELEM_SYNC_CLOSE, bench_home, 0, 0}
 };
 
 /* State 0: not ready, 1: intended content shown, 2: shown and settled. */
@@ -87,16 +195,18 @@ typedef struct {
 
 static struct {
   enum { PAUSE, PRESSED, ACTIVE, FINISHED } state;
-  Uint32 due, start_ms;
+  Uint32 due, start_ms, sweep_ms;
   Uint64 started, tick, hz, clock_ns;
   unsigned action, n;
   int x, y, travel, origin, delayed;
-  BenchFrame frames[4096];
+  BenchFrame frames[BENCH_FRAMES];
 } rec_bench;
 
 static int bench_seed(App *app, const char *path)
 {
-  if (!rf_noc_outbox_init(&app->store) || !bench_rec_seed(app) || !bench_floor_seed(&app->store)) return 0;
+  RFStore *store=&app->store;
+  if (!rf_noc_outbox_init(store) || !bench_rec_seed(app) || !bench_floor_seed(store) ||
+      !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
   app->networked=1;
   app->loader=loader_open(path);
   if (!app->loader) return 0;
@@ -104,7 +214,8 @@ static int bench_seed(App *app, const char *path)
   Uint64 start=SDL_GetPerformanceCounter();
   for (int i=0; i<10000; ++i) (void)SDL_GetPerformanceCounter();
   rec_bench.clock_ns=(SDL_GetPerformanceCounter()-start)*100000/rec_bench.hz;
-  rec_bench.due=SDL_GetTicks()+RF_FACTORY_ACTIVE_MS+500;
+  rec_bench.sweep_ms=SDL_GetTicks();
+  rec_bench.due=rec_bench.sweep_ms+RF_FACTORY_ACTIVE_MS+500;
   return 1;
 }
 
@@ -146,8 +257,9 @@ static void bench_error(App *app, const char *reason)
 {
   if (rec_bench.n) bench_flush(app);
   const Pane *p=app->pane;
-  boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d rows=%ld)\n",
-       rec_bench.action,journey[rec_bench.action].name,reason,p->screen,p->module,p->workspace,pane_layer(p),p->count);
+  boot("perf: error step=%u action=%s %s (screen=%d module=%d workspace=%d layer=%d overlay=%d rows=%ld)\n",
+       rec_bench.action,journey[rec_bench.action].name,reason,p->screen,p->module,p->workspace,
+       pane_layer(p),app_layer(app),p->count);
   bench_complete();
 }
 
@@ -161,17 +273,32 @@ static int bench_press_point(App *app, const BenchStep *s)
     if (pane_layer(app->pane)!=s->layer) return 0;
     int top=s->layer==PRESENT_TEXT ? READER_TOP : list_top(app);
     int bottom=s->layer==PRESENT_TEXT ? reader_height(app) : footer_top(app);
+    int inset=SDL_min(30,(bottom-top)/5); /* Calendar can leave only one agenda row. */
     rec_bench.x=app->width/2;
-    rec_bench.y=s->target==BENCH_SWIPE_UP ? bottom-30 : top+30;
-    rec_bench.travel=s->target*(bottom-top-60);
+    rec_bench.y=s->target==BENCH_SWIPE_UP ? bottom-inset : top+inset;
+    rec_bench.travel=s->target*(bottom-top-2*inset);
     return bottom-top>60;
   }
   if (s->target==BENCH_DOCUMENT) {
     if (!bench_markdown_point(app,&box)) return 0;
+  } else if (s->target==BENCH_CHAT_BUBBLE) {
+    if (!bench_mess_reply_point(app,&box)) return 0;
+  } else if (app_layer(app)==PRESENT_SYNC) {
+    RFControls pass={.find_id=s->target};
+    sync_dialog(app,&pass);
+    if (!pass.result) return 0;
+    box=pass.frame;
   } else if (!box_for(app,s->target,&box)) return 0;
   rec_bench.x=box.x+box.w/2;
   rec_bench.y=box.y+box.h/2;
-  return s->target==BENCH_DOCUMENT || hit(app,rec_bench.x,rec_bench.y)==s->target;
+  if (rec_bench.x<0 || rec_bench.x>=app->width || rec_bench.y<0 || rec_bench.y>=app->height) return 0;
+  if (app_layer(app)==PRESENT_SYNC) {
+    RFControls pass={.x=rec_bench.x,.y=rec_bench.y};
+    sync_dialog(app,&pass);
+    return pass.result==s->target;
+  }
+  int id=hit(app,rec_bench.x,rec_bench.y);
+  return s->target<0 ? id>=ELEM_ROWS : id==s->target;
 }
 
 /* Taps start at release, not the preceding press highlight. Drive a fixed
@@ -188,7 +315,8 @@ static void bench_tick(App *app, Uint32 now)
   rec_bench.tick=SDL_GetPerformanceCounter();
   const BenchStep *s=journey+rec_bench.action;
   int drag=s->kind==BENCH_DRAG;
-  if (rec_bench.state==ACTIVE && now-rec_bench.start_ms>10000) {
+  if (now-rec_bench.sweep_ms>=BENCH_SWEEP_MS) { bench_error(app,"sweep exceeded deadline"); return; }
+  if (rec_bench.state==ACTIVE && now-rec_bench.start_ms>BENCH_ACTION_MS) {
     bench_error(app,"timed out before expected content was presented and settled"); return;
   }
   if (!SDL_TICKS_PASSED(now,rec_bench.due)) return;
@@ -226,15 +354,24 @@ static void bench_tick(App *app, Uint32 now)
   } else {
     /* Only wake the scheduler to check the deadline; never force a present.
      * A delayed tap or loader event still follows the normal app path. */
-    rec_bench.due=rec_bench.start_ms+10001;
+    rec_bench.due=rec_bench.start_ms+BENCH_ACTION_MS+1;
   }
+  Uint32 limit=rec_bench.sweep_ms+BENCH_SWEEP_MS;
+  if (SDL_TICKS_PASSED(rec_bench.due,limit)) rec_bench.due=limit;
 }
 
 static int bench_onscreen(App *app, const BenchStep *s)
 {
   const Pane *p=app->pane;
-  return !app_layer(app) && pane_layer(p)==s->layer &&
-    (!app->slide || app->slide<bench_phases(s));
+  int global=app_layer(app);
+  if (global ? global!=s->layer : pane_layer(p)!=s->layer) return 0;
+  /* The first half of a room open only paints the diorama, and the exact
+   * midpoint is fully veiled. A room exit paints no live Home until it ends. */
+  if (app->slide && app->room_transition) return app->dir>0 && 2*app->enter_t>RF_ROOM_PHASES;
+  if (!app->slide) return 1;
+  /* A slide can start drawing its live rows while they are still offscreen. */
+  double t=1.0-(double)app->slide/RF_SLIDE_PHASES;
+  return (int)(rf_motion_slide(t)*app->width)>0;
 }
 
 static void bench_present(App *app, Uint64 drawing, Uint64 ready)
@@ -242,12 +379,15 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (rec_bench.state!=ACTIVE) return;
   Uint64 done=SDL_GetPerformanceCounter();
   if (rec_bench.n==SDL_arraysize(rec_bench.frames)) { bench_error(app,"frame buffer overflow"); return; }
-  if (SDL_GetTicks()-rec_bench.start_ms>10000) { bench_error(app,"action exceeded deadline"); return; }
+  Uint32 now=SDL_GetTicks();
+  if (now-rec_bench.sweep_ms>=BENCH_SWEEP_MS) { bench_error(app,"sweep exceeded deadline"); return; }
+  if (now-rec_bench.start_ms>BENCH_ACTION_MS) { bench_error(app,"action exceeded deadline"); return; }
   const Pane *p=app->pane;
   const BenchStep *s=journey+rec_bench.action;
   int pos=bench_position(app,s);
   int content=bench_onscreen(app,s) && s->content(app);
-  int settled=content && !app->slide && !p->presentation.moving && !app->captured && !p->lv.fling;
+  int settled=content && !app->slide && !p->presentation.moving && !app->overlay.moving &&
+    !app->captured && !p->lv.fling;
   rec_bench.frames[rec_bench.n++]=(BenchFrame){done-rec_bench.started,drawing-rec_bench.tick,
     ready-drawing,done-ready,app->slide,pos,settled ? 2 : content,ui_sql,app->ui.misses,rec_bench.action};
   ui_sql=0;

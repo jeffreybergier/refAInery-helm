@@ -28,13 +28,17 @@ def action(name, phases, stall, kind, frames, hz):
     result = dict(name=name, kind=kind, frames=len(frames), control_ms=stall,
                   first_ms=round(elapsed[0]*1000/hz, 3), finish_ms=round(elapsed[-1]*1000/hz, 3),
                   sql=sum(sql), bakes=sum(bakes))
+    result['all_interval_ms'] = stats(intervals)
     if v2:
         state, = states
         if state[-1] != 2 or any(s not in (0, 1) for s in state[:-1]):
             raise ValueError(f'{name}: missing or premature settle')
         first_ready = next(i for i, s in enumerate(state) if s)
         result['ready_ms'] = round(elapsed[first_ready]*1000/hz, 3)
-        if kind == 'tap':  # don't count a delayed single-tap or load as sheet cadence
+        if kind == 'tap':
+            # Report the input-to-first-present wait and all gaps before/into
+            # readiness separately from the historical post-ready cadence.
+            result['release_to_ready_max_ms'] = round(max([elapsed[0]*1000/hz] + intervals[:first_ready]), 3)
             intervals = intervals[first_ready:]
     elif states:
         raise ValueError(f'{name}: unexpected frame fields')
@@ -113,7 +117,7 @@ def report(path, data):
           f"episodes={data['episodes']} clock={data['timer_ns']}ns/call")
     if 'fixture' in data:
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
-    print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  peak update/draw/present   SQL bakes  slide or travel')
+    print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
     for a in data['actions']:
         gap = a['interval_ms']
         gaps = '/'.join(f'{gap[k]:.1f}' for k in ('p95', 'p99', 'max')) if gap else '-'
@@ -127,8 +131,12 @@ def report(path, data):
         if a['control_ms']:
             motion += f" (injected {a['control_ms']}ms)"
         ready = f"{a['ready_ms']:.1f}" if 'ready_ms' in a else '-'
+        all_gaps = a['all_interval_ms']
+        all_max = f"{all_gaps['max']:.1f}" if all_gaps else '-'
+        to_ready = f"{a['release_to_ready_max_ms']:.1f}" if 'release_to_ready_max_ms' in a else '-'
         print(f"{a['name']:25} {a['first_ms']:8.1f} {ready:>7} {a['finish_ms']:7.1f} {gaps:>18} "
-              f"{a['over_budget']:5}/{a['estimated_misses']:<5} {peak:>23} {a['sql']:5} {a['bakes']:5}  {motion}")
+              f"{a['over_budget']:5}/{a['estimated_misses']:<5} {all_max:>8} {to_ready:>13} "
+              f"{peak:>23} {a['sql']:5} {a['bakes']:5}  {motion}")
 
 
 if __name__ == '__main__':

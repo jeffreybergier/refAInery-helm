@@ -21,6 +21,9 @@
 
 #ifdef RF_NOC_CLIENT
 #include "noc_worker.h"
+#ifdef RF_REC_BENCHMARK
+#include "../tests/bench_isolation.h"
+#endif
 #include "noc_outbox.h"
 #ifdef RF_HELM_MEDIA
 #include "media_worker.h"

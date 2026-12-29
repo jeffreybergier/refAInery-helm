@@ -2,7 +2,11 @@
 #define BENCH_PLAYLIST "ytp_bench_00"
 #define BENCH_PLAYLIST_TITLE "Synthetic playlist 00: Field recordings"
 #define BENCH_NOTES "# Synthetic broadcast notes"
-enum { BENCH_EPISODES=6144, BENCH_PLAYLISTS=32, BENCH_VIDEOS=96 };
+#define BENCH_VIDEO "ytv_bench_000"
+#define BENCH_VIDEO_TITLE "Synthetic video 000: Observatory camera"
+#define BENCH_JOB "ytj_bench_failed"
+#define BENCH_JOB_TITLE "Synthetic export: Thermal camera"
+enum { BENCH_EPISODES=6144, BENCH_PLAYLISTS=32, BENCH_VIDEOS=96, BENCH_HISTORY=16 };
 
 static int bench_youtube_seed(App *app)
 {
@@ -27,7 +31,19 @@ static int bench_youtube_seed(App *app)
     RFMediaRow member={.key.scope="rec",.playlist={"rec",BENCH_PLAYLIST},.ordinal=(uint64_t)i,
       .entry=item.entry};
     snprintf(member.key.id,sizeof member.key.id,"yte_bench_%03d",i);
-    RFMediaChange changes[]={{RF_MEDIA_ITEMS,item.key,0,&item},{RF_MEDIA_OCCURRENCES,member.key,0,&member}};
+    RFMediaRow history={.key.scope="rec",.entry=item.entry,.activity_ms=1704153600000LL-i*1000,
+      .completed=i==0};
+    snprintf(history.key.id,sizeof history.key.id,"yth_bench_%03d",i);
+    RFMediaChange changes[]={{RF_MEDIA_ITEMS,item.key,0,&item},{RF_MEDIA_OCCURRENCES,member.key,0,&member},
+      {RF_MEDIA_HISTORY,history.key,0,&history}};
+    ok=rf_media_store_apply(writer,changes,i<BENCH_HISTORY ? SDL_arraysize(changes) : 2,NULL)==RF_MEDIA_OK;
+  }
+  if (ok) {
+    RFMediaRow job={.key={"rec",BENCH_JOB},.entry.label.title=BENCH_JOB_TITLE,
+      .activity_ms=1704153600000LL,.state=RF_MEDIA_JOB_FAILED,.job_failure=RF_MEDIA_JOB_NO_SPACE};
+    RFMediaRow sync={.key=RF_MEDIA_SYNC_KEY,.refresh=RF_MEDIA_REFRESH_FAILED,
+      .refreshed_ms=1704153600000LL,.sync_failure=RF_MEDIA_SYNC_NETWORK};
+    RFMediaChange changes[]={{RF_MEDIA_REC_JOBS,job.key,0,&job},{RF_MEDIA_SYNC,sync.key,0,&sync}};
     ok=rf_media_store_apply(writer,changes,SDL_arraysize(changes),NULL)==RF_MEDIA_OK;
   }
   if (writer) rf_media_store_close(writer);
@@ -107,4 +123,65 @@ static int bench_playlist(App *app)
   RFRange rows=rf_list_range(&p->lv,list_height(app),row_height(app),total_rows(app));
   return bench_window_contains(rows,v->first,v->loaded) &&
     !strncmp(v->videos[rows.first-(size_t)v->first].label.title,"Synthetic video ",16);
+}
+
+static int bench_video_dialog(App *app)
+{
+  const Pane *p=app->pane;
+  if (!bench_playlist(app) || !p->video_dialog) return 0;
+  const RFMediaVideo *target=&p->media->target;
+  /* The real offline dialog shows Download unavailable, not a fabricated
+   * actionable download. Its message is above the visible Cancel control. */
+  SDL_Rect cancel;
+  return !strcmp(target->label.item.id,BENCH_VIDEO) && !strcmp(target->label.title,BENCH_VIDEO_TITLE) &&
+    rf_video_state(target)==VIDEO_MISSING && box_for(app,ELEM_VIDEO_DISMISS,&cancel) &&
+    cancel.y+cancel.h+p->presentation.offset<=app->height;
+}
+
+static int bench_history(App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *v=p->media;
+  RFRange rows=bench_visible_rows(app);
+  if (!bench_rec_route(p,REC_MEDIA,LINK_REC_HISTORY) || !v || v->object || v->count!=MEDIA_PAGE ||
+      !v->next.key.id[0] || rows.first>=(size_t)v->n) return 0;
+  const RFMediaLine *line=&v->lines[rows.first];
+  return line->kind==MV_ROW && !strncmp(line->title,"Synthetic video ",16) &&
+    strstr(line->sub,rows.first ? "Viewed" : "Completed")!=NULL;
+}
+
+static int bench_history_detail(App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *v=p->media;
+  return bench_rec_route(p,REC_MEDIA,LINK_REC_HISTORY) && v && v->object && v->n>=3 &&
+    !strcmp(v->key.id,"yth_bench_000") && !strcmp(v->lines[0].title,BENCH_VIDEO_TITLE) &&
+    v->rows[0].completed;
+}
+
+static int bench_downloads(App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *v=p->media;
+  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && p->count==5 &&
+    !strcmp(v->lines[0].title,"This Device storage") && !strcmp(v->lines[1].title,"REC jobs") &&
+    !strcmp(v->lines[2].title,"This Device jobs");
+}
+
+static int bench_jobs(App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *v=p->media;
+  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==RF_MEDIA_REC_JOBS &&
+    !v->object && v->count==1 && v->n==1 && !strcmp(v->lines[0].title,BENCH_JOB_TITLE) &&
+    v->rows[0].state==RF_MEDIA_JOB_FAILED;
+}
+
+static int bench_job_detail(App *app)
+{
+  const Pane *p=app->pane;
+  const RFMediaPane *v=p->media;
+  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==RF_MEDIA_REC_JOBS &&
+    v->object && v->n>=2 && !strcmp(v->key.id,BENCH_JOB) && !strcmp(v->lines[0].title,BENCH_JOB_TITLE) &&
+    !strcmp(v->lines[1].title,"No space on REC");
 }

@@ -225,7 +225,7 @@ demo: all
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-benchmark: source/tests/rec_benchmark.h source/tests/bench_floor.h source/tests/bench_rec.h $(MEDIA_APP) | build/LICENSE-c-dt.txt
+build/rec-benchmark: source/tests/rec_benchmark.h $(wildcard source/tests/bench_*.h) $(MEDIA_APP) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter %.c,$^) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 

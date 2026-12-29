@@ -24,7 +24,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
 PY
 
 phone() {
-  timeout 160 ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes kuromame '
+  timeout 275 ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes kuromame '
     set -e
     [ "$(sysctl -n kern.hostname)" = Kuromame ] && [ "$(sysctl -n hw.machine)" = iPhone5,2 ] || {
       echo "Not kuromame; stopping" >&2; exit 1;
@@ -70,8 +70,8 @@ for ((i=1; i<=runs; ++i)); do
     uiopen refainery-helmbench://run >&2
     sleep 10
     i=0
-    # Several offline routes plus long flings; allow slow-but-valid actions.
-    while [ "$i" -lt 120 ]; do
+    # Allow startup, the bounded 220 s sweep, and buffered trace export.
+    while [ "$i" -lt 245 ]; do
       for log in /var/mobile/Containers/Data/Application/*/Documents/helm-bench.log; do
         if [ "$log" -nt "$marker" ] && grep -Eq "^perf: (end|error) " "$log"; then
           grep "^perf: " "$log"; exit 0

@@ -80,7 +80,9 @@ node --test source/tests/noc_browser_test.mjs
 
 For the browser-free media component checks and adapter ownership review, see [Media parity checks](docs/MEDIA-PARITY.md).
 
-For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only. With sibling REC and NOC checkouts, `node --test source/tests/system/media-transfer.test.mjs` checks explicit transfer through the real REC child and NOC in Chromium using non-playback fixture bytes.
+**Now Playing** is shared by videos and podcasts. The ▶ shortcut between sync and appearance returns to the player while playing or for one hour after playback stops advancing. Done dismisses without clearing a paused queue. REC → Now Playing remains available afterward. Up Next is a synchronized podcast playlist, not the running queue. Starting from a playlist or show takes a device-local snapshot at the selected item. Previous and Next step through that snapshot; the adjacent time skips seek within the current item. Changes to a library playlist do not rearrange playback on this or another device.
+
+For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only. With sibling REC and NOC checkouts, `node --test source/tests/system/media-transfer.test.mjs` checks explicit transfer through the real REC child and NOC and exercises the shared player in Chromium with an FFmpeg-generated silent video.
 
 NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bundle together: the loader requires the full bundle, including the four `media-*.mjs` modules for REC downloads and playback. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
 

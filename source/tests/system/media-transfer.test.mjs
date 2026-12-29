@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { assembled } from '../../../../refAInery-rec/tests/assembled.mjs';
 import { withBrowser, match } from './browser.mjs';
 
@@ -47,6 +48,48 @@ test('playlist downloads only the selected video after explicit confirmation', {
     await d.click('Flat video');
     await d.label('Download video?');
     assert.deepEqual(transfers, [['rec.control', 'download', 'ytv_item']]);
+  }, {rec});
+});
+
+// @relation(RF-SWT-MEDIA-HELM-019, RF-SWT-MEDIA-HELM-020, scope=line, role=Test)
+test('paused video reopens from the navigation bar at the same speed and position', { timeout: 60000 }, async () => {
+  const bytes = execFileSync('ffmpeg', ['-nostdin','-v','error','-f','lavfi','-i','color=blue:s=160x90:r=8',
+    '-t','60','-c:v','libx264','-profile:v','baseline','-movflags','frag_keyframe+empty_moov','-f','mp4','-']);
+  const file = {id:'rcf_blue', revision:'rv_blue', total:bytes.length, mime:'video/mp4'};
+  const rows = [
+    {type:'status', kind:'sync', state:'current', lastAttemptAt:null, lastSuccessAt:null, nextEligibleAt:null,
+      failure:null, historyEpoch:0, completeBytes:bytes.length, incompleteBytes:0},
+    {type:'video', id:'ytv_blue', title:'Blue fixture', channel:null, durationMs:60000, publishedAt:null,
+      artworkId:null, availability:'available', file, view:{version:0, viewed:false, completed:false, positionMs:null}},
+  ];
+  const rec = {async callModule(role, method, input) {
+    if (method === 'rec.catalog') return {result:{cursor:null, next:null, rows}};
+    if (method === 'rec.file') return {result:{...input, total:bytes.length,
+      data:bytes.subarray(input.offset,input.offset+input.length).toString('base64')}};
+    return {status:404};
+  }};
+  await withBrowser(async ({driver:d}) => {
+    await d.resize(320);
+    for (const target of ['REC','Downloads','On REC','Blue fixture','Download to This Device']) await d.click(target);
+    const before = await d.label('Play from start');
+    assert.ok(!match(before,'Now Playing','controls'));
+    await d.click('Play from start');
+    await d.click('Pause');
+    await d.click('1×');
+    await d.label('1.25×');
+    const transport = () => d.read('(() => {const v=document.querySelector("video[src]");return [v.paused,v.currentTime,v.playbackRate]})()');
+    // The stage must be transparent for the live video below the SDL canvas.
+    assert.equal(await d.read('(() => {const c=document.querySelector("#helm-frame");return c.getContext("2d").getImageData(c.width/2,c.height/2,1,1).data[3]})()'), 0);
+    const paused = await transport();
+    assert.ok(paused[0] && paused[1] > 0 && paused[2] === 1.25);
+    await d.click('Done');
+    const after = await d.wait(s => match(s,'Now Playing','controls') && !match(s,'Done','controls'), 'global return to paused video');
+    const now = match(after,'Now Playing','controls');
+    assert.ok(match(after,'Sync Status','controls').x < now.x && now.x < match(after,/^Use /,'controls').x);
+    assert.equal(match(after,'Play from start').y,match(before,'Play from start').y);
+    await d.click('Now Playing');
+    await d.label('1.25×');
+    assert.deepEqual(await transport(), paused);
   }, {rec});
 });
 

@@ -22,6 +22,10 @@ static inline RFMediaResult rf_podcast_player_lookup(RFStore *db, const char *qu
       sqlite3_snprintf(sizeof out->label.channel, out->label.channel, "%s", sqlite3_column_text(s, 2));
       out->duration_ms = sqlite3_column_int64(s, 3);
       out->bookmark_ms = sqlite3_column_int64(s, 4);
+      if (sqlite3_column_bytes(s, 5) == 64) {
+        strcpy(out->label.artwork.scope, "podcast");
+        sqlite3_snprintf(sizeof out->label.artwork.id, out->label.artwork.id, "%s", sqlite3_column_text(s, 5));
+      }
       result = RF_MEDIA_OK;
     } else if (rc == SQLITE_DONE) result = RF_MEDIA_EMPTY;
   }
@@ -29,7 +33,7 @@ static inline RFMediaResult rf_podcast_player_lookup(RFStore *db, const char *qu
   return result;
 }
 
-#define RF_PODCAST_PLAYER_FIELDS "SELECT p.id,i.title,h.title,p.duration,p.position FROM rec_podcasts p " \
+#define RF_PODCAST_PLAYER_FIELDS "SELECT p.id,i.title,h.title,p.duration,p.position,p.artwork FROM rec_podcasts p " \
   "LEFT JOIN rec_items i ON i.stage=0 AND i.id=p.id LEFT JOIN rec_shows h ON h.stage=0 AND h.id=i.source " \
   "WHERE p.stage=0 AND "
 
@@ -38,15 +42,6 @@ static inline RFMediaResult rf_podcast_player_entry(RFStore *db, const char *id,
   return rf_podcast_player_lookup(db, RF_PODCAST_PLAYER_FIELDS "p.id=?1", id, out);
 }
 
-static inline RFMediaResult rf_podcast_player_next(RFStore *db, const char *id, RFMediaEntry *out)
-{
-  /* This is the published/optimistic queue, not a cached playlist. A selection
-   * outside Up Next starts at its head after finishing. Keep unavailable rows
-   * in order so they can be shown and retried instead of silently skipped. */
-  return rf_podcast_player_lookup(db, RF_PODCAST_PLAYER_FIELDS
-      "p.ordinal>0 AND p.ordinal>coalesce((SELECT ordinal FROM rec_podcasts WHERE stage=0 AND id=?1),0) "
-      "ORDER BY p.ordinal,p.id LIMIT 1", id, out);
-}
 #undef RF_PODCAST_PLAYER_FIELDS
 
 static inline RFMediaResult rf_podcast_player_intent(RFStore *db, const RFMediaObservation *o)

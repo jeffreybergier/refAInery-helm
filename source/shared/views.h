@@ -100,7 +100,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
       if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
-    if (global_header(app)) right+=app->networked ? 92 : 46;
+    if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
     rf_label(&app->ui,heading,left+dx,9,app->width-left-right,1,RF_NAV_TITLE);
   }
   RFControls pass = paint_pass(app, dx);
@@ -110,7 +110,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     home(app);
     return;
   }
-  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11 + media_bar_height(app), app->width - 32, 1, RF_DETAIL_TITLE);
+  if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
   if (v->empty_message) {
     rf_empty_state(&app->ui,(SDL_Rect){dx,v->top,app->width,v->height},v->empty_icon,v->empty_message);
     return;

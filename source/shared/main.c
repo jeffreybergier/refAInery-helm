@@ -270,7 +270,9 @@ typedef struct {
   RFMediaKey media_playing, media_occurrence;
   RFMediaPlayback media_state;
   int64_t media_time, media_duration;
-  double podcast_rate;
+  double media_rate;
+  int media_recent;
+  char podcast_scope[65];
   unsigned media_flags;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
@@ -735,20 +737,10 @@ static int tools_visible(const App *app)
     app->pane->screen == DETAIL && app->pane->session_detail;
 }
 
-static int media_bar_height(const App *app)
-{
-#ifdef RF_HELM_MEDIA
-  if (app->media_count && app->pane==&app->panes[app->leaf])
-    return 34;
-#else
-  (void)app;
-#endif
-  return 0;
-}
-
 static int detail_top(const App *app)
 {
-  return NAV_BAR_H + 44 + media_bar_height(app);
+  (void)app;
+  return NAV_BAR_H + 44;
 }
 
 static int packs_toolbar(const App *app)
@@ -834,7 +826,7 @@ static int service_filter_on(const App *app)
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  return NAV_BAR_H+media_bar_height(app);
+  return NAV_BAR_H;
 }
 static int list_height(const App *app)
 {
@@ -869,7 +861,7 @@ static SDL_Rect header_icon(const App *app, int slot)
 { return (SDL_Rect){ app->width - 54 - slot*46, 0, 44, NAV_BAR_H }; }
 static SDL_Rect card_box(const App *app, int i)
 {
-  int top = (app->height < 560 ? 65 : 100) + media_bar_height(app);
+  int top = app->height < 560 ? 65 : 100;
   int end=footer_top(app)-8;
   if (app->networked) {
     int span=end-top+6;
@@ -942,7 +934,7 @@ typedef enum {
   ELEM_POD_PLAY, ELEM_POD_DOWNLOAD, ELEM_POD_QUEUE, ELEM_POD_UP, ELEM_POD_DOWN,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
-  ELEM_PLAYER_RATE, ELEM_PLAYER_STOP,
+  ELEM_PLAYER_RATE, ELEM_PLAYER_BACKWARD, ELEM_PLAYER_FORWARD,
   ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;

@@ -314,15 +314,18 @@ static void rec_controls(App *a,RFControls *pass)
   rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,
     .frame=box,.disabled=!rec_can_mark(a,p,bulk)});
 }
-static int rec_open(App *a,const char *id,const char *name,int article,int automatic)
+static int rec_open(App *a,const char *id,const char *name,int article,int from_list)
 {
-  int podcast=a->pane->rec.podcast;
+  const Pane *source=a->pane;
+  int podcast=source->rec.podcast;
   if (strlen(id)>64 || !go(a,depth_of(a,a->pane)+1)) return 0;
   Pane *p=a->pane;
   p->workspace=article ? REC_READER : REC_ITEMS;
   if (podcast && !article && !strcmp(id,"settings")) p->workspace=REC_POD_SETTINGS;
   p->rec.podcast=podcast;
-  p->rec.automatic=article && automatic && !podcast;
+  p->rec.automatic=article && from_list && !podcast;
+  if (article && from_list && podcast)
+    sqlite3_snprintf(sizeof p->rec.playlist,p->rec.playlist,"%s",source->thread);
   strcpy(p->thread,id);
   sqlite3_snprintf(sizeof p->title,p->title,"%s",name);
   select_screen(a); rec_prepare(a); return 1;

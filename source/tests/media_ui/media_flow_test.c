@@ -463,7 +463,21 @@ static void navigate_and_play(App *app)
   activate_control(app,ELEM_MEDIA_NOW);
   close_player(app);
   rf_media_session_view(app->media_session,&current);
-  assert(!current.entry);
+  assert(current.entry && current.index==1 && current.count==2 && current.state==RF_MEDIA_SESSION_PAUSED);
+  assert(current.recent_until && media_recent(&current,current.recent_until-1));
+  assert(!media_recent(&current,current.recent_until));
+  assert(current.recent_until-time(NULL)<=3600 && current.recent_until-time(NULL)>3590);
+  app->media_next_poll=SDL_GetTicks(); media_update(app);
+  RFControls rate={.find_id=ELEM_PLAYER_RATE};
+  activate_control(app,ELEM_MEDIA_NOW);
+  player_controls(app,&rate);
+  assert(rate.result==ELEM_PLAYER_RATE);
+  player_tap(app,rate.frame.x+20,rate.frame.y+20);
+  rf_media_host_pump(0);
+  RFMediaSessionView after=player_view(app);
+  assert(after.rate==1.25 && after.state==RF_MEDIA_SESSION_PAUSED && after.recent_until==current.recent_until);
+  close_player(app);
+  assert(rf_media_session_command(app->media_session,&(RFMediaCommand){.kind=RF_MEDIA_STOP})==RF_MEDIA_OK);
 }
 // @relation(RF-SWT-MEDIA-HELM-001, RF-SWT-MEDIA-HELM-002, RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-011, RF-SWT-MEDIA-HELM-019, RF-SWT-MEDIA-HELM-020, RF-SWT-MEDIA-HELM-021, RF-SWT-MEDIA-HELM-030, scope=range_end)
 
@@ -618,7 +632,8 @@ static void check_player_fixture(App *app,const RFMediaRow *row,const char *occu
   }
   close_player(app);
   rf_media_session_view(session,&v);
-  assert(v.state==RF_MEDIA_IDLE && !v.entry);
+  assert(v.entry && v.state==(error==RF_MEDIA_OK ? RF_MEDIA_SESSION_PAUSED : RF_MEDIA_SESSION_FAILED));
+  assert(rf_media_session_command(session,&(RFMediaCommand){.kind=RF_MEDIA_STOP})==RF_MEDIA_OK);
 }
 
 static void publish_fixture(RFMediaDisk *disk,RFMediaCopy *copy,const char *path)
@@ -735,7 +750,7 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   int rec_absent=app->sync.rec_absent;
   app->sync.rec_absent=1; /* Transport fixture, no REC service/outbox. */
   rf_media_session_podcast(session,&(RFMediaPodcastOps){.prepare=speed_fixture_prepare,
-    .next=media_podcast_next,.pin=media_podcast_pin});
+    .lookup=media_podcast_lookup,.pin=media_podcast_pin});
   assert(rf_media_session_podcast_start(session,&entry)==RF_MEDIA_OK);
   rf_media_host_pump(0);
   rf_media_host_pump(0);
@@ -754,7 +769,7 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   Uint32 idle=app->player.hide_at;
   player_tick(app,&view,idle);
   advance_effects(app,idle+PLAYER_FADE_MS);
-  const int controls[]={ELEM_PLAYER_RATE,ELEM_PLAYER_STOP,ELEM_PLAYER_TOGGLE,ELEM_PLAYER_DONE};
+  const int controls[]={ELEM_PLAYER_RATE,ELEM_PLAYER_TOGGLE,ELEM_PLAYER_DONE};
   for (size_t i=0;i<SDL_arraysize(controls);++i) {
     RFControls hit={.find_id=controls[i]};
     player_controls(app,&hit);
@@ -782,10 +797,13 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
     if (app->leaf!=HOME) assert(go(app,HOME));
     activate_control(app,modules[i]);
     int depth=app->leaf;
-    assert(depth>HOME && media_bar_height(app));
-    RFControls hit={.find_id=ELEM_MEDIA_NOW};
-    media_indicator(app,&hit);
-    assert(hit.result==ELEM_MEDIA_NOW);
+    assert(depth>HOME && list_top(app)==NAV_BAR_H);
+    RFControls hit={.find_id=ELEM_MEDIA_NOW},sync={.find_id=ELEM_SYNC},theme={.find_id=ELEM_FINISH};
+    screen_controls(app,&hit,app->pane->screen,app->pane->module,1);
+    screen_controls(app,&sync,app->pane->screen,app->pane->module,1);
+    screen_controls(app,&theme,app->pane->screen,app->pane->module,1);
+    assert(hit.result==ELEM_MEDIA_NOW && sync.result==ELEM_SYNC && theme.result==ELEM_FINISH);
+    assert(sync.frame.x+sync.frame.w<=hit.frame.x && hit.frame.x+hit.frame.w<=theme.frame.x);
     activate_control(app,ELEM_MEDIA_NOW);
     assert(app_layer(app)==PRESENT_PLAYER && app->leaf==depth);
     rf_media_session_view(session,&view);
@@ -828,8 +846,9 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   rf_media_session_view(session,&view);
   assert(view.rate==.75);
   reject_fast_rate=RF_MEDIA_OK;
-  tap_player_control(app,ELEM_PLAYER_STOP);
-  assert(!app_layer(app));
+  tap_player_control(app,ELEM_PLAYER_DONE);
+  assert(!app_layer(app) && player_view(app).entry);
+  assert(rf_media_session_command(session,&(RFMediaCommand){.kind=RF_MEDIA_STOP})==RF_MEDIA_OK);
   rf_media_session_view(session,&view);
   assert(!view.entry);
   assert(rf_media_disk_remove(disk,&entry.copy)==RF_MEDIA_OK);
@@ -866,8 +885,30 @@ static void podcast_play_and_rejection(App *app)
   assert(seed && sqlite3_exec(app->store.db,seed,NULL,NULL,NULL)==SQLITE_OK);
   sqlite3_free(seed);
   app->sync.rec.state=RF_CURRENT;
+  const char *other="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  seed=sqlite3_mprintf("UPDATE rec_podcasts SET ordinal=2 WHERE id=%Q;"
+    "INSERT INTO rec_items(stage,id,source,title,read) VALUES(0,%Q,'audio','Earlier',0);"
+    "INSERT INTO rec_podcasts(stage,id,ref,eligible,ordinal,position) VALUES(0,%Q,%Q,1,1,222)",id,other,other,other);
+  assert(seed && sqlite3_exec(app->store.db,seed,NULL,NULL,NULL)==SQLITE_OK);
+  sqlite3_free(seed);
+  RFPodcastSlot *slots=NULL; size_t count=0,start=0;
+  assert(podcast_snapshot(&app->store,"up-next",id,&slots,&count,&start)==RF_MEDIA_OK);
+  assert(count==2 && start==1 && !strcmp(slots[0].id,other) && slots[0].bookmark_ms==222);
+  free(slots);
+  assert(podcast_snapshot(&app->store,"audio",id,&slots,&count,&start)==RF_MEDIA_OK);
+  assert(count==2 && start==0 && !strcmp(slots[1].id,other));
+  free(slots);
+  assert(go(app,HOME));
+  activate_control(app,ELEM_REC);
+  assert(media_open(app,LINK_REC_PODCASTS,NULL,RF_MEDIA_ITEMS,NULL,NULL));
+  assert(rec_open(app,"up-next","Up Next",0,0));
+  int list=app->leaf;
+  assert(rec_open(app,id,"Episode notes",1,0)); /* standalone deep link */
+  assert(!app->pane->rec.playlist[0]);
+  assert(go(app,list));
+  assert(rec_open(app,id,"Episode notes",1,1)); /* deliberate playlist selection */
   Pane *notes=app->pane;
-  strcpy(notes->thread,id);
+  assert(!strcmp(notes->rec.playlist,"up-next"));
   rec_podcast_selected(&app->store,&notes->rec,id);
   assert(podcast_can_play(app,&notes->rec.episode));
   assert(podcast_can_download(app,&notes->rec.episode));
@@ -875,12 +916,16 @@ static void podcast_play_and_rejection(App *app)
   expired.retained=0;
   assert(podcast_can_play(app,&expired) && !podcast_can_download(app,&expired));
   rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
-    .prepare=media_podcast_prepare,.next=media_podcast_next,.pin=media_podcast_pin});
+    .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});
   podcast_notes_action(app,notes,ELEM_POD_PLAY);
   rf_media_session_update(app->media_session);
   RFMediaSessionView v;
   rf_media_session_view(app->media_session,&v);
   assert(v.podcast && v.state==RF_MEDIA_LOADING && v.error==RF_MEDIA_OK);
+  assert(v.index==1 && v.count==2);
+  RFControls prev={.find_id=ELEM_PLAYER_PREV};
+  player_controls(app,&prev);
+  assert(prev.result==ELEM_PLAYER_PREV);
   sqlite3_stmt *s=NULL;
   assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM podcast_requests WHERE id=?1 AND mode=2",
     -1,&s,NULL)==SQLITE_OK);

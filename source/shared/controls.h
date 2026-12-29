@@ -71,16 +71,19 @@ static void header_button(App *app, RFControls *pass, int slot, int id, const ch
   SDL_Color bg = state == RF_STATE_NORMAL ? t->soot : t->plate;
   SDL_Color ink = id == ELEM_FINISH || state != RF_STATE_NORMAL ? t->brass : t->dim;
   if (state != RF_STATE_NORMAL) rf_icon(&app->ui,RF_ICON_DISC,x,y,bg);
-  RFIcon icon = id != ELEM_FINISH ? RF_ICON_CLOSE :
+  RFIcon icon = id == ELEM_MEDIA_NOW ? RF_ICON_PLAY : id != ELEM_FINISH ? RF_ICON_CLOSE :
                 t == &rf_cleanroom ? RF_ICON_MOON : RF_ICON_SUN;
   rf_icon(&app->ui,icon,x,y,ink);
 }
 
-static void theme_button(App *app, RFControls *pass, int slot)
+static int now_playing_visible(const App *app)
 {
-  if (!global_header(app)) return;
-  header_button(app,pass,slot,ELEM_FINISH,
-                app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
+#ifdef RF_HELM_MEDIA
+  return app->media_recent;
+#else
+  (void)app;
+  return 0;
+#endif
 }
 
 #include "mail_toolbar.h"
@@ -89,15 +92,16 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 {
   Pane *p = app->pane;
   int slot=app->multi && screen!=HOME;
-  if (live) theme_button(app,pass,slot);
-  if (live && app->networked && global_header(app)) {
-    SDL_Rect box=header_icon(app,slot+1);
-    rf_control(pass,(RFControl){.id=ELEM_SYNC,.frame=box,.style=RF_CUSTOM,.title="Sync Status"});
-    if (pass->paint) sync_mark(app,app->sync_level,box.x+22+pass->dx,box.y+22);
+  if (live && global_header(app)) {
+    header_button(app,pass,slot++,ELEM_FINISH,
+                  app->theme == &rf_cleanroom ? "Use After Hours" : "Use Cleanroom");
+    if (now_playing_visible(app)) header_button(app,pass,slot++,ELEM_MEDIA_NOW,"Now Playing");
+    if (app->networked) {
+      SDL_Rect box=header_icon(app,slot);
+      rf_control(pass,(RFControl){.id=ELEM_SYNC,.frame=box,.style=RF_CUSTOM,.title="Sync Status"});
+      if (pass->paint) sync_mark(app,app->sync_level,box.x+22+pass->dx,box.y+22);
+    }
   }
-#ifdef RF_HELM_MEDIA
-  if (live) media_indicator(app,pass);
-#endif
   if (screen == HOME) return;
   if (app->multi) header_button(app,pass,0,ELEM_BACK,
     screen == LIST && p->workspace!=MAIL_READ ? "Close list" : "Close detail");

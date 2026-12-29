@@ -26,12 +26,15 @@ typedef struct {
   RFMediaPlayback state;
   size_t index, count;
   int64_t position_ms, duration_ms;
+  int64_t recent_until; /* Unix seconds, set only after actual playback */
   double rate;
   int audio_only, fullscreen, fill, can_prev, can_next, can_seek, podcast;
   RFMediaResult checkpoint_error; /* a podcast intention not yet admitted */
   RFMediaResult error;
   const RFMediaEntry *entry;
 } RFMediaSessionView;
+/* Time skips share the same clamping policy on screen and on remote controls. */
+int64_t rf_media_skip_target(const RFMediaSessionView *, int forward);
 typedef enum {
   RF_MEDIA_OBS_PLAYED, RF_MEDIA_OBS_TICK, RF_MEDIA_OBS_PAUSE,
   RF_MEDIA_OBS_SEEK, RF_MEDIA_OBS_INTERRUPT, RF_MEDIA_OBS_STOP,
@@ -53,19 +56,20 @@ typedef void (*RFMediaLocalFailureFn)(void *, const RFMediaCopy *, RFMediaResult
 /* Main-thread notification using the session's context; the copy is borrowed. */
 void rf_media_session_local_failure(RFMediaSession *, RFMediaLocalFailureFn);
 
-/* The shared podcast policy uses the same player; only source acquisition
- * and current queue projection are injected. Callbacks use the session context
- * and must not reenter. prepare: OK (usable copy), PENDING (poll), or error;
- * request is true only on a new selection or explicit retry. next: OK with
- * metadata for the immediate successor, EMPTY at the end, or error to retry.
- * pin is called before acquisition and cleared after unloading. */
+/* Freeze IDs and positions, not a full copy descriptor per library episode.
+ * lookup resolves one specific ID, never the current order of a playlist.
+ * prepare may request bytes only on selection or explicit retry. */
+typedef struct { char id[65]; int64_t bookmark_ms; } RFPodcastSlot;
 typedef struct {
   RFMediaResult (*prepare)(void *, const RFMediaEntry *, RFMediaCopy *, int request);
-  RFMediaResult (*next)(void *, const char *finished, RFMediaEntry *);
+  RFMediaResult (*lookup)(void *, const char *id, RFMediaEntry *);
   void (*pin)(void *, const char *id);
 } RFMediaPodcastOps;
 void rf_media_session_podcast(RFMediaSession *, const RFMediaPodcastOps *);
 RFMediaResult rf_media_session_podcast_start(RFMediaSession *, const RFMediaEntry *);
+RFMediaResult rf_media_session_podcast_list(RFMediaSession *, const RFPodcastSlot *, size_t count, size_t start);
+/* Step within the local snapshot independently of duration-based remote skips. */
+RFMediaResult rf_media_session_step(RFMediaSession *, int direction);
 void rf_media_session_update(RFMediaSession *);
 RFMediaResult rf_media_session_start(RFMediaSession *, const RFMediaEntry *,
     size_t count, size_t start, int resume);

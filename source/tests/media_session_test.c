@@ -106,6 +106,7 @@ static void immutable_queue_advances_only_on_end(void)
                       entry("repeat", "two", 480000, 96000)};
   assert(rf_media_session_start(s, q, 2, 0, 1) == RF_MEDIA_OK);
   assert(view(s).state == RF_MEDIA_LOADING && fake.loads == 1 && fake.start == 96000);
+  assert(!view(s).recent_until);
   assert(rf_media_session_start(s, NULL, 0, 0, 0) == RF_MEDIA_EMPTY);
   memset(q, 0, sizeof q);
   uint64_t old = fake.id;
@@ -136,8 +137,10 @@ static void immutable_queue_advances_only_on_end(void)
   started(0, 480000);
   event(RF_MEDIA_ENDED, fake.id, 0, 480000, 480000, 0);
   assert(view(s).state == RF_MEDIA_SESSION_COMPLETE && view(s).index == 1);
+  assert(view(s).recent_until > 0);
   assert(command(s, RF_MEDIA_PLAY) == RF_MEDIA_OK && fake.start == 0);
   assert(command(s, RF_MEDIA_STOP) == RF_MEDIA_OK && !fake.now.load_id && !view(s).entry);
+  assert(!view(s).recent_until);
   rf_media_session_close(s);
   assert(!fake.fn);
 }
@@ -257,7 +260,6 @@ static RFMediaEntry episode(const char *id, int64_t duration, int64_t resume)
 }
 
 static struct {
-  const char *next;
   char pin[RF_MEDIA_ID_CAP];
   RFMediaResult copy_result;
   int requests, selected;
@@ -275,13 +277,11 @@ static RFMediaResult podcast_prepare(void *ctx, const RFMediaEntry *e, RFMediaCo
   return podcast.copy_result;
 }
 
-static RFMediaResult podcast_next(void *ctx, const char *id, RFMediaEntry *out)
+static RFMediaResult podcast_lookup(void *ctx, const char *id, RFMediaEntry *out)
 {
   assert(ctx == &fake && *id);
-  if (!podcast.next) return RF_MEDIA_EMPTY;
-  *out = episode(podcast.next, 9000, 2000);
-  ++podcast.selected;
-  podcast.next = NULL;
+  *out = episode(id, !strcmp(id, "first") ? 90000 : 9000, 0);
+  if (!strcmp(id, "next")) ++podcast.selected;
   return RF_MEDIA_OK;
 }
 
@@ -297,7 +297,7 @@ static RFMediaSession *open_podcast(void)
   memset(&podcast, 0, sizeof podcast);
   observed = 0;
   assert(rf_media_session_open(&s, observe, &fake) == RF_MEDIA_OK);
-  rf_media_session_podcast(s, &(RFMediaPodcastOps){podcast_prepare, podcast_next, podcast_pin});
+  rf_media_session_podcast(s, &(RFMediaPodcastOps){podcast_prepare, podcast_lookup, podcast_pin});
   return s;
 }
 
@@ -488,9 +488,10 @@ static void podcast_needs_a_selection_and_confirmed_playback(void)
 static void podcast_waits_for_durable_completion_before_advancing(void)
 {
   RFMediaSession *s = open_podcast();
-  RFMediaEntry e = episode("first", 7000, 0);
-  podcast.next = "next";
-  assert(rf_media_session_podcast_start(s, &e) == RF_MEDIA_OK);
+  RFPodcastSlot list[] = {{"prior", 0}, {"first", 0}, {"next", 2000}};
+  assert(rf_media_session_podcast_list(s, list, 3, 1) == RF_MEDIA_OK);
+  assert(view(s).index == 1 && view(s).count == 3 && podcast.requests == 1);
+  strcpy(list[2].id, "reordered"); /* A later library edit cannot redirect playback. */
   ready(0, 7000);
   started(0, 7000);
   uint64_t old = fake.id;
@@ -525,12 +526,29 @@ static void podcast_waits_for_durable_completion_before_advancing(void)
   assert(view(s).state == RF_MEDIA_SESSION_COMPLETE && !*podcast.pin && fake.loads == 2);
   rf_media_session_close(s);
 }
+static void local_queue_navigation(void)
+{
+  RFMediaSession *s = open_podcast();
+  RFPodcastSlot list[] = {{"prior", 123}, {"first", 0}, {"next", 0}};
+  assert(rf_media_session_podcast_list(s, list, 3, 1) == RF_MEDIA_OK);
+  ready(0, 9000); started(0, 9000);
+  assert(command(s, RF_MEDIA_PAUSE) == RF_MEDIA_OK);
+  event(RF_MEDIA_PAUSED, fake.id, fake.serial, 456, 9000, 0);
+  RFMediaSessionView paused = view(s);
+  assert(rf_media_skip_target(&paused, 0) == 0 && rf_media_skip_target(&paused, 1) == 9000);
+  assert(rf_media_session_step(s, -1) == RF_MEDIA_OK && fake.start == 123);
+  ready(123, 9000);
+  assert(view(s).index == 0 && view(s).state == RF_MEDIA_SESSION_PAUSED);
+  assert(rf_media_session_step(s, -1) == RF_MEDIA_EMPTY);
+  assert(rf_media_session_step(s, 1) == RF_MEDIA_OK && fake.start == 456);
+  assert(view(s).index == 1 && !podcast.selected);
+  rf_media_session_close(s);
+}
 static void podcast_failure_does_not_complete_or_advance(void)
 {
   RFMediaSession *s = open_podcast();
-  RFMediaEntry e = episode("first", 90000, 45000);
-  podcast.next = "next";
-  assert(rf_media_session_podcast_start(s, &e) == RF_MEDIA_OK);
+  RFPodcastSlot list[] = {{"first", 45000}, {"next", 2000}};
+  assert(rf_media_session_podcast_list(s, list, 2, 0) == RF_MEDIA_OK);
   ready(45000, 90000);
   event(RF_MEDIA_FAILED, fake.id, fake.serial, 90000, 90000, 0);
   rf_media_session_update(s);
@@ -612,6 +630,7 @@ int main(void)
   podcast_first_known_position_can_be_an_acknowledged_seek();
   podcast_needs_a_selection_and_confirmed_playback();
   podcast_checkpoints_short_items_and_clamps_controls();
+  local_queue_navigation();
   podcast_waits_for_durable_completion_before_advancing();
   podcast_failure_does_not_complete_or_advance();
   podcast_retry_rechecks_a_missing_local_copy();

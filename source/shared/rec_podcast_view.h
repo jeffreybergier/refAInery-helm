@@ -114,7 +114,7 @@ static void podcast_notes_action(App *a,Pane *p,int id)
         return;
       }
     }
-    podcast_play(a,p->thread);
+    podcast_play(a,p->thread,v->playlist);
     return;
   }
   if (id==ELEM_POD_DOWNLOAD) {
@@ -128,7 +128,7 @@ static void podcast_notes_action(App *a,Pane *p,int id)
     if (id==ELEM_POD_DOWN && *v->next) { action="move"; before=v->after_next; }
     if (!action) return;
     p->notice=rf_podcast_queue(&a->store,p->thread,action,0,v->queue_version,before) ?
-      "Up Next change pending" : "Queue changed or unavailable · Check it and retry";
+      "Up Next change pending" : "Up Next changed or unavailable · Check it and retry";
   }
   rec_invalidate(a);
 }

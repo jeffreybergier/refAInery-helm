@@ -34,6 +34,8 @@ Module.probe = (() => {
       // WebGL's back buffer is not preserved after the current animation frame.
       if (copy.width !== canvas.width) copy.width = canvas.width;
       if (copy.height !== canvas.height) copy.height = canvas.height;
+      // Transparent player pixels must replace, not blend with, the last frame.
+      ctx.globalCompositeOperation = 'copy';
       ctx.drawImage(canvas, 0, 0);
       state.moving = !!moving;
       state.ratio = copy.width / state.width;

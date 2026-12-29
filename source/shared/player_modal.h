@@ -18,10 +18,7 @@ static int player_video(const RFMediaSessionView *v)
 
 static void player_done(App *app)
 {
-  RFMediaSessionView v=player_view(app);
   media_surface(app,(RFMediaSurface){0});
-  if (v.entry && !v.podcast && v.state!=RF_MEDIA_PLAYING)
-    media_command(app,(RFMediaCommand){.kind=RF_MEDIA_STOP});
   memset(&app->player,0,sizeof app->player);
   app->dirty=1;
 }
@@ -95,8 +92,7 @@ static void player_button(RFControls *pass,int id,int x,int y,RFIcon icon,const 
 
 static SDL_Rect player_track(const App *app)
 {
-  int inset=app->viewport_w>=500 ? 78 : 12;
-  return (SDL_Rect){PLAYER_BAR+inset,app->height-PLAYER_BAR,app->viewport_w-3*PLAYER_BAR-2*inset,PLAYER_BAR};
+  return (SDL_Rect){78,app->height-2*PLAYER_BAR,app->viewport_w-156,PLAYER_BAR};
 }
 
 /* Flat colors go straight into the premultiplied video overlay. */
@@ -119,25 +115,40 @@ static void player_timeline(App *app,RFControls *pass,const RFMediaSessionView *
   rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,r.w,4},player_ink(pass->paint,(SDL_Color){112,112,112,255}));
   if (progress) rf_fill(app->renderer,(SDL_Rect){r.x,mid-2,progress,4},player_ink(pass->paint,t->brass));
   if (v->can_seek) rf_icon(&app->ui,RF_ICON_DOT,r.x+progress,mid,t->brass);
-  if (app->viewport_w>=500 || v->podcast) {
+  if (v->entry) {
     char elapsed[32],remaining[32];
     media_time(elapsed,sizeof elapsed,pos);
     if (v->duration_ms>0 && pos>=0) {
       remaining[0]='-';
       media_time(remaining+1,sizeof remaining-1,SDL_max(0,v->duration_ms-pos));
     } else strcpy(remaining,"—");
-    if (app->viewport_w>=500) {
-      rf_center_label(&app->ui,(SDL_Rect){r.x-78,r.y,70,r.h},elapsed,12,t->dim);
-      rf_center_label(&app->ui,(SDL_Rect){r.x+r.w+8,r.y,70,r.h},remaining,12,t->dim);
-    } else {
-      rf_center_label(&app->ui,(SDL_Rect){r.x-4,r.y-24,60,24},elapsed,12,t->dim);
-      rf_right_label(&app->ui,(SDL_Rect){r.x+r.w-60,r.y-24,60,24},remaining,12,t->dim);
-    }
+    rf_center_label(&app->ui,(SDL_Rect){r.x-78,r.y,70,r.h},elapsed,12,t->dim);
+    rf_center_label(&app->ui,(SDL_Rect){r.x+r.w+8,r.y,70,r.h},remaining,12,t->dim);
   }
 }
 
 // @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
-static void player_episode(App *app,SDL_Rect stage,const RFMediaSessionView *v)
+static int player_podcast_picture(App *app,const RFMediaSessionView *v,int request)
+{
+  if (!v->entry || !v->entry->label.artwork.id[0]) return -1;
+  RFPodEpisode episode={0};
+  sqlite3_snprintf(sizeof episode.artwork,episode.artwork,"%s",v->entry->label.artwork.id);
+  return podcast_picture(app,v->entry->label.item.id,&episode,request);
+}
+
+static SDL_Texture *player_artwork(App *app,const RFMediaSessionView *v)
+{
+  if (v->podcast) {
+    int slot=player_podcast_picture(app,v,0);
+    return slot<0 ? NULL : app->media_tex[slot];
+  }
+  const RFMediaKey *key=&v->entry->label.artwork;
+  for (size_t i=0;key->id[0] && i<SDL_arraysize(app->media_art);i++)
+    if (rf_media_ui_key_equal(&app->media_art[i].key,key)) return app->media_art[i].texture;
+  return NULL;
+}
+
+static void player_audio(App *app,SDL_Rect stage,const RFMediaSessionView *v)
 {
   const RFTheme *t=app->ui.theme;
   const RFMediaLabel *label=&v->entry->label;
@@ -145,10 +156,18 @@ static void player_episode(App *app,SDL_Rect stage,const RFMediaSessionView *v)
   if (v->state==RF_MEDIA_SESSION_FAILED) status=media_error(v->error);
   else if (v->error==RF_MEDIA_DENIED) status="Tap Play to start";
   else if (v->error<0 && v->error!=v->checkpoint_error) status=media_error(v->error);
+  SDL_Texture *art=player_artwork(app,v);
+  int w=0,h=0,available=SDL_min(stage.h-120,240);
   int mid=stage.y+stage.h/2;
-  rf_icon(&app->ui,RF_ICON_HEADPHONES,stage.w/2,mid-40,t->brass);
+  if (available>=48 && art && SDL_QueryTexture(art,NULL,NULL,&w,&h)==0 && w>0 && h>0) {
+    double scale=fmin((double)available/h,(double)(stage.w-40)/w);
+    w=(int)(w*scale); h=(int)(h*scale);
+    mid=stage.y+(stage.h+h-36)/2;
+    SDL_Rect box={(stage.w-w)/2,mid-h-38,w,h};
+    SDL_RenderCopy(app->renderer,art,NULL,&box);
+  } else if (stage.h>=120) rf_icon(&app->ui,RF_ICON_HEADPHONES,stage.w/2,mid-40,t->brass);
   rf_center_label(&app->ui,(SDL_Rect){16,mid-26,stage.w-32,30},
-    label->title[0] ? label->title : "Untitled episode",20,t->ink);
+    label->title[0] ? label->title : "Untitled",20,t->ink);
   rf_center_label(&app->ui,(SDL_Rect){16,mid+4,stage.w-32,24},label->channel,14,t->dim);
   rf_center_label(&app->ui,(SDL_Rect){16,mid+28,stage.w-32,24},status,14,t->ink);
   if (v->checkpoint_error<0)
@@ -159,10 +178,10 @@ static void player_episode(App *app,SDL_Rect stage,const RFMediaSessionView *v)
 static void player_controls(App *app,RFControls *pass)
 {
   RFMediaSessionView v=player_view(app);
-  int hidden=!v.podcast && (pass->paint ? app->player.fade_ms==PLAYER_FADE_MS : app->player.hidden);
-  int w=app->viewport_w,h=app->height,bar=hidden ? 0 : PLAYER_BAR;
   int video=player_video(&v), playing=v.state==RF_MEDIA_PLAYING;
-  SDL_Rect stage={0,bar,w,h-2*bar};
+  int hidden=video && (pass->paint ? app->player.fade_ms==PLAYER_FADE_MS : app->player.hidden);
+  int w=app->viewport_w,h=app->height,bar=hidden ? 0 : PLAYER_BAR;
+  SDL_Rect stage={0,bar,w,h-3*bar};
   if (pass->paint) {
     /* Write premultiplied black directly, not blended over the opaque app.
      * The compositor supplies the video beneath both bars and the stage. */
@@ -170,21 +189,21 @@ static void player_controls(App *app,RFControls *pass)
     SDL_GetRenderDrawBlendMode(app->renderer,&previous);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
     const RFTheme *t=pass->paint->theme;
-    rf_fill(app->renderer,stage,v.podcast ? t->soot : (SDL_Color){0,0,0,video ? 0 : 255});
+    rf_fill(app->renderer,stage,video ? (SDL_Color){0,0,0,0} : t->soot);
     if (bar) {
       SDL_Color chrome=t->plate, edge=t->edge;
-      if (!v.podcast) {
+      if (video) {
         pass->paint->texture_fade=(Uint8)rf_motion_player_fade(app->player.fade_ms);
         chrome=player_ink(pass->paint,(SDL_Color){0,0,0,178});
         edge=player_ink(pass->paint,(SDL_Color){66,66,66,205});
       }
       rf_fill(app->renderer,(SDL_Rect){0,0,w,bar},chrome);
-      rf_fill(app->renderer,(SDL_Rect){0,h-bar,w,bar},chrome);
+      rf_fill(app->renderer,(SDL_Rect){0,h-2*bar,w,2*bar},chrome);
       rf_fill(app->renderer,(SDL_Rect){0,bar-1,w,1},edge);
-      rf_fill(app->renderer,(SDL_Rect){0,h-bar,w,1},edge);
+      rf_fill(app->renderer,(SDL_Rect){0,h-2*bar,w,1},edge);
     }
     SDL_SetRenderDrawBlendMode(app->renderer,previous);
-    if (v.podcast) player_episode(app,stage,&v);
+    if (v.entry && !video && (v.podcast || v.audio_only || !strncmp(v.entry->copy.mime,"audio/",6))) player_audio(app,stage,&v);
     else if (!v.entry || v.state==RF_MEDIA_SESSION_FAILED)
       rf_empty_state(&app->ui,stage,RF_ICON_VIDEO_SLASH,!v.entry ?
         (app->media_player_error<0 ? media_error(app->media_player_error) : "Nothing playing") : "Unable to play this item");
@@ -193,7 +212,7 @@ static void player_controls(App *app,RFControls *pass)
   if (video && playing) rf_control(pass,(RFControl){.id=ELEM_PLAYER_VIDEO,.style=RF_CUSTOM,
     .frame=stage,.title=bar ? "Hide controls" : "Show controls"});
   if (!bar) return;
-  if (pass->paint && !v.podcast) {
+  if (pass->paint && video) {
     const char *title=v.entry ? v.entry->label.title : "";
     char time[32];
     if (app->player.pressed==ELEM_MEDIA_SEEK) {
@@ -204,7 +223,7 @@ static void player_controls(App *app,RFControls *pass)
     else if (v.error==RF_MEDIA_DENIED) title="Tap Play to start";
     else if (v.error<0 && v.error!=app->media_observation) title=media_error(v.error);
     else if (v.entry && app->media_observation<0) title="REC progress not accepted";
-    if (*title) rf_center_label(&app->ui,(SDL_Rect){2*bar,0,w-4*bar,bar},title,15,pass->paint->theme->ink);
+    if (*title) rf_center_label(&app->ui,(SDL_Rect){2*bar,0,w-2*bar-132,bar},title,15,pass->paint->theme->ink);
   }
   int available=v.entry && v.state!=RF_MEDIA_LOADING;
   if (v.entry && !strncmp(v.entry->copy.mime,"video/",6))
@@ -214,21 +233,24 @@ static void player_controls(App *app,RFControls *pass)
     v.fill ? RF_ICON_SCALE_FIT : RF_ICON_SCALE_FILL,v.fill ? "Scale Fit" : "Scale Fill",
     available && v.state!=RF_MEDIA_SESSION_COMPLETE,0);
   rf_header_action(pass,ELEM_PLAYER_DONE,(SDL_Rect){w-72,0,72,bar},"Done",0);
-  if (v.podcast) {
+  if (v.entry) {
     char rate[24];
     snprintf(rate,sizeof rate,"%g×",v.rate);
-    rf_header_action(pass,ELEM_PLAYER_RATE,(SDL_Rect){0,0,68,bar},rate,
+    rf_header_action(pass,ELEM_PLAYER_RATE,(SDL_Rect){w-132,0,60,bar},rate,
       v.state!=RF_MEDIA_PLAYING && v.state!=RF_MEDIA_SESSION_PAUSED);
-    rf_header_action(pass,ELEM_PLAYER_STOP,(SDL_Rect){68,0,68,bar},"Stop",0);
-    rf_header_action(pass,ELEM_PLAYER_PREV,(SDL_Rect){0,h-bar,bar,bar},"−15s",!v.can_prev);
-    rf_header_action(pass,ELEM_PLAYER_NEXT,(SDL_Rect){w-2*bar,h-bar,bar,bar},"+30s",!v.can_next);
-  } else {
-    int long_item=v.duration_ms>RF_MEDIA_SHORT_MS;
-    player_button(pass,ELEM_PLAYER_PREV,0,h-bar,long_item ? RF_ICON_ROTATE_LEFT : RF_ICON_BACKWARD_FAST,
-      long_item ? "Back 30 seconds" : v.duration_ms>=0 && v.position_ms>RF_MEDIA_RESTART_MS ? "Restart item" : "Previous item",v.can_prev,0);
-    player_button(pass,ELEM_PLAYER_NEXT,w-2*bar,h-bar,long_item ? RF_ICON_ROTATE_RIGHT : RF_ICON_FORWARD_FAST,
-      long_item ? "Forward 60 seconds" : "Next item",v.can_next,0);
+    if (pass->paint) {
+      char position[48];
+      snprintf(position,sizeof position,"%zu / %zu",v.index+1,v.count);
+      rf_center_label(&app->ui,(SDL_Rect){2*bar,h-bar,w-5*bar,bar},position,13,pass->paint->theme->dim);
+    }
   }
+  int navigate=v.entry && v.state!=RF_MEDIA_SESSION_INTERRUPTED;
+  player_button(pass,ELEM_PLAYER_PREV,0,h-bar,RF_ICON_BACKWARD_FAST,"Previous item",navigate && v.index>0,0);
+  player_button(pass,ELEM_PLAYER_NEXT,w-2*bar,h-bar,RF_ICON_FORWARD_FAST,"Next item",navigate && v.index+1<v.count,0);
+  rf_header_action(pass,ELEM_PLAYER_BACKWARD,(SDL_Rect){bar,h-bar,bar,bar},v.podcast ? "−15s" : "−30s",
+    !v.can_seek || v.position_ms<=0);
+  rf_header_action(pass,ELEM_PLAYER_FORWARD,(SDL_Rect){w-3*bar,h-bar,bar,bar},v.podcast ? "+30s" : "+60s",
+    !v.can_seek || v.position_ms>=v.duration_ms);
   player_timeline(app,pass,&v);
   int pause=playing || (v.podcast && v.state==RF_MEDIA_SESSION_INTERRUPTED);
   player_button(pass,ELEM_PLAYER_TOGGLE,w-bar,h-bar,pause ? RF_ICON_PAUSE : RF_ICON_PLAY,
@@ -245,16 +267,20 @@ static void player_activate(App *app,int id)
     case ELEM_PLAYER_DONE: dismiss_presentation(app,id,SDL_GetTicks()); return;
     case ELEM_PLAYER_SCALE: c.kind=RF_MEDIA_FILL; c.enabled=!v.fill; break;
     case ELEM_PLAYER_AUDIO: c.kind=RF_MEDIA_AUDIO_ONLY; c.enabled=!v.audio_only; break;
-    case ELEM_PLAYER_PREV: c.kind=RF_MEDIA_PREV; break;
-    case ELEM_PLAYER_NEXT: c.kind=RF_MEDIA_NEXT; break;
+    case ELEM_PLAYER_PREV: case ELEM_PLAYER_NEXT: {
+      RFMediaResult result=rf_media_session_step(app->media_session,id==ELEM_PLAYER_NEXT ? 1 : -1);
+      if (result<0) media_notice(app,media_error(result));
+      media_invalidate(app);
+      return;
+    }
+    case ELEM_PLAYER_BACKWARD: case ELEM_PLAYER_FORWARD:
+      c.kind=RF_MEDIA_SEEK;
+      c.position_ms=rf_media_skip_target(&v,id==ELEM_PLAYER_FORWARD);
+      break;
     case ELEM_PLAYER_RATE:
       c.kind=RF_MEDIA_RATE;
       c.rate=v.rate<3. ? (floor(v.rate*4)+1)/4 : .5;
       break;
-    case ELEM_PLAYER_STOP:
-      media_command(app,(RFMediaCommand){.kind=RF_MEDIA_STOP});
-      dismiss_presentation(app,ELEM_PLAYER_DONE,SDL_GetTicks());
-      return;
     case ELEM_PLAYER_TOGGLE:
       c.kind=v.state==RF_MEDIA_PLAYING || (v.podcast && v.state==RF_MEDIA_SESSION_INTERRUPTED) ?
         RF_MEDIA_PAUSE : RF_MEDIA_PLAY;

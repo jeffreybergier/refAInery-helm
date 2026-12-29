@@ -44,10 +44,10 @@ static void projection_and_order(RFStore *db)
   assert(rf_podcast_player_entry(db, A, &e) == RF_MEDIA_OK);
   assert(!strcmp(e.label.item.scope, "podcast") && e.bookmark_ms == 20 && e.duration_ms == 900);
   assert(!strcmp(e.label.channel, "Podcast label"));
-  assert(rf_podcast_player_next(db, D, &e) == RF_MEDIA_OK && !strcmp(e.label.item.id, A));
-  assert(rf_podcast_player_next(db, A, &e) == RF_MEDIA_OK && !strcmp(e.label.item.id, B));
-  assert(rf_podcast_player_next(db, B, &e) == RF_MEDIA_OK && !strcmp(e.label.item.id, C));
-  assert(rf_podcast_player_next(db, C, &e) == RF_MEDIA_EMPTY);
+  assert(rf_podcast_player_entry(db, D, &e) == RF_MEDIA_OK && !strcmp(e.label.item.id, D));
+  assert(rf_podcast_player_entry(db, B, &e) == RF_MEDIA_OK && !strcmp(e.label.item.id, B));
+  assert(rf_podcast_player_entry(db, C, &e) == RF_MEDIA_OK && e.bookmark_ms == 500);
+  assert(rf_podcast_player_entry(db, "missing", &e) == RF_MEDIA_EMPTY);
   assert(scalar(db, "SELECT count(*) FROM outbox") == 0); /* Metadata reads don't play. */
 
 }

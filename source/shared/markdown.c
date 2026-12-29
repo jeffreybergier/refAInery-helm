@@ -20,7 +20,8 @@ typedef struct {
   void *owner;
   int quote,level,depth,active,cell,images,image_start;
   unsigned ordinal[65];
-  int ordered[65],task;
+  int ordered[65];
+  RFMarkdownTask task;
   char marker[16];
   RFDocSpan style,stack[64];
 } Parser;
@@ -197,7 +198,7 @@ static int begin(Parser *p)
   RFBlock *b=blocks+d->nblocks++;
   *b=(RFBlock){.start=d->used,.first=d->nspans,.quote=p->quote,.level=p->level,.task=p->task};
   strcpy(b->marker,p->marker);
-  p->marker[0]=0; p->task=0; p->active=1;
+  p->marker[0]=0; p->task=RF_MD_NO_TASK; p->active=1;
   return 0;
 }
 
@@ -247,7 +248,7 @@ static int enter_block(MD_BLOCKTYPE t,void *detail,void *data)
   Parser *p=data;
   RFMarkdown *d=p->d;
   if (t<=MD_BLOCK_TABLE && finish(p)) return 1;
-  if (t==MD_BLOCK_P && p->level && !p->marker[0] && d->nblocks) {
+  if (t==MD_BLOCK_P && p->level && !p->task && !p->marker[0] && d->nblocks) {
     RFBlock *prior=d->blocks+d->nblocks-1;
     if (prior->level==p->level && prior->quote==p->quote &&
         !prior->code && !prior->heading && !prior->rule && !prior->cols) {
@@ -266,10 +267,9 @@ static int enter_block(MD_BLOCKTYPE t,void *detail,void *data)
       break;
     case MD_BLOCK_LI: {
       MD_BLOCK_LI_DETAIL *li=detail;
-      if (li->is_task) {
-        p->task=li->task_mark==' ' ? 1 : 2;
-        strcpy(p->marker,p->task==1 ? "☐" : "☑");
-      } else if (p->ordered[p->level])
+      if (li->is_task)
+        p->task=li->task_mark==' ' ? RF_MD_TASK_OPEN : RF_MD_TASK_DONE;
+      else if (p->ordered[p->level])
         snprintf(p->marker,sizeof p->marker,"%u.",p->ordinal[p->level]);
       else strcpy(p->marker,"•");
       p->ordinal[p->level]++;
@@ -307,7 +307,7 @@ static int leave_block(MD_BLOCKTYPE t,void *detail,void *data)
   if (t<=MD_BLOCK_TABLE && finish(p)) return 1;
   if (t==MD_BLOCK_QUOTE) p->quote--;
   if (t==MD_BLOCK_OL || t==MD_BLOCK_UL) p->level--;
-  if (t==MD_BLOCK_LI) { p->marker[0]=0; p->task=0; }
+  if (t==MD_BLOCK_LI) { p->marker[0]=0; p->task=RF_MD_NO_TASK; }
   if (t==MD_BLOCK_TABLE) { p->style.flags=0; p->cell=0; }
   return 0;
 }
@@ -600,7 +600,8 @@ static void start_block(Flow *f,RFBlock *b)
   RFMarkdown *d=f->d;
   int width=SDL_max(40,d->width-40);
   int indent=SDL_min(width/3,b->quote*9+b->level*24);
-  if (b->marker[0]) indent=SDL_max(indent,measure(f,b->marker,(int)strlen(b->marker),14,BOLD)+4);
+  if (b->task) indent=SDL_max(indent,RF_MD_TASK_ADVANCE+4);
+  else if (b->marker[0]) indent=SDL_max(indent,measure(f,b->marker,(int)strlen(b->marker),14,BOLD)+4);
   b->row=f->row=f->high=f->cell_row=d->rows;
   f->indent=f->left=f->x=indent; f->right=width; f->col=0;
   f->first=f->table_first=d->count; f->span=b->first; f->at=-1; f->carry=0;

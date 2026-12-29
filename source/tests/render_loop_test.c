@@ -264,6 +264,7 @@ static void check_podcast_routes(void)
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
 #include "reader_modal_test.h"
+#include "task_marker_test.h"
 #include "floor_load_test.h"
 #include "mess_load_test.h"
 
@@ -275,7 +276,8 @@ int main(int argc, char **argv)
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
   int reader_bench=argc==2 && !strcmp(argv[1],"--reader-benchmark");
   int modal_profile=argc==2 && !strcmp(argv[1],"--reader-modal-profile");
-  if (!reader_only && !reader_bench && !modal_profile) check_floor_load(profile);
+  int task_markers=argc==2 && !strcmp(argv[1],"--task-markers");
+  if (!reader_only && !reader_bench && !modal_profile && !task_markers) check_floor_load(profile);
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
   check_legacy_wait();
   check_native_cadence();
@@ -313,9 +315,13 @@ int main(int argc, char **argv)
   app->renderer = SDL_CreateRenderer(app->window, -1, SDL_RENDERER_SOFTWARE);
   CHECK(app->renderer);
   app->theme = &rf_after_hours;
-  if (reader_bench || modal_profile) {
+  if (!reader_bench && !modal_profile) {
+    check_task_markers(app);
+    check_task_marker_copy(app);
+  }
+  if (task_markers || reader_bench || modal_profile) {
     if (modal_profile) reader_modal_profile(app);
-    else reader_benchmark(app);
+    else if (reader_bench) reader_benchmark(app);
     SDL_DestroyRenderer(app->renderer);
     SDL_DestroyWindow(app->window);
     free(app);

@@ -22,7 +22,12 @@ struct RFMediaSession {
   struct { uint64_t serial; int previous; } presentation[3];
   RFMediaCommandKind pending_kind;
   int loaded, ready, wants_play, interrupted, played, started;
-  int64_t last_sample;
+  int64_t last_sample, seek_origin;
+  RFMediaPodcastOps podcast;
+  RFMediaObservation checkpoint;
+  RFMediaEntry successor;
+  RFMediaResult next_result;
+  int checkpoint_pending, pinned, advance, seek_end;
 };
 
 static _Atomic(uint64_t) last_id;
@@ -59,11 +64,33 @@ static int eligible(int64_t position, int64_t duration)
   return position < duration - duration / 10;
 }
 
-// @relation(RF-SW-MEDIA-HELM-027, scope=range_start, role=Implementation)
+// @relation(RF-SW-REC-POD-004, scope=range_start, role=Implementation)
+static int flush_checkpoint(RFMediaSession *s)
+{
+  if (!s->checkpoint_pending) return 1;
+  RFMediaResult r = s->advance && s->next_result < 0 ? s->next_result :
+      s->observe(s->context, &s->checkpoint);
+  if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) {
+    s->view.checkpoint_error = r < 0 ? r : RF_MEDIA_IO;
+    return 0;
+  }
+  s->view.checkpoint_error = RF_MEDIA_OK;
+  s->checkpoint_pending = 0;
+  return 1;
+}
+// @relation(RF-SW-REC-POD-004, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-027, RF-SW-REC-POD-004, scope=range_start, role=Implementation)
 static void observe(RFMediaSession *s, RFMediaObservationKind kind)
 {
   if (!s->observe || !s->view.entry || !s->played) return;
   RFMediaSessionView *v = &s->view;
+  if (v->podcast && kind != RF_MEDIA_OBS_COMPLETE) {
+    /* Unchanged lifecycle samples must not become new outbox operations.
+     * A seek back to the last checkpoint can still be a real move. */
+    int moved = kind == RF_MEDIA_OBS_SEEK && v->position_ms != s->seek_origin;
+    if (v->position_ms < 0 || (!moved && v->position_ms == s->last_sample)) return;
+  }
   RFMediaObservation o = {.kind = kind, .item = v->entry->label.item,
       .play_id = s->id, .sequence = ++s->sequence, .position_ms = v->position_ms,
       .duration_ms = v->duration_ms, .observed_unix_ms = -1};
@@ -72,18 +99,31 @@ static void observe(RFMediaSession *s, RFMediaObservationKind kind)
     o.observed_unix_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
   memcpy(o.basis, v->entry->viewing_basis, sizeof o.basis);
   if (kind == RF_MEDIA_OBS_COMPLETE) o.bookmark = RF_MEDIA_BOOKMARK_CLEAR;
-  else if (v->position_ms < 0 || v->duration_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
+  else if (v->position_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
+  else if (v->podcast) o.bookmark = RF_MEDIA_BOOKMARK_SET;
+  else if (v->duration_ms < 0) o.bookmark = RF_MEDIA_BOOKMARK_KEEP;
   else o.bookmark = eligible(v->position_ms, v->duration_ms) ?
       RF_MEDIA_BOOKMARK_SET : RF_MEDIA_BOOKMARK_CLEAR;
-  RFMediaResult result = s->observe(s->context, &o);
-  if (result != RF_MEDIA_OK && result != RF_MEDIA_PENDING) s->admission = result;
+  if (v->podcast) {
+    s->queue[0].bookmark_ms = kind == RF_MEDIA_OBS_COMPLETE ? 0 : o.position_ms;
+    /* An unsaved position can be replaced by a newer actual position or
+     * completion. Once admitted, only the durable outbox may retry it. */
+    s->checkpoint = o;
+    s->checkpoint_pending = 1;
+    (void)flush_checkpoint(s);
+  } else {
+    RFMediaResult result = s->observe(s->context, &o);
+    if (result != RF_MEDIA_OK && result != RF_MEDIA_PENDING) s->admission = result;
+  }
   s->last_sample = v->position_ms;
 }
-// @relation(RF-SW-MEDIA-HELM-027, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-027, RF-SW-REC-POD-004, scope=range_end)
 
 static void unload(RFMediaSession *s)
 {
   if (s->loaded) rf_media_player_unload(s->player, s->id);
+  if (s->pinned) s->podcast.pin(s->context, "");
+  s->pinned = s->seek_end = 0;
   s->loaded = s->ready = s->started = s->played = s->interrupted = 0;
   s->pending = 0;
   memset(s->presentation, 0, sizeof s->presentation);
@@ -101,9 +141,9 @@ static void publish(RFMediaSession *s)
   int position_known = v->position_ms >= 0;
   v->can_seek = s->ready && !s->interrupted && v->duration_ms > 0 && position_known;
   int navigable = !s->interrupted;
-  v->can_prev = navigable && (long_item ? v->can_seek && v->position_ms > 0 :
+  v->can_prev = navigable && (v->podcast || long_item ? v->can_seek && v->position_ms > 0 :
       v->index > 0 || (v->duration_ms >= 0 && v->can_seek && v->position_ms > RESTART_MS));
-  v->can_next = navigable && (long_item ? v->can_seek && v->position_ms < v->duration_ms :
+  v->can_next = navigable && (v->podcast || long_item ? v->can_seek && v->position_ms < v->duration_ms :
       v->index + 1 < v->count);
   RFMediaNow n = {.load_id = s->id, .label = v->entry->label, .position_ms = v->position_ms,
       .duration_ms = v->duration_ms, .rate = v->rate, .playing = v->state == RF_MEDIA_PLAYING,
@@ -135,7 +175,27 @@ static RFMediaResult preparation_failed(RFMediaSession *s, RFMediaResult r)
 }
 // @relation(RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-023, scope=range_end)
 
-// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, scope=range_start, role=Implementation)
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+static RFMediaResult prepare_podcast(RFMediaSession *s, int request)
+{
+  RFMediaEntry *e = &s->queue[0];
+  RFMediaCopy copy = {0};
+  RFMediaResult r = s->podcast.prepare(s->context, e, &copy, request);
+  if (r == RF_MEDIA_PENDING) { publish(s); return RF_MEDIA_OK; }
+  if (r != RF_MEDIA_OK) return fail(s, r);
+  e->copy = copy;
+  if (!valid(e) || strncmp(copy.mime, "audio/", 6)) return fail(s, RF_MEDIA_CORRUPT);
+  int64_t start = e->bookmark_ms > 0 ? e->bookmark_ms : 0;
+  if (e->duration_ms > 0 && start > e->duration_ms) start = e->duration_ms;
+  r = rf_media_player_load(s->player, s->id, &copy, start);
+  if (r != RF_MEDIA_OK && r != RF_MEDIA_PENDING) return preparation_failed(s, r);
+  s->loaded = 1;
+  publish(s);
+  return RF_MEDIA_OK;
+}
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, int play)
 {
   observe(s, RF_MEDIA_OBS_LEAVE);
@@ -152,6 +212,13 @@ static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, i
   v->rate = 1;
   v->error = RF_MEDIA_OK;
   v->state = RF_MEDIA_LOADING;
+  v->podcast = !strcmp(v->entry->label.item.scope, "podcast");
+  if (v->podcast) {
+    if (!resume) s->queue[0].bookmark_ms = 0;
+    s->podcast.pin(s->context, v->entry->label.item.id);
+    s->pinned = 1;
+    return prepare_podcast(s, 1);
+  }
   int64_t bookmark = v->entry->bookmark_ms;
   RFMediaResult r = rf_media_player_load(s->player, s->id, &v->entry->copy,
       resume && eligible(bookmark, v->entry->duration_ms) ? bookmark : 0);
@@ -160,7 +227,7 @@ static RFMediaResult select_entry(RFMediaSession *s, size_t index, int resume, i
   publish(s);
   return RF_MEDIA_OK;
 }
-// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-015, RF-SW-MEDIA-HELM-021, RF-SW-MEDIA-HELM-022, RF-SW-HELM-POD-003, scope=range_end)
 
 // @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, scope=range_start, role=Implementation)
 static int *presentation_flag(RFMediaSession *s, RFMediaCommandKind kind)
@@ -189,6 +256,10 @@ static RFMediaResult control(RFMediaSession *s, const RFMediaCommand *c)
   } else {
     s->pending = serial;
     s->pending_kind = c->kind;
+    if (s->view.podcast && c->kind == RF_MEDIA_SEEK) {
+      s->seek_origin = s->view.position_ms;
+      s->seek_end = c->position_ms >= s->view.duration_ms;
+    }
   }
   return RF_MEDIA_OK;
 }
@@ -231,23 +302,26 @@ static void stop(RFMediaSession *s)
 {
   observe(s, RF_MEDIA_OBS_STOP);
   unload(s);
-  s->wants_play = 0;
+  s->wants_play = s->advance = 0;
+  (void)flush_checkpoint(s);
   free(s->queue);
   s->queue = NULL;
   s->view = (RFMediaSessionView){.state = RF_MEDIA_IDLE, .position_ms = -1,
-      .duration_ms = -1, .rate = 1};
+      .duration_ms = -1, .rate = 1, .checkpoint_error = s->view.checkpoint_error};
   publish(s);
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 static RFMediaResult previous_next(RFMediaSession *s, int next)
 {
   RFMediaSessionView *v = &s->view;
   if (!(next ? v->can_next : v->can_prev)) return RF_MEDIA_EMPTY;
   int64_t target = 0;
-  if (v->duration_ms > SHORT_MS) {
-    int64_t p = v->position_ms;
-    target = next ? p + (v->duration_ms - p < 60000 ? v->duration_ms - p : 60000) :
-        (p > 30000 ? p - 30000 : 0);
+  if (v->podcast || v->duration_ms > SHORT_MS) {
+    int64_t p = v->position_ms, forward = v->podcast ? 30000 : 60000,
+        backward = v->podcast ? 15000 : 30000;
+    target = next ? p + (v->duration_ms - p < forward ? v->duration_ms - p : forward) :
+        (p > backward ? p - backward : 0);
   } else if (next || v->duration_ms < 0 || !v->can_seek || v->position_ms <= RESTART_MS) {
     return select_entry(s, next ? v->index + 1 : v->index - 1, 1, s->wants_play);
   }
@@ -266,7 +340,12 @@ RFMediaResult rf_media_session_command(RFMediaSession *s, const RFMediaCommand *
   RFMediaResult result;
   switch (c.kind) {
     case RF_MEDIA_PLAY:
-      if (!s->loaded) return select_entry(s, v->index, 0, 1);
+      if (v->podcast && (s->advance || (!s->loaded && s->pinned))) return RF_MEDIA_BUSY;
+      if (!s->loaded || (v->podcast && v->state == RF_MEDIA_SESSION_PAUSED &&
+          (s->seek_end || (v->duration_ms > 0 && v->position_ms >= v->duration_ms)))) {
+        if (v->podcast && !flush_checkpoint(s)) return v->checkpoint_error;
+        return select_entry(s, v->index, v->podcast && !s->loaded, 1);
+      }
       /* fall through */
     case RF_MEDIA_PAUSE: result = play_pause(s, c.kind); break;
     case RF_MEDIA_PREV: case RF_MEDIA_NEXT: return previous_next(s, c.kind == RF_MEDIA_NEXT);
@@ -276,15 +355,20 @@ RFMediaResult rf_media_session_command(RFMediaSession *s, const RFMediaCommand *
       result = control(s, &c);
       break;
     case RF_MEDIA_RATE:
+      if (v->podcast && (c.rate < .5 || c.rate > 3.)) return RF_MEDIA_INVALID;
       if (s->interrupted) return RF_MEDIA_BUSY;
       result = control(s, &c);
       break;
-    default: result = control(s, &c); break;
+    default:
+      if (v->podcast) return RF_MEDIA_UNSUPPORTED;
+      result = control(s, &c);
+      break;
   }
   if (result < 0 && result != RF_MEDIA_BUSY) v->error = result;
   publish(s);
   return result;
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 static void sample(RFMediaSessionView *v, const RFMediaPlayerEvent *e)
 {
@@ -292,10 +376,29 @@ static void sample(RFMediaSessionView *v, const RFMediaPlayerEvent *e)
   if (e->position_ms >= 0) v->position_ms = e->position_ms;
   if (v->duration_ms >= 0 && v->position_ms > v->duration_ms)
     v->position_ms = v->duration_ms;
-  if (isfinite(e->rate) && e->rate > 0) v->rate = e->rate;
+  if (isfinite(e->rate) && e->rate > 0 && (!v->podcast || (e->rate >= .5 && e->rate <= 3.)))
+    v->rate = e->rate;
 }
 
-// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, scope=range_start, role=Implementation)
+// @relation(RF-SW-HELM-POD-003, RF-SW-REC-POD-004, scope=range_start, role=Implementation)
+static void podcast_end(RFMediaSession *s)
+{
+  /* Read the successor before the completion intention removes this row
+   * from the optimistic queue. Do not skip a successor with missing bytes. */
+  s->advance = 1;
+  s->next_result = s->podcast.next(s->context, s->view.entry->label.item.id, &s->successor);
+  s->played = 1; /* A genuine end is also evidence for sub-sample episodes. */
+  observe(s, RF_MEDIA_OBS_COMPLETE);
+  unload(s);
+  s->view.state = RF_MEDIA_SESSION_COMPLETE;
+  s->wants_play = 0;
+  /* Start an admitted successor even when the platform has paused drawing.
+   * The regular UI poll handles pending bytes and failed outbox admissions. */
+  if (!s->checkpoint_pending && s->next_result >= 0) rf_media_session_update(s);
+}
+// @relation(RF-SW-HELM-POD-003, RF-SW-REC-POD-004, scope=range_end)
+
+// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 static void player_event(void *context, const RFMediaPlayerEvent *e)
 {
   RFMediaSession *s = context;
@@ -319,18 +422,32 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
   if (s->interrupted && e->kind != RF_MEDIA_INTERRUPTION_ENDED && e->kind != RF_MEDIA_FAILED)
     return;
   if (!s->interrupted && e->kind == RF_MEDIA_INTERRUPTION_ENDED) return;
+  RFMediaSessionView *v = &s->view;
+  int seeking = s->pending && s->pending_kind == RF_MEDIA_SEEK;
+  /* The browser can report a time update before acknowledging its seek. */
+  if (v->podcast && seeking && e->kind == RF_MEDIA_POSITION && !e->serial) return;
+  if (v->podcast && e->kind == RF_MEDIA_ENDED &&
+      (!s->started || !s->wants_play || v->state != RF_MEDIA_PLAYING || s->seek_end || seeking)) return;
   RFMediaCommandKind acknowledged = e->serial ? s->pending_kind : RF_MEDIA_START;
   if (e->serial) s->pending = 0;
-  RFMediaSessionView *v = &s->view;
-  sample(v, e);
+  if (!v->podcast || e->kind != RF_MEDIA_FAILED) sample(v, e);
   switch (e->kind) {
     case RF_MEDIA_READY:
       if (s->ready) break;
       s->ready = 1;
       v->state = RF_MEDIA_SESSION_PAUSED;
-      if (v->audio_only) control(s, &(RFMediaCommand){.kind = RF_MEDIA_AUDIO_ONLY, .enabled = 1});
-      if (v->fill) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FILL, .enabled = 1});
-      if (v->fullscreen) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FULLSCREEN, .enabled = 1});
+      if (v->podcast) {
+        (void)rf_media_player_control(s->player, s->id, ++s->serial,
+            &(RFMediaCommand){.kind = RF_MEDIA_AUDIO_ONLY, .enabled = 1});
+        if (v->duration_ms > 0 && v->position_ms >= v->duration_ms) {
+          s->seek_end = 1;
+          s->wants_play = 0;
+        }
+      } else {
+        if (v->audio_only) control(s, &(RFMediaCommand){.kind = RF_MEDIA_AUDIO_ONLY, .enabled = 1});
+        if (v->fill) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FILL, .enabled = 1});
+        if (v->fullscreen) control(s, &(RFMediaCommand){.kind = RF_MEDIA_FULLSCREEN, .enabled = 1});
+      }
       if (s->wants_play) request_play(s);
       break;
     case RF_MEDIA_STARTED:
@@ -344,10 +461,16 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
     case RF_MEDIA_POSITION:
       if (!s->played && s->started && e->position_ms >= 0) {
         s->played = 1;
-        observe(s, RF_MEDIA_OBS_PLAYED);
+        /* A first known position from a podcast seek needs just one checkpoint. */
+        if (!v->podcast || acknowledged != RF_MEDIA_SEEK) observe(s, RF_MEDIA_OBS_PLAYED);
       }
-      if (acknowledged == RF_MEDIA_SEEK && e->position_ms >= 0) observe(s, RF_MEDIA_OBS_SEEK);
-      else if (v->state == RF_MEDIA_PLAYING && e->position_ms >= 0 && s->last_sample >= 0 &&
+      if (acknowledged == RF_MEDIA_SEEK && e->position_ms >= 0) {
+        if (v->podcast) {
+          s->seek_end |= v->duration_ms > 0 && v->position_ms >= v->duration_ms;
+          if (s->seek_end && s->wants_play) (void)play_pause(s, RF_MEDIA_PAUSE);
+        }
+        observe(s, RF_MEDIA_OBS_SEEK);
+      } else if (v->state == RF_MEDIA_PLAYING && e->position_ms >= 0 && s->last_sample >= 0 &&
                v->position_ms >= s->last_sample && v->position_ms - s->last_sample >= TICK_MS)
         observe(s, RF_MEDIA_OBS_TICK);
       break;
@@ -369,6 +492,7 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
       else s->wants_play = 0;
       break;
     case RF_MEDIA_ENDED:
+      if (v->podcast) { podcast_end(s); break; }
       if (!s->started) { fail(s, RF_MEDIA_IO); return; }
       observe(s, RF_MEDIA_OBS_COMPLETE);
       unload(s);
@@ -388,7 +512,7 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
   }
   publish(s);
 }
-// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-026, RF-SW-MEDIA-HELM-027, RF-SW-HELM-POD-003, scope=range_end)
 
 RFMediaResult rf_media_session_open(RFMediaSession **out, RFMediaObserveFn observe_fn, void *ctx)
 {
@@ -410,17 +534,15 @@ void rf_media_session_local_failure(RFMediaSession *s, RFMediaLocalFailureFn fn)
   if (s) s->local_failure = fn;
 }
 
-RFMediaResult rf_media_session_start(RFMediaSession *s, const RFMediaEntry *entries,
+static RFMediaResult start_snapshot(RFMediaSession *s, const RFMediaEntry *entries,
     size_t count, size_t start, int resume)
 {
-  if (!s) return RF_MEDIA_INVALID;
-  if (!count) return RF_MEDIA_EMPTY;
-  if (!entries || start >= count || count > SIZE_MAX / sizeof *entries) return RF_MEDIA_INVALID;
-  for (size_t i = 0; i < count; ++i) if (!valid(&entries[i])) return RF_MEDIA_INVALID;
   RFMediaEntry *snapshot = malloc(count * sizeof *snapshot);
   if (!snapshot) return RF_MEDIA_NOMEM;
   memcpy(snapshot, entries, count * sizeof *snapshot);
   observe(s, RF_MEDIA_OBS_LEAVE);
+  if (!flush_checkpoint(s)) { free(snapshot); return s->view.checkpoint_error; }
+  s->advance = 0;
   unload(s);
   free(s->queue);
   s->queue = snapshot;
@@ -429,10 +551,54 @@ RFMediaResult rf_media_session_start(RFMediaSession *s, const RFMediaEntry *entr
   return select_entry(s, start, resume, 1);
 }
 
+RFMediaResult rf_media_session_start(RFMediaSession *s, const RFMediaEntry *entries,
+    size_t count, size_t start, int resume)
+{
+  if (!s) return RF_MEDIA_INVALID;
+  if (!count) return RF_MEDIA_EMPTY;
+  if (!entries || start >= count || count > SIZE_MAX / sizeof *entries) return RF_MEDIA_INVALID;
+  for (size_t i = 0; i < count; ++i)
+    if (!valid(&entries[i]) || !strcmp(entries[i].label.item.scope, "podcast")) return RF_MEDIA_INVALID;
+  return start_snapshot(s, entries, count, start, resume);
+}
+
+// @relation(RF-SW-HELM-POD-003, RF-SW-REC-POD-004, scope=range_start, role=Implementation)
+void rf_media_session_podcast(RFMediaSession *s, const RFMediaPodcastOps *ops)
+{
+  if (s && !s->view.entry && ops) s->podcast = *ops;
+}
+
+RFMediaResult rf_media_session_podcast_start(RFMediaSession *s, const RFMediaEntry *entry)
+{
+  if (!s || !entry || !s->podcast.prepare || !s->podcast.next || !s->podcast.pin ||
+      !key(&entry->label.item, 1) || strcmp(entry->label.item.scope, "podcast")) return RF_MEDIA_INVALID;
+  return start_snapshot(s, entry, 1, 0, 1);
+}
+
+void rf_media_session_update(RFMediaSession *s)
+{
+  if (!s) return;
+  if (s->advance && s->next_result < 0)
+    s->next_result = s->podcast.next(s->context, s->view.entry->label.item.id, &s->successor);
+  int admitted = flush_checkpoint(s);
+  if (s->advance && admitted && s->next_result >= 0) {
+    s->advance = 0;
+    if (s->next_result == RF_MEDIA_OK) {
+      /* A podcast session always has one owned entry. Preparing its successor
+       * through the cache also handles an offline miss without skipping it. */
+      s->queue[0] = s->successor;
+      (void)select_entry(s, 0, 1, 1);
+    }
+  } else if (s->pinned && !s->loaded && s->view.state == RF_MEDIA_LOADING) {
+    (void)prepare_podcast(s, 0);
+  }
+}
+// @relation(RF-SW-HELM-POD-003, RF-SW-REC-POD-004, scope=range_end)
+
 void rf_media_session_view(const RFMediaSession *s, RFMediaSessionView *out)
 {
   *out = s->view;
-  if (out->error == RF_MEDIA_OK) out->error = s->admission;
+  if (out->error == RF_MEDIA_OK) out->error = out->podcast ? out->checkpoint_error : s->admission;
 }
 
 // @relation(RF-SW-MEDIA-HELM-019, scope=range_start, role=Implementation)
@@ -443,6 +609,7 @@ void rf_media_session_surface(RFMediaSession *s, const RFMediaSurface *surface)
 
 void rf_media_session_foreground(RFMediaSession *s, int foreground)
 {
+  if (!foreground && s->view.podcast) observe(s, RF_MEDIA_OBS_LEAVE);
   rf_media_player_foreground(s->player, foreground);
 }
 // @relation(RF-SW-MEDIA-HELM-019, scope=range_end)

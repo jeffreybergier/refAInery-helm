@@ -97,5 +97,17 @@ RFMediaResult rf_media_disk_record_put(RFMediaDisk *, const char *id,
 RFMediaResult rf_media_disk_record_remove(RFMediaDisk *, const char *id);
 RFMediaResult rf_media_disk_records(RFMediaDisk *, RFMediaRecordFn, void *);
 void rf_media_disk_close(RFMediaDisk *);
+
+// @relation(RF-SW-HELM-POD-002, scope=range_start, role=Implementation)
+/* Worker-side platform observations. -1 means unknown/unsupported. */
+int rf_podcast_wifi(void);                  /* 0 not Wi-Fi, 1 Wi-Fi */
+int64_t rf_podcast_available(RFMediaDisk *); /* available bytes */
+int rf_podcast_persist(int request);         /* 0 denied, 1 granted; request=0 queries */
+/* podcast-stream uses the disk calls, but reserves at most 32 MiB in memory
+ * across pending and leased copies and is excluded from durable usage.
+ * Player release or profile close removes the copy from lookup. An existing
+ * decoder lease remains valid until released. */
+#define RF_PODCAST_STREAM_MAX (32u * 1024u * 1024u)
+// @relation(RF-SW-HELM-POD-002, scope=range_end)
 // @relation(RF-SW-MEDIA-HELM-000, scope=range_end)
 #endif

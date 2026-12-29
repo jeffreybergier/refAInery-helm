@@ -3,9 +3,14 @@
 
 #include "media_adapter.h"
 
-/* A successful background lookup pins an exact complete file by path.
+/* A successful background lookup pins an exact complete file or memory copy.
+ * Exactly one of path/memory is set; memory has copy.bytes bytes.
  * Release on either thread; filesystem cleanup runs off the caller thread. */
-typedef struct { const char *path; void *token; } RFMediaLease;
+typedef struct {
+  const char *path;
+  void *token;
+  const unsigned char *memory;
+} RFMediaLease;
 RFMediaResult rf_media_lease_acquire(const char *, const RFMediaCopy *, RFMediaLease *);
 void rf_media_lease_release(RFMediaLease *);
 

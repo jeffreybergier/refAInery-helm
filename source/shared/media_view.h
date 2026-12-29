@@ -1,6 +1,8 @@
 #ifndef RF_MEDIA_VIEW_H
 #define RF_MEDIA_VIEW_H
 #include "media_labels.h"
+#include "podcast_cache.h"
+#include "podcast_player.h"
 
 /* Private shared SDL presentation. The only worker writes are explicit
  * controls and session observations; preparing rows is a committed read. */
@@ -30,6 +32,7 @@ typedef struct RFMediaPane {
 
 static int go(App *,int);
 static void select_screen(App *);
+static void rec_invalidate(App *);
 
 static const char *media_connection(const App *app)
 {
@@ -43,10 +46,12 @@ static const char *media_connection(const App *app)
   }
 }
 
+// @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static const struct { RFDestination route; const char *title; } media_menu[]={
-  {LINK_REC_NEWS,"News"}, {LINK_REC_YOUTUBE,"YouTube"}, {LINK_REC_DOWNLOADS,"Downloads"},
-  {LINK_REC_HISTORY,"History"}, {LINK_REC_NOW,"Now Playing"}
+  {LINK_REC_NEWS,"News"}, {LINK_REC_PODCASTS,"Podcasts"}, {LINK_REC_YOUTUBE,"YouTube"},
+  {LINK_REC_DOWNLOADS,"Downloads"}, {LINK_REC_HISTORY,"History"}, {LINK_REC_NOW,"Now Playing"}
 };
+// @relation(RF-SW-HELM-POD-001, scope=range_end)
 static const struct { RFMediaTable table; const char *title; } media_downloads[]={
   {RF_MEDIA_REC_JOBS,"REC jobs"}, {RF_MEDIA_DEVICE_JOBS,"This Device jobs"},
   {RF_MEDIA_REC_COPIES,"On REC"}, {RF_MEDIA_DEVICE_COPIES,"On This Device"}
@@ -84,6 +89,12 @@ static void media_info(RFMediaPane *v,const char *title,const char *sub)
  * them. Never substitute app->writable for that operation-specific mask. */
 static unsigned media_grants(App *app)
 { return app->media_worker && !app->media_closing ? rf_media_worker_status(app->media_worker).actions : 0; }
+
+static int podcast_write_allowed(const App *app,unsigned grants)
+{
+  return app->networked && app->writable && app->sync.rec.state!=RF_UNAUTHORIZED &&
+    (grants&RF_MEDIA_ACTION_BIT(RF_MEDIA_SEND_OBSERVATION));
+}
 
 static int media_reclaims_unusable(const RFMediaRow *row,RFMediaAction action)
 {
@@ -191,12 +202,13 @@ static void media_invalidate(App *app)
   app->dirty=1;
 }
 
-// @relation(RF-SW-MEDIA-HELM-001, RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
+// @relation(RF-SW-MEDIA-HELM-001, RF-SW-MEDIA-HELM-006, RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static int media_open(App *app,RFDestination route,const RFMediaKey *key,RFMediaTable table,
     const RFMediaKey *playlist,const RFMediaKey *occurrence)
 {
   RFMediaPane *v=NULL;
-  if (route!=LINK_REC_NEWS) {
+  int feeds=route==LINK_REC_NEWS || route==LINK_REC_PODCASTS;
+  if (!feeds) {
     v=calloc(1,sizeof *v);
     if (!v) { media_notice(app,"Could not allocate media view"); return 0; }
     v->table=table;
@@ -210,7 +222,8 @@ static int media_open(App *app,RFDestination route,const RFMediaKey *key,RFMedia
   p->media=v;
   p->module=RF_REC;
   p->screen=LIST;
-  p->workspace=route==LINK_REC_NEWS ? REC_SOURCES : REC_MEDIA;
+  p->workspace=feeds ? REC_SOURCES : REC_MEDIA;
+  p->rec.podcast=route==LINK_REC_PODCASTS;
   p->media_route=route;
   snprintf(p->title,sizeof p->title,"%s",media_heading(route));
   select_screen(app);
@@ -256,7 +269,7 @@ static int media_link_continue(App *app)
   app->dirty=1;
   return 1; /* Preserve the requested address and show its safe state. */
 }
-// @relation(RF-SW-MEDIA-HELM-001, RF-SW-MEDIA-HELM-006, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-001, RF-SW-MEDIA-HELM-006, RF-SW-HELM-POD-001, scope=range_end)
 
 // @relation(RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-004, RF-SW-MEDIA-HELM-030, scope=range_start, role=Implementation)
 static void media_join_item(App *app,RFMediaTable table,RFMediaRow *r)
@@ -520,13 +533,17 @@ static void media_show_item(App *app,RFMediaPane *v,RFMediaTable table)
   }
 }
 
-// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_start, role=Implementation)
+// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 static void media_show_now(App *app,RFMediaPane *v)
 {
   RFMediaSessionView current={0};
   if (app->media_session) rf_media_session_view(app->media_session,&current);
   const RFMediaEntry *e=current.entry;
-  if (!e) { media_info(v,"Nothing playing",app->media_player_error<0 ? media_error(app->media_player_error) : NULL); return; }
+  if (!e) {
+    media_info(v,"Nothing playing",app->media_player_error<0 ? media_error(app->media_player_error) : NULL);
+    if (current.checkpoint_error<0) media_info(v,"Could not save playback yet","Retrying · Keep HELM open");
+    return;
+  }
   v->rows[0].entry.label=e->label;
   v->count=1;
   char position[32],remaining[32],line[128];
@@ -534,28 +551,37 @@ static void media_show_now(App *app,RFMediaPane *v)
   int64_t left=current.duration_ms>=0 && current.position_ms>=0 ?
     (current.duration_ms>current.position_ms ? current.duration_ms-current.position_ms : 0) : -1;
   media_time(remaining,sizeof remaining,left);
-  snprintf(line,sizeof line,"%s · %zu of %zu",media_playback(current.state),current.index+1,current.count);
-  media_line(v,MV_INFO,0,0,e->label.title[0] ? e->label.title : "Untitled media",line);
+  if (current.podcast) sqlite3_snprintf(sizeof line,line,"%s%s%!.27s",media_playback(current.state),
+    e->label.channel[0] ? " · " : "",e->label.channel);
+  else snprintf(line,sizeof line,"%s · %zu of %zu",media_playback(current.state),current.index+1,current.count);
+  media_line(v,MV_INFO,0,0,e->label.title[0] ? e->label.title : current.podcast ? "Untitled episode" : "Untitled media",line);
   if (current.state==RF_MEDIA_SESSION_FAILED) media_info(v,
     current.error==RF_MEDIA_DENIED ? "Playback needs a user action" : media_error(current.error),"Retry explicitly or stop");
-  else if (current.error==RF_MEDIA_DENIED && current.state==RF_MEDIA_SESSION_PAUSED && app->media_observation>=0)
+  else if (current.error==RF_MEDIA_DENIED && current.state==RF_MEDIA_SESSION_PAUSED &&
+      (current.podcast || app->media_observation>=0))
     media_info(v,"Playback needs a user action","Tap Play to start");
-  else if (current.error<0 && current.error!=app->media_observation)
+  else if (current.error<0 && current.error!=(current.podcast ? current.checkpoint_error : app->media_observation))
     media_info(v,"Playback command not applied",media_error(current.error));
-  if (app->media_observation<0) media_info(v,"REC progress not accepted",media_error(app->media_observation));
-  snprintf(line,sizeof line,"Elapsed %s · Remaining %s · %.2gx",position,remaining,current.rate);
+  if (current.podcast && current.checkpoint_error<0)
+    media_info(v,"Could not save playback yet","Retrying · Keep HELM open");
+  if (!current.podcast && app->media_observation<0)
+    media_info(v,"REC progress not accepted",media_error(app->media_observation));
+  snprintf(line,sizeof line,"Elapsed %s · Remaining %s · %gx",position,remaining,current.rate);
   media_line(v,current.can_seek ? MV_SEEK : MV_INFO,0,-1,line,NULL);
   if (current.state!=RF_MEDIA_LOADING)
     media_line(v,MV_TRANSPORT,current.state==RF_MEDIA_PLAYING ? RF_MEDIA_PAUSE : RF_MEDIA_PLAY,-1,
       current.state==RF_MEDIA_PLAYING ? "Pause" : current.state==RF_MEDIA_SESSION_COMPLETE ? "Replay" :
-      current.state==RF_MEDIA_SESSION_FAILED ? "Retry playback" : "Play",NULL);
+      current.state==RF_MEDIA_SESSION_FAILED ? "Retry playback" :
+      current.podcast && current.position_ms>0 && current.error!=RF_MEDIA_DENIED ? "Resume" : "Play",NULL);
   if (current.state==RF_MEDIA_SESSION_INTERRUPTED) media_line(v,MV_TRANSPORT,RF_MEDIA_PAUSE,-1,"Stay paused",NULL);
   media_line(v,MV_TRANSPORT,RF_MEDIA_STOP,-1,"Stop",NULL);
-  if (current.can_prev) media_line(v,MV_TRANSPORT,RF_MEDIA_PREV,-1,current.duration_ms>480000 ? "Back 30 seconds" : "Previous / restart",NULL);
-  if (current.can_next) media_line(v,MV_TRANSPORT,RF_MEDIA_NEXT,-1,current.duration_ms>480000 ? "Forward 60 seconds" : "Next",NULL);
+  if (current.can_prev) media_line(v,MV_TRANSPORT,RF_MEDIA_PREV,-1,current.podcast ? "Back 15 seconds" :
+    current.duration_ms>480000 ? "Back 30 seconds" : "Previous / restart",NULL);
+  if (current.can_next) media_line(v,MV_TRANSPORT,RF_MEDIA_NEXT,-1,current.podcast ? "Forward 30 seconds" :
+    current.duration_ms>480000 ? "Forward 60 seconds" : "Next",NULL);
   if (current.state!=RF_MEDIA_LOADING && current.state!=RF_MEDIA_SESSION_COMPLETE && current.state!=RF_MEDIA_SESSION_FAILED) {
-    media_line(v,MV_TRANSPORT,RF_MEDIA_RATE,-1,"Change speed", "0.75× → 1× → 1.25× → 1.5× → 2×");
-    if (!strncmp(e->copy.mime,"video/",6)) {
+    media_line(v,MV_TRANSPORT,RF_MEDIA_RATE,-1,"Change speed",current.podcast ? "0.5× to 3×" : "0.75× → 1× → 1.25× → 1.5× → 2×");
+    if (!current.podcast && !strncmp(e->copy.mime,"video/",6)) {
       media_line(v,MV_TRANSPORT,RF_MEDIA_AUDIO_ONLY,-1,current.audio_only ? "Show video" : "Audio Only",NULL);
       if (!current.audio_only) {
         media_line(v,MV_TRANSPORT,RF_MEDIA_FILL,-1,current.fill ? "Aspect Fit" : "Aspect Fill",NULL);
@@ -564,7 +590,7 @@ static void media_show_now(App *app,RFMediaPane *v)
     }
   }
 }
-// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-020, RF-SW-MEDIA-HELM-023, RF-SW-HELM-POD-003, scope=range_end)
 
 static void media_prepare(App *app)
 {
@@ -668,6 +694,7 @@ static void media_draw(App *app,Pane *p,int row,int x,int y,int width,RFState st
   }
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
 static void media_indicator(App *app,RFControls *pass)
 {
   if (!media_bar_height(app)) return;
@@ -675,10 +702,17 @@ static void media_indicator(App *app,RFControls *pass)
   char title[256];
   if (app->media_session) rf_media_session_view(app->media_session,&v);
   if (!v.entry) return;
-  sqlite3_snprintf(sizeof title,title,"%s · %!.43s",media_playback(v.state),v.entry->label.title[0] ? v.entry->label.title : "Now Playing");
+  const char *label=v.entry->label.title[0] ? v.entry->label.title : "Now Playing";
+  if (v.podcast) {
+    char position[32],duration[32];
+    media_time(position,sizeof position,v.position_ms);
+    media_time(duration,sizeof duration,v.duration_ms);
+    sqlite3_snprintf(sizeof title,title,"%s · %s/%s · %!.27s",media_playback(v.state),position,duration,label);
+  } else sqlite3_snprintf(sizeof title,title,"%s · %!.43s",media_playback(v.state),label);
   int y=app->pane->screen==HOME ? (app->height<560 ? 65 : 100) : NAV_BAR_H;
   rf_button(pass,ELEM_MEDIA_NOW,(SDL_Rect){12,y+2,app->width-24,30},title);
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 
 static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
 {
@@ -740,6 +774,59 @@ static void media_command(App *app,RFMediaCommand command)
   if (result!=RF_MEDIA_OK && result!=RF_MEDIA_PENDING) media_notice(app,media_error(result));
 }
 
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+static void podcast_play(App *app,const char *id)
+{
+  if (!app->media_session) { media_notice(app,"Podcast playback unavailable"); return; }
+  RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  if (v.podcast && v.entry && !strcmp(v.entry->label.item.id,id)) {
+    if (v.state==RF_MEDIA_SESSION_PAUSED || v.state==RF_MEDIA_SESSION_FAILED || v.state==RF_MEDIA_SESSION_COMPLETE)
+      media_command(app,(RFMediaCommand){.kind=RF_MEDIA_PLAY});
+  } else {
+    RFMediaEntry entry;
+    RFMediaResult result=rf_podcast_player_entry(&app->store,id,&entry);
+    if (result!=RF_MEDIA_OK) { media_notice(app,"Episode unavailable"); return; }
+    result=rf_media_session_podcast_start(app->media_session,&entry);
+    rf_media_session_view(app->media_session,&v);
+    if (result!=RF_MEDIA_OK && !(v.podcast && v.state==RF_MEDIA_SESSION_FAILED &&
+        v.entry && !strcmp(v.entry->label.item.id,id))) {
+      media_notice(app,media_error(result));
+      return;
+    }
+  }
+  media_invalidate(app);
+  (void)media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL);
+}
+
+static RFMediaResult media_podcast_prepare(void *context,const RFMediaEntry *e,RFMediaCopy *out,int request)
+{
+  App *app=context;
+  if (app->sync.rec.state==RF_UNAUTHORIZED || app->media_status.read_denied) return RF_MEDIA_DENIED;
+  const char *id=e->label.item.id;
+  int copied=rf_podcast_copy(&app->store,id,out);
+  if (copied==1) return RF_MEDIA_OK;
+  if (request) {
+    /* The local request is not a NOC mutation. The worker may fetch retained
+     * audio via GET with read access; only NOC write access allows POST Play. */
+    return rf_podcast_request(&app->store,id,1) ? RF_MEDIA_PENDING : RF_MEDIA_MISSING;
+  }
+  return copied<0 ? RF_MEDIA_MISSING : RF_MEDIA_PENDING;
+}
+
+static RFMediaResult media_podcast_next(void *context,const char *id,RFMediaEntry *out)
+{
+  App *app=context;
+  return rf_podcast_player_next(&app->store,id,out);
+}
+
+static void media_podcast_pin(void *context,const char *id)
+{
+  App *app=context;
+  rf_podcast_pin(&app->store,id);
+}
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
+
 static void media_transport(App *app,RFMediaCommandKind kind)
 {
   if (!app->media_session) return;
@@ -748,8 +835,11 @@ static void media_transport(App *app,RFMediaCommandKind kind)
   if (!current.entry) return;
   RFMediaCommand c={.kind=kind};
   switch (kind) {
-    case RF_MEDIA_RATE: c.rate=current.rate<1. ? 1. : current.rate<1.25 ? 1.25 :
-      current.rate<1.5 ? 1.5 : current.rate<2. ? 2. : 0.75; break;
+    case RF_MEDIA_RATE:
+      if (current.podcast) c.rate=current.rate<3. ? (floor(current.rate*4)+1)/4 : .5;
+      else c.rate=current.rate<1. ? 1. : current.rate<1.25 ? 1.25 :
+        current.rate<1.5 ? 1.5 : current.rate<2. ? 2. : 0.75;
+      break;
     case RF_MEDIA_AUDIO_ONLY: c.enabled=!current.audio_only; break;
     case RF_MEDIA_FILL: c.enabled=!current.fill; break;
     case RF_MEDIA_FULLSCREEN: c.enabled=!current.fullscreen; break;
@@ -828,10 +918,16 @@ static void media_activate(App *app,int id)
   }
 }
 
-// @relation(RF-SW-MEDIA-HELM-019, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-027, scope=range_start, role=Implementation)
+// @relation(RF-SW-MEDIA-HELM-019, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-027, RF-SW-REC-POD-004, scope=range_start, role=Implementation)
 static RFMediaResult media_observe(void *context,const RFMediaObservation *observation)
 {
   App *app=context;
+  if (!strcmp(observation->item.scope,"podcast")) {
+    if (!podcast_write_allowed(app,media_grants(app))) return RF_MEDIA_OK;
+    RFMediaResult result=rf_podcast_player_intent(&app->store,1,observation);
+    if (result==RF_MEDIA_OK && observation->kind==RF_MEDIA_OBS_COMPLETE) rec_invalidate(app);
+    return result;
+  }
   if (!app->media_worker || !(media_grants(app)&RF_MEDIA_ACTION_BIT(RF_MEDIA_SEND_OBSERVATION))) return RF_MEDIA_OK;
   RFMediaObservation captured=*observation;
   rf_media_worker_capture_view(app->media_store,&captured);
@@ -877,6 +973,8 @@ static void media_start(App *app)
   if (app->media_mounted) {
     app->media_player_error=rf_media_session_open(&app->media_session,media_observe,app);
     rf_media_session_local_failure(app->media_session,media_local_failure);
+    rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
+      .prepare=media_podcast_prepare,.next=media_podcast_next,.pin=media_podcast_pin});
   }
   app->media_foreground=1;
   app->media_last_pump=SDL_GetTicks();
@@ -959,6 +1057,7 @@ static void media_update(App *app)
     if (!app->background) media_art_take(app);
   }
   if (!app->media_session) return;
+  rf_media_session_update(app->media_session);
   RFMediaSessionView current={0};
   RFMediaKey empty={0};
   rf_media_session_view(app->media_session,&current);
@@ -970,7 +1069,7 @@ static void media_update(App *app)
   int video=current.entry && !strncmp(current.entry->copy.mime,"video/",6) &&
     !current.audio_only && current.state!=RF_MEDIA_SESSION_FAILED;
   unsigned flags=(unsigned)(!!current.can_prev | (!!current.can_next<<1) | (!!current.can_seek<<2) |
-    (!!current.audio_only<<3) | (!!current.fullscreen<<4) | (!!current.fill<<5));
+    (!!current.audio_only<<3) | (!!current.fullscreen<<4) | (!!current.fill<<5) | ((current.checkpoint_error<0)<<6));
   if (app->media_state!=current.state || app->media_time!=current.position_ms || app->media_rate!=current.rate ||
       app->media_duration!=current.duration_ms || app->media_flags!=flags || app->media_video!=video ||
       app->media_session_error!=current.error ||
@@ -1016,5 +1115,5 @@ static int media_drain(App *app)
   media_forget_art(app);
   return 1;
 }
-// @relation(RF-SW-MEDIA-HELM-019, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-027, scope=range_end)
+// @relation(RF-SW-MEDIA-HELM-019, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-027, RF-SW-REC-POD-004, scope=range_end)
 #endif

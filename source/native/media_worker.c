@@ -18,6 +18,12 @@
 typedef struct { RFMediaRequest request; uint64_t ticket; RFMediaResult local_failure; } Mail;
 typedef struct { uint64_t play, sequence; RFMediaKey item; char wire[37], basis[RF_MEDIA_ID_CAP]; } Play;
 
+#ifdef RF_HELM_MEDIA
+static void uuid(char out[37]);
+static int due(uint32_t now,uint32_t at);
+#include "podcast_cache.inc"
+#endif
+
 struct RFMediaWorker {
   SDL_Thread *thread;
   SDL_mutex *mutex;
@@ -51,6 +57,10 @@ typedef struct {
   uint32_t catalog_at, work_at;
   char last_device[RF_MEDIA_ID_CAP];
   int need_catalog, read_denied;
+#ifdef RF_HELM_MEDIA
+  PodCache podcasts;
+  unsigned podcast_turn;
+#endif
 } Engine;
 
 static int active(RFMediaWorker *w)
@@ -634,7 +644,7 @@ static void idle(RFMediaWorker *w,uint32_t ms)
   SDL_UnlockMutex(w->mutex);
 }
 
-static void remote_step(Engine *e)
+static void remote_step(Engine *e,int skip_idle)
 {
   uint32_t now=SDL_GetTicks();
   if (due(now,e->catalog_at) || e->need_catalog) {
@@ -643,13 +653,16 @@ static void remote_step(Engine *e)
     e->work_at=SDL_GetTicks();
     return;
   }
-  if (e->connection!=RF_MEDIA_CURRENT || !due(now,e->work_at)) { idle(e->owner,80); return; }
+  if (e->connection!=RF_MEDIA_CURRENT || !due(now,e->work_at)) {
+    if (!skip_idle) idle(e->owner,80);
+    return;
+  }
   RFMediaLane *lane=&e->lane;
   RFMediaResult r=compact(e,0);
   if (r!=RF_MEDIA_OK) { status(e,r); e->work_at=now+1200u; return; }
   RFMediaRecord *cmd=lane->can_write ? next_command(e) : NULL;
   RFMediaRecord *device=cmd ? NULL : next_device(e);
-  if (!cmd && !device) { idle(e->owner,200); return; }
+  if (!cmd && !device) { if (!skip_idle) idle(e->owner,200); return; }
   if (cmd) r=settle(e,cmd);
   else {
     strcpy(e->last_device,device->value.order);
@@ -736,6 +749,11 @@ static int thread_main(void *context)
     }
     if (have_mail) {
       RFMediaOutcome out={0};
+#ifdef RF_HELM_MEDIA
+      if (init==RF_MEDIA_OK && mail.local_failure && !strcmp(mail.request.copy.item.scope,"podcast"))
+        out.result=pod_invalidate(&e->podcasts,&e->lane,&mail.request.copy,mail.local_failure);
+      else
+#endif
       out.result=init!=RF_MEDIA_OK ? init : mail.local_failure ?
         rf_media_device_invalidate(&e->lane,&mail.request.copy,mail.local_failure) : admit(e,&mail,out.intent);
       if (init==RF_MEDIA_OK && (mail.local_failure || (RF_MEDIA_ACTION_BIT(mail.request.action)&LOCAL_ACTIONS))) {
@@ -760,10 +778,30 @@ static int thread_main(void *context)
       w->rgba=pixels; w->width=width; w->height=height; w->art_result=r; w->art_state=3;
       SDL_UnlockMutex(w->mutex);
     }
-    if (init==RF_MEDIA_OK && active(w)) remote_step(e);
+    int skip_idle=0;
+#ifdef RF_HELM_MEDIA
+    // @relation(RF-SW-HELM-POD-002, RF-SW-REC-POD-002, scope=range_start, role=Implementation)
+    if (init==RF_MEDIA_OK) {
+      int turn=!e->podcast_turn && e->connection!=RF_MEDIA_CONNECTING;
+      skip_idle=(int)e->podcast_turn;
+      e->podcast_turn=0;
+      int worked=pod_tick(&e->podcasts,&e->lane,active(w),turn,e->read_denied,reconcile);
+      if (e->podcasts.changed) {
+        SDL_LockMutex(w->mutex);
+        ++w->status.revision;
+        SDL_UnlockMutex(w->mutex);
+      }
+      if (worked && turn && active(w)) { e->podcast_turn=1; continue; }
+    }
+    // @relation(RF-SW-HELM-POD-002, RF-SW-REC-POD-002, scope=range_end)
+#endif
+    if (init==RF_MEDIA_OK && active(w)) remote_step(e,skip_idle);
   }
   if (e) {
     RFMediaLane *lane=&e->lane;
+#ifdef RF_HELM_MEDIA
+    if (e->podcasts.schema) pod_stop(&e->podcasts,lane);
+#endif
     while (lane->records) { RFMediaRecord *r=lane->records; lane->records=r->next; free(r); }
     if (lane->store) rf_media_store_close(lane->store);
     if (lane->db.db) rf_store_close(&lane->db);
@@ -877,7 +915,16 @@ RFMediaResult rf_media_worker_local_failure(RFMediaWorker *w,const RFMediaCopy *
   RFMediaRequest request={0};
   if (!w || !copy || (reason!=RF_MEDIA_MISSING && reason!=RF_MEDIA_CORRUPT)) return RF_MEDIA_INVALID;
   request.copy=*copy;
-  if (!request_valid(&request) || !rf_media_wire_copy(copy)) return RF_MEDIA_INVALID;
+  if (!request_valid(&request)) return RF_MEDIA_INVALID;
+#ifdef RF_HELM_MEDIA
+  if (!strcmp(copy->item.scope,"podcast")) {
+    if (!pod_key(copy->item.id) || !pod_key(copy->representation.id) || !pod_key(copy->revision) ||
+        !pod_mime(copy->mime) || !copy->bytes || copy->bytes>POD_MAX ||
+        (strcmp(copy->representation.scope,"podcast") &&
+          (strcmp(copy->representation.scope,"podcast-stream") || copy->bytes>POD_STREAM_MAX))) return RF_MEDIA_INVALID;
+  } else
+#endif
+  if (!rf_media_wire_copy(copy)) return RF_MEDIA_INVALID;
   return enqueue(w,&request,NULL,reason);
 }
 

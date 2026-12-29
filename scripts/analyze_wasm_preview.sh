@@ -6,6 +6,7 @@ sqlite="$src/sqlite-amalgamation-3430200"
 for source in source/shared/main.c source/shared/ui.c source/shared/store.c source/shared/viewport.c \
   source/shared/listview.c source/shared/theme.c source/shared/markdown.c source/shared/text_canvas.c \
   source/shared/media_session.c source/shared/media_store.c source/native/noc_worker.c \
+  source/native/noc_sync.c source/native/noc_outbox.c \
   source/native/media_worker.c source/native/media_wire.c source/native/media_catalog.c source/native/media_device.c; do
   unit=$(basename "$source" .c)
   clang --analyze --target=wasm32-unknown-emscripten --sysroot="$sysroot" \

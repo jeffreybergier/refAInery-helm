@@ -22,6 +22,13 @@ static int navigation_url(const Pane *p,char *url)
       return rf_route_format(&r,url);
     }
 #endif
+    if (p->rec.podcast) {
+      r.kind=p->workspace==REC_SOURCES ? LINK_REC_PODCASTS :
+        p->workspace==REC_POD_SETTINGS ? LINK_REC_POD_SETTINGS :
+        p->workspace==REC_ITEMS ? LINK_REC_POD_SCOPE : LINK_REC_EPISODE;
+      strcpy(r.id[0],p->thread);
+      return rf_route_format(&r,url);
+    }
     r.kind=p->workspace==REC_SOURCES ?
 #ifdef RF_HELM_MEDIA
       LINK_REC_NEWS :
@@ -197,11 +204,12 @@ static int navigation_start(App *app,const RFRoute *r)
       }
       return media_link_start(app,r);
     }
-    if (r->kind!=LINK_REC && !media_open(app,LINK_REC_NEWS,NULL,RF_MEDIA_ITEMS,NULL,NULL)) return -1;
-    if (r->kind==LINK_REC_NEWS) return 1;
+    if (r->kind!=LINK_REC && !media_open(app,rf_route_podcast(r->kind) ? LINK_REC_PODCASTS : LINK_REC_NEWS,
+        NULL,RF_MEDIA_ITEMS,NULL,NULL)) return -1;
+    if (r->kind==LINK_REC_NEWS || r->kind==LINK_REC_PODCASTS) return 1;
 #else
     if (r->kind==LINK_REC_NEWS) return 1;
-    if (rf_route_media(r->kind)) return -1;
+    if (rf_route_media(r->kind) || rf_route_podcast(r->kind)) return -1;
 #endif
     return r->kind==LINK_REC ? 1 : 0;
   }
@@ -218,34 +226,53 @@ static int navigation_start(App *app,const RFRoute *r)
   return 0;
 }
 
+// @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
+static int navigation_rec(App *app,const RFRoute *r)
+{
+  int podcast=rf_route_podcast(r->kind), reader=r->kind==LINK_ARTICLE || r->kind==LINK_REC_EPISODE;
+  const char *id=r->kind==LINK_REC_POD_SETTINGS ? "settings" : r->id[0];
+  if (app->sync.rec.state==RF_UNAUTHORIZED) return -1;
+  const char *title=podcast ? rec_podcast_title(id) : !strcmp(id,"all") ? "All articles" :
+    !strcmp(id,"unread") ? "Unread" : !strcmp(id,"history") ? "History" : NULL;
+  if (!reader && title) return rec_open(app,id,title,0,0) ? 1 : -1;
+  if (!rf_rec_id(id)) return -1;
+
+  const char *lookup;
+  if (reader) lookup=podcast ?
+    "SELECT h.active FROM rec_visible i JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.known=1 WHERE i.id=?1" :
+    "SELECT active FROM rec_visible WHERE id=?1 AND (active=1 OR source IN (SELECT id FROM rec_news_known WHERE stage=0))";
+  else lookup=podcast ?
+    "SELECT title FROM rec_shows WHERE stage=0 AND active=1 AND id=?1 "
+      "UNION ALL SELECT title FROM rec_show_folders WHERE stage=0 AND id=?1 LIMIT 1" :
+    "SELECT title FROM rec_sources WHERE stage=0 AND active=1 AND id=?1 "
+      "UNION ALL SELECT title FROM rec_folders WHERE stage=0 AND id=?1 LIMIT 1";
+  sqlite3_stmt *s=rec_query(&app->store,lookup,id);
+  int found=s && sqlite3_step(s)==SQLITE_ROW;
+  char name[RF_TITLE_SIZE]="";
+  int active=0;
+  if (found) {
+    if (reader) active=sqlite3_column_int(s,0);
+    else sqlite3_snprintf(sizeof name,name,"%!.128s",rec_column(s,0));
+  }
+  sqlite3_finalize(s);
+  if (!found) return !app->sync.rec_absent && app->sync.rec.state==RF_CONNECTING ? 0 : -1;
+  if (!reader) return rec_open(app,id,name,0,0) ? 1 : -1;
+  if (!rec_open(app,active ? "all" : "history",active ? (podcast ? "All episodes" : "All articles") : "History",0,0)) return -1;
+  Pane *list=app->pane;
+  int row=rec_collection_position(&app->store,list->thread,id,podcast);
+  list->lv.pos=RF_CELL_HEIGHT*(double)SDL_max(0,row);
+  rec_prepare(app);
+  return rec_open(app,id,podcast ? "Episode notes" : "Article",1,0) ? 1 : -1;
+}
+// @relation(RF-SW-HELM-POD-001, scope=range_end)
+
 static int navigation_continue(App *app,const RFRoute *r)
 {
 #ifdef RF_HELM_MEDIA
   if (rf_route_media(r->kind)) return media_link_continue(app);
 #endif
-  if (r->kind==LINK_REC_SCOPE || r->kind==LINK_ARTICLE) {
-    const char *id=r->id[0];
-    if (app->sync.rec_absent) return -1;
-    int article=r->kind==LINK_ARTICLE;
-    int builtin=!strcmp(id,"all") || !strcmp(id,"history") || !strcmp(id,"unread");
-    if ((article || !builtin) && (strlen(id)!=64 || strspn(id,"0123456789abcdef")!=64)) return -1;
-    if (!article && builtin) return rec_open(app,id,id,0,0) ? 1 : -1;
-    sqlite3_stmt *s=rec_query(&app->store,article ? "SELECT active FROM rec_visible WHERE id=?1" :
-      "SELECT title FROM rec_sources WHERE stage=0 AND active=1 AND id=?1 UNION ALL SELECT title FROM rec_folders WHERE stage=0 AND id=?1 LIMIT 1",id);
-    int found=s && sqlite3_step(s)==SQLITE_ROW;
-    char name[RF_TITLE_SIZE]="";
-    int active=0;
-    if (found) {
-      if (article) active=sqlite3_column_int(s,0);
-      else sqlite3_snprintf(sizeof name,name,"%s",rec_column(s,0));
-    }
-    sqlite3_finalize(s);
-    if (!found) return app->sync.rec.state==RF_CONNECTING ? 0 : -1;
-    if (!article) return rec_open(app,id,name,0,0) ? 1 : -1;
-    if (!rec_open(app,active ? "all" : "history",active ? "All articles" : "History",0,0)) return -1;
-    app->pane->lv.pos=60.0*rec_position(&app->store,app->pane->thread,id);
-    return rec_open(app,id,"Article",1,0) ? 1 : -1;
-  }
+  if (r->kind==LINK_REC_SCOPE || r->kind==LINK_ARTICLE || rf_route_podcast(r->kind))
+    return navigation_rec(app,r);
   if (r->kind>=LINK_MAIL && r->kind<LINK_FLOOR) return navigation_mail(app,r);
   int result=rf_noc_link_result(app->noc);
   if (result<=0) return result;

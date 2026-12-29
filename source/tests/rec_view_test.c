@@ -20,6 +20,10 @@ int capture_mail(RFNocWorker *worker,const RFMailQuery *query)
 #define SRC "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define CHILD "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 #define ITEM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+#define EP2 "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+#define SHOW "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+#define AUDIO "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+#define POD_CHILD "abababababababababababababababababababababababababababababababab"
 /* Check the section boundary even when the first feed starts a new window.
  * Measure actual painted pixels: the raster may be wider than the digits. */
 static int count_edge(App *a,int row,int divider)
@@ -115,6 +119,125 @@ static void check_floor_preview(App *a)
   assert(!rf_store_rollback(&a->store));
 }
 
+// @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
+static void check_podcasts(App *a)
+{
+  assert(!sqlite3_exec(a->store.db,
+    "INSERT INTO rec_shows VALUES(0,'" SRC "','Shared show',1,1),(0,'" SHOW "','Podcast only',1,1);"
+    "INSERT INTO rec_show_folders VALUES(0,'" SRC "','pod-parent','Shows',''),(0,'" SHOW "','pod-parent','Shows',''),"
+      "(0,'" SRC "','" POD_CHILD "','Nested','pod-parent'),(0,'" SHOW "','" POD_CHILD "','Nested','pod-parent');"
+    "INSERT INTO rec_sources VALUES(0,'" SHOW "','Podcast only',0,0,0);"
+    "INSERT INTO rec_items VALUES(0,'" EP2 "','" SHOW "',300,'Second episode','','','','full','ref',0);"
+    "INSERT INTO rec_pod_state VALUES(0,'configured',7);"
+    "INSERT INTO rec_podcasts VALUES(0,'" ITEM "','" AUDIO "','audio/mpeg',100,60000,'',0,0,0,0,1,15000,200,0,2),"
+      "(0,'" EP2 "','','',0,0,'',0,0,0,0,0,0,0,0,1);"
+    "INSERT INTO rec_pod_order VALUES(0,'" ITEM "',2),(0,'" EP2 "',1);",NULL,NULL,NULL));
+  assert(rec_count(&a->store,"history")==0); /* No Podcast-only entry in News. */
+  assert(rec_collection_count(&a->store,"unplayed",1)==5002);
+  assert(rec_collection_count(&a->store,"pod-parent",1)==5002); /* Distinct across placements. */
+  assert(rec_collection_count(&a->store,"in-progress",1)==1);
+  assert(rec_collection_count(&a->store,"downloaded",1)==0); /* Worker tables need not exist yet. */
+  assert(!sqlite3_exec(a->store.db,
+    "CREATE TABLE podcast_files(id TEXT PRIMARY KEY,ref,version,mime,bytes,received,state,error);"
+    "CREATE TABLE podcast_settings(singleton INTEGER PRIMARY KEY,allow_other,wifi,usage,available,persisted,error);"
+    "INSERT INTO podcast_settings VALUES(1,0,-1,123,456,0,'Storage pressure');"
+    "INSERT INTO podcast_files VALUES('" ITEM "','" AUDIO "','v','audio/mpeg',100,100,'ready',''),"
+    "('" EP2 "','old','v','audio/mpeg',100,100,'ready','');",NULL,NULL,NULL));
+  assert(rec_collection_count(&a->store,"downloaded",1)==1); /* Obsolete representations are not playable. */
+  RFRecRow rows[3];
+  assert(rec_collection_fetch(&a->store,rows,3,"",7,(RFRecSeek){0},1)==3);
+  assert(rows[0].role==REC_SETTINGS && !strcmp(rows[2].title,"Shows / Nested") && rows[2].unread==5002);
+  assert(rec_collection_fetch(&a->store,rows,3,"",10,(RFRecSeek){0},1)==2);
+  assert(rows[0].divider && rows[0].role==REC_FEED && !rows[1].divider);
+  char path[256];
+  assert(rf_media_request_path(path,sizeof path,ITEM,"podart:" AUDIO,-1));
+  assert(!strcmp(path,"/api/rec/media?id=" ITEM "&asset=" AUDIO));
+  assert(!rf_media_request_path(path,sizeof path,ITEM,"podart:https://example.invalid/a",-1));
+  assert(!rf_media_request_path(path,sizeof path,ITEM,"podart:" AUDIO,0));
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2);
+  assert(!strcmp(rows[0].id,EP2) && !strcmp(rows[1].id,ITEM));
+  assert(rows[0].episode.file==POD_NO_AUDIO && rows[1].episode.position==15000 && rows[1].episode.file==POD_READY);
+  RFRecSeek seek={.direction=-1,.stamp=rows[1].order,.tie=rows[1].tie};
+  strcpy(seek.id,rows[1].id);
+  assert(rec_collection_fetch(&a->store,rows,2,"up-next",0,seek,1)==2 && !strcmp(rows[0].id,EP2));
+  assert(rec_collection_fetch(&a->store,rows,3,"all",0,(RFRecSeek){0},1)==3);
+  assert(!strcmp(rows[0].id,EP2));
+  assert(!sqlite3_exec(a->store.db,"UPDATE rec_items SET read=1 WHERE id='" EP2 "'",NULL,NULL,NULL));
+  assert(rec_collection_count(&a->store,"unplayed",1)==5001);
+  assert(rec_collection_count(&a->store,"played",1)==1); /* Shared read state. */
+  assert(rec_collection_count(&a->store,"history",1)==1); /* Marked read, not listened. */
+  assert(rec_collection_position(&a->store,"unplayed",EP2,1)==-1);
+
+#ifdef RF_HELM_MEDIA
+  assert(go(a,HOME)); select_screen(a);
+  RFRoute route;
+  assert(rf_route_parse("/rec/podcasts/items/" ITEM,&route));
+  assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
+  Pane *notes=a->pane;
+  int queued,unknown,failed;
+  assert(notes->rec.podcast && notes->rec.loaded && !notes->rec.seen && !notes->rec.automatic);
+  assert(notes->rec.episode.file==POD_CHECKING); /* Index-only rows are not playable copies. */
+  char url[RF_URL_SIZE];
+  assert(navigation_url(notes,url) && !strcmp(url,"/rec/podcasts/items/" ITEM));
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  activate_control(a,ELEM_BACK);
+  assert(a->pane->rec.podcast && !strcmp(a->pane->thread,"all"));
+  a->pane->lv.pos=60.0*rec_collection_position(&a->store,"all",ITEM,1);
+  prepare_rows(a);
+  int rank=rec_collection_position(&a->store,"all",ITEM,1);
+  activate_control(a,ELEM_ROWS+rank); /* Open notes with an explicit tap. */
+  assert(a->pane->workspace==REC_READER && !a->pane->rec.seen);
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  a->writable=0;
+  activate_control(a,ELEM_REC_READ);
+  activate_control(a,ELEM_POD_QUEUE);
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  a->writable=1;
+  assert(!sqlite3_exec(a->store.db,"UPDATE rec_pod_state SET version=8",NULL,NULL,NULL));
+  activate_control(a,ELEM_POD_UP); /* Reject a move from the stale version-7 pane. */
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,EP2));
+  assert(rf_store_outbox_counts(&a->store,&queued,&unknown,&failed)==SQLITE_OK && queued==2);
+  prepare_rows(a);
+  activate_control(a,ELEM_POD_UP);
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,ITEM));
+  prepare_rows(a);
+  activate_control(a,ELEM_POD_DOWN);
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==2 && !strcmp(rows[0].id,EP2));
+  prepare_rows(a);
+  activate_control(a,ELEM_POD_QUEUE);
+  assert(rec_collection_count(&a->store,"up-next",1)==1);
+  prepare_rows(a);
+  activate_control(a,ELEM_POD_QUEUE);
+  assert(rec_collection_count(&a->store,"up-next",1)==2);
+  prepare_rows(a);
+  activate_control(a,ELEM_REC_READ);
+  assert(rec_collection_count(&a->store,"unplayed",1)==5000);
+  assert(a->pane->workspace==REC_READER && !strcmp(a->pane->thread,ITEM));
+  prepare_rows(a);
+  activate_control(a,ELEM_REC_READ);
+  assert(rec_collection_count(&a->store,"unplayed",1)==5001);
+  assert(go(a,HOME)); select_screen(a);
+  assert(rf_route_parse("/rec/podcasts/settings",&route));
+  assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
+  assert(a->pane->rec.settings.ready && a->pane->rec.settings.wifi==-1 && a->pane->rec.settings.usage==123);
+  assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/podcasts/settings"));
+  activate_control(a,ELEM_ROWS+POD_SETTINGS_OTHER);
+  prepare_rows(a);
+  assert(a->pane->rec.settings.allow_other==1);
+  assert(go(a,HOME)); select_screen(a);
+  assert(rf_route_parse("/rec/podcasts/feeds/" POD_CHILD,&route));
+  assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
+  assert(a->pane->count==5002 && a->pane->rec.podcast);
+  activate_control(a,ELEM_REC_READ);
+  assert(rec_collection_count(&a->store,"unplayed",1)==0);
+  assert(go(a,HOME)); select_screen(a);
+  assert(rf_route_parse("/rec/items/" EP2,&route));
+  a->sync.rec.state=RF_CURRENT;
+  assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==-1);
+#endif
+}
+// @relation(RF-SWT-HELM-POD-001, scope=range_end)
+
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
 {
@@ -159,7 +282,11 @@ int main(void)
     assert(memcmp(rooms,rooms+2*bytes,bytes) && memcmp(rooms+bytes,rooms+2*bytes,bytes));
   }
   rf_factory_clear(&a->factory);
-  activate_control(a,ELEM_REC); prepare_rows(a);
+  activate_control(a,ELEM_REC);
+#ifdef RF_HELM_MEDIA
+  assert(media_open(a,LINK_REC_NEWS,NULL,RF_MEDIA_ITEMS,NULL,NULL));
+#endif
+  prepare_rows(a);
   assert(a->pane->module==RF_REC && a->pane->count==4);
   SDL_Rect bar=toolbar_box(a);
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_NONE);
@@ -203,6 +330,7 @@ int main(void)
   assert(!strcmp(a->pane->rec.rows[3].title,"日本") && !strcmp(a->pane->rec.rows[4].title,"日本 / News"));
   assert(a->pane->rec.rows[4].unread==5001);
   a->writable=1;
+  assert(rf_store_cursor_set(&a->store,RF_REC,"00000000-0000-0000-0000-000000000001:9")==SQLITE_OK);
   activate_control(a,ELEM_ROWS+4);
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_REC_READ);
   a->pane->lv.pos=4000*60; prepare_rows(a);
@@ -213,6 +341,7 @@ int main(void)
   assert(a->pane->lv.pos==4001*60);
   activate_control(a,ELEM_BACK);
   check_collections(a);
+  check_podcasts(a);
   /* Offline thread navigation uses native membership, not subjects or the
    * current mailbox. The original placement remains the only write target. */
   a->pane=&a->panes[a->leaf=READER_DEPTH];

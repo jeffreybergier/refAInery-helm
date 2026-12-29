@@ -83,8 +83,11 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     int left = app->multi ? 20 : back_box().w + 4;
     const Pane *column=&app->panes[v->depth];
     const char *heading = module_name(v->module);
-    if (v->module==RF_REC && column->workspace!=REC_SOURCES)
-      heading=column->workspace==REC_READER ? "Article" : column->title;
+    if (v->module==RF_REC) {
+      if (column->workspace==REC_SOURCES && column->rec.podcast) heading="Podcasts";
+      else if (column->workspace!=REC_SOURCES) heading=column->workspace==REC_READER ?
+        (column->rec.podcast ? "Episode notes" : "Article") : column->title;
+    }
     if (v->screen == LIST && v->module == RF_MESS) {
       heading=workspace_title(column->workspace);
       if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
@@ -217,10 +220,13 @@ static void draw_pane(App *app)
       hint=media_connection(app);
 #endif
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
-      if (!p->count) rf_label(&app->ui,"No articles here",24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
-      hint=app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ? "Offline · Cached articles" :
-        p->rec.pending ? "Reading state pending" : !app->writable ? "Read only" :
-        *p->rec.status ? p->rec.status : NULL;
+      if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
+        24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+      hint=app->sync.rec.state==RF_UNAUTHORIZED ? "REC access denied" :
+        p->rec.pending ? (p->rec.podcast ? "Podcast changes pending" : "Reading state pending") :
+        app->sync.rec_absent ? "REC not configured" : app->sync.rec.state<0 ?
+        (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
+        *p->rec.status ? p->rec.status : !app->writable ? "Read only" : NULL;
     }
     if (p->mail.draft && !p->mail.token[0]) {
       const RFMailDraft *d=p->mail.draft;

@@ -12,7 +12,8 @@ typedef enum {
   LINK_MAIL, LINK_ACCOUNT, LINK_FOLDER, LINK_EMAIL, LINK_FLOOR, LINK_JOB, LINK_RUN,
   LINK_SESSION, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
   LINK_REC_NEWS, LINK_REC_YOUTUBE, LINK_REC_PLAYLIST, LINK_REC_VIDEO,
-  LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_REC_OCCURRENCE, LINK_COUNT
+  LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_REC_OCCURRENCE,
+  LINK_REC_PODCASTS, LINK_REC_POD_SCOPE, LINK_REC_EPISODE, LINK_REC_POD_SETTINGS, LINK_COUNT
 } RFDestination;
 typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
@@ -23,7 +24,8 @@ static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/rec",0}, {"/rec/feeds",1}, {"/rec/items",1},
   {"/rec/news",0}, {"/rec/youtube",0}, {"/rec/youtube/playlists",2},
   {"/rec/media",2}, {"/rec/downloads",0}, {"/rec/history",0}, {"/rec/now-playing",0},
-  {"/rec/youtube/occurrences",3}
+  {"/rec/youtube/occurrences",3},
+  {"/rec/podcasts",0}, {"/rec/podcasts/feeds",1}, {"/rec/podcasts/items",1}, {"/rec/podcasts/settings",0}
 };
 
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_start, role=Implementation)
@@ -53,6 +55,31 @@ static inline int rf_route_media_valid(const RFRoute *r)
     (r->kind!=LINK_REC_OCCURRENCE || rf_route_media_id(r->id[2],"yte_"));
 }
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_end)
+// @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
+static inline int rf_rec_id(const char *id)
+{
+  return strspn(id,"0123456789abcdef")==64 && !id[64];
+}
+
+static inline int rf_route_podcast(RFDestination kind)
+{
+  return kind>=LINK_REC_PODCASTS && kind<=LINK_REC_POD_SETTINGS;
+}
+
+static inline int rf_podcast_builtin(const char *id)
+{
+  static const char *const ids[]={"up-next","in-progress","unplayed","downloaded","history","played","all"};
+  for (size_t i=0;i<sizeof ids/sizeof *ids;++i) if (!strcmp(id,ids[i])) return 1;
+  return 0;
+}
+
+static inline int rf_route_podcast_valid(const RFRoute *r)
+{
+  if (r->kind==LINK_REC_EPISODE) return rf_rec_id(r->id[0]);
+  if (r->kind==LINK_REC_POD_SCOPE) return rf_rec_id(r->id[0]) || rf_podcast_builtin(r->id[0]);
+  return 1;
+}
+// @relation(RF-SW-HELM-POD-001, scope=range_end)
 static const char route_alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /* 0 invalid, 1 literal, 2 needs Base64url. A literal tilde is always
@@ -123,7 +150,7 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
       if (!route_segment(&s,r->id[i])) return 0;
     }
     if (*s || i!=rf_paths[k].count) continue;
-    return rf_route_media_valid(r) &&
+    return rf_route_media_valid(r) && rf_route_podcast_valid(r) &&
       (k!=LINK_CARD || (r->id[1][0]>='1' && r->id[1][0]<='4' && !r->id[1][1]));
   }
   return 0;
@@ -131,7 +158,7 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
 
 static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
 {
-  if ((unsigned)r->kind>=LINK_COUNT || !rf_route_media_valid(r)) return 0;
+  if ((unsigned)r->kind>=LINK_COUNT || !rf_route_media_valid(r) || !rf_route_podcast_valid(r)) return 0;
   const char *base=rf_paths[r->kind].path;
   size_t n=strlen(base);
   memcpy(out,base,n);

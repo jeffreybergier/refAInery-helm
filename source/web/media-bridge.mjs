@@ -1,4 +1,4 @@
-import { createMediaDisk, storageError } from './media-storage.mjs';
+import { createMediaDisk, storageError, podcastWifi, podcastAvailable, podcastPersist } from './media-storage.mjs';
 import { createMediaPlayer } from './media-player.mjs';
 import { mediaRequest } from './media-http.mjs';
 
@@ -18,11 +18,12 @@ export function installMedia(module, decode) {
   const u64 = (p, value) => view().setBigUint64(p, value, true);
   const u32 = (p, value) => view().setUint32(p, value, true);
   const ops = ['open', 'close', 'stat', 'write', 'commit', 'discard', 'remove',
-    'usage', 'put', 'erase', 'next'];
+    'usage', 'put', 'erase', 'next', 'podcast-available', 'podcast-persist'];
   const scope = () => module.nocContext?.cacheScope;
 
   module.media = {
     request: (...args) => mediaRequest(module, ...args),
+    podcastWifi: () => podcastWifi(),
     async disk(operation, handle, target, data, size, extra, mailbox) {
       let code = 0;
       try {
@@ -31,6 +32,11 @@ export function installMedia(module, decode) {
           const namespace = decode(target);
           if (!scope() || namespace !== scope()) throw {code: -4};
           disks.set(handle, await createMediaDisk(namespace));
+        } else if (op === 'podcast-available') {
+          const available = disks.has(handle) ? await podcastAvailable() : -1n;
+          view().setBigInt64(extra, available, true);
+        } else if (op === 'podcast-persist') {
+          code = await podcastPersist(globalThis.navigator?.storage, !!size);
         } else {
           const disk = disks.get(handle);
           if (op === 'close') { await disk.close(); disks.delete(handle); }

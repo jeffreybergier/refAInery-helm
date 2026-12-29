@@ -104,7 +104,8 @@ Tap the sync icon → **Account** to replace the token or sign out. Sign out bef
 
 ## File-based fixtures on the disposable VM
 
-Only use `podman compose run --rm -e HELM_FILE_FIXTURE=1 ios-preview` for the following legacy test flow. This replaces the normal IPA with a fixture build that bypasses Keychain. Rebuild without the flag afterward.
+Only use `podman compose run --rm -e HELM_FILE_FIXTURE=1 ios-preview` for the following legacy test flow. This replaces the normal IPA with a fixture build that bypasses Keychain but includes the same media
+and podcast code and resources. Rebuild without the flag afterward.
 
 Launch once without a profile to create `Library/Application Support/refAInery/FoundryPreview/` in the app's data container. For an opt-in run, provision a new `noc.profile` there, owned by `mobile` and mode `0600`, with two newline-terminated lines: the HTTPS origin (no path) and the PAT. Supply the PAT via standard input or another private provisioning channel, never a shell command argument, URL, build input, source, or log. This test provisioning file is plaintext; use a dedicated disposable PAT and discard the VM when done. Restart the app to change profiles. The origin plus credential select a distinct cache; token rotation deliberately opens a new cache. The IPA uses the Altivec CA bundle by default.
 

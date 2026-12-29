@@ -2,7 +2,7 @@
 #define RF_LIST_PREFETCH_H
 #ifdef RF_NOC_CLIENT
 // @relation(RF-SW-HELM-020, scope=range_start, role=Implementation)
-/* One connected workspace list (Chats or REC articles) at a time. One
+/* One connected workspace list (Chats or a REC collection) at a time. One
  * mailbox, never a queue. Only the worker touches the second connection.
  * Neither SQLite nor a wait for I/O runs under the mailbox mutex. */
 struct RFListLoader {
@@ -26,7 +26,7 @@ static int load_pages(void *context)
     while (!l->stop && l->state!=PAGE_REQUESTED) SDL_CondWait(l->work,l->lock);
     if (l->stop) break;
     SDL_UnlockMutex(l->lock);
-    if (l->articles) l->n=rec_fetch(&l->store,l->rows.items,WIN_ROWS,l->scope,l->first,l->seek);
+    if (l->articles) l->n=rec_collection_fetch(&l->store,l->rows.items,WIN_ROWS,l->scope,l->first,l->seek,l->articles==2);
     else {
       size_t n=0;
       int rc=rf_store_threads_at_service(&l->store,RF_MESS,l->scope,l->first,l->rows.rooms,WIN_ROWS,&n);
@@ -107,10 +107,11 @@ static int prefetch_page(App *a,RFRange visible,int articles)
     snprintf(l->scope,sizeof l->scope,"%s",articles ? p->thread : p->service);
     l->seek=(RFRecSeek){0};
     int anchor=want-*first+(want<*first ? WIN_ROWS-1 : 0);
-    if (articles && anchor>=0 && anchor<*n) {
+    if (articles && *l->scope && anchor>=0 && anchor<*n) {
       const RFRecRow *row=&p->rec.rows[anchor];
       l->seek.direction=want<*first ? -1 : 1;
-      l->seek.stamp=row->stamp;
+      l->seek.stamp=row->order;
+      l->seek.tie=row->tie;
       snprintf(l->seek.id,sizeof l->seek.id,"%s",row->id);
     }
     l->state=PAGE_REQUESTED;

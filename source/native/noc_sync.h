@@ -11,6 +11,10 @@ int rf_rec_init(RFStore *db);
 /* -2 absent, -1 stale, 0 unchanged, 1 applied, 2 more metadata. */
 int rf_rec_step(const RFNoc *noc, RFStore *db, int catalog, const char *selected);
 int rf_rec_queue(RFStore *db, const char *id, int read, const char *scope_cursor);
+/* Internal to the REC sync/outbox. The caller owns the write transaction. */
+int rf_rec_retire(RFStore *db);
+int rf_rec_podcast_order(RFStore *db);
+int rf_rec_cursor_valid(const char *cursor,int continuation);
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 /* Worker: hydrate thread members by their returned native mailbox/id pairs.

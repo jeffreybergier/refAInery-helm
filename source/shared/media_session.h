@@ -23,7 +23,8 @@ typedef struct {
   size_t index, count;
   int64_t position_ms, duration_ms;
   double rate;
-  int audio_only, fullscreen, fill, can_prev, can_next, can_seek;
+  int audio_only, fullscreen, fill, can_prev, can_next, can_seek, podcast;
+  RFMediaResult checkpoint_error; /* a podcast intention not yet admitted */
   RFMediaResult error;
   const RFMediaEntry *entry;
 } RFMediaSessionView;
@@ -47,6 +48,21 @@ RFMediaResult rf_media_session_open(RFMediaSession **, RFMediaObserveFn, void *)
 typedef void (*RFMediaLocalFailureFn)(void *, const RFMediaCopy *, RFMediaResult);
 /* Main-thread notification using the session's context; the copy is borrowed. */
 void rf_media_session_local_failure(RFMediaSession *, RFMediaLocalFailureFn);
+
+/* The shared podcast policy uses the same player; only source acquisition
+ * and current queue projection are injected. Callbacks use the session context
+ * and must not reenter. prepare: OK (usable copy), PENDING (poll), or error;
+ * request is true only on a new selection or explicit retry. next: OK with
+ * metadata for the immediate successor, EMPTY at the end, or error to retry.
+ * pin is called before acquisition and cleared after unloading. */
+typedef struct {
+  RFMediaResult (*prepare)(void *, const RFMediaEntry *, RFMediaCopy *, int request);
+  RFMediaResult (*next)(void *, const char *finished, RFMediaEntry *);
+  void (*pin)(void *, const char *id);
+} RFMediaPodcastOps;
+void rf_media_session_podcast(RFMediaSession *, const RFMediaPodcastOps *);
+RFMediaResult rf_media_session_podcast_start(RFMediaSession *, const RFMediaEntry *);
+void rf_media_session_update(RFMediaSession *);
 RFMediaResult rf_media_session_start(RFMediaSession *, const RFMediaEntry *,
     size_t count, size_t start, int resume);
 RFMediaResult rf_media_session_command(RFMediaSession *, const RFMediaCommand *);

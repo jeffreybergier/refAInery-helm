@@ -209,8 +209,10 @@ def build():
     sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 
-    account = not any(os.environ.get(key) == '1' for key in ('HELM_BENCHMARK', 'HELM_FILE_FIXTURE'))
-    if account:
+    benchmark = os.environ.get('HELM_BENCHMARK') == '1'
+    media = not benchmark
+    account = not benchmark and os.environ.get('HELM_FILE_FIXTURE') != '1'
+    if media:
         sources.extend(ROOT / 'source/shared' / f'media_{name}.c' for name in ('session', 'store'))
         sources.extend(ROOT / 'source/native' / f'media_{name}.c'
                        for name in ('worker', 'wire', 'catalog', 'device', 'storage'))
@@ -246,12 +248,13 @@ def build():
         run(TOOLS / 'ar', 'rcs', archive, *vendor)
         flags = [*external, '-isystem', str(gfx), '-I', str(ROOT / 'source/shared'), '-I', str(ROOT / 'source/native'),
                  '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
+        if media:
+            flags.extend(['-DRF_HELM_MEDIA', '-I', str(ROOT / 'source/iOS')])
         if account:
-            flags.extend(['-DRF_IOS_ACCOUNT', '-DRF_HELM_MEDIA', '-I', str(ROOT / 'source/iOS'),
-                          '-isystem', str(cocoa / 'include')])
+            flags.extend(['-DRF_IOS_ACCOUNT', '-isystem', str(cocoa / 'include')])
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
             flags.append('-DRF_TRACE_FRAMES')
-        if os.environ.get('HELM_BENCHMARK') == '1':
+        if benchmark:
             flags.append('-DRF_BENCHMARK')
         app = []
         for source in sources:
@@ -291,7 +294,7 @@ def build():
         shutil.rmtree(bundle)
     bundle.mkdir(parents=True)
     binary = bundle / NAME
-    if account:
+    if media:
         player = ROOT / 'source/iOS/player'
         shutil.copyfile(player / 'LICENSE-Retro-DLP.txt', bundle / 'LICENSE-Retro-DLP.txt')
         shutil.copytree(player / 'RDLPPlayer.bundle', bundle / 'RDLPPlayer.bundle')
@@ -317,7 +320,7 @@ def build():
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
-        **({'UIBackgroundModes': ['audio']} if account else {}),
+        **({'UIBackgroundModes': ['audio']} if media else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],

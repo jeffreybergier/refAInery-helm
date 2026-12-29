@@ -21,9 +21,10 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
-struct RFMediaDisk { char root[PATH_MAX]; int writer; };
+struct RFMediaDisk { char root[PATH_MAX], ns[RF_MEDIA_ID_CAP]; int writer; };
 
 typedef struct Pin {
   uintptr_t next;
@@ -54,6 +55,8 @@ static int valid_text(const char *s, size_t cap)
 {
   return s && *s && strnlen(s, cap) < cap;
 }
+
+#include "podcast_memory_disk.h"
 
 /* Hash is only a directory locator. Every namespace, copy and record checks
  * the original identity; a collision cannot alias content or permit removal. */
@@ -354,12 +357,31 @@ RFMediaResult rf_media_disk_open(RFMediaDisk **out, const char *ns)
   }
   close(lock);
   if (r != RF_MEDIA_OK) { free(d); return r; }
+  strcpy(d->ns, ns);
   *out = d;
   return RF_MEDIA_OK;
 }
 
+// @relation(RF-SW-HELM-POD-002, scope=range_start, role=Implementation)
+int64_t rf_podcast_available(RFMediaDisk *d)
+{
+  struct statvfs vfs;
+  if (!d || fstatvfs(d->writer, &vfs)) return -1;
+  uint64_t block = vfs.f_frsize ? vfs.f_frsize : vfs.f_bsize;
+  uint64_t count = vfs.f_bavail;
+  if (!block) return -1;
+  return count > INT64_MAX / block ? INT64_MAX : (int64_t)(count * block);
+}
+
+#if !defined(__APPLE__) || !TARGET_OS_IPHONE
+int rf_podcast_wifi(void) { return -1; }
+#endif
+int rf_podcast_persist(int request) { (void)request; return -1; }
+// @relation(RF-SW-HELM-POD-002, scope=range_end)
+
 RFMediaResult rf_media_disk_stat(RFMediaDisk *d, const RFMediaCopy *c, RFMediaFileState *out)
 {
+  if (is_stream(c)) return memory_op(d, c, MS_STAT, 0, NULL, 0, out);
   char dir[PATH_MAX];
   RFMediaResult r = copy_dir(d->root, c, dir, 0);
   if (r != RF_MEDIA_OK) return r;
@@ -377,6 +399,7 @@ RFMediaResult rf_media_disk_write(RFMediaDisk *d, const RFMediaCopy *c,
 {
   if (!data || !len || len > RF_MEDIA_CHUNK_MAX || offset > c->bytes || len > c->bytes - offset)
     return RF_MEDIA_INVALID;
+  if (is_stream(c)) return memory_op(d, c, MS_WRITE, offset, data, len, NULL);
   char dir[PATH_MAX], path[PATH_MAX];
   RFMediaResult r = copy_dir(d->root, c, dir, 1);
   if (r != RF_MEDIA_OK) return r;
@@ -409,6 +432,7 @@ RFMediaResult rf_media_disk_write(RFMediaDisk *d, const RFMediaCopy *c,
 
 RFMediaResult rf_media_disk_commit(RFMediaDisk *d, const RFMediaCopy *c)
 {
+  if (is_stream(c)) return memory_op(d, c, MS_COMMIT, 0, NULL, 0, NULL);
   char dir[PATH_MAX], from[PATH_MAX], to[PATH_MAX];
   RFMediaResult r = copy_dir(d->root, c, dir, 0);
   if (r != RF_MEDIA_OK) return r;
@@ -436,6 +460,7 @@ RFMediaResult rf_media_disk_commit(RFMediaDisk *d, const RFMediaCopy *c)
 
 RFMediaResult rf_media_disk_discard(RFMediaDisk *d, const RFMediaCopy *c)
 {
+  if (is_stream(c)) return memory_op(d, c, MS_DISCARD, 0, NULL, 0, NULL);
   char dir[PATH_MAX];
   RFMediaResult r = copy_dir(d->root, c, dir, 0);
   if (r == RF_MEDIA_MISSING) return RF_MEDIA_OK;
@@ -445,6 +470,7 @@ RFMediaResult rf_media_disk_discard(RFMediaDisk *d, const RFMediaCopy *c)
 
 RFMediaResult rf_media_disk_remove(RFMediaDisk *d, const RFMediaCopy *c)
 {
+  if (is_stream(c)) return memory_op(d, c, MS_REMOVE, 0, NULL, 0, NULL);
   char dir[PATH_MAX];
   RFMediaResult r = copy_dir(d->root, c, dir, 0);
   if (r == RF_MEDIA_MISSING) return RF_MEDIA_OK;
@@ -593,6 +619,7 @@ RFMediaResult rf_media_disk_records(RFMediaDisk *d, RFMediaRecordFn visit, void 
 void rf_media_disk_close(RFMediaDisk *d)
 {
   if (!d) return;
+  memory_close(d);
   close(d->writer);
   free(d);
 }
@@ -644,7 +671,9 @@ static RFMediaResult pin_file(const char *root, const char *complete_path, const
   int fd = mkstemp(scratch);
   if (fd < 0) return io_error();
   const char *suffix = !strcmp(mime, "video/mp4") ? ".mp4" : !strcmp(mime, "audio/mp4") ? ".m4a" :
-      !strcmp(mime, "audio/mpeg") ? ".mp3" : "";
+      !strcmp(mime, "audio/mpeg") ? ".mp3" : !strcmp(mime, "audio/aac") ? ".aac" :
+      !strcmp(mime, "audio/wav") ? ".wav" : !strcmp(mime, "audio/flac") ? ".flac" :
+      !strcmp(mime, "audio/ogg") ? ".ogg" : !strcmp(mime, "audio/webm") ? ".webm" : "";
   int length = snprintf(pin->path, sizeof pin->path, "%s%s", scratch, suffix);
   close(fd);
   RFMediaResult r = length >= 0 && (size_t)length < sizeof pin->path ? RF_MEDIA_OK : RF_MEDIA_INVALID;
@@ -660,6 +689,7 @@ static RFMediaResult pin_file(const char *root, const char *complete_path, const
 // @relation(RF-SW-MEDIA-HELM-012, RF-SW-MEDIA-HELM-014, scope=range_start, role=Implementation)
 RFMediaResult rf_media_lease_acquire(const char *ns, const RFMediaCopy *c, RFMediaLease *out)
 {
+  if (is_stream(c)) return memory_acquire(ns, c, out);
   char root[PATH_MAX], dir[PATH_MAX], path[PATH_MAX];
   int lock;
   RFMediaResult r = profile(ns, root, 0, &lock);
@@ -676,14 +706,16 @@ RFMediaResult rf_media_lease_acquire(const char *ns, const RFMediaCopy *c, RFMed
   }
   close(lock);
   if (r != RF_MEDIA_OK) { free(pin); return r; }
-  *out = (RFMediaLease){pin->path, pin};
+  *out = (RFMediaLease){.path = pin->path, .token = pin};
   return RF_MEDIA_OK;
 }
 
 void rf_media_lease_release(RFMediaLease *lease)
 {
-  Pin *pin = lease->token;
+  RFMediaLease old = *lease;
   *lease = (RFMediaLease){0};
+  if (old.memory) { memory_release(old.token); return; }
+  Pin *pin = old.token;
   if (!pin) return;
   /* Producers only push by address; the consumer atomically detaches the
    * whole list. A full wake pipe already guarantees a pending wakeup. */
@@ -701,13 +733,13 @@ RFMediaResult rf_ios_native_lease_acquire(const char *ns, const RFMediaCopy *cop
 {
   RFMediaLease lease = {0};
   RFMediaResult r = rf_media_lease_acquire(ns, copy, &lease);
-  if (r == RF_MEDIA_OK) *out = (RFIOSMediaLease){lease.path, lease.token};
+  if (r == RF_MEDIA_OK) *out = (RFIOSMediaLease){lease.path, lease.token, lease.memory};
   return r;
 }
 
 void rf_ios_native_lease_release(RFIOSMediaLease *lease)
 {
-  RFMediaLease pin = {lease->path, lease->token};
+  RFMediaLease pin = {lease->path, lease->token, lease->memory};
   *lease = (RFIOSMediaLease){0};
   rf_media_lease_release(&pin);
 }

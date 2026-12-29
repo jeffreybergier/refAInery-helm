@@ -154,7 +154,8 @@ void rf_media_player_close(RFMediaPlayer *p) { if (p) { player_close(p); free(p)
 
 // @relation(RF-SW-MEDIA-HELM-010, RF-SW-MEDIA-HELM-013, scope=range_start, role=Implementation)
 struct RFMediaDisk { int in_records; };
-enum DiskOp { OPEN, CLOSE, STAT, WRITE, COMMIT, DISCARD, REMOVE, USAGE, PUT, ERASE, NEXT };
+enum DiskOp { OPEN, CLOSE, STAT, WRITE, COMMIT, DISCARD, REMOVE, USAGE, PUT, ERASE, NEXT,
+              PODCAST_AVAILABLE, PODCAST_PERSIST };
 typedef struct { void *data; size_t size; char id[RF_MEDIA_ID_CAP]; } Record;
 _Static_assert(offsetof(RFMediaFileState, complete) == 8 && offsetof(RFMediaUsage, partial) == 8 &&
                offsetof(Record, id) == 8, "media disk output layout");
@@ -162,7 +163,8 @@ _Static_assert(offsetof(RFMediaFileState, complete) == 8 && offsetof(RFMediaUsag
 static RFMediaResult disk_call(enum DiskOp op, RFMediaDisk *disk, const void *target,
                                const void *data, size_t length, void *extra)
 {
-    if (!disk || disk->in_records || emscripten_is_main_runtime_thread()) return RF_MEDIA_INVALID;
+    if ((!disk && op != PODCAST_PERSIST) || (disk && disk->in_records) ||
+        emscripten_is_main_runtime_thread()) return RF_MEDIA_INVALID;
     uint32_t mailbox[2] = {0};
     MAIN_THREAD_EM_ASM({
         if (!Module.media) {
@@ -173,6 +175,26 @@ static RFMediaResult disk_call(enum DiskOp op, RFMediaDisk *disk, const void *ta
     while (!emscripten_atomic_load_u32(mailbox)) emscripten_futex_wait(mailbox, 0, 1000);
     return (int32_t)mailbox[1];
 }
+
+// @relation(RF-SW-HELM-POD-002, scope=range_start, role=Implementation)
+int rf_podcast_wifi(void)
+{
+    return MAIN_THREAD_EM_ASM_INT({ return Module.media?.podcastWifi() ?? -1; });
+}
+
+int64_t rf_podcast_available(RFMediaDisk *disk)
+{
+    int64_t available = -1;
+    return disk_call(PODCAST_AVAILABLE, disk, NULL, NULL, 0, &available) == RF_MEDIA_OK ?
+        available : -1;
+}
+
+int rf_podcast_persist(int request)
+{
+    int result = disk_call(PODCAST_PERSIST, NULL, NULL, NULL, request != 0, NULL);
+    return result == 0 || result == 1 ? result : -1;
+}
+// @relation(RF-SW-HELM-POD-002, scope=range_end)
 
 RFMediaResult rf_media_disk_open(RFMediaDisk **out, const char *scope)
 {

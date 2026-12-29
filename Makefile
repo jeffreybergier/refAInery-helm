@@ -21,7 +21,7 @@ HEADERS = $(wildcard source/shared/*.h source/deps/md4c/*.h) source/shared/graph
 GFX = build/SDL2_gfxPrimitives.o build/SDL2_rotozoom.o
 CPPFLAGS += -isystem source/deps/SDL2_gfx
 NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c
-NOC_HEADERS = $(wildcard source/native/*.h)
+NOC_HEADERS = $(wildcard source/native/*.h source/native/*.inc)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 
@@ -34,6 +34,7 @@ MEDIA_UI = source/tests/media_ui
 MEDIA_TEST = source/tests/media_worker
 MEDIA_BINS = $(addprefix build/media-,session-test native-test store-test wire-test catalog-test http-test lane-test view-test flow-test parity-test)
 MEDIA_FLAGS = -DRF_NOC_CLIENT -DRF_HELM_MEDIA
+PODCAST_BINS = $(addprefix build/podcast-,player-test cache-test platform-test)
 
 .PHONY: all test test-media analyze demo bench clean
 all: build/refainery-preview
@@ -140,6 +141,19 @@ build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_
 build/media-parity-test: $(MEDIA_UI)/media_parity_test.c $(MEDIA_SESSION) $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
+build/podcast-player-test: $(MEDIA_UI)/podcast_player_test.c source/native/noc_sync.c \
+  source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) -ffunction-sections $(filter %.c,$^) $(LDFLAGS) -Wl,--gc-sections $(NOC_LIBS) $(DB_LIBS) -lm -o $@
+
+build/podcast-cache-test: $(MEDIA_TEST)/podcast_cache_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
+  source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
+	  -Wl,--wrap=gettimeofday,--wrap=rf_podcast_wifi,--wrap=rf_podcast_available,--wrap=rf_podcast_persist \
+	  $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
+
+build/podcast-platform-test: source/tests/podcast_platform_test.c $(MEDIA_DISK) $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
+
 build/media-fixture.wav: Makefile | build
 	$(FFMPEG) -nostdin -v error -y -f lavfi -i anullsrc=r=8000:cl=mono -t 0.5 -c:a pcm_s16le $@
 
@@ -147,7 +161,7 @@ build/media-fixture.mp4: Makefile | build
 	$(FFMPEG) -nostdin -v error -y -f lavfi -i testsrc2=s=32x32:r=8 \
 	  -f lavfi -i anullsrc=r=44100:cl=mono -t 0.5 -c:v libx264 -profile:v baseline -c:a aac $@
 
-test-media: $(MEDIA_BINS) build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
+test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done
@@ -155,7 +169,10 @@ test-media: $(MEDIA_BINS) build/media-ios-sample-test build/media-fixture.wav bu
 	  XDG_STATE_HOME="$$state/native" build/media-native-test; \
 	  XDG_STATE_HOME="$$state/lane" build/media-lane-test "$$state/cache.sqlite" "$$state/replacement.sqlite"; \
 	  XDG_STATE_HOME="$$state/parity" build/media-parity-test; \
-	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test build/media-fixture.wav build/media-fixture.mp4
+	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test build/media-fixture.wav build/media-fixture.mp4; \
+	  XDG_STATE_HOME="$$state/podcast-cache" build/podcast-cache-test "$$state"; \
+	  XDG_STATE_HOME="$$state/podcast-platform" build/podcast-platform-test; \
+	  (cd "$$state" && "$(CURDIR)/build/podcast-player-test")
 
 build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text_pango.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(NOC_LIBS) -o $@
@@ -164,7 +181,8 @@ build/document-store-test: source/tests/test_document_store.c source/native/noc_
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 test: all test-media build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
-	node --test source/tests/branding.test.mjs source/tests/web_media.test.mjs
+	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
+	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/document-test
 	build/document-store-test
 	build/noc-probe
@@ -202,6 +220,8 @@ analyze: | build
 	  $(MEDIA_SESSION) source/shared/media_store.c $(MEDIA_HOST) $(wildcard source/tests/media_*/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/media-$$(basename "$${source}" .c).plist"; \
 	done
+	$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) -Isource/iOS \
+	  source/iOS/tests/playback_sample_test.c -o build/media-ios-sample.plist
 
 clean:
 	rm -rf build

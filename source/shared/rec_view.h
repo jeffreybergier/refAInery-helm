@@ -1,7 +1,7 @@
 #ifndef RF_REC_VIEW_H
 #define RF_REC_VIEW_H
 #ifdef RF_NOC_CLIENT
-// @relation(RF-SW-REC-011, scope=range_start, role=Implementation)
+// @relation(RF-SW-REC-011, RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static int go(App *app,int next);
 static void select_screen(App *app);
 static void rec_invalidate(App *app)
@@ -9,11 +9,28 @@ static void rec_invalidate(App *app)
   for (int i=LIST;i<=app->leaf;i++) if (app->panes[i].module==RF_REC) app->panes[i].rec.valid=0;
   app->dirty=1;
 }
+#ifdef RF_HELM_MEDIA
+#include "rec_podcast_view.h"
+#endif
+static int rec_header(const Pane *p) { return p->rec.podcast ? 6 : 4; }
+static int rec_can_mark(const App *a,const Pane *p,int bulk)
+{
+#ifdef RF_HELM_MEDIA
+  if (p->rec.podcast && !podcast_write_allowed(a,a->media_status.actions)) return 0;
+#endif
+  return a->writable && a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
+    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.scope_cursor && p->count :
+      p->workspace==REC_READER && (p->rec.podcast ? p->rec.present : p->rec.loaded));
+}
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
-  if (!app->writable || !app->networked) return;
+  if (!rec_can_mark(app,p,bulk)) return;
+#ifdef RF_HELM_MEDIA
+  if (p->rec.podcast && !podcast_write_allowed(app,media_grants(app))) return;
+#endif
   if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.scope_cursor : NULL)) {
-    p->notice=bulk ? "List changed · Check it and retry" : "Could not queue reading state";
+    p->notice=bulk ? "List changed · Check it and retry" : p->rec.podcast ?
+      "Could not queue played state" : "Could not queue reading state";
     rec_invalidate(app); return;
   }
   p->rec.seen=seen;
@@ -29,10 +46,16 @@ static int rec_declared(void *owner,const char *asset)
 static void rec_reader(App *app,Pane *p)
 {
   RFRecView *v=&p->rec;
-  sqlite3_stmt *s=rec_query(&app->store,"SELECT i.title,i.publisher,i.author,i.stamp,i.url,i.kind,i.ref,i.seen,b.body,"
-    "EXISTS(SELECT 1 FROM rec_pending WHERE id=i.id) FROM rec_visible i LEFT JOIN rec_bodies b ON b.ref=i.ref WHERE i.id=?1",p->thread);
-  int loaded=0;
-  if (s && sqlite3_step(s)==SQLITE_ROW) {
+  char sql[1024];
+  sqlite3_snprintf(sizeof sql,sql,"SELECT i.title,%s,i.author,i.stamp,i.url,i.kind,i.ref,i.seen,b.body,"
+    "EXISTS(SELECT 1 FROM rec_pending WHERE id=i.id) FROM rec_visible i LEFT JOIN rec_bodies b ON b.ref=i.ref "
+    "%s WHERE i.id=?1 %s",v->podcast ? "h.title" : "i.publisher",
+    v->podcast ? "JOIN rec_shows h ON h.stage=0 AND h.id=i.source AND h.known=1" : "",
+    v->podcast ? "" : "AND (i.active=1 OR i.source IN (SELECT id FROM rec_news_known WHERE stage=0))");
+  sqlite3_stmt *s=rec_query(&app->store,sql,p->thread);
+  int loaded=0,header=rec_header(p);
+  v->present=s && sqlite3_step(s)==SQLITE_ROW;
+  if (v->present) {
     char age[32]="";
     fmt_age(age,sizeof age,sqlite3_column_int64(s,3)/1000);
     sqlite3_snprintf(sizeof p->title,p->title,"%!.128s",rec_column(s,0));
@@ -44,7 +67,7 @@ static void rec_reader(App *app,Pane *p)
     if (state!=RF_DOC_STALE && state!=RF_DOC_READY) {
       sqlite3_snprintf(sizeof v->status,v->status,"%s",document_state(state));
     } else if (sqlite3_column_type(s,8)!=SQLITE_NULL) {
-      int anchor=(int)p->lv.pos/RF_MD_LINE-4,old=anchor;
+      int anchor=(int)p->lv.pos/RF_MD_LINE-header,old=anchor;
       if (!v->loaded || strcmp(ref,v->ref) || v->doc_state!=state) {
         sqlite3_snprintf(sizeof v->ref,v->ref,"%s",ref);
         v->doc_state=state;
@@ -55,16 +78,29 @@ static void rec_reader(App *app,Pane *p)
         loaded=rf_md_reflow(&v->document,app->width,&anchor);
         if (loaded) p->lv.pos+=(anchor-old)*RF_MD_LINE;
       } else loaded=1;
-      sqlite3_snprintf(sizeof v->status,v->status,"%s",!loaded ? "Article too complex" :
+      sqlite3_snprintf(sizeof v->status,v->status,"%s",!loaded ? (v->podcast ? "Notes too complex" : "Article too complex") :
         state==RF_DOC_STALE ? document_state(state) : !strcmp(kind,"link") ?
         "Link only · Open original" : !strcmp(kind,"summary") ? "Feed summary" : "");
-    } else strcpy(v->status,app->sync.rec.state<0 ? "Not cached · Offline" : "Loading article…");
-  } else { v->automatic=0; v->url[0]=0; strcpy(v->status,"Article unavailable"); }
+    } else strcpy(v->status,app->sync.rec.state<0 ? "Not cached · Offline" : v->podcast ? "Loading notes…" : "Loading article…");
+  } else {
+    v->automatic=v->pending=0; v->url[0]=0;
+    strcpy(v->status,v->podcast ? "Episode unavailable" : "Article unavailable");
+  }
   sqlite3_finalize(s);
+#ifdef RF_HELM_MEDIA
+  if (v->podcast) {
+    rec_podcast_selected(&app->store,v,p->thread);
+    if (v->episode.file==POD_READY) {
+      RFMediaCopy local;
+      if (rf_podcast_copy(&app->store,p->thread,&local)!=1) v->episode.file=POD_CHECKING;
+    }
+  }
+#endif
   if (!loaded) rf_markdown_clear(&v->document);
   v->loaded=loaded;
-  p->count=4+(loaded ? v->document.rows : 0);
-  if (loaded && v->automatic) {
+  p->count=header+(loaded ? v->document.rows : 0);
+  /* Only a deliberate News open can mark read; notes never do. */
+  if (!v->podcast && loaded && v->automatic) {
     v->automatic=0;
     if (!v->seen && app->writable && !strcmp(v->status,"Link only · Open original")) return;
     if (!v->seen && app->writable) rec_mark(app,p,1,0);
@@ -93,30 +129,33 @@ static void rec_prepare(App *app)
   if (!v->valid || (!p->down && (v->revision!=revision || (reader && v->loaded && v->document.width!=app->width)))) {
     v->valid=1; v->revision=revision;
     if (reader) rec_reader(app,p);
+#ifdef RF_HELM_MEDIA
+    else if (p->workspace==REC_POD_SETTINGS) {
+      rec_podcast_settings(&app->store,&v->settings);
+      p->count=POD_SETTINGS_ROWS;
+    }
+#endif
     else {
-      int first=(int)(p->lv.pos/60),slot=first-v->first;
-      if (p->workspace==REC_ITEMS && first>0 && slot>=0 && slot<v->n) {
-        int pos=rec_position(&app->store,p->thread,v->rows[slot].id);
-        p->lv.pos+=(pos-first)*60.0;
+      int first=(int)(p->lv.pos/RF_CELL_HEIGHT),slot=first-v->first;
+      if (p->workspace==REC_ITEMS && slot>=0 && slot<v->n) {
+        int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
+        if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
       }
       if (rf_store_cursor_get(&app->store,RF_REC,v->scope_cursor)!=SQLITE_OK) v->scope_cursor[0]=0;
-      v->pending=rec_scalar(&app->store,"SELECT EXISTS(SELECT 1 FROM rec_pending)","");
-      p->count=rec_count(&app->store,p->thread);
+      v->pending=rec_scalar(&app->store,v->podcast ?
+        "SELECT EXISTS(SELECT 1 FROM rec_pending) OR EXISTS(SELECT 1 FROM rec_pod_pending)" :
+        "SELECT EXISTS(SELECT 1 FROM rec_pending)","");
+      p->count=rec_collection_count(&app->store,p->thread,v->podcast);
       v->n=0;
       p->generation=++app->next_generation;
       v->status[0]=0;
       if (p->workspace==REC_SOURCES) {
-        /* Materialize the menu once per revision, never per scroll page. */
-        RFRecRow *menu=calloc((size_t)p->count,sizeof *menu);
-        int n=menu ? rec_fetch(&app->store,menu,(int)p->count,"",0,(RFRecSeek){0}) : -1;
-        free(v->menu);
-        v->menu=menu;
-        if (n>=0) p->count=n;
-        else { p->count=0; p->notice="Could not load subscriptions"; }
-        sqlite3_stmt *s=rec_query(&app->store,"SELECT status FROM rec_state WHERE stage=0","");
+        sqlite3_stmt *s=rec_query(&app->store,v->podcast ?
+          "SELECT status FROM rec_pod_state WHERE stage=0" : "SELECT status FROM rec_state WHERE stage=0","");
         const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
         if (!strcmp(status,"invalid")) strcpy(v->status,"Invalid OPML · Last good subscriptions retained");
-        else if (!strcmp(status,"setup")) strcpy(v->status,"Add rec/subscriptions.opml to get started");
+        else if (!strcmp(status,"setup")) strcpy(v->status,v->podcast ?
+          "Add rec/podcasts.opml to get started" : "Add rec/subscriptions.opml to get started");
         else if (!*status) strcpy(v->status,"Waiting for subscriptions…");
         sqlite3_finalize(s);
       }
@@ -125,26 +164,36 @@ static void rec_prepare(App *app)
   }
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
   if (reader) {
+#ifdef RF_HELM_MEDIA
+    if (v->podcast && visible.first<3) (void)podcast_picture(app,p->thread,&v->episode,1);
+#endif
     if (!v->loaded) return;
     RFMarkdown *d=&v->document;
-    for (int i=rf_md_first(d,(int)visible.first-10);i<d->count && d->runs[i].row<(int)visible.end-4;i++)
+    int header=rec_header(p);
+    for (int i=rf_md_first(d,(int)visible.first-header-6);i<d->count && d->runs[i].row<(int)visible.end-header;i++)
       if (d->runs[i].image)
         d->runs[i].texture=1+rec_cached_picture(app,p,d->runs[i].url,1);
-  } else if (p->workspace==REC_ITEMS && prefetch_page(app,visible,1)) return;
-  else if ((int)visible.first<v->first || (int)visible.end>v->first+v->n) {
-    int first=visible.first>WIN_OVER ? (int)visible.first-WIN_OVER : 0;
-    if (p->workspace==REC_ITEMS) rec_window(&app->store,v,p->thread,first);
-    else if (v->menu && first<p->count) {
-      v->first=first;
-      v->n=SDL_min(WIN_ROWS,(int)p->count-first);
-      memcpy(v->rows,v->menu+first,v->n*sizeof *v->menu);
+  } else if (p->workspace!=REC_POD_SETTINGS) {
+    int prefetched=prefetch_page(app,visible,v->podcast ? 2 : 1);
+    if (!prefetched && visible.first<visible.end &&
+        ((int)visible.first<v->first || (int)visible.end>v->first+v->n)) {
+      int first=SDL_max(0,(int)visible.first-WIN_OVER);
+      rec_window(&app->store,v,p->thread,first);
     }
+#ifdef RF_HELM_MEDIA
+    if (v->podcast && p->workspace==REC_ITEMS)
+      for (int row=SDL_max((int)visible.first,v->first);row<SDL_min((int)visible.end,v->first+v->n);++row) {
+        const RFRecRow *r=&v->rows[row-v->first];
+        (void)podcast_picture(app,r->id,&r->episode,1);
+      }
+#endif
   }
 }
 static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_draw(a,p,row,x,y,width,state); return; }
+  if (p->workspace==REC_POD_SETTINGS) { podcast_settings_draw(a,&p->rec.settings,row,x,y,width,state); return; }
 #endif
   RFRecView *v=&p->rec;
   if (p->workspace!=REC_READER) {
@@ -154,14 +203,16 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     const Pane *child=cell_destination(a,p);
     RFCell cell={.style=RF_CELL_SUBTITLE,.title=r->title,.subtitle=r->sub,
       .accessory=CELL_DISCLOSE,.selected=child && !strcmp(child->thread,r->id)};
-    char count[16];
+    char count[32];
     if (p->workspace==REC_SOURCES) {
       static const RFIcon icons[]={
         [REC_ALL]=RF_ICON_NEWS, [REC_UNREAD]=RF_ICON_DOT, [REC_HISTORY]=RF_ICON_CLOCK,
-        [REC_FOLDER]=RF_ICON_FOLDER, [REC_FEED]=RF_ICON_NEWS
+        [REC_FOLDER]=RF_ICON_FOLDER, [REC_FEED]=RF_ICON_NEWS, [REC_UP_NEXT]=RF_ICON_NEXT,
+        [REC_PROGRESS]=RF_ICON_CLOCK, [REC_DOWNLOADED]=RF_ICON_DOWN, [REC_PLAYED]=RF_ICON_CHECK,
+        [REC_SETTINGS]=RF_ICON_SYNC
       };
       snprintf(count,sizeof count,"%d",r->unread);
-      cell.value=count;
+      cell.value=r->role==REC_SETTINGS ? NULL : count;
       cell.style=*r->sub ? RF_CELL_SUBTITLE : RF_CELL_STANDARD;
       cell.subtitle_tone=CELL_ALERT;
       cell.image=CELL_SYMBOL;
@@ -172,18 +223,53 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     } else {
       cell.image=CELL_MARKER;
       cell.unread=r->unread;
+#ifdef RF_HELM_MEDIA
+      if (v->podcast) {
+        cell.style=RF_CELL_SUMMARY;
+        cell.detail=podcast_file_label(a,&r->episode);
+        if (r->episode.position>0 || r->episode.duration>0) {
+          char position[32],duration[32];
+          podcast_clock(position,r->episode.position);
+          podcast_clock(duration,r->episode.duration);
+          if (r->episode.position>0 && r->episode.duration>0)
+            snprintf(count,sizeof count,"%.14s/%.14s",position,duration);
+          else strcpy(count,r->episode.position>0 ? position : duration);
+          cell.value=count;
+        }
+        int art=podcast_picture(a,r->id,&r->episode,0);
+        if (art>=0) { cell.image=CELL_RASTER; cell.texture=a->media_tex[art]; }
+      }
+#endif
     }
     rf_cell_draw(&a->ui,(SDL_Rect){x,y,width,RF_CELL_HEIGHT},cell,state);
     return;
   }
-  if (row<4) {
-    if (!row) rf_label(&a->ui,p->title,x+18,y,width-36,2,RF_ROW_TITLE);
+  int header=rec_header(p);
+  if (row<header) {
+    if (!row) {
+      int inset=18;
+#ifdef RF_HELM_MEDIA
+      if (v->podcast) {
+        int art=podcast_picture(a,p->thread,&v->episode,0);
+        if (art>=0 && a->media_w[art]>0 && a->media_h[art]>0) {
+          double scale=40.0/SDL_max(a->media_w[art],a->media_h[art]);
+          SDL_Rect box={x+18,y,(int)(a->media_w[art]*scale),(int)(a->media_h[art]*scale)};
+          SDL_RenderCopy(a->renderer,a->media_tex[art],NULL,&box);
+          inset+=48;
+        }
+      }
+#endif
+      rf_label(&a->ui,p->title,x+inset,y,width-inset-18,2,RF_ROW_TITLE);
+    }
     if (row==2) rf_label(&a->ui,v->details,x+18,y,width-36,1,RF_NOTE_MUTED);
-    if (row==3) rf_label(&a->ui,v->status,x+18,y,width-36,1,RF_ACCENT);
+#ifdef RF_HELM_MEDIA
+    if (v->podcast) podcast_notes_status(a,p,row,x,y,width);
+#endif
+    if (row==header-1) rf_label(&a->ui,v->status,x+18,y,width-36,1,RF_ACCENT);
     return;
   }
   const RFMarkdown *d=&v->document;
-  row-=4;
+  row-=header;
   document_row(a,&v->document,row,x+20,y,width-40,NULL,NULL);
   for (int i=rf_md_first(d,row-5);i<d->count && d->runs[i].row<=row;i++) {
     const RFMarkdownRun *r=&d->runs[i];
@@ -210,24 +296,36 @@ static void rec_controls(App *a,RFControls *pass)
 {
   Pane *p=a->pane;
   int reader=p->workspace==REC_READER;
-  int bulk=p->workspace==REC_ITEMS && strlen(p->thread)==64;
+  int bulk=p->workspace==REC_ITEMS && rf_rec_id(p->thread);
   SDL_Rect box=toolbar_box(a);
   if (!reader && !bulk) return;
   if (reader) {
+#ifdef RF_HELM_MEDIA
+    if (p->rec.podcast) {
+      podcast_notes_controls(a,pass,box);
+      box.y-=36*(p->rec.episode.ordinal>0 ? 2 : 1);
+    }
+#endif
     box.w=(box.w-8)/2;
     rf_control(pass,(RFControl){.id=ELEM_REC_ORIGINAL,.title="Original ↗",
       .frame=box,.disabled=!rf_external_link(p->rec.url)});
     box.x+=box.w+8;
   }
-  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=bulk ? "Mark all read" : p->rec.seen ? "Mark unread" : "Mark read",
-    .frame=box,.disabled=!a->writable || (reader ? !p->rec.loaded : !p->count)});
+  const char *state=p->rec.podcast ?
+    (bulk ? "Mark All Played" : p->rec.seen ? "Mark Unplayed" : "Mark Played") :
+    (bulk ? "Mark all read" : p->rec.seen ? "Mark unread" : "Mark read");
+  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,
+    .frame=box,.disabled=!rec_can_mark(a,p,bulk)});
 }
 static int rec_open(App *a,const char *id,const char *name,int article,int automatic)
 {
+  int podcast=a->pane->rec.podcast;
   if (strlen(id)>64 || !go(a,depth_of(a,a->pane)+1)) return 0;
   Pane *p=a->pane;
   p->workspace=article ? REC_READER : REC_ITEMS;
-  p->rec.automatic=automatic;
+  if (podcast && !article && !strcmp(id,"settings")) p->workspace=REC_POD_SETTINGS;
+  p->rec.podcast=podcast;
+  p->rec.automatic=article && automatic && !podcast;
   strcpy(p->thread,id);
   sqlite3_snprintf(sizeof p->title,p->title,"%s",name);
   select_screen(a); rec_prepare(a); return 1;
@@ -237,6 +335,10 @@ static void rec_activate(App *a,int id)
   Pane *p=a->pane;
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_activate(a,id); return; }
+  if (p->workspace==REC_POD_SETTINGS) { podcast_settings_action(a,p,id-ELEM_ROWS); return; }
+  if (p->rec.podcast && p->workspace==REC_READER && id>=ELEM_POD_PLAY && id<=ELEM_POD_DOWN) {
+    podcast_notes_action(a,p,id); return;
+  }
 #endif
   RFRecView *v=&p->rec;
   if (id==ELEM_REC_READ) {
@@ -252,6 +354,6 @@ static void rec_activate(App *a,int id)
   }
   open_document_url(a,url);
 }
-// @relation(RF-SW-REC-011, scope=range_end)
+// @relation(RF-SW-REC-011, RF-SW-HELM-POD-001, scope=range_end)
 #endif
 #endif

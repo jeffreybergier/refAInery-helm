@@ -436,6 +436,66 @@ static void reusable_player(App *app,RFMediaDisk *disk,const char *audio,const c
 }
 // @relation(RF-SWT-MEDIA-HELM-015, scope=range_end)
 
+static void read_only_podcast_play(App *app)
+{
+  /* Stop the fixture worker before selecting the episode so the request
+   * remains pending in the real mailbox while we poll it. */
+  RFMediaWorker *worker=app->media_worker;
+  assert(worker && rf_noc_outbox_init(&app->store));
+  int ready=0;
+  for (int i=0;i<500 && !ready;++i) {
+    sqlite3_stmt *s=NULL;
+    ready=sqlite3_prepare_v2(app->store.db,"SELECT 1 FROM podcast_requests",-1,&s,NULL)==SQLITE_OK;
+    sqlite3_finalize(s);
+    if (!ready) SDL_Delay(10);
+  }
+  assert(ready);
+  rf_media_worker_stop(worker);
+  int closed=0;
+  for (int i=0;i<500 && !(closed=rf_media_worker_close(worker)==RF_MEDIA_OK);++i) SDL_Delay(10);
+  assert(closed);
+  app->media_worker=NULL;
+  assert(rf_media_session_command(app->media_session,&(RFMediaCommand){.kind=RF_MEDIA_STOP})==RF_MEDIA_OK);
+
+  const char *id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  char *seed=sqlite3_mprintf("INSERT INTO rec_sources(stage,id,title,active) VALUES(0,'audio','Show',0);"
+    "INSERT INTO rec_shows VALUES(0,'audio','Show',1,1);"
+    "INSERT INTO rec_items(stage,id,source,title,read) VALUES(0,%Q,'audio','Read-only audio',0);"
+    "INSERT INTO rec_podcasts(stage,id,ref,eligible) VALUES(0,%Q,%Q,1)",id,id,id);
+  assert(seed && sqlite3_exec(app->store.db,seed,NULL,NULL,NULL)==SQLITE_OK);
+  sqlite3_free(seed);
+  app->writable=0;
+  app->sync.rec.state=RF_CURRENT;
+  Pane *notes=app->pane;
+  strcpy(notes->thread,id);
+  rec_podcast_selected(&app->store,&notes->rec,id);
+  assert(podcast_can_play(app,&notes->rec.episode));
+  assert(!podcast_can_download(app,&notes->rec.episode));
+  rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
+    .prepare=media_podcast_prepare,.next=media_podcast_next,.pin=media_podcast_pin});
+  podcast_notes_action(app,notes,ELEM_POD_PLAY);
+  rf_media_session_update(app->media_session);
+  RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  assert(v.podcast && v.state==RF_MEDIA_LOADING && v.error==RF_MEDIA_OK);
+  sqlite3_stmt *s=NULL;
+  assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM podcast_requests WHERE id=?1 AND mode=2",
+    -1,&s,NULL)==SQLITE_OK);
+  assert(sqlite3_bind_text(s,1,id,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW);
+  assert(sqlite3_column_int(s,0)==1);
+  sqlite3_finalize(s);
+
+  /* A native profile can be configured with a token without having server
+   * write authorization. Verified read-only playback must not queue writes. */
+  app->writable=1;
+  RFMediaObservation complete={.kind=RF_MEDIA_OBS_COMPLETE,.item={.scope="podcast"}};
+  strcpy(complete.item.id,id);
+  assert(media_observe(app,&complete)==RF_MEDIA_OK);
+  assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM rec_pod_pending",-1,&s,NULL)==SQLITE_OK);
+  assert(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==0);
+  sqlite3_finalize(s);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
@@ -474,15 +534,13 @@ int main(int argc,char **argv)
   occurrence_round_trip(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
   lost_copy_in_foreground(app,disk,dbpath);
+  read_only_podcast_play(app);
   media_stop(app);
   int drained=0;
   for (int n=0;n<500 && !(drained=media_drain(app));++n) SDL_Delay(10);
   assert(drained);
   rf_store_close(&app->store);
-  for (int i=0;i<=LAST_DEPTH;i++) {
-    free(app->panes[i].media);
-    free(app->panes[i].rec.menu);
-  }
+  for (int i=0;i<=LAST_DEPTH;i++) free(app->panes[i].media);
   ghost_clear(&app->ghost);
   SDL_DestroyRenderer(app->renderer);
   SDL_DestroyWindow(app->window);

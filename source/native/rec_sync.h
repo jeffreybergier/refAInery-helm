@@ -1,9 +1,32 @@
 /* Included by noc_sync.c. Stage reset pages alongside the readable generation.
  * The cursor belongs to the readable generation, never to a partial reset. */
+#include "rec_podcast_sync.h"
+#include "rec_podcast_order.h"
+
+static const char *rec_cursor_part(const char *p)
+{
+  size_t digits=strspn(p,"0123456789");
+  if (!digits || digits>19 || (digits==19 && strncmp(p,"9223372036854775807",19)>0)) return NULL;
+  return p+digits;
+}
+
+int rf_rec_cursor_valid(const char *cursor,int continuation)
+{
+  if (!cursor || strlen(cursor)<38 || cursor[36]!=':') return 0;
+  for (size_t i=0;i<36;++i) {
+    if (i==8 || i==13 || i==18 || i==23) {
+      if (cursor[i]!='-') return 0;
+    } else if (!strchr("0123456789abcdef",cursor[i])) return 0;
+  }
+  const char *end=rec_cursor_part(cursor+37);
+  if (end && continuation && *end==':') end=rec_cursor_part(end+1);
+  return end && !*end;
+}
 // @relation(RF-SW-REC-008, scope=range_start, role=Implementation)
 int rf_rec_init(RFStore *db)
 {
-  return sql(db,
+  if (rf_store_begin(db)!=SQLITE_OK) return 0;
+  int ok=sql(db,
     "CREATE TABLE IF NOT EXISTS rec_state(stage INTEGER PRIMARY KEY,status TEXT,next TEXT);"
     "CREATE TABLE IF NOT EXISTS rec_sources(stage INTEGER,id TEXT,title TEXT,active INTEGER,failed INTEGER,success INTEGER,PRIMARY KEY(stage,id));"
     "CREATE TABLE IF NOT EXISTS rec_folders(stage INTEGER,source TEXT,id TEXT,title TEXT,parent TEXT,PRIMARY KEY(stage,source,id));"
@@ -21,27 +44,14 @@ int rf_rec_init(RFStore *db)
     "CREATE VIEW IF NOT EXISTS rec_visible AS SELECT i.*,s.title AS publisher,s.active,"
     "coalesce((SELECT desired FROM rec_pending p WHERE p.id=i.id ORDER BY p.rowid DESC LIMIT 1),i.read) AS seen "
     "FROM rec_items i JOIN rec_sources s ON s.stage=0 AND s.id=i.source WHERE i.stage=0;");
+  return finish(db,ok && podcast_schema(db));
 }
 static int rec_row(RFStore *db,const cJSON *row,int stage)
 {
   const char *type=str_or(row,"type"), *id=str(row,"id"), *title=str(row,"title");
-  if (!strcmp(type,"config")) return str(row,"status") && mail_sql(db,
-    "INSERT OR REPLACE INTO rec_state VALUES(%d,%Q,NULL)",stage,str(row,"status"));
+  if (!strcmp(type,"config")) return rec_config_row(db,row,stage);
   if (!key_ok(id) || !title) return 0;
-  if (!strcmp(type,"source")) {
-    const cJSON *folders=get(row,"folders"), *f;
-    if (!cJSON_IsArray(folders) || !cJSON_IsBool(get(row,"active")) || !mail_sql(db,
-      "INSERT OR REPLACE INTO rec_sources VALUES(%d,%Q,%Q,%d,%d,%lld);"
-      "DELETE FROM rec_folders WHERE stage=%d AND source=%Q",stage,id,title,
-      cJSON_IsTrue(get(row,"active")),cJSON_IsTrue(get(row,"failed")),
-      (long long)number(row,"success"),stage,id)) return 0;
-    cJSON_ArrayForEach(f,folders) {
-      const char *parent=str_or(f,"parent");
-      if (!key_ok(str(f,"id")) || !str(f,"title") || (*parent && !key_ok(parent)) || !mail_sql(db,
-        "INSERT INTO rec_folders VALUES(%d,%Q,%Q,%Q,%Q)",stage,id,str(f,"id"),str(f,"title"),parent)) return 0;
-    }
-    return 1;
-  }
+  if (!strcmp(type,"source")) return rec_source_row(db,row,stage,id,title);
   if (strcmp(type,"item") || !key_ok(str(row,"source")) || !key_ok(str(row,"ref")) ||
       !cJSON_IsBool(get(row,"read"))) return 0;
   const cJSON *descriptor=get(row,"document");
@@ -55,7 +65,8 @@ static int rec_row(RFStore *db,const cJSON *row,int stage)
       stage,id,str(row,"ref"),state,str_or(descriptor,"revision"))) return 0;
   int64_t stamp=number(row,"published");
   if (!stamp) stamp=number(row,"received");
-  return mail_sql(db,"INSERT OR REPLACE INTO rec_items VALUES(%d,%Q,%Q,%lld,%Q,%Q,%Q,%Q,%Q,%Q,%d)",
+  return podcast_item_row(db,row,stage,id) &&
+    mail_sql(db,"INSERT OR REPLACE INTO rec_items VALUES(%d,%Q,%Q,%lld,%Q,%Q,%Q,%Q,%Q,%Q,%d)",
     stage,id,str(row,"source"),(long long)stamp,title,str_or(row,"author"),str_or(row,"url"),
     str_or(row,"summary"),str_or(row,"kind"),str(row,"ref"),cJSON_IsTrue(get(row,"read")));
 }
@@ -63,7 +74,11 @@ static int rec_clear(RFStore *db,int stage)
 {
   return mail_sql(db,"DELETE FROM rec_items WHERE stage=%d;DELETE FROM rec_sources WHERE stage=%d;"
     "DELETE FROM rec_folders WHERE stage=%d;DELETE FROM rec_state WHERE stage=%d;"
-    "DELETE FROM rec_descriptors WHERE stage=%d",stage,stage,stage,stage,stage);
+    "DELETE FROM rec_descriptors WHERE stage=%d;DELETE FROM rec_config WHERE stage=%d;"
+    "DELETE FROM rec_news_known WHERE stage=%d;DELETE FROM rec_shows WHERE stage=%d;"
+    "DELETE FROM rec_show_folders WHERE stage=%d;DELETE FROM rec_podcasts WHERE stage=%d;"
+    "DELETE FROM rec_pod_order WHERE stage=%d;DELETE FROM rec_pod_state WHERE stage=%d",
+    stage,stage,stage,stage,stage,stage,stage,stage,stage,stage,stage,stage);
 }
 static int rec_page(RFStore *db,const cJSON *doc,const char *previous,int continuing)
 {
@@ -71,8 +86,7 @@ static int rec_page(RFStore *db,const cJSON *doc,const char *previous,int contin
   const char *cursor=str_or(doc,"cursor");
   int stage=cJSON_IsTrue(get(doc,"snapshot")), more=cJSON_IsTrue(get(doc,"more")),reset=cJSON_IsTrue(get(doc,"reset"));
   if (!cJSON_IsArray(rows) || cJSON_GetArraySize(rows)>100 || !cJSON_IsBool(get(doc,"snapshot")) ||
-      !cJSON_IsBool(get(doc,"more")) || !cJSON_IsBool(get(doc,"reset")) || strlen(cursor)<38 || strlen(cursor)>128 ||
-      cursor[36]!=':' || strspn(cursor,"0123456789abcdef-:")!=strlen(cursor) ||
+      !cJSON_IsBool(get(doc,"more")) || !cJSON_IsBool(get(doc,"reset")) || !rf_rec_cursor_valid(cursor,stage && more) ||
       (more && !rows->child) || (!stage && (!*previous || continuing || reset))) return -1;
   if (!stage && !rows->child && !strcmp(cursor,previous)) return 0;
   if (rf_store_begin(db)!=SQLITE_OK) return -1;
@@ -82,15 +96,16 @@ static int rec_page(RFStore *db,const cJSON *doc,const char *previous,int contin
     "ON CONFLICT(stage) DO UPDATE SET next=excluded.next",cursor);
   else if (ok) {
     if (stage) ok=rec_clear(db,0) && sql(db,"UPDATE rec_sources SET stage=0;UPDATE rec_items SET stage=0;"
-      "UPDATE rec_folders SET stage=0;UPDATE rec_descriptors SET stage=0;UPDATE rec_state SET stage=0,next=NULL");
+      "UPDATE rec_folders SET stage=0;UPDATE rec_descriptors SET stage=0;UPDATE rec_state SET stage=0,next=NULL;"
+      "UPDATE rec_config SET stage=0;UPDATE rec_news_known SET stage=0;UPDATE rec_shows SET stage=0;"
+      "UPDATE rec_show_folders SET stage=0;UPDATE rec_podcasts SET stage=0;UPDATE rec_pod_order SET stage=0;"
+      "UPDATE rec_pod_state SET stage=0;UPDATE rec_pod_schema SET ready=1") && rec_publish_epoch(db,cursor);
     ok=ok && sql(db,"DELETE FROM rec_bodies WHERE NOT EXISTS "
       "(SELECT 1 FROM rec_items WHERE stage=0 AND ref=rec_bodies.ref);"
       "DELETE FROM documents WHERE module=3 AND NOT EXISTS "
       "(SELECT 1 FROM rec_items i JOIN rec_descriptors r ON r.stage=i.stage AND r.id=i.id "
       "WHERE i.stage=0 AND i.id=owner AND i.ref=documents.ref AND r.revision=documents.revision AND r.state=documents.state)") &&
-      rf_store_cursor_set(db,RF_REC,cursor)==SQLITE_OK && mail_sql(db,
-      "DELETE FROM rec_pending WHERE until IS NOT NULL AND (substr(until,1,36)!=substr(%Q,1,36) "
-      "OR CAST(substr(until,38) AS INTEGER)<=CAST(substr(%Q,38) AS INTEGER))",cursor,cursor);
+      rf_store_cursor_set(db,RF_REC,cursor)==SQLITE_OK && rf_rec_retire(db) && rf_rec_podcast_order(db);
   }
   return finish(db,ok) ? (more?2:1) : -1;
 }
@@ -180,14 +195,17 @@ int rf_rec_step(const RFNoc *noc,RFStore *db,int catalog,const char *selected)
   if (!catalog) return rec_hydrate(noc,db,selected);
   char cursor[RF_CURSOR_SIZE];
   if (rf_store_cursor_get(db,RF_REC,cursor)!=SQLITE_OK) return -1;
-  char *next=mail_scalar(db,"SELECT next FROM rec_state WHERE stage=1");
+  /* An empty next value explicitly requests the first upgraded snapshot.
+   * NULL means the schema is current and there is no staging continuation. */
+  char *next=mail_scalar(db,"SELECT coalesce((SELECT next FROM rec_state WHERE stage=1),"
+    "(SELECT '' FROM rec_pod_schema WHERE ready=0))");
   const char *saved=next ? next : cursor;
   char *path=sqlite3_mprintf("/api/rec/sync?format=doc-v1%s%s",*saved?"&cursor=":"",saved);
   RFResponse r={0};
   cJSON *doc=NULL;
   if (path && rf_noc_request(noc,path,NULL,&r) && r.status==200 && r.data && !memchr(r.data,0,r.length) && document_json(r.data,r.length))
     doc=cJSON_ParseWithOpts(r.data,NULL,1);
-  int result=doc ? rec_page(db,doc,saved,next!=NULL) : r.status==404 ? -2 : -1;
+  int result=doc ? rec_page(db,doc,saved,next && *next) : r.status==404 ? -2 : -1;
   sqlite3_free(next); sqlite3_free(path); cJSON_Delete(doc); rf_noc_response_free(&r);
   return result;
 }

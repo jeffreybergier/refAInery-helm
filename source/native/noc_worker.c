@@ -128,6 +128,13 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
     int n=snprintf(out,cap,"/api/rec/media?id=%s&ref=%.64s&asset=%s&format=doc-v1",thread,event+4,event+69);
     return n>0 && (size_t)n<cap ? (size_t)n : 0;
   }
+  // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
+  if (!strncmp(event,"podart:",7)) {
+    if (part!=-1 || !rf_rec_id(thread) || !rf_rec_id(event+7)) return 0;
+    int n=snprintf(out,cap,"/api/rec/media?id=%s&asset=%s",thread,event+7);
+    return n>0 && (size_t)n<cap ? (size_t)n : 0;
+  }
+  // @relation(RF-SW-HELM-POD-001, scope=range_end)
   if (rf_pack_media_event_is(event))
     return rf_pack_media_path(out, cap, thread, event);
   return rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;
@@ -399,6 +406,16 @@ static int work(void *opaque)
           memcpy(ref,req_event+4,64);
           ref[64]=0;
           if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) continue;
+        }
+        if (!strncmp(req_event,"podart:",7)) {
+          /* Podcast artwork has its own item-scoped key, not a document
+           * asset. Revalidate before reading even an already-cached copy. */
+          sqlite3_stmt *s=NULL;
+          int allowed=sqlite3_prepare_v2(db.db,"SELECT 1 FROM rec_podcasts WHERE stage=0 AND id=?1 AND artwork=?2",
+            -1,&s,NULL)==SQLITE_OK && sqlite3_bind_text(s,1,req_thread,-1,SQLITE_STATIC)==SQLITE_OK &&
+            sqlite3_bind_text(s,2,req_event+7,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW;
+          sqlite3_finalize(s);
+          if (!allowed) continue;
         }
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);

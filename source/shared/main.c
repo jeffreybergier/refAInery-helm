@@ -35,6 +35,7 @@ extern int rf_web_media_namespace(char *,size_t);
 #endif
 #endif
 
+#include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -245,6 +246,8 @@ typedef struct {
 #ifdef RF_HELM_MEDIA
   RFMediaStore *media_store;
   RFMediaSession *media_session;
+  Uint32 podcast_poll;
+  int podcast_data_version;
   RFMediaWorker *media_worker;
   RFMediaWorkerStatus media_status;
   RFMediaResult media_observation, media_player_error, media_session_error;
@@ -767,7 +770,12 @@ static int footer_top(const App *app)
   if (app->pane->module==RF_REC && app->pane->screen==LIST) {
     int actions=app->pane->workspace==REC_READER ||
       (app->pane->workspace==REC_ITEMS && strlen(app->pane->thread)==64);
-    return app->height-(actions ? 62 : 24);
+    int extra=0;
+#ifdef RF_HELM_MEDIA
+    if (app->pane->workspace==REC_READER && app->pane->rec.podcast)
+      extra=36*(app->pane->rec.episode.ordinal>0 ? 2 : 1);
+#endif
+    return app->height-(actions ? 62+extra : 24);
   }
   int base=FOOT;
   if (app->networked && (app->pane->screen==HOME || app->pane->workspace==MESS_MENU ||
@@ -925,6 +933,7 @@ typedef enum {
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
+  ELEM_POD_PLAY, ELEM_POD_DOWNLOAD, ELEM_POD_QUEUE, ELEM_POD_UP, ELEM_POD_DOWN,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -2002,7 +2011,6 @@ static int go(App *app, int next)
     chat_clear(app->pane);
     mail_cleanup(&app->pane->mail);
     rf_markdown_clear(&app->pane->rec.document);
-    free(app->pane->rec.menu);
     free(app->pane->mail.rows);
 #ifdef RF_HELM_MEDIA
     free(app->pane->media);
@@ -3252,6 +3260,9 @@ static int advance(App *app, int snapshot_chat)
   if (app->networked && !scrolling) {
     RFSyncStatus old=app->sync;
     app->sync=rf_noc_status(app->noc);
+#ifdef RF_HELM_MEDIA
+    if (old.rec.state!=RF_CURRENT && app->sync.rec.state==RF_CURRENT) podcast_retry_artwork(app);
+#endif
     if (app->leaf>=LIST && app->panes[LIST].module==RF_REC) {
       if (old.rec_revision!=app->sync.rec_revision ||
           (app->pane->workspace==REC_READER && old.rec_body_revision!=app->sync.rec_body_revision)) app->dirty=1;
@@ -3340,6 +3351,7 @@ static int advance(App *app, int snapshot_chat)
   }
 #ifdef RF_HELM_MEDIA
   media_update(app);
+  podcast_poll_ui(app);
 #endif
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);
@@ -4045,7 +4057,6 @@ cleanup:
 #endif
       reader_close(&app->panes[i].reader);
       rf_markdown_clear(&app->panes[i].rec.document);
-      free(app->panes[i].rec.menu);
       mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].mail.rows);
     }

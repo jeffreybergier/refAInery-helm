@@ -1,4 +1,4 @@
-import { leaseMedia, storageError } from './media-storage.mjs';
+import { leasePlayback, storageError } from './media-storage.mjs';
 
 const [READY, STARTED, POSITION, PAUSED, ENDED, FAILED, INTERRUPTED, INTERRUPTION_ENDED, REMOTE] =
   Array.from({length: 9}, (_, i) => i);
@@ -11,7 +11,8 @@ function milliseconds(seconds) {
 const seconds = ms => Number(ms / 1000n) + Number(ms % 1000n) / 1000;
 
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
-export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
+// @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+export function createMediaPlayer(canvas, scope, emit, lease = leasePlayback) {
   let video, active, closed = false, foreground = !document.hidden;
   let surface = [0, 0, 0, 0, false];
   let now, publishedArtwork;
@@ -34,7 +35,7 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     const [x, y, w, h, visible] = surface;
     const {video} = load;
     const width = canvas.width, height = canvas.height;
-    const show = visible && w > 0 && h > 0 && width > 0 && height > 0 && !load.audio;
+    const show = visible && w > 0 && h > 0 && width > 0 && height > 0 && !load.audio && !load.podcast;
     if (!show && document.fullscreenElement === video) {
       document.exitFullscreen().catch(() => {});
     }
@@ -107,6 +108,7 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     // installing any listeners for a new load. Retain no blob between loads.
     video.load();
     if (url) URL.revokeObjectURL(url);
+    load.release?.();
   }
 
   function load(id, copy, start) {
@@ -121,7 +123,9 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
       video.className = 'helm-media-surface';
       canvas.after(video);
     }
-    const state = active = {id, video, listeners: new AbortController()};
+    const state = active = {id, video, podcast: copy?.key?.[0] === 'podcast',
+      listeners: new AbortController()};
+    if (state.podcast) video.playbackRate = 1;
     const listen = (name, fn) => video.addEventListener(name, fn, {signal: state.listeners.signal});
     document.addEventListener('fullscreenchange', () => {
       const entered = document.fullscreenElement === video;
@@ -158,6 +162,7 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     });
     listen('pause', () => {
       if (video.ended || !video.paused || !state.ready || state.pausePending) return;
+      state.wantsPlay = false;
       state.interrupted = true;
       report(state, INTERRUPTED);
       if (foreground) {
@@ -167,18 +172,35 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
         report(state, INTERRUPTION_ENDED);
       }
     });
-    listen('ended', () => { if (state.ready && video.ended && !video.error) report(state, ENDED); });
+    listen('ended', () => {
+      if (!state.ready || state.failed || !video.ended || video.error || state.finished) return;
+      // Moving the podcast playhead to EOF is not listening to EOF. Require
+      // both a live playback intent and movement after the last seek/play.
+      if (state.podcast && (!state.wantsPlay || video.seeking || state.seek !== undefined ||
+          video.currentTime <= state.anchor)) return;
+      if (state.podcast && state.play) {
+        report(state, STARTED, state.play.serial);
+        state.play = undefined;
+      }
+      state.finished = true;
+      report(state, ENDED);
+    });
     listen('error', () => {
       const serial = state.seek ?? state.play?.serial ?? 0n;
       state.seek = state.play = undefined;
       fail(-11, serial);
     });
     presentation(state);
-    Promise.resolve().then(() => active === state && lease(scope, copy)).then(blob => {
-      if (active !== state) return;
-      state.url = URL.createObjectURL(blob);
+    Promise.resolve().then(() => active === state && lease(scope, copy)).then(local => {
+      if (active !== state) { local?.release?.(); return; }
+      state.release = local.release;
+      state.url = URL.createObjectURL(local instanceof Blob ? local : local.blob);
       video.src = state.url;
-    }).catch(error => fail(storageError(error)));
+    }).catch(error => {
+      state.release?.();
+      state.release = undefined;
+      fail(storageError(error));
+    });
   }
 
   function control(id, serial, kind, position, rate, enabled) {
@@ -193,6 +215,9 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
         case PLAY: {
           if (state.play) return -6;
           state.interrupted = false;
+          state.wantsPlay = true;
+          state.finished = false;
+          state.anchor = video.currentTime === video.duration ? 0 : video.currentTime;
           const pending = state.play = {serial};
           // Do not await or proxy before play(): this call uses the SDL
           // input turn's activation if still available.
@@ -200,15 +225,17 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
             if (state.play !== pending) return;
             state.play = undefined;
             if (!video.paused) report(state, STARTED, serial);
-            else fail(-7);
+            else { state.wantsPlay = false; fail(-7); }
           }, error => {
             if (state.play !== pending) return;
             state.play = undefined;
+            state.wantsPlay = false;
             fail(error.name === 'NotAllowedError' ? -4 : -9);
           });
           break;
         }
         case PAUSE:
+          state.wantsPlay = false;
           if (!video.paused) {
             state.pausePending = true;
             video.addEventListener('pause', () => { state.pausePending = false; },
@@ -221,7 +248,8 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
           if (state.seek !== undefined || video.seeking) return -6;
           const duration = milliseconds(video.duration);
           const target = duration >= 0n && position > duration ? duration : position;
-          video.currentTime = seconds(target);
+          state.anchor = seconds(target);
+          video.currentTime = state.anchor;
           if (video.seeking) state.seek = serial;
           else report(state, POSITION, serial);
           break;
@@ -230,7 +258,8 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
         case AUDIO_ONLY: state.audio = enabled; presentation(state); break;
         case FILL: state.fill = enabled; presentation(state); break;
         case FULLSCREEN:
-          if (enabled && (state.audio || video.style.display === 'none' || !video.requestFullscreen)) return -10;
+          if (enabled && (state.audio || state.podcast ||
+              video.style.display === 'none' || !video.requestFullscreen)) return -10;
           if (enabled) video.requestFullscreen().catch(() => fail(-4));
           else if (document.fullscreenElement === video) document.exitFullscreen().catch(() => fail(-9));
           break;
@@ -269,4 +298,5 @@ export function createMediaPlayer(canvas, scope, emit, lease = leaseMedia) {
     },
   };
 }
+// @relation(RF-SW-HELM-POD-003, scope=range_end)
 // @relation(RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-016, RF-SW-MEDIA-HELM-018, RF-SW-MEDIA-HELM-022, RF-SW-MEDIA-HELM-023, RF-SW-MEDIA-HELM-024, RF-SW-MEDIA-HELM-025, scope=range_end)

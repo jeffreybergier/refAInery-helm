@@ -52,6 +52,21 @@ static void *worker(void *unused)
     int seen = 0;
     assert(rf_media_disk_records(disk, record, &seen) == RF_MEDIA_BUSY && seen == 1);
     assert(rf_media_disk_record_remove(disk, "record") == RF_MEDIA_OK);
+    // @relation(RF-SWT-REC-POD-002, scope=range_start, role=Test)
+    int wifi = rf_podcast_wifi(), persisted = rf_podcast_persist(0);
+    assert(wifi >= -1 && wifi <= 1 && persisted >= -1 && persisted <= 1);
+    assert(rf_podcast_available(disk) > 0);
+    RFMediaCopy podcast = {{"podcast", "episode"}, {"podcast", "ref"}, "v1", "audio/wav", 2};
+    assert(rf_media_disk_write(disk, &podcast, 0, "ok", 2) == RF_MEDIA_OK);
+    assert(rf_media_disk_commit(disk, &podcast) == RF_MEDIA_OK);
+    assert(rf_media_disk_stat(disk, &podcast, &file) == RF_MEDIA_OK && file.bytes == 2 && file.complete);
+    assert(rf_media_disk_remove(disk, &podcast) == RF_MEDIA_OK);
+    strcpy(podcast.representation.scope, "podcast-stream");
+    assert(rf_media_disk_write(disk, &podcast, 0, "ok", 2) == RF_MEDIA_OK);
+    assert(rf_media_disk_commit(disk, &podcast) == RF_MEDIA_OK);
+    assert(rf_media_disk_stat(disk, &podcast, &file) == RF_MEDIA_OK && file.complete);
+    assert(rf_media_disk_remove(disk, &podcast) == RF_MEDIA_OK);
+    // @relation(RF-SWT-REC-POD-002, scope=range_end)
     rf_media_disk_close(disk);
     unsigned char body[4] = {0};
     RFResponse generic = {0};

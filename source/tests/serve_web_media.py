@@ -53,6 +53,29 @@ try {
 """
 
 
+PODCAST_PAGE = b"""<!doctype html>
+<meta charset="utf-8">
+<title>HELM podcast platform test</title>
+<p id="status">Running</p>
+<script type="module">
+import {testPodcastPlatform} from '/source/tests/web_podcast.test.mjs';
+const status = document.getElementById('status');
+try {
+  await testPodcastPlatform(play => new Promise((resolve, reject) => {
+    const button = document.createElement('button');
+    button.textContent = 'Play synthetic podcast';
+    button.onclick = () => {
+      button.remove();
+      try { play(); resolve(); } catch (error) { reject(error); }
+    };
+    document.body.append(button);
+  }));
+  status.textContent = 'PASS: podcast OPFS, playback, rates, EOF and memory release';
+} catch (error) { status.textContent = 'FAIL: ' + (error?.stack ?? error); }
+</script>
+"""
+
+
 class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
@@ -61,11 +84,11 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_GET(self):
-        if self.path == '/':
+        if self.path in ('/', '/podcasts'):
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.end_headers()
-            self.wfile.write(PAGE)
+            self.wfile.write(PODCAST_PAGE if self.path == '/podcasts' else PAGE)
         elif self.path in ('/api/file', '/api/slow'):
             self.send_response(206)
             self.send_header('Content-Type', 'audio/wav')
@@ -82,7 +105,8 @@ class Handler(SimpleHTTPRequestHandler):
         elif self.path in {
             '/source/web/media-bridge.mjs', '/source/web/media-http.mjs',
             '/source/web/media-player.mjs', '/source/web/media-storage.mjs',
-            '/source/tests/web_media.test.mjs', '/build/media-abi/abi.js',
+            '/source/tests/web_media.test.mjs', '/source/tests/web_podcast.test.mjs',
+            '/build/media-abi/abi.js',
             '/build/media-abi/abi.wasm',
         }:
             super().do_GET()

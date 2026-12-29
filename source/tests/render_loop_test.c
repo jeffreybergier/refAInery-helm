@@ -125,9 +125,27 @@ static void check_routes(void)
 }
 // @relation(RF-SWT-HELM-009, scope=range_end)
 
+// @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
+static void check_podcast_routes(void)
+{
+  RFRoute r;
+  char url[RF_URL_SIZE];
+  const char *paths[]={"/rec/podcasts","/rec/podcasts/settings","/rec/podcasts/feeds/up-next",
+    "/rec/podcasts/items/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"};
+  for (size_t i=0;i<SDL_arraysize(paths);++i) {
+    CHECK(rf_route_parse(paths[i],&r) && !rf_route_media(r.kind));
+    CHECK(rf_route_format(&r,url) && !strcmp(url,paths[i]));
+  }
+  CHECK(!rf_route_parse("/rec/podcasts/items/up-next",&r));
+  CHECK(!rf_route_parse("/rec/podcasts/feeds/unread",&r));
+  CHECK(!rf_route_parse("/rec/podcasts/settings/other",&r));
+}
+// @relation(RF-SWT-HELM-POD-001, scope=range_end)
+
 int main(void)
 {
   check_routes();
+  check_podcast_routes();
   RFRoute rec_route;
   CHECK(rf_route_parse("/rec/items/story",&rec_route) && rec_route.kind==LINK_ARTICLE);
   RFMarkdown doc={0};

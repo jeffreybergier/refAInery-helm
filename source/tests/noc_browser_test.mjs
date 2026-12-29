@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readNoc } from '../web/noc-protocol.mjs';
 import { request } from '../web/noc-worker.mjs';
+import { readMedia } from '../web/media-http.mjs';
 import { mirror } from '../web/noc-storage.mjs';
 
 test('quota retry preserves the whole dirty batch and holds dependent flushes', async () => {
@@ -54,6 +55,28 @@ test('browser transports shared C intents with credential scope, including FLOOR
     assert.equal(init.headers['X-RefAInery-Request'], kind);
   }
   assert.equal(calls.length, 2);
+});
+
+test('podcast POST forwards the NOC intent and retained audio GET needs only read access', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  const readOnly = {...context, writes: false};
+  for (const [route, intent] of [['/api/rec/play','rec-play'], ['/api/rec/podcast','rec-podcast']]) {
+    assert.equal((await readNoc(route, 100, () => {}, readOnly, '{}', intent)).ok, false);
+    assert.equal((await readNoc(route, 100, () => {}, context, '{}', intent)).ok, true);
+    const [path, init] = fetch.mock.calls.at(-1).arguments;
+    assert.equal(path, route);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['X-RefAInery-Request'], intent);
+    assert.equal(init.headers['Content-Type'], 'application/json');
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+  const retained = `/api/rec/audio?id=${'a'.repeat(64)}&ref=${'b'.repeat(64)}&offset=0&length=196608&version=`;
+  assert.equal((await readMedia(retained, null, null, 100, readOnly)).status, 200);
+  const [path, init] = fetch.mock.calls.at(-1).arguments;
+  assert.equal(path, retained);
+  assert.equal(init.method, 'GET');
+  assert.equal(init.headers['X-RefAInery-Cache-Scope'], context.cacheScope);
+  assert.equal(init.headers['X-RefAInery-Request'], undefined);
 });
 
 test('a storage failure blocks POST and releases the C worker mailbox', async t => {

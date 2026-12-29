@@ -51,6 +51,17 @@ perf: end 5 13''')
 
 
 class TestBenchmark(unittest.TestCase):
+    def test_extras_trace_uses_v2_samples_and_requires_both_controls(self):
+        extras = SWEEP_TRACE.replace(' v2 ', ' v4 ')
+        data = bench.summarize(extras, expected_variant='extras')
+        self.assertEqual(data['variant'], 'extras')
+        self.assertEqual(data['actions'], bench.summarize(SWEEP_TRACE)['actions'])
+        for trace, variant in [(extras, 'standard'), (SWEEP_TRACE, 'extras'),
+                               (DEEP_TRACE, 'extras'), (extras.replace('control-scroll', 'scroll'), 'extras'),
+                               (extras.replace('220 slide', '0 slide'), 'extras')]:
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                bench.summarize(trace, expected_variant=variant)
+
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)
         leg = data['actions'][-1]

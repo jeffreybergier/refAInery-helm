@@ -103,7 +103,7 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-def summarize(log):
+def summarize(log, expected_variant=None):
     lines = [s.split()[1:] for s in log.splitlines() if s.startswith('perf: ')]
     for line in lines:
         if line and line[0] == 'error':
@@ -112,10 +112,14 @@ def summarize(log):
         raise ValueError('incomplete benchmark')
     _, hz, renderer, vsync, width, height, size, timer_ns, *version = lines[0]
     fixture = {}
-    deep = bool(version and version[0] == 'v3')
+    variants = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras'}
+    variant = variants.get(version[0]) if version else 'legacy'
+    if variant is None:
+        raise ValueError('unknown trace version')
+    if expected_variant and variant != expected_variant:
+        raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
+    deep = variant == 'deep'
     if version:
-        if version[0] not in ('v2', 'v3'):
-            raise ValueError('unknown trace version')
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
         fixture = dict(zip(dimensions, map(int, version[1:]), strict=True))
         if min(fixture.values()) <= 0:
@@ -152,6 +156,8 @@ def summarize(log):
                   episodes=int(size), timer_ns=int(timer_ns), actions=actions)
     if version:
         result['fixture'] = fixture
+    if variant == 'extras':
+        result['variant'] = variant
     if deep:
         legs = [a for a in actions if a['kind'] == 'deep']
         if not legs:
@@ -165,6 +171,8 @@ def report(path, data):
           f"episodes={data['episodes']} clock={data['timer_ns']}ns/call")
     if 'fixture' in data:
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
+    if data.get('variant') == 'extras':
+        print(f"extras: {len(data['actions'])} actions")
     if data.get('variant') == 'deep':
         print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
@@ -199,9 +207,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', type=Path, nargs='+')
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--expect-variant', choices=('standard', 'deep', 'extras'))
     args = parser.parse_args()
     try:
-        results = {str(path): summarize(path.read_text()) for path in args.logs}
+        results = {str(path): summarize(path.read_text(), args.expect_variant) for path in args.logs}
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
     if args.json:

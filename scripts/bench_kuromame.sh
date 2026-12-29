@@ -52,14 +52,35 @@ phone() {
     [ "$(sysctl -n kern.hostname)" = Kuromame ] && [ "$(sysctl -n hw.machine)" = iPhone5,2 ] || {
       echo "Not kuromame; stopping" >&2; exit 1;
     }
-    bench_pid() { launchctl list | awk '\''$1 ~ /^[0-9]+$/ && index($3,"UIKitApplication:test.refainery.helmbench[")==1 {print $1}'\''; }
-    running() { [ -n "$(bench_pid)" ]; }
+    bench_pid() {
+      # Kuromame has launchctl but no awk. Do not confuse a failed listing
+      # with an idle job, or an inactive job (PID dash) with a process.
+      jobs=$(launchctl list) || { echo "Cannot list Kuromame jobs" >&2; return 1; }
+      found=
+      while read -r job_pid job_status job_label; do
+        case "$job_label" in UIKitApplication:test.refainery.helmbench\[*\]) ;; *) continue;; esac
+        case "$job_pid" in ""|*[!0-9]*) continue;; esac
+        if [ "$job_pid" -le 1 ] || [ -n "$found" ]; then
+          echo "Ambiguous HELMbench job listing" >&2; return 1
+        fi
+        found=$job_pid
+      done <<EOF
+$jobs
+EOF
+      printf "%s" "$found"
+    }
     stop_benchmark() {
-      # SDL can consume SIGTERM without exiting. Never let uiopen resume
-      # a finished process and leave the previous trace in place.
-      if running; then killall HELMbench || :; sleep 2; fi
-      if running; then killall -KILL HELMbench || :; sleep 1; fi
-      if running; then echo "HELMbench did not exit" >&2; exit 1; fi
+      # SDL can consume SIGTERM. Only signal the PID of the exact app job.
+      stop_pid=$(bench_pid) || return 1
+      if [ -z "$stop_pid" ]; then return 0; fi
+      kill -TERM "$stop_pid" || :
+      sleep 2
+      stop_pid=$(bench_pid) || return 1
+      if [ -z "$stop_pid" ]; then return 0; fi
+      kill -KILL "$stop_pid" || :
+      sleep 1
+      stop_pid=$(bench_pid) || return 1
+      if [ -n "$stop_pid" ]; then echo "HELMbench did not exit" >&2; return 1; fi
     }
   '"$1"
 }
@@ -114,7 +135,7 @@ for ((i=1; i<=runs; ++i)); do
           fresh=$log
         fi
       done
-      pid=$(bench_pid)
+      pid=$(bench_pid) || exit 1
       if [ -n "$fresh" ]; then
         if [ -z "$pid" ] || grep -Eq "^perf: (end|error) " "$fresh"; then
           grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :

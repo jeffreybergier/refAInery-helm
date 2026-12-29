@@ -210,6 +210,7 @@ test: all test-media build/bunk-art-test build/document-test build/document-stor
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	python3 -B source/tests/test_rec_benchmark.py
+	python3 -B source/tests/test_compare_kuromame.py
 	SDL_VIDEODRIVER=dummy build/bunk-art-test
 	build/noc-worker-test
 	build/backfill-test

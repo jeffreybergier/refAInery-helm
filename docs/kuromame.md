@@ -16,10 +16,29 @@ Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt
 
 ```sh
 # Set BEFORE and AFTER to the two printed evidence directories.
-python3 scripts/rec_benchmark.py "$BEFORE"/run-*.log "$AFTER"/run-*.log
-python3 scripts/rec_benchmark.py --json "$BEFORE"/run-1.log
-python3 -B source/tests/test_rec_benchmark.py
+python3 -B scripts/compare_kuromame.py "$BEFORE" "$AFTER" > comparison.tsv
+python3 -B scripts/rec_benchmark.py "$BEFORE"/run-*.log "$AFTER"/run-*.log
+python3 -B scripts/rec_benchmark.py --json "$BEFORE"/run-1.log
 ```
+
+The comparison matches device, run filenames, renderer, VSync flag, viewport,
+fixture counts, and the ordered actions (including their slide phase counts and
+injected stalls). It validates the positive controls and excludes them from all
+performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
+
+- **Action rows** show launch medians for first, ready and settle times, and the
+  worst pre-ready wait for a tap. Wait is separate from cadence: v2 taps use
+  every post-ready gap, while drags and slides use all their inter-present gaps.
+  Consecutive scripted taps are separate actions, 700 ms apart after settlement;
+  adjacency says nothing about whether either tap waited for disambiguation.
+  `all_gap_max_ms` also includes pre-ready inter-present gaps, but not time to
+  the first present. Cadence percentiles are medians over launches with a
+  cadence sample. A blank means unavailable or not applicable, not zero.
+- **Run rows** show the worst cadence gap and its action, frame and budget-loss
+  counts, and counts of slides with partially or completely skipped interior
+  phases. A partial skip shows some but not all possible interior phases; a
+  complete skip shows none when at least one was possible. On action rows, the
+  same skip columns count how many launches had each outcome.
 
 ## What runs
 

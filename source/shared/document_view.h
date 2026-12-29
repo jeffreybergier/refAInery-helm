@@ -111,6 +111,27 @@ static int floor_document_piece(void *context,RFDocState state,const char *value
   return 1;
 }
 
+typedef struct { RFMarkdown *doc; const ArtSlots *art; size_t left; int index; } MessDocument;
+static int mess_document_piece(void *context,RFDocState state,const char *value)
+{
+  MessDocument *d=context;
+  int index=d->index++,slot=0;
+  char alt[RF_MD_RUN]="[Image]";
+  int emoji=index<d->art->index && d->art->slots[index].kind=='e';
+  if (emoji) {
+    RFPart part=d->art->slots[index];
+    if (part.len && part.len<sizeof alt) {
+      memcpy(alt,part.data,part.len); alt[part.len]=0;
+    }
+    if (!value && state==RF_DOC_READY && part.avail) slot=index+1;
+  }
+  const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
+  size_t len=strlen(text);
+  if (len>d->left || !rf_md_chat_piece(d->doc,text,!emoji && value && state==RF_DOC_READY,slot)) return 0;
+  d->left-=len;
+  return 1;
+}
+
 /* Use only the authorized piece sequence, or the total body if there are
  * no pieces. Never concatenate Markdown across independent parser contexts. */
 static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *body,
@@ -127,29 +148,9 @@ static int entry_document_at(App *a,RFMarkdown *d,const RFEntry *e,const char *b
   if (e->doc_state!=RF_DOC_STALE && floor) {
     FloorDocument build={d,(size_t)limit};
     ok=rf_doc_floor_pieces(&a->store,thread,id,floor_document_piece,&build,&pieces);
-  } else if (e->doc_state!=RF_DOC_STALE) {
-    for (;pieces<1024;pieces++) {
-      char *value=NULL;
-      RFDocState state;
-      if (!rf_doc_piece(&a->store,p->module,thread,id,pieces,&state,&value)) break;
-      char alt[RF_MD_RUN]="[Image]";
-      int slot=0;
-      int emoji=pieces<art.index && art.slots[pieces].kind=='e';
-      if (emoji) {
-        RFPart part=art.slots[pieces];
-        if (part.len && part.len<sizeof alt) {
-          memcpy(alt,part.data,part.len); alt[part.len]=0;
-        }
-        if (!value && state==RF_DOC_READY && part.avail) slot=pieces+1;
-      }
-      const char *text=emoji || !value ? alt : state==RF_DOC_READY ? value : document_state(state);
-      size_t len=strlen(text);
-      int authored=!emoji && value && state==RF_DOC_READY;
-      ok=len<=(size_t)limit && rf_md_chat_piece(d,text,authored,slot);
-      sqlite3_free(value);
-      if (!ok) break;
-      limit-=(int)len;
-    }
+  } else if (e->doc_state!=RF_DOC_STALE && p->module==RF_MESS) {
+    MessDocument build={d,&art,(size_t)limit,0};
+    ok=rf_doc_mess_pieces(&a->store,thread,id,mess_document_piece,&build,&pieces);
   }
   if (ok && !pieces) {
     int stale=e->doc_state==RF_DOC_STALE;

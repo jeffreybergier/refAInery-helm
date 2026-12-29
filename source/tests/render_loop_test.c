@@ -145,9 +145,12 @@ static void check_podcast_routes(void)
 #include "reader_benchmark.h"
 #include "reader_layout_test.h"
 #include "floor_load_test.h"
+#include "mess_load_test.h"
 
 int main(int argc, char **argv)
 {
+  if (argc==2 && !strcmp(argv[1],"--mess-only")) { check_mess_load(); return 0; }
+  if (argc==1) check_mess_load();
   int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
   if (!reader_only && !(argc==2 && !strcmp(argv[1],"--reader-benchmark"))) check_floor_load(profile);

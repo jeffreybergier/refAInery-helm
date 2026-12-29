@@ -120,7 +120,7 @@ static void rec_visible_window(App *app)
   RFRecView *v=&p->rec;
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
   if (visible.first>=visible.end || ((int)visible.first>=v->first && (int)visible.end<=v->first+v->n)) return;
-  int first=SDL_clamp((int)visible.first-WIN_OVER,0,SDL_max(0,p->count-WIN_ROWS));
+  int first=SDL_min(SDL_max(0,(int)visible.first-WIN_OVER),SDL_max(0,p->count-WIN_ROWS));
   rec_window(&app->store,v,p->thread,first,SDL_min(WIN_ROWS,p->count-first));
 }
 

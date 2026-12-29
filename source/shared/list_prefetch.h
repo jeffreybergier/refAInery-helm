@@ -8,15 +8,15 @@
 /* A replaceable workspace page and, if requested, a podcast Play snapshot.
  * Neither is a queue. Only the worker touches the second connection.
  * Neither SQLite nor a wait for I/O runs under the mailbox mutex. */
-enum { REC_PAGE_STALE=-2, PAGE_FENCE_MS=40 };
+enum { REC_PAGE_STALE=-2 };
 struct RFListLoader {
   SDL_Thread *thread;
-  Uint32 wake,fence_started;
+  Uint32 wake;
   SDL_mutex *lock;
   SDL_cond *work;
   RFStore store;
   enum { PAGE_IDLE, PAGE_REQUESTED, PAGE_READY } state;
-  int stop,first,n,articles,limit,moving,fenced;
+  int stop,first,n,articles,limit;
   unsigned generation;
   char scope[RF_ID_SIZE];
   RFRecSeek seek;
@@ -60,29 +60,6 @@ static int rec_page_motion(const App *a)
   return list_motion(a->pane) || lists_moving(a);
 }
 
-/* A read transaction validates the offset/seek, not a later publication.
- * For a moving viewport, try a short, non-waiting writer reservation after
- * the page read. Check the same scope again under that reservation. This
- * fences even uncooperative WAL connections without SQLite on the UI.
- * If busy, expired or requested at rest, READY still needs a UI check at rest. */
-static int fence_rec_page(RFListLoader *l)
-{
-  RFStore *db=&l->store;
-  sqlite3_busy_timeout(db->db,0);
-  int fenced=0;
-  if (rf_store_begin(db)==SQLITE_OK) {
-    RFRecSnapshot latest;
-    int read=rec_snapshot_read(db,&latest);
-    fenced=read && rec_same_page(&l->snapshot,&latest,l->articles==2,l->scope);
-    if (!fenced) {
-      rf_store_rollback(db);
-      l->n=read ? REC_PAGE_STALE : -1;
-    }
-  }
-  sqlite3_busy_timeout(db->db,500);
-  return fenced;
-}
-
 static int load_pages(void *context)
 {
   RFListLoader *l=context;
@@ -94,46 +71,25 @@ static int load_pages(void *context)
 #endif
       ) SDL_CondWait(l->work,l->lock);
     if (l->stop) break;
-    Uint32 started=0;
 #ifdef RF_HELM_MEDIA
     if (l->podcast.state==POD_LOAD_REQUESTED) pod_load_read(&l->podcast,&l->store,l->lock);
     else
 #endif
     {
       SDL_UnlockMutex(l->lock);
-      int fenced=0;
-      if (l->articles) {
-        l->n=load_rec_page(l);
-        if (l->n>0 && l->moving) {
-          started=SDL_GetTicks();
-          fenced=fence_rec_page(l);
-        }
-      } else {
+      if (l->articles) l->n=load_rec_page(l);
+      else {
         size_t n=0;
         int rc=rf_store_threads_at_service(&l->store,RF_MESS,l->scope,l->first,l->rows.rooms,WIN_ROWS,&n);
         l->n=rc==SQLITE_OK ? (int)n : -1;
       }
       SDL_LockMutex(l->lock);
-      l->fenced=fenced;
-      l->fence_started=started;
       l->state=PAGE_READY;
     }
     SDL_UnlockMutex(l->lock);
     SDL_Event event={.type=l->wake};
     SDL_PushEvent(&event);
     SDL_LockMutex(l->lock);
-    if (l->fenced) {
-      while (!l->stop && l->state==PAGE_READY) {
-        Uint32 elapsed=SDL_GetTicks()-started;
-        if (elapsed>=PAGE_FENCE_MS) break;
-        SDL_CondWaitTimeout(l->work,l->lock,PAGE_FENCE_MS-elapsed);
-      }
-      /* Revoke the proof before letting any writer in. */
-      l->fenced=0;
-      SDL_UnlockMutex(l->lock);
-      rf_store_rollback(&l->store);
-      SDL_LockMutex(l->lock);
-    }
   }
   SDL_UnlockMutex(l->lock);
   return 0;
@@ -161,9 +117,7 @@ static RFListLoader *loader_open(const char *path)
   RFListLoader *l=calloc(1,sizeof *l);
   if (!l) return NULL;
   l->wake=SDL_RegisterEvents(1);
-  /* Never create or write the DB here. RW lets SQLite reserve the WAL
-   * writer only for a motion handoff; read-only stores can still defer. */
-  if (l->wake!=(Uint32)-1 && sqlite3_open_v2(path,&l->store.db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,NULL)==SQLITE_OK &&
+  if (l->wake!=(Uint32)-1 && sqlite3_open_v2(path,&l->store.db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,NULL)==SQLITE_OK &&
       sqlite3_busy_timeout(l->store.db,500)==SQLITE_OK && (l->lock=SDL_CreateMutex()) &&
       (l->work=SDL_CreateCond()) && (l->thread=SDL_CreateThread(load_pages,"list-pages",l))) return l;
   loader_close(l);
@@ -201,29 +155,26 @@ static int prefetch_page(App *a,RFRange visible,int articles)
       }
     }
     if (current && articles) {
-      /* Only the UI consumes READY; the worker cannot touch the result until
-       * another request. Do not read SQLite under the mailbox lock. */
       int read=1, stale=l->n==REC_PAGE_STALE ||
         !rec_same_page(&p->rec.snapshot,&l->snapshot,articles==2,p->thread);
-      if (rec_page_motion(a)) {
-        if (stale || (l->n>0 && (!l->fenced || SDL_GetTicks()-l->fence_started>=PAGE_FENCE_MS))) {
-          /* Keep the result for the resting frame. A worker's successful
-           * read is not proof that nothing committed after it returned. */
-          SDL_UnlockMutex(l->lock);
-          return stale ? -1 : 1;
-        }
-      } else {
+      /* In motion, the page extends the model we are already displaying.
+       * It need not be the latest commit, only the same scoped projection.
+       * At rest it must also match a fresh read, not a pinned UI transaction. */
+      if (!rec_page_motion(a)) {
         SDL_UnlockMutex(l->lock);
         RFRecSnapshot latest;
         read=sqlite3_get_autocommit(a->store.db) && rec_snapshot_read(&a->store,&latest);
         SDL_LockMutex(l->lock);
         stale=stale || !read || !rec_same_page(&l->snapshot,&latest,articles==2,p->thread);
-        if (read) p->rec.motion_check=0;
+        if (read) {
+          p->rec.motion_check=0;
+          p->rec.pending=rec_snapshot_pending(&latest,articles==2);
+        }
       }
       if (!read || stale) {
         l->state=PAGE_IDLE;
+        if (l->n==REC_PAGE_STALE) p->rec.page_stale=1;
         if (!read) p->notice="Could not load list page";
-        if (l->fenced) SDL_CondSignal(l->work);
         SDL_UnlockMutex(l->lock);
         return read ? -1 : 1;
       }
@@ -233,7 +184,6 @@ static int prefetch_page(App *a,RFRange visible,int articles)
        * A later input or revision can request another page. */
       l->state=PAGE_IDLE;
       if (l->n<0) p->notice="Could not load list page";
-      if (l->fenced) SDL_CondSignal(l->work);
       SDL_UnlockMutex(l->lock);
       return 1;
     }
@@ -244,12 +194,10 @@ static int prefetch_page(App *a,RFRange visible,int articles)
       else memcpy(p->win_threads,l->rows.rooms,*n*sizeof(RFThread));
     }
     l->state=PAGE_IDLE;
-    if (l->fenced) SDL_CondSignal(l->work);
   }
-  if (l->state==PAGE_IDLE && want!=*first &&
+  if (l->state==PAGE_IDLE && (!articles || !p->rec.page_stale) && want!=*first &&
       ((top-*first<14 && *first>0) || (*first+*n-end<14 && *first+*n<p->count))) {
     l->first=want; l->articles=articles; l->generation=p->generation;
-    l->moving=articles && rec_page_motion(a);
     l->limit=SDL_min(WIN_ROWS,p->count-want);
     snprintf(l->scope,sizeof l->scope,"%s",articles ? p->thread : p->service);
     l->seek=(RFRecSeek){0};

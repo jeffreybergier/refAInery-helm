@@ -100,23 +100,37 @@ Pending notices can update without reranking a page. On the 50,000-episode
 fixture, READY validation at rest read one 105-step statement on the host
 under a concurrent WAL writer; page and rank queries stay off that path.
 
-A read snapshot alone cannot exclude a commit between READY and consumption.
-During list motion the worker can certify a finished page with a second
-scoped read under a non-waiting SQLite writer reservation. It never writes
-and never ranks/fetches under the reservation. The UI consumes a certified
-page in memory and releases the reservation through the mailbox; if unused,
-the certificate expires after 40 ms and the worker rolls back. This can
-briefly delay other writers while a page is offered. A busy writer, expired
-certificate or newly moving viewport without a certificate leaves the old
-window in place and defers the READY check to rest. During prolonged write
-contention a viewport can outrun that window. The settling frame also checks
-a moving window even when there is no READY result or sync notification.
-An explicit row activation revalidates a changed target before opening it.
+The pager opens SQLite with `SQLITE_OPEN_READONLY`. Each REC request ends
+its read transaction before exposing READY, so neither a paused UI nor a
+long wheel burst can retain a WAL snapshot or reserve the writer. During
+drag, fling and wheel motion, READY may extend the **displayed committed
+projection**, not replace it with a newer one. The token is a scoped
+projection version, not a claim that the whole database is unchanged.
+A matching page remains safe for paint even if a newer commit occurs after
+the worker's read; the count, order, visible rows and seek anchors still
+describe the same model. Superseded generations and changed versions are
+dropped. Once the worker observes a different version, that pane does not
+keep requesting pages from its old version during the burst.
 
-Play results wait for rest, then match the current playlist projection
-before playback; a stale result is discarded and requested again. A canceled
-Play exits between statements or at a SQLite VM progress checkpoint and does
-not interrupt the next page request.
+If no compatible page covers the requested position, presentation and hit
+testing stay within the last prepared window, while input retains its
+destination. Motion can pause at that edge during relevant churn; unrelated
+commits and a concurrent uncommitted WAL writer do not invalidate the page.
+At rest, READY needs a fresh UI version check, and the settling frame also
+rechecks when there is no READY result or sync notification. If needed it
+rebuilds the count, anchor and window together and catches up to the requested
+position. A missing loader uses the same transactional fill at rest.
+
+Paint does not authorize a row or a label-based REC action. Connected list
+motion does not run those actions; at rest, row activation revalidates its
+target at the painted position and a changed view refreshes its controls.
+Play READY waits for rest, then matches the current playlist projection
+before playback; a stale result is discarded and requested again. A Play
+without a loader reads its scope and playlist in one fresh transaction.
+The fresh read is the validation point, not a reservation against future
+writes. An already-started queue stays frozen as before. A canceled Play
+exits between statements or at a SQLite VM progress checkpoint and does not
+interrupt the next page request.
 
 Device cache clocks distinguish settings, file labels/verification, and
 Downloaded membership. The media lane waits for core REC tables before

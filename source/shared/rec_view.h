@@ -113,12 +113,17 @@ static int rec_cached_picture(App *app,const Pane *p,const char *url,int request
   if (slot<0 && request && !media_failed(app,key)) rf_noc_worker_media_request(app->noc,p->thread,event,-1);
   return slot;
 }
+static int rec_covers(const RFRecView *v,RFRange visible)
+{
+  return visible.first>=visible.end || ((int)visible.first>=v->first && (int)visible.end<=v->first+v->n);
+}
+
 static void rec_visible_window(App *app)
 {
   Pane *p=app->pane;
   RFRecView *v=&p->rec;
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
-  if (visible.first>=visible.end || ((int)visible.first>=v->first && (int)visible.end<=v->first+v->n)) return;
+  if (rec_covers(v,visible)) return;
   int first=SDL_min(SDL_max(0,(int)visible.first-WIN_OVER),SDL_max(0,p->count-WIN_ROWS));
   rec_window(&app->store,v,p->thread,first,SDL_min(WIN_ROWS,p->count-first));
 }
@@ -136,9 +141,10 @@ static void rec_refresh_collection(App *app)
     return;
   }
   v->pending=rec_snapshot_pending(&snapshot,v->podcast);
-  v->motion_check=0;
+  v->motion_check=v->page_stale=0;
   if (app->loader && v->n && rec_same_page(&v->snapshot,&snapshot,v->podcast,p->thread)) {
-    /* Sync/outbox notifications may also be for other workspaces. */
+    /* Same rank/count, but the requested position can still lack a page. */
+    rec_visible_window(app);
     if (rf_store_commit(&app->store)!=SQLITE_OK) {
       rf_store_rollback(&app->store);
       v->valid=0;
@@ -151,6 +157,10 @@ static void rec_refresh_collection(App *app)
     if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
   }
   p->count=rec_collection_count(&app->store,p->thread,v->podcast);
+  /* A publication can remove even the anchor and put the requested
+   * position past the new end. Settle to the new extent before filling. */
+  double max=fmax(0.,(double)p->count*RF_CELL_HEIGHT-list_height(app));
+  p->lv.pos=fmax(0.,fmin(p->lv.pos,max));
   v->n=0;
   p->generation=++app->next_generation;
   v->status[0]=0;
@@ -223,31 +233,39 @@ static void rec_prepare(App *app)
         if (!rec_same_page(&v->snapshot,&latest,v->podcast,p->thread)) prefetched=-1;
       }
     }
-    int missing=visible.first<visible.end &&
-      ((int)visible.first<v->first || (int)visible.end>v->first+v->n);
-    if (!moving && (prefetched<0 || (!prefetched && missing))) {
-      /* Also handles a count prepared before layout or a missing loader.
-       * The fallback must not pair a new page with an old count. */
-      rec_refresh_collection(app);
+    /* Also handles a count prepared before layout or a missing loader.
+     * The fallback must not pair a new page with an old count. */
+    if (!moving && (prefetched<0 || !rec_covers(v,visible))) rec_refresh_collection(app);
 #ifdef RF_HELM_MEDIA
-      visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
-#endif
-    }
-#ifdef RF_HELM_MEDIA
-    if (v->podcast && p->workspace==REC_ITEMS)
+    if (v->podcast && p->workspace==REC_ITEMS) {
+      RFListView shown;
+      visible=rf_list_range(list_presented(app,&shown),list_height(app),pane_row_height(p),total_rows(app));
       for (int row=SDL_max((int)visible.first,v->first);row<SDL_min((int)visible.end,v->first+v->n);++row) {
         const RFRecRow *r=&v->rows[row-v->first];
         (void)podcast_picture(app,r->id,&r->episode,1);
       }
+    }
 #endif
   }
 }
+static int rec_view_matches(const Pane *p,const RFRecSnapshot *current)
+{
+  const RFRecView *v=&p->rec;
+  const RFRecSnapshot *old=&v->snapshot;
+  if (p->workspace==REC_POD_SETTINGS) return old->valid && old->settings==current->settings;
+  if (p->workspace==REC_READER)
+    return rec_same_catalog(old,current) && (v->podcast ?
+      old->podcast==current->podcast && old->files==current->files : old->news==current->news);
+  return rec_same_page(old,current,v->podcast,p->thread);
+}
+
 /* External overlay/cache commits need not have a network sync notification.
  * Poll once for visible REC panes, outside draw, and defer during motion. */
 static void rec_poll_ui(App *a)
 {
   Uint32 now=SDL_GetTicks();
-  if (a->background || !a->networked || !SDL_TICKS_PASSED(now,a->rec_poll)) return;
+  if (a->background || !a->networked || !SDL_TICKS_PASSED(now,a->rec_poll) ||
+      !sqlite3_get_autocommit(a->store.db)) return;
   unsigned visible=0;
   for (int i=LIST;i<=a->leaf;++i) {
     const Pane *p=&a->panes[i];
@@ -264,12 +282,7 @@ static void rec_poll_ui(App *a)
   for (int i=LIST;i<=a->leaf;++i) if (visible&(1u<<i)) {
     Pane *p=&a->panes[i];
     RFRecView *v=&p->rec;
-    const RFRecSnapshot *old=&v->snapshot;
-    int same=p->workspace==REC_POD_SETTINGS ? old->valid && old->settings==current.settings :
-      p->workspace==REC_READER ? rec_same_catalog(old,&current) && (v->podcast ?
-        old->podcast==current.podcast && old->files==current.files : old->news==current.news) :
-      rec_same_page(old,&current,v->podcast,p->thread);
-    if (!same) { v->valid=0; a->dirty=1; }
+    if (!rec_view_matches(p,&current)) { v->valid=0; a->dirty=1; }
     if (p->workspace==REC_ITEMS || p->workspace==REC_SOURCES) {
       int pending=rec_snapshot_pending(&current,v->podcast);
       if (pending!=v->pending) { v->pending=pending; a->dirty=1; }
@@ -454,22 +467,40 @@ static int rec_authorize_row(App *a,Pane *p,int row,RFRecRow *target)
   return 0;
 }
 
+/* Label-based actions have no positional target to compare after a change.
+ * Refresh the controls before accepting another tap on a changed view. */
+static int rec_authorize_view(App *a,Pane *p)
+{
+  if (!a->networked) return 1;
+  if (a->sync.rec.state==RF_UNAUTHORIZED || !sqlite3_get_autocommit(a->store.db)) return 0;
+  RFRecSnapshot current;
+  if (rec_snapshot_read(&a->store,&current) && rec_view_matches(p,&current)) return 1;
+  p->rec.valid=0;
+  a->dirty=1;
+  return 0;
+}
+
 static void rec_activate(App *a,int id)
 {
   Pane *p=a->pane;
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_activate(a,id); return; }
   if (p->workspace==REC_POD_SETTINGS) { podcast_settings_action(a,p,id-ELEM_ROWS); return; }
+#endif
+  if (a->networked && rec_page_motion(a)) return;
+#ifdef RF_HELM_MEDIA
   if (p->rec.podcast && p->workspace==REC_READER && id>=ELEM_POD_PLAY && id<=ELEM_POD_DOWNLOAD) {
-    podcast_notes_action(a,p,id); return;
+    if (!podcast_rejected(a) && rec_authorize_view(a,p)) podcast_notes_action(a,p,id);
+    return;
   }
 #endif
   RFRecView *v=&p->rec;
   if (id==ELEM_REC_READ) {
     int bulk=p->workspace==REC_ITEMS;
-    rec_mark(a,p,bulk || !v->seen,bulk); return;
+    if (rec_can_mark(a,p,bulk) && rec_authorize_view(a,p)) rec_mark(a,p,bulk || !v->seen,bulk);
+    return;
   }
-  const char *url=id==ELEM_REC_ORIGINAL ? v->url : NULL;
+  const char *url=id==ELEM_REC_ORIGINAL && rec_authorize_view(a,p) ? v->url : NULL;
   int row=id-ELEM_ROWS;
   if (row>=0 && p->workspace!=REC_READER) {
     int i=row-v->first;

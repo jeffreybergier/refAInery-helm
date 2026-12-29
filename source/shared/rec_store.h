@@ -37,6 +37,7 @@ typedef struct {
   RFRecSnapshot snapshot;
   struct { unsigned frame,serial; int run,slot; } painted_art;
   int valid,first,n,automatic,seen,pending,loaded,present,motion_check;
+  int page_stale; /* Worker saw a different projection; stop requesting until refresh. */
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
   char ref[65],url[2049],details[RF_TITLE_SIZE],status[128];

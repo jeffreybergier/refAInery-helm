@@ -617,13 +617,16 @@ int main(void)
     } else if (!strcmp(async,"moving-ready")) {
       check_rec_published_in_motion();
       check_rec_motion_without_ready();
+      check_rec_settle_after_shrink();
       check_rec_stale_row_action();
       check_rec_wheel_bursts();
+      check_rec_superseded_motion();
     } else if (!strcmp(async,"first-window")) check_rec_first_visible_window();
 #ifdef RF_HELM_MEDIA
     else if (!strcmp(async,"cancel")) check_cancel_playlist();
     else if (!strcmp(async,"settings-start")) check_settings_before_storage();
     else if (!strcmp(async,"downloaded")) check_downloaded_snapshot();
+    else if (!strcmp(async,"play-action")) check_rec_play_action();
 #endif
     else assert(!"unknown REC case");
     SDL_Quit();
@@ -633,14 +636,17 @@ int main(void)
   check_settings_before_storage();
   check_cancel_playlist();
   check_downloaded_snapshot();
+  check_rec_play_action();
 #endif
   check_rec_prefetch_snapshot();
   check_rec_pinned_ui();
   check_rec_first_visible_window();
   check_rec_published_in_motion();
   check_rec_motion_without_ready();
+  check_rec_settle_after_shrink();
   check_rec_stale_row_action();
   check_rec_wheel_bursts();
+  check_rec_superseded_motion();
   App *a=calloc(1,sizeof *a); assert(a);
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);

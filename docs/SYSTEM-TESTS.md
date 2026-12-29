@@ -37,8 +37,10 @@ For RF-SWT-HELM-011, the scroll suite drives 86 wheel pulses in each direction o
 Host WAL regressions supplement, not replace, the browser suite. Run
 `SDL_VIDEODRIVER=dummy RF_REC_ASYNC_CASE=page build/rec-view-test` for scoped
 READY costs/keyset direction and `RF_REC_ASYNC_CASE=moving-ready` (same binary)
-for commits before resting consumption, including an expired motion handoff.
-`RF_REC_ASYNC_CASE=downloaded` checks stale Play membership.
+for full-viewport coverage under WAL contention, writer and checkpoint
+success with READY paused, wheel reversal and settlement, and missing or
+superseded pages. `RF_REC_ASYNC_CASE=downloaded` checks stale Play membership,
+`play-action` checks action freshness, and `cancel` covers playlist cancellation.
 `SDL_VIDEODRIVER=dummy build/render-loop-test --floor-only` exercises retained
 document gestures and a second-connection revocation between preparation and
 present, including the outgoing snapshot. Reader jump/layout checks run with

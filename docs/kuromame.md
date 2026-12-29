@@ -42,7 +42,7 @@ performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
 
 ## What runs
 
-The test seeds committed SQLite projections in HELMbench's own sandbox. On the host, `make bench-rec` uses SDL dummy video at the phone's logical size and a temporary database/media directory under `build/`. Both use the normal list prefetcher. The first open is process-cold, **not** a cold filesystem cache: seeding runs on every launch.
+The test seeds committed SQLite projections in HELMbench's own sandbox. The four phone variants use distinct fixture database names and reset that variant's database and SQLite sidecars before seeding on every launch. The runner verifies the fresh trace's process ID and database path and stops HELMbench after each launch, including errors. On the host, `make bench-rec` uses SDL dummy video at the phone's logical size and a temporary database/media directory under `build/`. Both use the normal list prefetcher. The first open is process-cold, **not** a cold filesystem cache: seeding runs on every launch.
 
 After the home animation, the driver sends pointer down/up through the normal shared touch router:
 
@@ -98,7 +98,7 @@ HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh 3   # build/install, 3 launch
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh --reuse 3
 ```
 
-Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa` and checks both the IPA variant and the returned trace variant. All three builds use the disposable HELMbench bundle; extras uses a separate `fixture-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
+Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa` and checks both the IPA variant and the returned trace variant. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
 
 The 91-action v4 journey uses the normal REC warm/cold path and both injected delay controls, then covers:
 
@@ -121,7 +121,7 @@ HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 make -j4 bench-rec
 
 This v5 run keeps all 91 original extras actions and appends 19. It mounts the local player only after the original extras checks, including the empty copy lists. It taps a playable YouTube playlist row, verifies playing and a visible video surface, hides and restores the chrome, pauses, and taps Done back to the playlist. It opens a downloaded episode's notes and taps Play, waits for playback, pauses, opens the rate menu, selects 1.25×, resumes, and checks that Done returns to those notes without stopping the session. The driver then stops synthetic playback. No navigation is invoked directly. This is not a download, seek, end-of-item, remote-control, interruption, or pixel/compositor test.
 
-The fixed fixtures are a 32×32 H.264 pattern with no audio track and a silent AAC podcast, each 32 seconds and at most 32 KiB. They are generated with local `ffmpeg` (lavfi, libx264 and AAC); only `build/helmbench-player/fixtures.h` is retained. The app publishes exact copies into an isolated media namespace and uses the normal podcast cache, playlist loader, leases and shared session. iOS uses its own `fixture-extras-player.sqlite` within the disposable HELMbench sandbox, not the normal app's database. No worker, credentials, transfer, progress outbox, background audio mode, or system Now Playing publication. The native adapter uses a mixing ambient audio session for this build. Linux uses the existing host adapter: it tests leases, app state and rendering, not decoding or device timing.
+The fixed fixtures are a 32×32 H.264 pattern with no audio track and a silent AAC podcast, each 32 seconds and at most 32 KiB. They are generated with local `ffmpeg` (lavfi, libx264 and AAC); only `build/helmbench-player/fixtures.h` is retained. The app publishes exact copies into an isolated media namespace and uses the normal podcast cache, playlist loader, leases and shared session. iOS uses its own `helmbench-extras-player.sqlite` within the disposable HELMbench sandbox, not the normal app's database. No worker, credentials, transfer, progress outbox, background audio mode, or system Now Playing publication. The native adapter uses a mixing ambient audio session for this build. Linux uses the existing host adapter: it tests leases, app state and rendering, not decoding or device timing.
 
 Build offline from this worktree using the `ios-preview` Compose service, the already-local pinned Altivec image and read-only SDK volume:
 
@@ -131,8 +131,7 @@ install -Dm644 /path/to/SDL2-2.0.3.tar.gz build/ios-bench-extras-player/SDL2-2.0
 export COMPOSE_PROJECT_NAME=refainery-helm
 export ALTIVEC_IMAGE=ghcr.io/jeffreybergier/altivec-intelligence@sha256:22033c360ff94b6cee232a010514399c52414338c8324cd52fe0525bf8233383
 podman image exists "$ALTIVEC_IMAGE" && podman volume exists refainery-helm_altivec-sdk-modern &&
-  podman compose run --rm -e HELM_BENCHMARK=rec -e HELM_BENCH_EXTRAS=1 -e HELM_BENCH_PLAYERS=1 ios-preview &&
-  sha256sum build/ios-bench-extras-player/HELMbench.ipa
+  HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh 3
 ```
 
 The builder verifies the SDL 2.0.3 archive and signs the armv7 + arm64 benchmark IPA. If you choose to run it on the designated phone, use `HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh --reuse 3`. This installs/relaunches **only HELMbench**; the runner needs SSH for deployment and trace retrieval, not media or app traffic. Native decoding/compositing, sandbox lease behavior and 1.25× acknowledgement need on-phone confirmation. A missing fixture, unavailable decoder or rejected control fails the trace; nothing falls back to remote media or downgrades to v4. Omit `HELM_BENCH_PLAYERS` for the original extras suite.

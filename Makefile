@@ -200,7 +200,10 @@ build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text
 build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-test: all test-media build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+build/bench-state-test: source/tests/bench_state_test.c source/tests/bench_state.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@
+
+test: all test-media build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/text-ios-pixels-test
@@ -215,6 +218,8 @@ test: all test-media build/text-ios-pixels-test build/bunk-art-test build/docume
 	build/parts-test
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
+	build/bench-state-test
+	python3 -B source/tests/test_kuromame_runner.py
 	python3 -B source/tests/test_rec_benchmark.py
 	python3 -B source/tests/test_compare_kuromame.py
 	SDL_VIDEODRIVER=dummy build/bunk-art-test

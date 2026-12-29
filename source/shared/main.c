@@ -4049,8 +4049,9 @@ int main(int argc, char **argv)
 #if defined(__IPHONEOS__) && defined(RF_REC_BENCHMARK)
   char logpath[2048];
   const char *home = getenv("HOME");
-  if (!home || snprintf(logpath, sizeof logpath, "%s/Documents/helm-bench.log", home) >= (int)sizeof logpath ||
+  if (!home || snprintf(logpath, sizeof logpath, "%s/Documents/test.refainery.helmbench.trace", home) >= (int)sizeof logpath ||
       !(boot_log = fopen(logpath, "w"))) return 1;
+  boot("bench: pid %ld\n",(long)getpid());
   /* Scripted input doesn't reset UIKit's idle timer. This is HELMbench
    * only; re-enable normal auto-lock once the journey has finished. */
   (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"1");
@@ -4168,15 +4169,12 @@ start_session: ;
     app->networked = mode;
 #endif
     if (!app || !app->networked) {
-#if defined(RF_BENCH_PLAYERS)
-      int length = snprintf(local_path, sizeof local_path, "%sfixture-extras-player.sqlite", pref);
-#elif defined(RF_BENCH_EXTRAS)
-      /* Supplemental fixture mutations must not change the other HELMbench sweeps. */
-      int length = snprintf(local_path, sizeof local_path, "%sfixture-extras.sqlite", pref);
+#ifdef RF_REC_BENCHMARK
+      if (!bench_ios_path(local_path,sizeof local_path,pref,home)) goto cleanup;
 #else
       int length = snprintf(local_path, sizeof local_path, "%sfixture.sqlite", pref);
-#endif
       if (length < 0 || (size_t)length >= sizeof local_path) goto cleanup;
+#endif
     }
     ensure_dir(pref);
     if (!boot_log) {
@@ -4214,6 +4212,11 @@ start_session: ;
   apply_theme(app, saved_theme(app));
 #ifdef RF_HELM_MEDIA
   media_start(app);
+#ifdef RF_REC_BENCHMARK
+  if (app->noc || app->media_worker || app->media_session || app->media_mounted) {
+    bench_error(app,"unexpected connected startup"); goto cleanup;
+  }
+#endif
 #endif
   app->animate_feedback = !snapshot;
   wake_factory(app);

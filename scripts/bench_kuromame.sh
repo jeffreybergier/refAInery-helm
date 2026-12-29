@@ -19,13 +19,11 @@ fi
 if [[ ${HELM_BENCH_PLAYERS:-} == 1 ]]; then
   [[ $variant == extras ]] || { echo 'HELM_BENCH_PLAYERS requires HELM_BENCH_EXTRAS=1' >&2; exit 2; }
   variant=extras-player
+  build_env+=(-e HELM_BENCH_PLAYERS=1)
   ipa=build/ios-bench-extras-player/HELMbench.ipa
 fi
 reuse=no
 if [[ ${1:-} == --reuse ]]; then reuse=yes; shift; fi
-if [[ $variant == extras-player && $reuse == no ]]; then
-  echo 'Build extras-player offline first (docs/kuromame.md), then pass --reuse' >&2; exit 2
-fi
 runs=${1:-1}
 if [[ $# -gt 1 || ! $runs =~ ^[1-9][0-9]?$ ]]; then
   echo 'usage: bash scripts/bench_kuromame.sh [--reuse] [1..99]' >&2; exit 2
@@ -54,7 +52,8 @@ phone() {
     [ "$(sysctl -n kern.hostname)" = Kuromame ] && [ "$(sysctl -n hw.machine)" = iPhone5,2 ] || {
       echo "Not kuromame; stopping" >&2; exit 1;
     }
-    running() { launchctl list | grep -Fq "UIKitApplication:test.refainery.helmbench["; }
+    bench_pid() { launchctl list | awk '\''$1 ~ /^[0-9]+$/ && index($3,"UIKitApplication:test.refainery.helmbench[")==1 {print $1}'\''; }
+    running() { [ -n "$(bench_pid)" ]; }
     stop_benchmark() {
       # SDL can consume SIGTERM without exiting. Never let uiopen resume
       # a finished process and leave the previous trace in place.
@@ -74,6 +73,16 @@ echo "Evidence: $out"
   sha256sum "$ipa"
   phone 'sysctl -n kern.hostname; sysctl -n hw.machine; grep -A1 ProductVersion /System/Library/CoreServices/SystemVersion.plist'
 } > "$out/target.txt"
+# A second, host-side cleanup covers interrupted SSH as well as normal completion.
+finish() {
+  rc=$?
+  trap - EXIT
+  if ! phone 'stop_benchmark; echo "HELMbench not running"' > "$out/shutdown.txt"; then rc=1; fi
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 phone '
   dir=$(mktemp -d /tmp/helmbench.XXXXXX)
   trap '\''rm -f "$dir/probe.ipa"; rmdir "$dir"'\'' EXIT
@@ -86,7 +95,8 @@ for ((i=1; i<=runs; ++i)); do
   phone '
     stop_benchmark
     marker=$(mktemp /tmp/helmbench.XXXXXX)
-    trap '\''rm -f "$marker"'\'' EXIT
+    trap '\''rc=$?; trap - EXIT; stop_benchmark || rc=1; rm -f "$marker" || rc=1; exit "$rc"'\'' EXIT
+    variant='"$variant"'
     if [ "$(activator current-mode)" = lockscreen ]; then
       activator send libactivator.lockscreen.dismiss >&2
     fi
@@ -97,13 +107,32 @@ for ((i=1; i<=runs; ++i)); do
     i=0
     # Allow startup, the bounded 220 s sweep, and buffered trace export.
     while [ "$i" -lt 245 ]; do
-      for log in /var/mobile/Containers/Data/Application/*/Documents/helm-bench.log; do
-        if [ "$log" -nt "$marker" ] && grep -Eq "^perf: (end|error) " "$log"; then
-          grep "^perf: " "$log"; exit 0
+      fresh=
+      for log in /var/mobile/Containers/Data/Application/*/Documents/test.refainery.helmbench.trace; do
+        if [ "$log" -nt "$marker" ]; then
+          [ -z "$fresh" ] || { echo "Multiple fresh HELMbench traces" >&2; exit 1; }
+          fresh=$log
         fi
       done
+      pid=$(bench_pid)
+      if [ -n "$fresh" ]; then
+        if [ -z "$pid" ] || grep -Eq "^perf: (end|error) " "$fresh"; then
+          grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :
+          data=${fresh%/Documents/*}
+          db=$(grep "^bench: fresh-db " "$fresh" || :)
+          db=${db#bench: fresh-db }; db=${db#/private}
+          case "$db" in
+            "$data"/Library/*/helmbench-"$variant".sqlite) ;;
+            *) echo "Missing or mismatched HELMbench fixture path" >&2; exit 1;;
+          esac
+          [ -n "$pid" ] && grep -Fxq "bench: pid $pid" "$fresh"
+          exit $?
+        fi
+      fi
+      [ -n "$pid" ] || { echo "HELMbench did not stay running" >&2; exit 1; }
       sleep 1; i=$((i+1))
     done
+    if [ -n "$fresh" ]; then grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :; fi
     echo "No fresh completed trace on kuromame" >&2; exit 1
   ' > "$log"
   python3 scripts/rec_benchmark.py --expect-variant "$variant" "$log"

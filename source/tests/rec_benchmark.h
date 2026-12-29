@@ -1,6 +1,31 @@
 /* HELMbench: test-only companion to the native render loop. Drive the same
  * touch router, scheduler and renderer as HELM, without a connected profile. */
-#ifndef __IPHONEOS__
+#ifdef __IPHONEOS__
+#include "bench_state.h"
+
+static int bench_ios_path(char *path, size_t cap, const char *pref, const char *home)
+{
+#if defined(RF_BENCH_PLAYERS)
+  const char *variant="extras-player";
+#elif defined(RF_BENCH_EXTRAS)
+  const char *variant="extras";
+#elif defined(RF_BENCH_DEEP)
+  const char *variant="deep";
+#else
+  const char *variant="standard";
+#endif
+  const char *root=!strncmp(home,"/private/var/",13) ? home+8 : home;
+  const char *dir=!strncmp(pref,"/private/var/",13) ? pref+8 : pref;
+  const char *containers="/var/mobile/Containers/Data/Application/";
+  size_t len=strlen(root);
+  if (strncmp(root,containers,strlen(containers)) || len!=strlen(containers)+36 ||
+      strncmp(dir,root,len) || strncmp(dir+len,"/Library/",9)) return 0;
+  int n=snprintf(path,cap,"%shelmbench-%s.sqlite",pref,variant);
+  if (n<0 || (size_t)n>=cap || !bench_reset_database(path)) return 0;
+  boot("bench: fresh-db %s\n",path);
+  return 1;
+}
+#else
 #include <unistd.h>
 
 static int bench_host_path(char *path, size_t cap)

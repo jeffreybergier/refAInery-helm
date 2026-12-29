@@ -387,7 +387,7 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   int pos=bench_position(app,s);
   int content=bench_onscreen(app,s) && s->content(app);
   int settled=content && !app->slide && !p->presentation.moving && !app->overlay.moving &&
-    !app->captured && !p->lv.fling;
+    !app->captured && !p->lv.fling && (s->layer!=PRESENT_TEXT || !p->reader.pending_scroll);
   rec_bench.frames[rec_bench.n++]=(BenchFrame){done-rec_bench.started,drawing-rec_bench.tick,
     ready-drawing,done-ready,app->slide,pos,settled ? 2 : content,ui_sql,app->ui.misses,rec_bench.action};
   ui_sql=0;

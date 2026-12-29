@@ -139,21 +139,28 @@ static int bench_markdown(App *app)
   const Pane *p=app->pane;
   const RFReader *r=&p->reader;
   const RFMarkdown *d=&r->doc;
-  if (!bench_chat(app) || READER_TOP+RF_MD_LINE+p->presentation.offset>app->height ||
-      !r->text || strcmp(r->selection,BENCH_MESSAGE) ||
+  if (!bench_chat(app) || !r->text || strcmp(r->selection,BENCH_MESSAGE) ||
       strcmp(r->source,BENCH_ROOT) || r->state!=RF_DOC_READY || !d->has_pieces ||
       d->frame!=app->frame || d->incomplete || d->nblocks<6*BENCH_SECTIONS ||
-      d->rows<10*BENCH_SECTIONS || !d->blocks[0].heading) return 0;
+      !d->blocks[0].heading) return 0;
+  /* The entire body is parsed, but only a prefix has row geometry. Verify
+   * the authored tail and structure without extending the layout. */
   const char *title=rf_md_copy(d,0),*tail=rf_md_copy(d,d->nblocks-1);
   if (!title || !tail || strcmp(title,BENCH_HEADING) || strcmp(tail,BENCH_TAIL)) return 0;
-  /* The first station includes a table and code. Check parsed structure, not
-   * only source length (plain fallback text is not the intended workload). */
   int table=0,code=0;
   for (int i=1; i<16; ++i) {
     table |= d->blocks[i].cols>0;
     code |= d->blocks[i].code;
   }
-  return table && code;
+  if (!table || !code) return 0;
+
+  /* Readiness also requires painted text in the reader viewport, not just
+   * parsed blocks or a modal that is still below the screen. */
+  int bottom=SDL_min(reader_height(app),app->height-p->presentation.offset);
+  int end=SDL_min(d->rows,(bottom-READER_TOP+r->scroll)/RF_MD_LINE);
+  for (int i=rf_md_first(d,r->scroll/RF_MD_LINE); i<d->count && d->runs[i].row<end; ++i)
+    if (d->runs[i].n>0) return 1;
+  return 0;
 }
 
 static int bench_markdown_top(App *app)

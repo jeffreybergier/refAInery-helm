@@ -245,7 +245,8 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   NSTimer *timer_;
   RFLoadPhase phase_;
   RFPendingControl pending_;
-  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_, reservation_, probePending_;
+  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_, reservation_;
+  RFIOSMediaProbe probe_;
   int64_t initial_, seekTarget_, anchor_, endAnchor_;
   int64_t lastPosition_, lastDuration_;
   float selectedRate_;
@@ -338,9 +339,9 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 
 - (void)cancelProbe
 {
-  if (!probePending_) return;
-  [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sample:) object:nil];
-  probePending_ = NO;
+  if (probe_ == RF_IOS_MEDIA_PROBE_ARMED)
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sample:) object:nil];
+  probe_ = RF_IOS_MEDIA_PROBE_IDLE;
 }
 
 - (void)stopTimer
@@ -404,9 +405,15 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   if (delay < 0.) return;
   /* Defer until the session has recorded the accepted serial. Keep the
    * regular timer's fire date in case the engine hasn't settled yet. */
-  probePending_ = YES;
+  probe_ = RF_IOS_MEDIA_PROBE_ARMED;
   [self performSelector:@selector(sample:) withObject:nil afterDelay:delay
                 inModes:@[NSRunLoopCommonModes]];
+}
+
+- (void)uiDidYield
+{
+  if (rf_ios_media_take_probe(&probe_, RF_IOS_MEDIA_PROBE_AFTER_UI))
+    [self probeSoonAllowingProgress:NO];
 }
 
 - (void)prepareOnQueue:(NSOperationQueue *)queue
@@ -667,7 +674,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 - (void)sample:(NSTimer *)timer
 {
   if (timer) [self cancelProbe]; /* The watchdog won the race. */
-  else probePending_ = NO;
+  else if (!rf_ios_media_take_probe(&probe_, RF_IOS_MEDIA_PROBE_ARMED)) return;
   if (!event_ || phase_ == Terminal) return;
   if ([self failed]) {
     [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:serial_];
@@ -820,7 +827,15 @@ waiting:
   }
   serial_ = serial;
   deadline_ = CACurrentMediaTime() + 10;
-  [self probeSoonAllowingProgress:pending_ == Playing];
+  if (podcast_ && player_ && pending_ == Pausing) {
+    /* AVPlayer's rate read can block while Pause settles. SDL 2.0.3 pumps
+     * zero-delay selectors while draining events, so arm the probe only
+     * after the UI has had a chance to present the release feedback. */
+    [self cancelProbe];
+    probe_ = RF_IOS_MEDIA_PROBE_AFTER_UI;
+  } else {
+    [self probeSoonAllowingProgress:pending_ == Playing];
+  }
   return RF_MEDIA_OK;
 }
 

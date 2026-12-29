@@ -4311,6 +4311,9 @@ start_session: ;
       ++presents;
 #endif
     }
+#if defined(__IPHONEOS__) && defined(RF_HELM_MEDIA)
+    rf_ios_media_ui_yield();
+#endif
     Uint32 now = SDL_GetTicks();
     if (snapshot && SDL_TICKS_PASSED(now, deadline)) { status = 1; break; }
     int wait = native_frame_wait(app, pace_origin, now, redraw && (info.flags & SDL_RENDERER_PRESENTVSYNC));

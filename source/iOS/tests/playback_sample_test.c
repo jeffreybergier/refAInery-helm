@@ -73,10 +73,28 @@ static void prompt_probes_keep_the_existing_watchdog(void)
   assert(rf_ios_media_probe_delay(-.01, 0) < 0.);
 }
 
+static void deferred_probe_is_claimed_once_after_the_ui_turn(void)
+{
+  RFIOSMediaProbe probe = RF_IOS_MEDIA_PROBE_AFTER_UI;
+  assert(!rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_ARMED));
+  assert(rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_AFTER_UI));
+  assert(!rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_AFTER_UI));
+}
+
+static void ui_yield_does_not_rearm_a_scheduled_or_cancelled_probe(void)
+{
+  RFIOSMediaProbe probe = RF_IOS_MEDIA_PROBE_ARMED;
+  assert(!rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_AFTER_UI));
+  assert(rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_ARMED));
+  assert(!rf_ios_media_take_probe(&probe, RF_IOS_MEDIA_PROBE_AFTER_UI));
+}
+
 int main(void)
 {
   audio_lifetime();
   prompt_probes_keep_the_existing_watchdog();
+  deferred_probe_is_claimed_once_after_the_ui_turn();
+  ui_yield_does_not_rearm_a_scheduled_or_cancelled_probe();
   legacy_cbr_info();
   // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
   assert(!rf_ios_podcast_advanced(500, 500)); /* seek directly to EOF */

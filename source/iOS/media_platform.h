@@ -32,6 +32,8 @@ typedef struct {
  * namespace/options are copied. After session_close pass four NULLs. */
 RFMediaResult rf_ios_media_mount(SDL_Window *window, SDL_Renderer *renderer,
                                  const char *profile, const RFIOSMediaFiles *files);
+/* Main thread, between completing a UI iteration and pumping UIKit again. */
+void rf_ios_media_ui_yield(void);
 #ifdef __OBJC__
 /* Test seam. A NULL renderer interprets the surface in points. */
 RFMediaResult rf_ios_media_mount_view(UIView *host, SDL_Renderer *renderer,

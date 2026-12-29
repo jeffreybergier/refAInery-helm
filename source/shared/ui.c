@@ -13,6 +13,8 @@ static void purge_icons(RFUIContext *ui)
   for (int i = 0; i < RF_ICON_COUNT; ++i) {
     if (ui->icons[i]) SDL_DestroyTexture(ui->icons[i]);
     ui->icons[i] = NULL;
+    if (ui->empty_icons[i]) SDL_DestroyTexture(ui->empty_icons[i]);
+    ui->empty_icons[i] = NULL;
   }
 }
 
@@ -163,7 +165,10 @@ static void paint_text(RFUIContext *ui, SDL_Texture *texture, int x, int y,
   } else y-=RF_TEXT_PAD;
   SDL_Rect where = { x, y, (int)(tw / ui->scale + 0.5f),
                      (int)(th / ui->scale + 0.5f) };
-  if (SDL_RenderCopy(ui->renderer, texture, NULL, &where) != 0) return;
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(texture,255-ui->texture_fade);
+  int result=SDL_RenderCopy(ui->renderer,texture,NULL,&where);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(texture,255);
+  if (result!=0) return;
 #ifdef RF_SYSTEM_TEST
   rf_observe_text(text, where, size, rf_text_px(size, ui->scale));
 #else
@@ -276,6 +281,14 @@ void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
 {
   draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,ALIGN_CENTER);
+}
+
+void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message)
+{
+  enum { side=56, gap=12, line=24 };
+  int y=frame.y+(frame.h-side-gap-line)/2;
+  draw_icon(ui,icon,frame.x+frame.w/2,y+side/2,ui->theme->dim,side,ui->empty_icons);
+  rf_center_label(ui,(SDL_Rect){frame.x+16,y+side+gap,frame.w-32,line},message,18,ui->theme->dim);
 }
 
 void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)

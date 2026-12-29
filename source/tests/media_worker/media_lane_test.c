@@ -262,20 +262,26 @@ static void post(RFMediaWorker *w,RFMediaRequest request)
   assert(post_result(w,request)==RF_MEDIA_OK);
 }
 
-static void copy_state(RFMediaWorker *w,uint64_t size)
+static void copy_state_for(RFMediaWorker *w,uint64_t size,int polls)
 {
-  for (int tries=0;tries<500;++tries) {
+  for (int tries=0;tries<polls;++tries) {
     if (rf_media_worker_status(w).usage.committed==size) return;
     SDL_Delay(10);
   }
   assert(!"unexpected device usage");
 }
 
-static void wait_current(RFMediaWorker *w)
+static void copy_state(RFMediaWorker *w,uint64_t size)
+{ copy_state_for(w,size,500); }
+
+static void wait_current_for(RFMediaWorker *w,int polls)
 {
-  for (int n=0;n<500 && rf_media_worker_status(w).connection!=RF_MEDIA_CURRENT;++n) SDL_Delay(10);
+  for (int n=0;n<polls && rf_media_worker_status(w).connection!=RF_MEDIA_CURRENT;++n) SDL_Delay(10);
   assert(rf_media_worker_status(w).connection==RF_MEDIA_CURRENT);
 }
+
+static void wait_current(RFMediaWorker *w)
+{ wait_current_for(w,500); }
 
 // @relation(RF-SWT-MEDIA-HELM-006, scope=range_start, role=Test)
 static void link_resolution(RFMediaWorker *w)
@@ -595,13 +601,17 @@ static void journal_capacity(RFNocProfile *p,int completed)
   SDL_AtomicSet(&online,1);
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
-  wait_current(w);
+  /* Full-capacity startup reconciles thousands of durable files and SQLite
+   * writes. Bound it separately from the small fixtures on real filesystems. */
+  int polls=completed ? 4000 : 500;
+  uint64_t expected_bytes=3*(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u);
+  wait_current_for(w,polls);
   post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
-  copy_state(w,3*(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u));
+  copy_state_for(w,expected_bytes,polls);
   close_worker(w);
   /* The journal and committed copies both survive another worker startup. */
   assert(rf_media_worker_open(&w,p,ns)==RF_MEDIA_OK);
-  copy_state(w,3*(completed ? RF_MEDIA_RECORD_LIMIT+1u : 1u));
+  copy_state_for(w,expected_bytes,polls);
   close_worker(w);
   assert(rf_media_disk_open(&disk,ns)==RF_MEDIA_OK && rf_store_open(&db,p->db)==SQLITE_OK);
   assert(rf_media_store_open(&store,&db,disk)==RF_MEDIA_OK);

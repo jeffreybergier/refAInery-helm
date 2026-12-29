@@ -16,6 +16,9 @@
 #include "sync_icon_paths.h"
 #include "arrows_icon_paths.h"
 #include "rec_icon_paths.h"
+#include "video_icon_paths.h"
+#include "player_icon_paths.h"
+#include "scale_icon_paths.h"
 
 /* Original cell symbols, 24-unit grid, y up. */
 #define M(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
@@ -44,6 +47,16 @@ typedef struct {
 #define GLYPH(name, size, x, y, span) { fa_##name, SDL_arraysize(fa_##name), size, x, y, span }
 static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_ROBOT] = GLYPH(robot, 24, 320, 224, 640),
+  [RF_ICON_VIDEO_SLASH] = GLYPH(video_slash, 22, 288, 192, 582),
+  [RF_ICON_HEADPHONES] = GLYPH(headphones, 22, 224, 208, 480),
+  [RF_ICON_SCALE_FILL] = GLYPH(up_right_and_down_left_from_center, 20, 256, 192, 512),
+  [RF_ICON_SCALE_FIT] = GLYPH(down_left_and_up_right_to_center, 20, 256, 192, 518),
+  [RF_ICON_BACKWARD_FAST] = GLYPH(backward_fast, 22, 256, 192, 512),
+  [RF_ICON_FORWARD_FAST] = GLYPH(forward_fast, 22, 256, 192, 512),
+  [RF_ICON_PLAY] = GLYPH(play, 20, 210, 192, 480),
+  [RF_ICON_PAUSE] = GLYPH(pause, 20, 192, 192, 448),
+  [RF_ICON_ROTATE_LEFT] = GLYPH(rotate_left, 22, 256, 192, 562),
+  [RF_ICON_ROTATE_RIGHT] = GLYPH(rotate_right, 22, 256, 192, 562),
   [RF_ICON_SUN] = GLYPH(sun, 24, 288, 192, 576),
   [RF_ICON_MOON] = GLYPH(moon, 20, 222, 192, 512),
   [RF_ICON_CLOSE] = GLYPH(close_mark, 16, 192, 192, 392),
@@ -99,18 +112,25 @@ static SDL_Texture *bake_icon(SDL_Renderer *renderer, const Glyph *g, int pixels
   return texture;
 }
 
-void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink)
+static void draw_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink,
+                      int side, SDL_Texture **cache)
 {
   const Glyph *g = &glyphs[icon];
-  int side = g->points;
-  if (!ui->icons[icon]) {
+  if (!cache[icon]) {
     int pixels = (int)(side * SDL_min(ui->scale, 4.f) + .5f);
-    ui->icons[icon] = bake_icon(ui->renderer, g, pixels);
-    if (!ui->icons[icon]) return;
+    cache[icon] = bake_icon(ui->renderer, g, pixels);
+    if (!cache[icon]) return;
   }
   SDL_Rect dst = {x - side/2, y - side/2, side, side};
-  SDL_SetTextureColorMod(ui->icons[icon], ink.r, ink.g, ink.b);
+  SDL_SetTextureColorMod(cache[icon], ink.r, ink.g, ink.b);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255-ui->texture_fade);
   if (icon == RF_ICON_BACK)
-    SDL_RenderCopyEx(ui->renderer, ui->icons[icon], NULL, &dst, 0, NULL, SDL_FLIP_HORIZONTAL);
-  else SDL_RenderCopy(ui->renderer, ui->icons[icon], NULL, &dst);
+    SDL_RenderCopyEx(ui->renderer, cache[icon], NULL, &dst, 0, NULL, SDL_FLIP_HORIZONTAL);
+  else SDL_RenderCopy(ui->renderer, cache[icon], NULL, &dst);
+  if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255);
+}
+
+void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink)
+{
+  draw_icon(ui,icon,x,y,ink,rf_icon_size(icon),ui->icons);
 }

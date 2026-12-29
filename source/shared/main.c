@@ -97,13 +97,20 @@ typedef struct {
 #define CTRL_H 34
 
 
+#ifdef RF_HELM_MEDIA
+typedef struct {
+  const char *state, *reason;
+  char last[64], next[64];
+} MediaSyncInfo;
+#endif
+
 typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
  * Home → MESS → Chats → conversation, or Mail → folders → envelopes → reader.
  * FLOOR has no workspace menu, so its detail is one column earlier. */
 enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
 #ifdef RF_HELM_MEDIA
-  LAST_DEPTH = READER_DEPTH+1 /* Global Now Playing can open over a reader. */
+  LAST_DEPTH = READER_DEPTH+1 /* REC item and job details. */
 #else
   LAST_DEPTH = READER_DEPTH
 #endif
@@ -121,6 +128,8 @@ typedef struct {
   const char *title, *thread;
   int top, height;
   RFRowSource rows;
+  RFIcon empty_icon;
+  const char *empty_message;
 } View;
 
 /* Snapshot of the outgoing screen, kept while the slide transition plays. */
@@ -248,6 +257,15 @@ typedef struct {
   RFMediaSession *media_session;
   Uint32 podcast_poll;
   int podcast_data_version;
+  struct {
+    int open, hidden, pressed;
+    Uint32 hide_at, last_tap, fade_tick;
+    int fade_ms;
+    int tap_x, tap_y;
+    size_t index;
+    RFMediaKey item, occurrence;
+    int64_t scrub_ms;
+  } player;
   RFMediaWorker *media_worker;
   RFMediaWorkerStatus media_status;
   RFMediaResult media_observation, media_player_error, media_session_error;
@@ -255,12 +273,13 @@ typedef struct {
   RFMediaKey media_playing, media_occurrence;
   RFMediaPlayback media_state;
   int64_t media_time, media_duration;
-  double media_rate;
+  double podcast_rate;
   unsigned media_flags;
-  int media_video;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
-  uint64_t media_link_generation, media_ticket;
+  uint64_t media_link_generation, media_ticket, youtube_ticket;
+  const char *youtube_notice;
+  MediaSyncInfo youtube_sync;
   Uint32 media_next_poll, media_last_pump;
   struct {
     RFMediaKey key;
@@ -716,7 +735,7 @@ static int tools_visible(const App *app)
 static int media_bar_height(const App *app)
 {
 #ifdef RF_HELM_MEDIA
-  if (app->media_count && app->pane==&app->panes[app->leaf] && app->pane->media_route!=LINK_REC_NOW)
+  if (app->media_count && app->pane==&app->panes[app->leaf])
     return 34;
 #else
   (void)app;
@@ -808,24 +827,11 @@ static int service_filter_on(const App *app)
   return app->pane->screen == LIST && app->pane->module == RF_MESS &&
     app->pane->workspace == CHAT_LIST && app->networked;
 }
-#ifdef RF_HELM_MEDIA
-static int media_video_height(const App *app)
-{
-  if (!app->media_video || app->pane!=&app->panes[app->leaf] || app->pane->media_route!=LINK_REC_NOW) return 0;
-  /* Keep at least two control rows usable even on a short landscape screen. */
-  int room=footer_top(app)-NAV_BAR_H-2*RF_CELL_HEIGHT;
-  return room>=62 ? SDL_min(room,(app->width-24)*9/16+10) : 0;
-}
-#endif
 
 static int list_top(const App *app)
 {
   if (app->pane->screen == DETAIL) return detail_top(app);
-  int top=NAV_BAR_H+media_bar_height(app);
-#ifdef RF_HELM_MEDIA
-  top+=media_video_height(app);
-#endif
-  return top;
+  return NAV_BAR_H+media_bar_height(app);
 }
 static int list_height(const App *app)
 {
@@ -930,11 +936,13 @@ typedef enum {
   ELEM_QUOTE_TEXT, ELEM_MAIL_THREAD, ELEM_MAIL_PREV, ELEM_MAIL_NEXT,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
-  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_ACCOUNT,
+  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
   ELEM_POD_PLAY, ELEM_POD_DOWNLOAD, ELEM_POD_QUEUE, ELEM_POD_UP, ELEM_POD_DOWN,
-  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK,
+  ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
+  ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
+  ELEM_PLAYER_RATE, ELEM_PLAYER_STOP,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1522,9 +1530,6 @@ static int hit(App *app, int x, int y)
   if (query_controls(app, &pass) || pass.result || p->screen == HOME)
     return pass.result;
   if (p->workspace==MAIL_READ) return ELEM_NONE;
-#ifdef RF_HELM_MEDIA
-  if (media_hit_seek(app,x,y)) return ELEM_MEDIA_SEEK;
-#endif
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
       (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
@@ -1562,17 +1567,8 @@ static int box_for(App *app, int id, SDL_Rect *out)
 #endif
 #include "views.h"
 
-static void draw(App *app)
+static void draw_panes(App *app)
 {
-  ++app->frame;
-#ifdef RF_SYSTEM_TEST
-  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
-#endif
-  rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
-  /* Clear the entire backbuffer, including pixels outside the viewport. */
-  SDL_Color bg = app->theme->soot;
-  (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
-  (void)SDL_RenderClear(app->renderer);
   if (app->multi) {
     SDL_Rect surface = { 0, app->viewport_top, app->viewport_w, app->height };
     for (int i = HOME; i <= (int)app->leaf; ++i) {
@@ -1595,13 +1591,38 @@ static void draw(App *app)
   } else {
     draw_pane(app);
   }
+}
+
+static void draw(App *app)
+{
+  ++app->frame;
+#ifdef RF_SYSTEM_TEST
+  rf_observe_begin(app->frame, app->viewport_w, app->viewport_h, app->leaf, !!app->panes[app->leaf].photo[0]);
+#endif
+  rf_ui_begin(&app->ui, app->renderer, app->theme, app->frame, 8);
+  /* Clear the entire backbuffer, including pixels outside the viewport. */
+  SDL_Color bg = app->theme->soot;
+  (void)SDL_SetRenderDrawColor(app->renderer, bg.r, bg.g, bg.b, bg.a);
+  (void)SDL_RenderClear(app->renderer);
+  int covered=app_layer(app)==PRESENT_PLAYER && !app->overlay.offset;
+  if (!covered) draw_panes(app);
   if (app_layer(app)) {
 #ifdef RF_SYSTEM_TEST
     rf_observe_overlay();
 #endif
-    SDL_Rect previous=layer_begin(app,&app->overlay,1);
-    RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
-    sync_dialog(app,&dialog);
+    SDL_Rect previous=layer_begin(app,&app->overlay,!covered);
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) {
+      RFControls pass={.paint=&app->ui,.pressed=app->player.pressed};
+      app->ui.theme=&rf_after_hours;
+      player_controls(app,&pass);
+      app->ui.theme=app->theme;
+    } else
+#endif
+    {
+      RFControls dialog={.paint=&app->ui,.pressed=app->sync_pressed};
+      sync_dialog(app,&dialog);
+    }
     SDL_RenderSetViewport(app->renderer,&previous);
   }
 #ifdef RF_BENCHMARK
@@ -2140,8 +2161,9 @@ static void activate_control(App *app, int id)
   if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
+  if (id==ELEM_PLAYER_DONE) { player_done(app); return; }
   if (id==ELEM_MEDIA_NOW) {
-    if (app->media_count) (void)media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL);
+    if (app->media_count) player_present(app);
     return;
   }
 #endif
@@ -2155,6 +2177,10 @@ static void activate_control(App *app, int id)
   }
   if (id == ELEM_SYNC) {
     suspend_editor(app);
+#ifdef RF_HELM_MEDIA
+    app->youtube_notice=NULL;
+    app->youtube_sync.state=NULL;
+#endif
     app->sync_open=app->dirty=1;
     app->sync_pressed=0;
     return;
@@ -2712,6 +2738,9 @@ static void clear_hover(App *app)
 
 static void cancel_pointer(App *app)
 {
+#ifdef RF_HELM_MEDIA
+  app->player.pressed=0;
+#endif
   app->sync_pressed=0;
   if (app->captured) {
     app->captured->down = 0;
@@ -2726,6 +2755,12 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
+#ifdef RF_HELM_MEDIA
+  if (app->player.open) {
+    if (!app->overlay.moving) player_pointer(app,event,x,y);
+    return;
+  }
+#endif
   if (app_layer(app)) {
     if (app->overlay.moving) return;
     RFControls pass={.x=x,.y=y};
@@ -2736,6 +2771,9 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
         if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
         else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+#ifdef RF_HELM_MEDIA
+        else if (pass.result==ELEM_SYNC_YOUTUBE) media_refresh_youtube(app);
+#endif
 #ifdef RF_IOS_ACCOUNT
         else if (pass.result==ELEM_ACCOUNT) app->edit_account=1;
 #endif
@@ -2746,15 +2784,6 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     if (event!=1) app->dirty=1;
     return;
   }
-#ifdef RF_HELM_MEDIA
-  if (app->captured && app->captured->pressed==ELEM_MEDIA_SEEK && event!=0) {
-    app->pane=app->captured;
-    media_scrub(app,x-pane_x(app,depth_of(app,app->pane)),event==2);
-    if (event==2) cancel_pointer(app);
-    app->pane=&app->panes[app->leaf];
-    return;
-  }
-#endif
   if (mouse) { app->mouse_x=x; app->mouse_y=y; }
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
@@ -2783,12 +2812,6 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_offset = app->offset;
     app->gesture = 0;
     pointer(app, event, local_x, y, mouse);
-#ifdef RF_HELM_MEDIA
-    if (target->pressed==ELEM_MEDIA_SEEK && target->media) {
-      target->media->scrub=0;
-      media_scrub(app,local_x,0);
-    }
-#endif
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))
@@ -2931,6 +2954,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 {
   if (event->type==SDL_KEYDOWN || event->type==SDL_TEXTINPUT || event->type==SDL_TEXTEDITING) {
     Pane *leaf=&app->panes[app->leaf];
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) {
+      if (!app->overlay.moving && event->type==SDL_KEYDOWN && !event->key.repeat)
+        player_key(app,event->key.keysym.sym);
+      return 1;
+    }
+#endif
     Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open) ? &app->panes[LIST] : leaf;
     if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
       app->pane=owner;
@@ -3193,6 +3223,9 @@ static void advance_effects(App *app, Uint32 now)
   }
   app->pane=&app->panes[app->leaf];
   tick_presentation(app,&app->overlay,app_layer(app),now);
+#ifdef RF_HELM_MEDIA
+  if (player_fading(app)) player_advance_fade(app,now);
+#endif
   Pane *editor=app->resume_editor;
   if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
     app->resume_editor=NULL;
@@ -3215,6 +3248,9 @@ static int list_dragging(const Pane *pane)
 
 static int animating(const App *app)
 {
+#ifdef RF_HELM_MEDIA
+  if (player_fading(app)) return 1;
+#endif
   if (app->entering || app->fade || app->factory_moving || app->overlay.moving) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
@@ -3817,6 +3853,13 @@ int main(int argc, char **argv)
   (void)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
 #if defined(__IPHONEOS__)
   (void)SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+#endif
+#ifdef RF_HELM_MEDIA
+  /* The platform video layer is below the SDL drawable. */
+  SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+  SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,8);
 #endif
   boot("boot: sdl-init-ok\n");
   SDL_Window *window = SDL_CreateWindow("refAInery", SDL_WINDOWPOS_CENTERED,

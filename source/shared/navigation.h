@@ -280,6 +280,14 @@ static int navigation_continue(App *app,const RFRoute *r)
   return ok ? 1 : -1;
 }
 
+static int navigation_visible_url(App *app,char *url)
+{
+#ifdef RF_HELM_MEDIA
+  if (app->player.open && !app->overlay.dismiss) return rf_route_format(&(RFRoute){.kind=LINK_REC_NOW},url);
+#endif
+  return navigation_url(&app->panes[app->leaf],url);
+}
+
 /* While restoring, intermediate panes are not new history entries. Explicit
  * local navigation and a newer fragment both supersede an outstanding read. */
 static void navigation_tick(App *app)
@@ -299,7 +307,7 @@ static void navigation_tick(App *app)
     app->navigation.started=0;
     if (incoming<0 || !rf_route_parse(url,r)) r->kind=LINK_COUNT;
   } else if (!app->navigation.pending || app->navigation.started) {
-    if (!navigation_url(&app->panes[app->leaf],url)) return;
+    if (!navigation_visible_url(app,url)) return;
     if (strcmp(current,url)) {
       if (app->navigation.pending) {
         rf_noc_worker_link(app->noc,NULL);
@@ -327,6 +335,17 @@ static void navigation_tick(App *app)
   if (!app->navigation.started) {
     if (app->captured || app->pane->mail.pending ||
         (!rf_route_media(r->kind) && rf_noc_worker_busy(app->noc))) return;
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) {
+      /* Browser Back to the presenting route preserves its scroll position. */
+      if (!result && navigation_url(&app->panes[app->leaf],current) && !strcmp(current,url)) {
+        app->navigation.pending=0;
+        dismiss_presentation(app,ELEM_PLAYER_DONE,SDL_GetTicks());
+        return;
+      }
+      player_done(app);
+    }
+#endif
     if (app->leaf!=HOME && !go(app,HOME)) {
       app->navigation.pending=0;
       app->navigation.write(current,1);
@@ -346,7 +365,7 @@ static void navigation_tick(App *app)
     app->dirty=1;
   }
   if (result) app->navigation.pending=0;
-  if (navigation_url(&app->panes[app->leaf],current) && result>0) app->navigation.write(current,1);
+  if (navigation_visible_url(app,current) && result>0) app->navigation.write(current,1);
 }
 // @relation(RF-SW-HELM-018, scope=range_end)
 #endif

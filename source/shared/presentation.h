@@ -5,7 +5,7 @@
  * its layer. No renderer targets or screen-sized texture snapshots. */
 enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
        PRESENT_PACKS, PRESENT_REPLY, PRESENT_TEXT, PRESENT_STATS,
-       PRESENT_SYNC, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_GOAL };
+       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_GOAL };
 
 static int pane_layer(const Pane *p)
 {
@@ -24,7 +24,9 @@ static int pane_layer(const Pane *p)
 
 static int app_layer(const App *app)
 {
-  /* Only application-level status has no owning content pane. */
+#ifdef RF_HELM_MEDIA
+  if (app->player.open) return PRESENT_PLAYER;
+#endif
   return app->sync_open ? PRESENT_SYNC : PRESENT_NONE;
 }
 

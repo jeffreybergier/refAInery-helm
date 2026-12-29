@@ -798,7 +798,11 @@ int main(void)
   CHECK(app->sync_open);
   RFControls done={.find_id=ELEM_SYNC_CLOSE};
   sync_dialog(app,&done);
-  CHECK(done.result==ELEM_SYNC_CLOSE && done.frame.x>app->viewport_w/2 && done.frame.y<50);
+  RFControls now={.find_id=ELEM_SYNC_NOW};
+  sync_dialog(app,&now);
+  CHECK(done.result==ELEM_SYNC_CLOSE && done.frame.x>app->viewport_w/2 && done.frame.y>=0);
+  CHECK(now.result==ELEM_SYNC_NOW && done.frame.y+done.frame.h<=now.frame.y);
+  CHECK(now.frame.y+now.frame.h<=app->height);
   draw(app);
   route_pointer(app,0,400,140,1);
   route_pointer(app,2,400,140,1);

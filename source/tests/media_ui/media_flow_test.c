@@ -32,6 +32,81 @@ static void choose(App *app,RFMediaLineKind kind,int value)
   assert(!"expected media control is missing");
 }
 
+static void player_tap(App *app,int x,int y)
+{
+  assert(app_layer(app));
+  route_pointer(app,0,x,y,1);
+  route_pointer(app,2,x,y,1);
+}
+
+static Uint8 player_bar_alpha(App *app)
+{
+  draw(app);
+  SDL_Rect pixel={2,8,1,1};
+  Uint32 rgba;
+  assert(!SDL_RenderReadPixels(app->renderer,&pixel,SDL_PIXELFORMAT_RGBA8888,&rgba,4));
+  return (Uint8)rgba;
+}
+
+static void check_player_alpha(App *app)
+{
+  SDL_Texture *rgba=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,
+                                     app->viewport_w,app->height);
+  assert(rgba && SDL_SetRenderTarget(app->renderer,rgba)==0);
+  const RFTheme *saved=app->theme;
+  for (int light=0;light<=1;light++) {
+    app->theme=light ? &rf_cleanroom : &rf_after_hours;
+    draw(app);
+    int ys[]={8,app->height/2,app->height-8};
+    for (size_t i=0;i<SDL_arraysize(ys);i++) {
+      SDL_Rect pixel={2,ys[i],1,1};
+      Uint32 rgba_pixel;
+      assert(!SDL_RenderReadPixels(app->renderer,&pixel,SDL_PIXELFORMAT_RGBA8888,&rgba_pixel,4));
+      if (i==1) assert(rgba_pixel==0);
+      else assert(rgba_pixel>0 && rgba_pixel<255); /* translucent black, not opaque or theme-colored */
+    }
+  }
+  advance_effects(app,SDL_GetTicks()); /* Finish presentation before testing chrome alone. */
+  app->animate_feedback=1;
+  Uint8 visible=player_bar_alpha(app);
+  RFMediaSessionView current=player_view(app);
+  Uint32 start=app->player.hide_at;
+  player_tick(app,&current,start);
+  advance_effects(app,start+100);
+  Uint8 middle=player_bar_alpha(app);
+  assert(middle>0 && middle<visible);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  assert(player_bar_alpha(app)==middle); /* reverse without jumping */
+  advance_effects(app,SDL_GetTicks()+250);
+  assert(player_bar_alpha(app)==visible);
+  start=app->player.hide_at;
+  player_tick(app,&current,start);
+  advance_effects(app,start+250);
+  assert(player_bar_alpha(app)==0);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  advance_effects(app,SDL_GetTicks()+100);
+  middle=player_bar_alpha(app);
+  assert(middle>0 && middle<visible);
+  advance_effects(app,SDL_GetTicks()+250);
+  assert(player_bar_alpha(app)==visible);
+  app->animate_feedback=0;
+  app->theme=saved;
+  assert(!SDL_SetRenderTarget(app->renderer,NULL));
+  SDL_DestroyTexture(rgba);
+}
+
+static void close_player(App *app)
+{
+  RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  if (v.state==RF_MEDIA_PLAYING) {
+    player_tap(app,app->viewport_w-24,app->height-24);
+    rf_media_host_pump(0);
+  }
+  player_tap(app,app->viewport_w-24,22);
+  assert(!app_layer(app));
+}
+
 static int shows(App *app,const char *text)
 {
   prepare_rows(app);
@@ -44,7 +119,7 @@ static int shows(App *app,const char *text)
 static void address(App *app,const char *expected)
 {
   char url[RF_URL_SIZE];
-  assert(navigation_url(app->pane,url) && !strcmp(url,expected));
+  assert(navigation_visible_url(app,url) && !strcmp(url,expected));
 }
 
 /* Uses the normal shared navigation and a fresh pane stack on a committed replica. */
@@ -91,7 +166,7 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   rf_media_session_view(app->media_session,&current);
   assert(current.entry && !strcmp(current.entry->occurrence.id,"yte_second"));
   assert(current.index==0); /* Fixture was reordered: the second ID is now first. */
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  close_player(app);
 
   assert(go(app,HOME));
   assert(rf_route_parse("/rec/youtube/occurrences/rec/ytp_other/yte_second",&route));
@@ -115,6 +190,31 @@ static void occurrence_round_trip(App *app,RFMediaDisk *disk)
   rf_media_store_close(projector);
 }
 // @relation(RF-SWT-MEDIA-HELM-006, RF-SWT-MEDIA-HELM-021, scope=range_end)
+
+static void empty_playlist(App *app,RFMediaDisk *disk)
+{
+  RFMediaStore *projector=NULL;
+  assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  RFMediaRow list={.key={"rec","ytp_empty"},.entry.label.title="Empty list",
+    .playlist_kind=RF_MEDIA_PLAYLIST_ORDINARY,.refresh=RF_MEDIA_REFRESH_CURRENT};
+  RFMediaChange change={.table=RF_MEDIA_PLAYLISTS,.key=list.key,.row=&list};
+  assert(rf_media_store_apply(projector,&change,1,NULL)==RF_MEDIA_OK);
+  rf_media_store_close(projector);
+  assert(go(app,HOME));
+  RFRoute route;
+  assert(rf_route_parse("/rec/youtube/playlists/rec/ytp_empty",&route));
+  assert(navigation_start(app,&route)==1);
+  prepare_rows(app);
+  View view=live_view(app);
+  assert(!view.count && view.empty_icon==RF_ICON_VIDEO_SLASH);
+  assert(view.empty_message && !strcmp(view.empty_message,"No Content"));
+  app->slide=0;
+  draw(app);
+  assert(app->ui.empty_icons[RF_ICON_VIDEO_SLASH]);
+  rf_ui_purge(&app->ui);
+  assert(!app->ui.empty_icons[RF_ICON_VIDEO_SLASH]);
+  assert(go(app,HOME));
+}
 
 static void fixture(RFMediaStore *store,RFMediaDisk *disk)
 {
@@ -168,11 +268,19 @@ static void navigate_and_play(App *app)
   assert(shows(app,"Clear REC history"));
   activate_control(app,ELEM_BACK);
   choose(app,MV_ROUTE,LINK_REC_YOUTUBE);
-  assert(shows(app,"Watch Later"));
+  assert(shows(app,"Mixed playlist"));
   assert(shows(app,"2 playable"));
-  assert(shows(app,"Provider backoff"));
-  assert(shows(app,"Network failure"));
-  assert(shows(app,"Next sync eligible"));
+  assert(app->pane->media->n==1);
+  assert(!shows(app,"Confirmed"));
+  assert(!shows(app,"Refresh YouTube catalog"));
+  MediaSyncInfo sync=media_sync_info(app);
+  assert(!strcmp(sync.state,"Provider backoff"));
+  assert(sync.reason && !strcmp(sync.reason,"Network failure"));
+  assert(sync.next[0] && !sync.last[0]);
+  app->media_status.access=RF_ACCESS_REJECTED;
+  sync=media_sync_info(app);
+  assert(!sync.next[0] && !sync.reason);
+  app->media_status.access=RF_ACCESS_CONFIRMED;
   choose(app,MV_ROW,0);
   address(app,"/rec/youtube/playlists/rec/ytp_mix");
   choose(app,MV_ROW,2);
@@ -182,7 +290,9 @@ static void navigate_and_play(App *app)
   assert(!current.entry);
   assert(shows(app,"REC job · Processing"));
   assert(shows(app,"ETA 18 s"));
+  int depth=app->leaf;
   choose(app,MV_QUEUE,0);
+  assert(app_layer(app) && app->leaf==depth);
   address(app,"/rec/now-playing");
   rf_media_host_pump(0);
   rf_media_host_pump(1);
@@ -195,19 +305,66 @@ static void navigate_and_play(App *app)
   prepare_rows(app);
   media_place_surface(app);
   assert(app->media_surface.visible);
-  const int y=app->media_surface.y;
-  app->pane->lv.pos=60;
+  assert(app->media_surface.x==0 && app->media_surface.w==app->viewport_w);
+  SDL_SetWindowSize(app->window,1024,600);
+  layout(app,app->window);
   media_place_surface(app);
-  assert(app->media_surface.visible && app->media_surface.y==y); /* controls may scroll, not video */
-  activate_control(app,ELEM_BACK);
+  assert(app->multi && app->width<app->viewport_w);
+  assert(app->media_surface.x==0 && app->media_surface.w==1024);
+  assert(app->media_surface.y==0 && app->media_surface.h==600);
+  check_player_alpha(app);
+  player_tap(app,72,24);
+  rf_media_session_view(app->media_session,&current);
+  assert(current.fill && !current.audio_only && current.index==1);
+  player_tap(app,72,24);
+  rf_media_session_view(app->media_session,&current);
+  assert(!current.fill);
+  draw(app);
+  assert(app->ui.icons[RF_ICON_HEADPHONES] && app->ui.icons[RF_ICON_PAUSE]);
+  player_tick(app,&current,app->player.hide_at);
+  media_place_surface(app);
+  assert(app->media_surface.y==0 && app->media_surface.h==app->height);
+  player_tap(app,app->viewport_w/2,app->height/2);
+  player_tap(app,24,22);
+  rf_media_session_view(app->media_session,&current);
+  assert(current.audio_only && current.index==1 && current.state==RF_MEDIA_PLAYING);
+  media_place_surface(app);
+  assert(!app->media_surface.visible);
+  player_tap(app,24,22);
+  media_place_surface(app);
+  assert(app->media_surface.visible);
+  SDL_SetWindowSize(app->window,360,600);
+  layout(app,app->window);
+  player_tap(app,app->viewport_w-24,22);
+  assert(!app_layer(app));
   address(app,"/rec/youtube/occurrences/rec/ytp_mix/yte_second");
   media_place_surface(app);
   assert(!app->media_surface.visible);
   rf_media_session_view(app->media_session,&current);
   assert(current.index==1 && current.count==2);
+  advance_effects(app,SDL_GetTicks());
+  app->animate_feedback=1;
   activate_control(app,ELEM_MEDIA_NOW);
   address(app,"/rec/now-playing");
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  Uint32 start=SDL_GetTicks();
+  advance_effects(app,start);
+  advance_effects(app,start+PRESENT_MS/2);
+  media_place_surface(app);
+  assert(app->overlay.moving && app->media_surface.y>0 && app->media_surface.h==600);
+  advance_effects(app,start+PRESENT_MS);
+  media_place_surface(app);
+  assert(!app->overlay.moving && app->media_surface.y==0);
+  player_tap(app,app->viewport_w-24,22);
+  assert(app->overlay.moving && app_layer(app));
+  start=app->overlay.start;
+  advance_effects(app,start+PRESENT_MS/2);
+  media_place_surface(app);
+  assert(app->media_surface.y>0 && app->media_surface.h==600);
+  advance_effects(app,start+PRESENT_MS);
+  assert(!app_layer(app) && !app->media_surface.visible);
+  app->animate_feedback=0;
+  activate_control(app,ELEM_MEDIA_NOW);
+  close_player(app);
   rf_media_session_view(app->media_session,&current);
   assert(!current.entry);
 }
@@ -252,6 +409,19 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   rf_media_worker_foreground(app->media_worker,0);
   for (int n=0;n<500 && !rf_media_worker_status(app->media_worker).device_ready;++n) SDL_Delay(10);
   assert(rf_media_worker_status(app->media_worker).device_ready);
+  RFControls refresh={.find_id=ELEM_SYNC_YOUTUBE}, now={.find_id=ELEM_SYNC_NOW};
+  app->media_status.access=RF_ACCESS_CONFIRMED;
+  sync_dialog(app,&refresh);
+  sync_dialog(app,&now);
+  assert(refresh.result==ELEM_SYNC_YOUTUBE && now.result==ELEM_SYNC_NOW);
+  assert(now.frame.y+now.frame.h<=refresh.frame.y && refresh.frame.y+refresh.frame.h<=app->height);
+  app->media_status.access=RF_ACCESS_REJECTED;
+  media_invalidate(app);
+  refresh=(RFControls){.find_id=ELEM_SYNC_YOUTUBE};
+  sync_dialog(app,&refresh);
+  assert(!refresh.result && !app->youtube_sync.reason);
+  app->media_status=rf_media_worker_status(app->media_worker);
+  media_invalidate(app);
   RFMediaCopy obsolete=copy;
   strcpy(obsolete.revision,"rv_older");
   uint64_t revision=rf_media_worker_status(app->media_worker).revision;
@@ -339,17 +509,17 @@ static void check_player_fixture(App *app,const RFMediaRow *row,const char *occu
     assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==error && !v.can_seek);
   } else {
     assert(v.state==RF_MEDIA_PLAYING && v.error==RF_MEDIA_OK);
-    choose(app,MV_TRANSPORT,RF_MEDIA_PAUSE);
+    player_tap(app,app->viewport_w-24,app->height-24);
     rf_media_host_pump(0);
     rf_media_session_view(session,&v);
     assert(v.state==RF_MEDIA_SESSION_PAUSED);
-    choose(app,MV_TRANSPORT,RF_MEDIA_PLAY);
+    player_tap(app,app->viewport_w-24,app->height-24);
     rf_media_host_pump(0);
     rf_media_host_pump(100);
     rf_media_session_view(session,&v);
     assert(v.state==RF_MEDIA_PLAYING && v.position_ms==100);
   }
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  close_player(app);
   rf_media_session_view(session,&v);
   assert(v.state==RF_MEDIA_IDLE && !v.entry);
 }
@@ -451,14 +621,22 @@ static RFMediaResult speed_fixture_prepare(void *context,const RFMediaEntry *ent
   return RF_MEDIA_OK;
 }
 
+static void tap_player_control(App *app,int id)
+{
+  RFControls hit={.find_id=id};
+  player_controls(app,&hit);
+  assert(hit.result==id);
+  player_tap(app,hit.frame.x+hit.frame.w/2,hit.frame.y+hit.frame.h/2);
+}
+
 static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
 {
   RFMediaSession *session=app->media_session;
   RFMediaEntry entry={.label.item={"podcast","speed"},.copy={.item={"podcast","speed"},
     .representation={"podcast-file","speed"},.revision="rv_speed",.mime="audio/wav"},.duration_ms=500};
   publish_fixture(disk,&entry.copy,audio);
-  int networked=app->networked;
-  app->networked=0; /* This fixture tests transport, not outbox admission. */
+  int rec_absent=app->sync.rec_absent;
+  app->sync.rec_absent=1; /* Transport fixture, no REC service/outbox. */
   rf_media_session_podcast(session,&(RFMediaPodcastOps){.prepare=speed_fixture_prepare,
     .next=media_podcast_next,.pin=media_podcast_pin});
   assert(rf_media_session_podcast_start(session,&entry)==RF_MEDIA_OK);
@@ -466,34 +644,99 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   rf_media_host_pump(0);
   assert(go(app,HOME));
   assert(media_open(app,LINK_REC_NOW,NULL,RF_MEDIA_ITEMS,NULL,NULL));
-  RFMediaSessionView view;
+  assert(app_layer(app)==PRESENT_PLAYER && app->leaf==HOME);
+  address(app,"/rec/now-playing");
+
+  /* The video idle timeout must not fade or disable podcast controls. */
+  app->media_next_poll=app->media_last_pump=SDL_GetTicks();
+  media_update(app);
+  RFMediaSessionView view=player_view(app);
+  assert(view.podcast && view.state==RF_MEDIA_PLAYING);
+  advance_effects(app,SDL_GetTicks()); /* Settle presentation before advancing the idle clock. */
+  app->animate_feedback=1;
+  Uint32 idle=app->player.hide_at;
+  player_tick(app,&view,idle);
+  advance_effects(app,idle+PLAYER_FADE_MS);
+  const int controls[]={ELEM_PLAYER_RATE,ELEM_PLAYER_STOP,ELEM_PLAYER_TOGGLE,ELEM_PLAYER_DONE};
+  for (size_t i=0;i<SDL_arraysize(controls);++i) {
+    RFControls hit={.find_id=controls[i]};
+    player_controls(app,&hit);
+    assert(hit.result==controls[i]);
+  }
+  SDL_Texture *rgba=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,
+                                     app->viewport_w,app->height);
+  assert(rgba && !SDL_SetRenderTarget(app->renderer,rgba));
+  assert(player_bar_alpha(app)==app->theme->plate.a);
+  assert(!SDL_SetRenderTarget(app->renderer,NULL));
+  SDL_DestroyTexture(rgba);
+  app->animate_feedback=0;
+
+  player_tap(app,app->viewport_w-24,app->height-24);
+  rf_media_host_pump(0);
+  player_tap(app,app->viewport_w-24,22);
+  assert(!app_layer(app));
+  app->media_next_poll=SDL_GetTicks();
+  media_update(app);
+  rf_media_session_view(session,&view);
+  assert(view.podcast && view.state==RF_MEDIA_SESSION_PAUSED);
+  const RFMediaEntry *same_entry=view.entry;
+  for (int i=0;i<3;++i) {
+    const int modules[]={ELEM_MESS,ELEM_FLOOR,ELEM_REC};
+    if (app->leaf!=HOME) assert(go(app,HOME));
+    activate_control(app,modules[i]);
+    int depth=app->leaf;
+    assert(depth>HOME && media_bar_height(app));
+    RFControls hit={.find_id=ELEM_MEDIA_NOW};
+    media_indicator(app,&hit);
+    assert(hit.result==ELEM_MEDIA_NOW);
+    activate_control(app,ELEM_MEDIA_NOW);
+    assert(app_layer(app)==PRESENT_PLAYER && app->leaf==depth);
+    rf_media_session_view(session,&view);
+    assert(view.entry==same_entry && view.state==RF_MEDIA_SESSION_PAUSED);
+    media_place_surface(app);
+    assert(!app->media_surface.visible);
+    player_tap(app,app->viewport_w-24,22);
+    assert(!app_layer(app) && app->leaf==depth);
+  }
+  activate_control(app,ELEM_MEDIA_NOW);
+  app->media_next_poll=SDL_GetTicks();
+  media_update(app);
+  const int64_t paused_at=view.position_ms;
   const double steps[]={1.25,1.5,1.75,2.,2.25,2.5,2.75,3.,.5,.75,1.,1.25,1.5,1.75,2.};
   for (size_t i=0;i<SDL_arraysize(steps);++i) {
-    choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+    tap_player_control(app,ELEM_PLAYER_RATE);
+    app->dirty=0; /* The tap has already been painted before acknowledgement. */
     rf_media_host_pump(0);
     rf_media_session_view(session,&view);
     assert(view.rate==steps[i]);
+    assert(view.state==RF_MEDIA_SESSION_PAUSED && view.position_ms==paused_at);
+    app->media_next_poll=SDL_GetTicks();
+    media_update(app);
+    assert(app->dirty); /* A rate-only acknowledgement must repaint the label. */
   }
   reject_fast_rate=RF_MEDIA_DENIED;
-  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  tap_player_control(app,ELEM_PLAYER_RATE);
   rf_media_host_pump(0);
   rf_media_session_view(session,&view);
   assert(view.rate==2.); /* Denial must not issue a different rate. */
   reject_fast_rate=RF_MEDIA_UNSUPPORTED;
-  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  tap_player_control(app,ELEM_PLAYER_RATE);
   rf_media_session_view(session,&view);
   assert(view.rate==2.); /* Wait for the player's acknowledgement. */
   rf_media_host_pump(0);
   rf_media_session_view(session,&view);
   assert(view.rate==.5);
-  choose(app,MV_TRANSPORT,RF_MEDIA_RATE);
+  tap_player_control(app,ELEM_PLAYER_RATE);
   rf_media_host_pump(0);
   rf_media_session_view(session,&view);
   assert(view.rate==.75);
   reject_fast_rate=RF_MEDIA_OK;
-  choose(app,MV_TRANSPORT,RF_MEDIA_STOP);
+  tap_player_control(app,ELEM_PLAYER_STOP);
+  assert(!app_layer(app));
+  rf_media_session_view(session,&view);
+  assert(!view.entry);
   assert(rf_media_disk_remove(disk,&entry.copy)==RF_MEDIA_OK);
-  app->networked=networked;
+  app->sync.rec_absent=rec_absent;
   puts("PASS: podcast speed wraps on unsupported rates, not denial, and waits for acknowledgement");
 }
 
@@ -552,6 +795,9 @@ static void podcast_play_and_rejection(App *app)
   app->sync.rec.state=RF_UNAUTHORIZED;
   assert(!podcast_can_play(app,&notes->rec.episode));
   assert(!podcast_can_download(app,&notes->rec.episode));
+  rf_media_session_update(app->media_session);
+  rf_media_session_view(app->media_session,&v);
+  assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==RF_MEDIA_DENIED);
   RFMediaObservation complete={.kind=RF_MEDIA_OBS_COMPLETE,.item={.scope="podcast"}};
   strcpy(complete.item.id,id);
   assert(media_observe(app,&complete)==RF_MEDIA_OK);
@@ -559,7 +805,14 @@ static void podcast_play_and_rejection(App *app)
   assert(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==0);
   sqlite3_finalize(s);
   app->sync.rec.state=RF_OFFLINE;
+  app->media_status.connection=RF_MEDIA_STALE_REMOTE;
   assert(!podcast_can_download(app,&notes->rec.episode));
+  /* Selecting a missing successor has the same preparation path as Retry.
+   * A cached catalog alone cannot start this unavailable audio. */
+  tap_player_control(app,ELEM_PLAYER_TOGGLE);
+  rf_media_session_view(app->media_session,&v);
+  assert(v.entry && !strcmp(v.entry->label.item.id,id));
+  assert(v.state==RF_MEDIA_SESSION_FAILED && v.error==RF_MEDIA_OFFLINE);
   assert(media_observe(app,&complete)==RF_MEDIA_OK);
   assert(sqlite3_prepare_v2(app->store.db,"SELECT count(*) FROM rec_pod_pending",-1,&s,NULL)==SQLITE_OK);
   assert(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==1);
@@ -602,6 +855,7 @@ int main(int argc,char **argv)
   rf_media_session_local_failure(app->media_session,media_local_failure);
   navigate_and_play(app);
   occurrence_round_trip(app,disk);
+  empty_playlist(app,disk);
   reusable_player(app,disk,argv[1],argv[2]);
   podcast_speed_button(app,disk,argv[1]);
   lost_copy_in_foreground(app,disk,dbpath);

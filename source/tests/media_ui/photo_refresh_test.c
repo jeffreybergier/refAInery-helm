@@ -1,0 +1,235 @@
+#define SDL_MAIN_HANDLED
+/* The worker is never started. Publish the same revision notification a
+ * committed worker refresh would deliver, without opening any transport. */
+#include "../../native/noc_worker.c"
+#define main helm_main
+#include "../../shared/main.c"
+#undef main
+
+#include <assert.h>
+
+static const char room[]="!photo:fixture.test", event[]="$photo";
+static const char image[]="P6\n1 1\n255\n\326\135\071";
+static const char replacement[]="P6\n1 1\n255\n\103\171\337";
+enum { OLD_PIXEL=0xd65d39, NEW_PIXEL=0x4379df };
+
+static void tap(App *a, SDL_Rect b)
+{
+  int x=b.x+b.w/2,y=b.y+b.h/2;
+  route_pointer(a,0,x,y,0);
+  route_pointer(a,2,x,y,0);
+}
+
+static void tap_control(App *a,int id)
+{
+  SDL_Rect box;
+  assert(box_for(a,id,&box));
+  tap(a,box);
+}
+
+static void settle_route(App *a)
+{
+  advance_effects(a,a->enter_started+1000);
+  assert(!a->slide && advance(a,0)==1);
+  draw(a);
+}
+
+static Uint32 pixel(App *a,int x,int y)
+{
+  SDL_Rect one={x,y,1,1};
+  Uint32 rgb;
+  assert(!SDL_RenderReadPixels(a->renderer,&one,SDL_PIXELFORMAT_ARGB8888,&rgb,sizeof rgb));
+  return rgb & 0xffffff;
+}
+
+static void image_metadata(App *a, int redacted, int available)
+{
+  assert(rf_store_entry_meta(&a->store,RF_MESS,room,event,0,redacted,"","image","fixture",
+                             available,"","")==SQLITE_OK);
+}
+
+/* A decode already in the ready slot can outlive the source that produced
+ * it. Deliver pixel buffers at that boundary, never simulate an HTTP fetch. */
+static void ready_photo(App *a, int64_t source, const char *bytes, size_t size)
+{
+  RFNocWorker *w=a->noc;
+  assert(!w->m_ready_n);
+  strcpy(w->m_ready[0].thread,room);
+  strcpy(w->m_ready[0].event,event);
+  w->m_ready[0].part=-1;
+  w->m_ready[0].photo_source=source;
+  w->m_ready[0].rgba=NULL;
+  if (bytes) assert(rf_media_decode((const unsigned char *)bytes,size,4,&w->m_ready[0].rgba,
+                                  &w->m_ready[0].w,&w->m_ready[0].h));
+  w->m_ready_n=1;
+}
+
+static int count_sql(unsigned type,void *ctx,void *stmt,void *sql)
+{
+  (void)type; (void)stmt; (void)sql;
+  ++*(unsigned *)ctx;
+  return 0;
+}
+
+static void open_photo(App *a)
+{
+  int y=list_top(a)+rf_list_y(&a->pane->lv,0,row_height(a))-(int)a->pane->lv.pos;
+  tap(a,(SDL_Rect){60,y+36,4,4});
+  assert(pane_layer(a->pane)==PRESENT_PHOTO && advance(a,0)==1);
+}
+
+int main(int argc,char **argv)
+{
+  const char *scenario=argc>1 ? argv[1] : "open";
+  int dismiss=!strcmp(scenario,"dismiss"), foreground=!strcmp(scenario,"foreground");
+  int opening=!strcmp(scenario,"opening"), coalesced=!strcmp(scenario,"coalesced");
+  int released=!strcmp(scenario,"released"), evicted=!strcmp(scenario,"evicted");
+  int loading=!strcmp(scenario,"loading"), closed=!strcmp(scenario,"closed");
+  int held=!strcmp(scenario,"held-done");
+  assert(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER));
+  SDL_Window *window=SDL_CreateWindow("Photo refresh fixture",0,0,320,548,SDL_WINDOW_HIDDEN);
+  assert(window);
+  App *a=calloc(1,sizeof *a);
+  assert(a);
+  a->window=window;
+  a->renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
+  assert(a->renderer);
+  a->pane=&a->panes[HOME];
+  a->networked=a->animate_feedback=1;
+  a->noc=calloc(1,sizeof *a->noc);
+  assert(a->noc && (a->noc->lock=SDL_CreateMutex()));
+  a->noc->wake_event=SDL_RegisterEvents(1);
+  assert(a->noc->wake_event!=(Uint32)-1);
+  assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  assert(rf_store_thread(&a->store,RF_MESS,room,1,"Synthetic photos")==SQLITE_OK);
+  assert(rf_store_entry(&a->store,RF_MESS,room,event,1,"Observer","[Image]")==SQLITE_OK);
+  image_metadata(a,0,1);
+  RFAsset asset={.part=-1,.kind=RF_ORIGINAL};
+  strcpy(asset.room,room);
+  strcpy(asset.event,event);
+  int64_t source=rf_asset_photo_acquire(&a->store,&asset);
+  assert(source>0 && rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,1,RF_ORIGINAL_BYTES,source));
+  char key[MEDIA_KEY_SIZE];
+  assert(!rf_media_key_of(key,sizeof key,room,event,-1));
+  if (!loading) ready_photo(a,source,image,sizeof image-1);
+  apply_theme(a,&rf_after_hours);
+  layout(a,window);
+  draw(a);
+  tap_control(a,ELEM_MESS);
+  settle_route(a);
+  tap_control(a,ELEM_ROWS);
+  settle_route(a);
+  tap_control(a,ELEM_ROWS);
+  settle_route(a);
+  assert(a->pane->screen==DETAIL && !strcmp(a->pane->thread,room));
+  int slot=media_cache_find(a,key);
+  assert((slot<0)==loading);
+  open_photo(a);
+  RFPresentation *layer=&a->pane->presentation;
+  advance_effects(a,layer->start+RF_PRESENT_MS/(opening ? 2 : 1));
+  draw(a);
+  assert((pixel(a,160,275+layer->offset)==OLD_PIXEL)!=loading);
+  if (opening) assert(layer->moving && layer->offset);
+  if (!opening && !loading) {
+    SDL_Texture *texture=a->media_tex[slot];
+    /* Ordinary disk LRU trims the bytes, not the authorized generation. */
+    RFAsset other=asset;
+    strcpy(other.event,"$other");
+    assert(rf_asset_save(&a->store,&other,image,sizeof image-1,2,sizeof image-1));
+    size_t size;
+    assert(!rf_asset_read(&a->store,&asset,3,&size) && !size);
+    publish_revision(a->noc);
+    assert(advance(a,0)==1);
+    draw(a);
+    assert(a->media_tex[slot]==texture && pane_layer(a->pane)==PRESENT_PHOTO && pixel(a,160,275)==OLD_PIXEL);
+    unsigned sql=0;
+    assert(sqlite3_trace_v2(a->store.db,SQLITE_TRACE_STMT,count_sql,&sql)==SQLITE_OK);
+    assert(advance(a,0)>=0);
+    draw(a);
+    assert(!sql);
+    assert(sqlite3_trace_v2(a->store.db,0,NULL,NULL)==SQLITE_OK);
+  }
+  if (dismiss || closed) {
+    tap_control(a,ELEM_PHOTO_DONE);
+    assert(layer->moving && layer->dismiss==ELEM_PHOTO_DONE);
+    advance_effects(a,layer->start+RF_DISMISS_MS/(closed ? 1 : 2));
+    draw(a);
+    if (dismiss) assert(pixel(a,160,275+layer->offset)==OLD_PIXEL);
+    else assert(!pane_layer(a->pane) && media_cache_find(a,key)==slot);
+  }
+  SDL_Rect done={0};
+  if (held) {
+    assert(box_for(a,ELEM_PHOTO_DONE,&done));
+    route_pointer(a,0,done.x+done.w/2,done.y+done.h/2,0);
+    assert(a->captured==a->pane && a->pane->down);
+  }
+  if (coalesced) {
+    ready_photo(a,source,NULL,0);
+    assert(advance(a,0)==1 && media_failed(a,key));
+  }
+  int last_photo_y=275+layer->offset;
+  if (released) {
+    SDL_Event hidden={.type=SDL_APP_WILLENTERBACKGROUND};
+    assert(SDL_PushEvent(&hidden)==1 && advance(a,0)==0);
+    assert(media_cache_find(a,key)<0 && pane_layer(a->pane)==PRESENT_PHOTO);
+  }
+  if (evicted) {
+    for (int i=0; i<MEDIA_CACHE; ++i) {
+      unsigned char *rgba=calloc(4,1);
+      char unrelated[32];
+      assert(rgba && snprintf(unrelated,sizeof unrelated,"unrelated-%d",i)>0);
+      assert(media_cache_put(a,unrelated,rgba,1,1)>=0);
+    }
+    assert(media_cache_find(a,key)<0 && pane_layer(a->pane)==PRESENT_PHOTO);
+  }
+  /* Restore compressed bytes, then revoke the source. In coalesced mode
+   * there is no UI notification until a fresh source already exists. */
+  assert(rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,4,RF_ORIGINAL_BYTES,source));
+  image_metadata(a,!dismiss && !coalesced,0);
+  size_t size;
+  assert(!rf_asset_read(&a->store,&asset,5,&size) && !size);
+  assert(!rf_asset_photo_acquire(&a->store,&asset));
+  if (coalesced || dismiss) image_metadata(a,0,1);
+  int64_t fresh=rf_asset_photo_acquire(&a->store,&asset);
+  assert(!rf_asset_photo_save(&a->store,&asset,image,sizeof image-1,6,RF_ORIGINAL_BYTES,source));
+  assert(!rf_asset_read(&a->store,&asset,6,&size) && !size);
+  ready_photo(a,source,image,sizeof image-1);
+  if (foreground || released) {
+    SDL_Event resumed={.type=SDL_APP_DIDENTERFOREGROUND};
+    assert(SDL_PushEvent(&resumed)==1);
+  } else publish_revision(a->noc);
+  assert(advance(a,0)==1);
+  draw(a);
+  assert(pane_layer(a->pane)!=PRESENT_PHOTO && !layer->dismiss && !layer->moving);
+  assert(media_cache_find(a,key)<0 && pixel(a,160,last_photo_y)!=OLD_PIXEL && !media_failed(a,key));
+  if (held) {
+    assert(!a->captured && !a->pane->down);
+    route_pointer(a,2,done.x+done.w/2,done.y+done.h/2,0);
+    assert(a->pane->screen==DETAIL && !pane_layer(a->pane));
+  }
+  if (fresh) {
+    assert(fresh>source);
+    ready_photo(a,source,NULL,0);
+    (void)advance(a,0);
+    assert(!media_failed(a,key));
+    assert(rf_asset_photo_save(&a->store,&asset,replacement,sizeof replacement-1,7,RF_ORIGINAL_BYTES,fresh));
+    open_photo(a);
+    assert(media_cache_find(a,key)<0); /* Reopening cannot resurrect a retired texture. */
+    ready_photo(a,fresh,replacement,sizeof replacement-1);
+    assert(advance(a,0)==1);
+    advance_effects(a,layer->start+RF_PRESENT_MS);
+    draw(a);
+    assert(pane_layer(a->pane)==PRESENT_PHOTO && pixel(a,160,275)==NEW_PIXEL);
+  }
+
+  release_textures(a);
+  chat_clear(a->pane);
+  rf_noc_worker_close(a->noc);
+  rf_store_close(&a->store);
+  SDL_DestroyRenderer(a->renderer);
+  SDL_DestroyWindow(window);
+  free(a);
+  SDL_Quit();
+  puts("photo-refresh-test ok");
+  return 0;
+}

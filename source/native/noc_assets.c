@@ -16,6 +16,10 @@ int rf_assets_init(RFStore *db)
     "CREATE INDEX IF NOT EXISTS asset_work ON noc_assets(due) WHERE due>=0;"
     "CREATE INDEX IF NOT EXISTS asset_lru ON noc_assets(kind,used) WHERE size>0;"
     "CREATE TABLE IF NOT EXISTS noc_bytes(id INTEGER PRIMARY KEY,body BLOB NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS noc_photo_sources("
+    "generation INTEGER PRIMARY KEY AUTOINCREMENT,asset INTEGER NOT NULL UNIQUE);"
+    "CREATE TRIGGER IF NOT EXISTS photo_source_drop AFTER DELETE ON noc_assets WHEN old.part=-1 BEGIN "
+    "DELETE FROM noc_photo_sources WHERE asset=old.id; END;"
     "CREATE TABLE IF NOT EXISTS noc_usage(kind INTEGER PRIMARY KEY,total INTEGER NOT NULL);"
     "INSERT OR IGNORE INTO noc_usage VALUES(0,0),(1,0),(2,0);"
     "CREATE TRIGGER IF NOT EXISTS asset_size AFTER UPDATE OF size,kind ON noc_assets BEGIN "
@@ -65,6 +69,91 @@ int rf_asset_kind(RFStore *db, const RFAsset *key)
       sqlite3_step(s) == SQLITE_ROW) kind = sqlite3_column_int(s, 0);
   sqlite3_finalize(s);
   return kind;
+}
+
+#define PHOTO_VISIBLE "NOT m.redacted AND m.media_available AND m.media_kind IN ('image','sticker')"
+#define PHOTO_SOURCE "SELECT s.generation FROM noc_photo_sources s JOIN noc_assets a ON a.id=s.asset " \
+  "JOIN entry_meta m ON m.module=1 AND m.thread=a.room AND m.id=a.event " \
+  "JOIN entries e ON (e.module,e.thread,e.id)=(m.module,m.thread,m.id) WHERE " PHOTO_VISIBLE
+
+int rf_asset_photo_allowed(RFStore *db, const char *room, const char *event)
+{
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "SELECT 1 FROM entries JOIN entry_meta m USING(module,thread,id) WHERE module=1 AND thread=?1 "
+    "AND id=?2 AND " PHOTO_VISIBLE,
+    -1, &s, NULL) == SQLITE_OK && sqlite3_bind_text(s, 1, room, -1, SQLITE_STATIC) == SQLITE_OK &&
+    sqlite3_bind_text(s, 2, event, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW;
+  sqlite3_finalize(s);
+  return ok;
+}
+
+static int64_t photo_generation(RFStore *db, const RFAsset *key)
+{
+  sqlite3_stmt *s = NULL;
+  int64_t source = 0;
+  if (sqlite3_prepare_v2(db->db, PHOTO_SOURCE " AND a.room=?1 AND a.event=?2 AND a.part=?3",
+      -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) && sqlite3_step(s) == SQLITE_ROW)
+    source = sqlite3_column_int64(s, 0);
+  sqlite3_finalize(s);
+  return source;
+}
+
+int64_t rf_asset_photo_acquire(RFStore *db, const RFAsset *key)
+{
+  if (key->part != -1) return 0;
+  int64_t existing = photo_generation(db, key);
+  if (existing) return existing;
+  if (rf_store_begin(db) != SQLITE_OK) return 0;
+  /* Anchor the generation in the existing asset lifecycle without adding a
+   * background fetch on a cache miss. A failed foreground request can also
+   * carry a generation, so a failure cannot survive reauthorization. */
+  static const char *const steps[] = {
+    "INSERT INTO noc_assets(room,event,part,kind,due) VALUES(?1,?2,?3,1,-1) "
+    "ON CONFLICT(room,event,part) DO NOTHING",
+    "INSERT INTO noc_photo_sources(asset) SELECT id FROM noc_assets WHERE room=?1 AND event=?2 "
+    "AND part=?3 AND NOT EXISTS(SELECT 1 FROM noc_photo_sources WHERE asset=noc_assets.id)",
+  };
+  sqlite3_stmt *s = NULL;
+  int ok = rf_asset_photo_allowed(db, key->room, key->event);
+  for (size_t i = 0; ok && i < sizeof steps / sizeof *steps; ++i) {
+    ok = sqlite3_prepare_v2(db->db, steps[i], -1, &s, NULL) == SQLITE_OK &&
+      bind(s, key->room, key->event, key->part) && sqlite3_step(s) == SQLITE_DONE;
+    sqlite3_finalize(s);
+    s = NULL;
+  }
+  int64_t result = ok ? photo_generation(db, key) : 0;
+  if (result && rf_store_commit(db) == SQLITE_OK) return result;
+  (void)rf_store_rollback(db);
+  return 0;
+}
+
+uint64_t rf_asset_photos_live(RFStore *db, const int64_t *sources, size_t count)
+{
+  if (!count || count > 64) return 0;
+  /* Query only the bounded set of resident/ready generations, in one
+   * statement. Never enumerate the application's on-disk asset cache. */
+  const char prefix[] = PHOTO_SOURCE " AND s.generation IN (";
+  char query[sizeof prefix + 2 * 64];
+  memcpy(query, prefix, sizeof prefix - 1);
+  size_t n = sizeof prefix - 1;
+  for (size_t i = 0; i < count; ++i) {
+    query[n++] = '?';
+    query[n++] = i + 1 < count ? ',' : ')';
+  }
+  query[n] = 0;
+  sqlite3_stmt *s = NULL;
+  int rc = sqlite3_prepare_v2(db->db, query, -1, &s, NULL);
+  for (size_t i = 0; rc == SQLITE_OK && i < count; ++i)
+    rc = sqlite3_bind_int64(s, (int)i + 1, sources[i]);
+  uint64_t live = 0;
+  if (rc == SQLITE_OK) while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+    int64_t source = sqlite3_column_int64(s, 0);
+    for (size_t i = 0; i < count; ++i)
+      if (sources[i] == source) live |= UINT64_C(1) << i;
+  }
+  sqlite3_finalize(s);
+  return rc == SQLITE_DONE ? live : 0;
 }
 
 /* Require an independently authorized manifest in both rooms. Only the
@@ -175,13 +264,14 @@ static int trim(RFStore *db, int kind, int64_t limit)
   return ok;
 }
 
-int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
-                  int64_t now, int64_t limit)
+static int asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                      int64_t now, int64_t limit, int64_t photo_source)
 {
   if (!bytes || !size || size > 16 * 1024 * 1024 || key->kind < 0 || key->kind > RF_OWNED ||
       (key->kind != RF_OWNED && (int64_t)size > limit) || rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *s = NULL;
-  int ok = rf_asset_schedule(db, key->room, key->event, key->part, key->kind) &&
+  int ok = (!photo_source || photo_generation(db, key) == photo_source) &&
+    rf_asset_schedule(db, key->room, key->event, key->part, key->kind) &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_bytes(body) VALUES(?1)", -1, &s, NULL) == SQLITE_OK &&
     sqlite3_bind_blob(s, 1, bytes, (int)size, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
   sqlite3_finalize(s);
@@ -192,6 +282,14 @@ int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t siz
   (void)rf_store_rollback(db);
   return 0;
 }
+
+int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                  int64_t now, int64_t limit)
+{ return asset_save(db, key, bytes, size, now, limit, 0); }
+
+int rf_asset_photo_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                        int64_t now, int64_t limit, int64_t source)
+{ return source > 0 && key->part == -1 && asset_save(db, key, bytes, size, now, limit, source); }
 
 int rf_assets_clear(RFStore *db)
 {

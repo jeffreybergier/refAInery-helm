@@ -38,6 +38,7 @@ struct RFNocWorker {
   struct {
     char thread[RF_ID_SIZE]; char event[512]; int part;
     unsigned char *rgba; int w, h;
+    int64_t photo_source;
   } m_ready[4];
   int m_req_n, m_ready_n;
 };
@@ -154,10 +155,14 @@ static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
   else {
     char path[4096];
     RFResponse response = {0};
-    if (rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
+    int64_t source = key.part == -1 ? rf_asset_photo_acquire(db, &key) : 0;
+    if ((source || key.part != -1) &&
+        rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
         rf_noc_request(noc, path, NULL, &response) && response.status == 200 &&
-        rf_media_pixels((const unsigned char *)response.data, response.length))
-      ok = rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+        rf_media_pixels((const unsigned char *)response.data, response.length)) {
+      ok = source ? rf_asset_photo_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES, source) :
+        rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+    }
     rf_noc_response_free(&response);
     if (ok) return 1;
   }
@@ -474,13 +479,14 @@ static int work(void *opaque)
       char path[4096];
       if (rf_media_request_path(path, sizeof path, req_thread, req_event,
                                 req_part)) {
-        if (!strncmp(req_event,"rec:",4)) {
+        int rec=!strncmp(req_event,"rec:",4), podcast=!strncmp(req_event,"podart:",7);
+        if (rec) {
           char ref[65];
           memcpy(ref,req_event+4,64);
           ref[64]=0;
           if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) continue;
         }
-        if (!strncmp(req_event,"podart:",7)) {
+        if (podcast) {
           /* Podcast artwork has its own item-scoped key, not a document
            * asset. Revalidate before reading even an already-cached copy. */
           sqlite3_stmt *s=NULL;
@@ -493,6 +499,11 @@ static int work(void *opaque)
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);
         memcpy(key.event, req_event, sizeof key.event);
+        int64_t photo_source = 0;
+        if (req_part == -1 && !rec && !podcast && !rf_pack_media_event_is(req_event)) {
+          photo_source = rf_asset_photo_acquire(&db, &key);
+          if (!photo_source) continue;
+        }
         RFResponse response = { 0 };
         int64_t now = (int64_t)time(NULL);
         response.data = rf_asset_read(&db, &key, now, &response.length);
@@ -509,8 +520,10 @@ static int work(void *opaque)
           if (rf_media_decode((const unsigned char *)response.data, response.length,
                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
             if (!cached) {
-              (void)rf_asset_save(&db, &key, response.data, response.length, now,
-                                  key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES);
+              int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
+              if (photo_source)
+                (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
+              else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
             }
           }
         }
@@ -526,6 +539,7 @@ static int work(void *opaque)
           w->m_ready[i].rgba = rgba;
           w->m_ready[i].w = rw;
           w->m_ready[i].h = rh;
+          w->m_ready[i].photo_source = photo_source;
           SDL_UnlockMutex(w->lock);
           wake_ui(w);
         }
@@ -777,7 +791,7 @@ int rf_noc_worker_pack_media_request(RFNocWorker *w, const char *room,
 
 int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
-                             int *height)
+                             int *height, int64_t *photo_source)
 {
   if (!w) return 0;
   SDL_LockMutex(w->lock);
@@ -789,6 +803,7 @@ int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
     if (rgba) *rgba = w->m_ready[0].rgba;
     if (width) *width = w->m_ready[0].w;
     if (height) *height = w->m_ready[0].h;
+    if (photo_source) *photo_source = w->m_ready[0].photo_source;
     for (int i = 1; i < w->m_ready_n; ++i) w->m_ready[i - 1] = w->m_ready[i];
     w->m_ready_n--;
   }

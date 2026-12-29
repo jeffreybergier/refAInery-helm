@@ -22,4 +22,13 @@ char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size);
 int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                   int64_t now, int64_t limit);
 int rf_assets_clear(RFStore *db);
+
+/* Standalone MESS artwork authority. A generation survives ordinary byte
+ * eviction, but deleting the asset retires it permanently. Only the worker
+ * acquires a generation; the UI checks it on publication/refresh. */
+int64_t rf_asset_photo_acquire(RFStore *db, const RFAsset *key);
+int rf_asset_photo_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                        int64_t now, int64_t limit, int64_t source);
+int rf_asset_photo_allowed(RFStore *db, const char *room, const char *event);
+uint64_t rf_asset_photos_live(RFStore *db, const int64_t *sources, size_t count);
 #endif

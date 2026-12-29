@@ -103,22 +103,45 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-TRACE_VARIANTS = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras',
-                  'v5': 'extras-player', 'v6': 'extras', 'v7': 'extras-player'}
+TRACE_VARIANTS = {'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
+                  'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
 EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
                       'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
                       'news-all', 'news-unread', 'news-history')
 VIDEO_CHECKPOINTS = ('player-youtube-open', 'player-youtube-hide', 'player-youtube-show', 'player-youtube-pause')
 PLAYER_TAIL = ('player-youtube-done', 'player-podcast-open', 'player-podcast-pause',
                'player-podcast-rate-menu', 'player-podcast-rate', 'player-podcast-resume', 'player-podcast-done')
+EXPANDED_PLAYER = (VIDEO_CHECKPOINTS +
+                   ('player-scale-fill', 'player-scale-fit', 'player-audio-only', 'player-show-video') +
+                   PLAYER_TAIL + ('player-now-playing', 'player-now-playing-done'))
+PHOTO_LEG = ('extras-mess', 'photo-chats', 'photo-small-chat', 'photo-small-open',
+             'photo-small-done', 'photo-small-back', 'photo-large-chat', 'photo-large-open',
+             'photo-large-done', 'photo-large-back', 'photo-back-to-mess', 'extras-mail-accounts')
 COVERAGE_CHECKPOINTS = {
     'v5': VIDEO_CHECKPOINTS + PLAYER_TAIL,
     'v6': EXTRAS_CHECKPOINTS,
-    'v7': (EXTRAS_CHECKPOINTS + VIDEO_CHECKPOINTS +
-           ('player-scale-fill', 'player-scale-fit', 'player-audio-only', 'player-show-video') +
-           PLAYER_TAIL + ('player-now-playing', 'player-now-playing-done')),
+    'v7': EXTRAS_CHECKPOINTS + EXPANDED_PLAYER,
+    'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
+    'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
 }
-COVERAGE_COUNTS = {'v6': 116, 'v7': 144}
+COVERAGE_COUNTS = {'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+
+
+def check_supplemental(version, actions):
+    if len(actions) != COVERAGE_COUNTS[version]:
+        raise ValueError(f'{version}: expected {COVERAGE_COUNTS[version]} actions')
+    names = tuple(a['name'] for a in actions)
+    checkpoints = COVERAGE_CHECKPOINTS.get(version, ())
+    if tuple(name for name in names if name in checkpoints) != checkpoints:
+        label = 'player' if version == 'v5' else version
+        raise ValueError(f'missing or unordered {label} checkpoints')
+    photos = tuple(name for name in names if name.startswith('photo-'))
+    if version in ('v8', 'v9'):
+        first = names.index(PHOTO_LEG[0])  # Required by checkpoints above.
+        if names[first:first+len(PHOTO_LEG)] != PHOTO_LEG or photos != PHOTO_LEG[1:-1]:
+            raise ValueError(f'{version}: invalid photo leg')
+    elif photos:
+        raise ValueError(f'{version}: unexpected photo actions')
 
 
 def summarize(log, expected_variant=None):
@@ -176,12 +199,7 @@ def summarize(log, expected_variant=None):
         result['fixture'] = fixture
     if variant in ('extras', 'extras-player'):
         result['variant'] = variant
-    checkpoints = COVERAGE_CHECKPOINTS.get(trace_version)
-    if checkpoints and tuple(a['name'] for a in actions if a['name'] in checkpoints) != checkpoints:
-        name = 'player' if trace_version == 'v5' else trace_version
-        raise ValueError(f'missing or unordered {name} checkpoints')
-    if trace_version in COVERAGE_COUNTS and len(actions) != COVERAGE_COUNTS[trace_version]:
-        raise ValueError(f'{trace_version}: expected {COVERAGE_COUNTS[trace_version]} actions')
+        check_supplemental(trace_version, actions)
     if deep:
         legs = [a for a in actions if a['kind'] == 'deep']
         if not legs:

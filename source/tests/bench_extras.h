@@ -1,5 +1,7 @@
 /* Supplemental HELMbench only. Checks inspect the live projection and clipped
  * controls after a present; all navigation is through the shared touch driver. */
+#include "bench_photo.h"
+
 #define EXTRA_CHILD_NOTE "Ridge samples reconciled by the review worker."
 #define EXTRA_MAIL_HEAD "Archive follow-up"
 #define EXTRA_MAIL_SUBJECT "Synthetic reply: Ridge survey"
@@ -519,6 +521,16 @@ static const BenchStep journey_extras[] = {
   SLIDE("extras-downloads-back-to-rec",ELEM_BACK,bench_rec_menu),
   ROOM("extras-rec-home-from-downloads",ELEM_BACK,bench_home),
   ROOM("extras-mess",ELEM_MESS,bench_mess_menu),
+  SLIDE("photo-chats",ELEM_ROWS,bench_mess_list),
+  SLIDE("photo-small-chat",ELEM_ROWS+BENCH_PHOTO_SMALL_ROW,bench_photo_small_chat),
+  TAP("photo-small-open",BENCH_PHOTO_BUBBLE,bench_photo_small_open,PRESENT_PHOTO),
+  TAP("photo-small-done",ELEM_PHOTO_DONE,bench_photo_small_chat,0),
+  SLIDE("photo-small-back",ELEM_BACK,bench_mess_list),
+  SLIDE("photo-large-chat",ELEM_ROWS+BENCH_PHOTO_LARGE_ROW,bench_photo_large_chat),
+  TAP("photo-large-open",BENCH_PHOTO_BUBBLE,bench_photo_large_open,PRESENT_PHOTO),
+  TAP("photo-large-done",ELEM_PHOTO_DONE,bench_photo_large_chat,0),
+  SLIDE("photo-large-back",ELEM_BACK,bench_mess_list),
+  SLIDE("photo-back-to-mess",ELEM_BACK,bench_mess_menu),
   SLIDE("extras-mail-accounts",ELEM_ROWS+1,bench_mail_accounts),
   SLIDE("extras-mail-folders",ELEM_ROWS,bench_mail_folders),
   SLIDE("extras-mail-inbox",ELEM_ROWS,bench_mail_inbox),

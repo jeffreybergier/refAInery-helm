@@ -203,7 +203,7 @@ build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) s
 build/bench-state-test: source/tests/bench_state_test.c source/tests/bench_state.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@
 
-test: all test-media build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/bench-photo-test build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/text-ios-pixels-test
@@ -219,6 +219,7 @@ test: all test-media build/bench-state-test build/text-ios-pixels-test build/bun
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
 	build/bench-state-test
+	SDL_VIDEODRIVER=dummy build/bench-photo-test
 	python3 -B source/tests/test_kuromame_runner.py
 	python3 -B source/tests/test_rec_benchmark.py
 	python3 -B source/tests/test_compare_kuromame.py
@@ -236,6 +237,11 @@ demo: all
 
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
+
+build/bench-photo-test: $(MEDIA_UI)/bench_photo_test.c source/tests/bench_photo.h $(MEDIA_APP) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
+	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
 build/rec-benchmark-extras: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS
 build/rec-benchmark-extras-player: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS -DRF_BENCH_PLAYERS -Ibuild/helmbench-player

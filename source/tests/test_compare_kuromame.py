@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import compare_kuromame as cmp
-from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PLAYER, supplemental_trace
+from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PHOTO_STEPS, PLAYER, supplemental_trace
 
 TARGET = '''reuse=no host checkout at run time:
 0123456789abcdef0123456789abcdef01234567
@@ -204,20 +204,24 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
             self.assertIn(('run', 'run-1'), rows)
             self.assertNotIn(('action', 'control-back'), rows)
 
-    def test_rejects_mixed_versions_even_if_actions_and_variant_match(self):
-        for variant, version, previous, checkpoints, count in [
-            ('extras', 'v6', 'v4', COVERAGE, 116),
-            ('extras-player', 'v7', 'v5', EXPANDED_PLAYER, 144),
+    def test_matches_each_supplemental_version_but_never_mixes_them(self):
+        for variant, runs in [
+            ('extras', [('v4', (), 91), ('v6', COVERAGE, 116), ('v8', COVERAGE + PHOTO_STEPS, 126)]),
+            ('extras-player', [('v5', PLAYER, 110), ('v7', EXPANDED_PLAYER, 144),
+                               ('v9', COVERAGE + PHOTO_STEPS + EXPANDED_PLAYER[len(COVERAGE):], 154)]),
         ]:
             target = TARGET.replace('/ios-bench/', f'/ios-bench-{variant}/')
-            current = supplemental_trace(version, checkpoints, count)
-            old = current.replace(f' {version} ', f' {previous} ')
-            a = self.dir_with(variant + '-current', current, target=target)
-            b = self.dir_with(variant + '-old', old, target=target)
-            mixed = self.dir_with(variant + '-mixed', current, old, target=target)
-            for left, right in [(a, b), (mixed, mixed)]:
-                with self.subTest(variant=variant, left=left.name), self.assertRaisesRegex(ValueError, 'version'):
-                    cmp.compare_dirs(left, right)
+            traces = [supplemental_trace(*run) for run in runs]
+            directories = [self.dir_with(run[0], data, target=target) for run, data in zip(runs, traces)]
+            for directory in directories:
+                with self.subTest(version=directory.name):
+                    self.assertIn(('run', 'run-1'), self.report(directory, directory)[0])
+            for a, b in zip(directories, directories[1:]):
+                with self.subTest(a=a.name, b=b.name), self.assertRaisesRegex(ValueError, 'version'):
+                    cmp.compare_dirs(a, b)
+            mixed = self.dir_with(variant + '-mixed', *traces, target=target)
+            with self.assertRaisesRegex(ValueError, 'version'):
+                cmp.compare_dirs(mixed, mixed)
 
     def test_supplemental_bad_trace_is_rejected_before_report(self):
         target = TARGET.replace('/ios-bench/', '/ios-bench-extras/')

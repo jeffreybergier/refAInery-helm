@@ -78,15 +78,15 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #elif defined(RF_BENCH_EXTRAS)
 #define STRESS(name, leg, layer)
 #ifdef RF_BENCH_PLAYERS
-#define BENCH_TRACE_VERSION "v7"
+#define BENCH_TRACE_VERSION "v9"
 #else
-#define BENCH_TRACE_VERSION "v6"
+#define BENCH_TRACE_VERSION "v8"
 #endif
 #else
 #define STRESS(name, leg, layer)
 #define BENCH_TRACE_VERSION "v2"
 #endif
-enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3,
+enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3, BENCH_PHOTO_BUBBLE=-4,
        BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
 enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
 typedef struct {
@@ -320,7 +320,7 @@ static int bench_seed(App *app, const char *path)
   if (!rf_noc_outbox_init(store) || !bench_rec_seed(app) || !bench_floor_seed(store) ||
       !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
 #ifdef RF_BENCH_EXTRAS
-  if (!bench_extras_seed(store)) return 0;
+  if (!bench_extras_seed(store) || !bench_photo_seed(app)) return 0;
 #endif
 #ifdef RF_BENCH_PLAYERS
   if (!bench_players_reset(app)) return 0;
@@ -451,6 +451,9 @@ static int bench_press_point(App *app, const BenchStep *s)
   int target=s->target;
 #ifdef RF_BENCH_EXTRAS
   if (target==BENCH_MONTH_CHOICE) target=extra_month_control();
+  if (target==BENCH_PHOTO_BUBBLE) {
+    if (!bench_photo_point(app,&box)) return 0;
+  } else
 #endif
   if (target==BENCH_DOCUMENT) {
     if (!bench_markdown_point(app,&box)) return 0;

@@ -3299,10 +3299,13 @@ static int animating(const App *app)
   return 0;
 }
 
-#ifdef RF_SYSTEM_TEST
+#if defined(RF_SYSTEM_TEST) || defined(RF_REC_BENCHMARK)
 /* Installed only on the UI connection. Do not collect SQL or bound values. */
-static unsigned ui_sql, prepared_sql;
+static unsigned ui_sql;
+#ifdef RF_SYSTEM_TEST
+static unsigned prepared_sql;
 static double frame_started;
+#endif
 static int count_statement(unsigned kind,void *ctx,void *statement,void *text)
 {
   (void)kind; (void)ctx; (void)statement; (void)text;
@@ -3476,6 +3479,10 @@ static int advance(App *app, int snapshot_chat)
 
 static int save_frame(App *app, const char *path);
 
+#ifdef RF_REC_BENCHMARK
+#include "../tests/rec_benchmark.h"
+#endif
+
 #ifdef RF_BENCHMARK
 /* One deterministic journey through the seeded 12,000-row conversation. */
 static void benchmark_step(App *app, Uint32 now)
@@ -3527,13 +3534,19 @@ static int render_frame(App *app, const char *snapshot)
 #ifdef RF_SYSTEM_TEST
   prepared_sql=ui_sql;
 #endif
+#ifdef RF_REC_BENCHMARK
+  Uint64 drawing = SDL_GetPerformanceCounter();
+#endif
   draw(app);
   if (snapshot && !app->dirty && !animating(app))
     return save_frame(app, snapshot) < 0 ? -1 : 1;
-#ifdef RF_BENCHMARK
+#if defined(RF_BENCHMARK) || defined(RF_REC_BENCHMARK)
   Uint64 ready = SDL_GetPerformanceCounter();
 #endif
   SDL_RenderPresent(app->renderer);
+#ifdef RF_REC_BENCHMARK
+  bench_present(app, drawing, ready);
+#endif
 #ifdef RF_SYSTEM_TEST
   rf_observe_metrics(prepared_sql,ui_sql-prepared_sql,app->ui.misses,emscripten_get_now()-frame_started);
   rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving ||
@@ -3845,7 +3858,12 @@ static void ensure_dir(const char *path)
 
 int main(int argc, char **argv)
 {
-#if defined(__APPLE__)
+#if defined(__IPHONEOS__) && defined(RF_REC_BENCHMARK)
+  char logpath[2048];
+  const char *home = getenv("HOME");
+  if (!home || snprintf(logpath, sizeof logpath, "%s/Documents/helm-bench.log", home) >= (int)sizeof logpath ||
+      !(boot_log = fopen(logpath, "w"))) return 1;
+#elif defined(__APPLE__)
   char exe[1024];
   uint32_t size = sizeof exe;
   if (_NSGetExecutablePath(exe, &size) == 0) {
@@ -3871,6 +3889,9 @@ int main(int argc, char **argv)
   if (!boot_log) {
     boot_log = fopen("/tmp/rf-boot.log", "w");
   }
+#endif
+#ifdef RF_REC_BENCHMARK
+  if (argc > 1) return 2; /* Never populate a user-supplied database. */
 #endif
   const char *path = ":memory:";
   const char *snapshot = NULL;
@@ -3934,7 +3955,7 @@ start_session: ;
   if (!strcmp(path, ":memory:")) {
     pref = SDL_GetPrefPath("refAInery", "FoundryPreview");
     if (!pref) goto cleanup;
-#ifdef RF_NOC_CLIENT
+#if defined(RF_NOC_CLIENT) && !defined(RF_REC_BENCHMARK)
     if (!app) goto cleanup;
 #ifdef RF_IOS_ACCOUNT
     const RFTheme *edit = edit_account;
@@ -3968,7 +3989,10 @@ start_session: ;
   int open_rc = rf_store_open(&app->store, path);
   boot("boot: store-open-rc=%d\n", open_rc);
   if (open_rc != SQLITE_OK) goto cleanup;
-#ifdef RF_SYSTEM_TEST
+#ifdef RF_REC_BENCHMARK
+  if (!bench_seed(app, path)) { bench_error("fixture failed"); goto cleanup; }
+#endif
+#if defined(RF_SYSTEM_TEST) || defined(RF_REC_BENCHMARK)
   sqlite3_trace_v2(app->store.db,SQLITE_TRACE_STMT,count_statement,NULL);
 #endif
   rf_store_trace = NULL;
@@ -4024,6 +4048,12 @@ start_session: ;
   status = 0;
   for (;;) {
     Uint32 started = SDL_GetTicks();
+#ifdef RF_REC_BENCHMARK
+    bench_tick(app, started);
+#ifndef __IPHONEOS__
+    if (rec_bench.state == FINISHED) break;
+#endif
+#endif
 #ifdef RF_BENCHMARK
     app->bench.started = SDL_GetPerformanceCounter();
     app->bench.sql = app->bench.fetches = app->bench.misses = 0;
@@ -4093,6 +4123,15 @@ start_session: ;
 #endif
     if (snapshot && (wait < 0 || (Uint32)wait > deadline - now))
       wait = (int)(deadline - now);
+#ifdef RF_REC_BENCHMARK
+    if (rec_bench.state != FINISHED) {
+      int until = SDL_TICKS_PASSED(now, rec_bench.due) ? 0 : (int)(rec_bench.due - now);
+      if (wait < 0 || until < wait) wait = until;
+    }
+#ifndef __IPHONEOS__
+    else break;
+#endif
+#endif
 #ifdef RF_BENCHMARK
     if (!snapshot && !app->networked && !app->background && app->bench.step < RF_BENCH_STEPS) {
       int until = SDL_TICKS_PASSED(now, app->bench.due) ? 0 : (int)(app->bench.due - now);

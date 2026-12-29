@@ -94,6 +94,10 @@ HELM draws on demand: input, data, or a short-lived animation can make a frame d
 
 For a diagnostic IPA, run `podman compose run --rm -e HELM_TRACE_FRAMES=1 ios-preview`. Compare the draw/present counters in `Documents/rf-boot.log` when entering idle and just before the next redraw. Normal builds omit the frame trace.
 
+### Physical iPhone 5: tap latency, skipped slides and scroll hitches
+
+On the designated test phone only, `bash scripts/bench_kuromame.sh 3` builds a separate offline HELMbench IPA, installs it via `appinst`, runs three automated journeys and saves traces plus JSON under `build/kuromame/`. No profile, token or live data. Read [the benchmark guide](docs/kuromame.md) for controls, metric definitions, and how to add another screen. `make bench-rec` smoke-tests the journey on the host, not the phone.
+
 ### Repeatable rendering workload
 
 `make bench` runs the seeded MESS journey with SDL's dummy video driver. For a windowed iOS 6 run, build `podman compose run --rm -e HELM_BENCHMARK=1 ios-preview`, install the IPA in the designated headful VM, and launch it **without** a NOC profile. Do not interact during the run: it opens MESS and the 12,000-row fixture conversation, jumps into older history, scrolls, returns to the list, and goes idle. The workload checks that the settled idle windows submit no frames.

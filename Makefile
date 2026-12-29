@@ -145,9 +145,11 @@ build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STO
 build/media-ios-sample-test: source/iOS/tests/playback_sample_test.c source/iOS/media_sample.h source/iOS/media_audio_lifetime.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/iOS $< $(LDFLAGS) -lm -o $@
 
-build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) \
-  $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c source/native/noc_platform.c \
-  source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) $(HEADERS) $(NOC_HEADERS) | build
+MEDIA_APP = $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) \
+  source/native/noc_worker.c source/native/noc_platform.c source/native/noc_media.c \
+  source/deps/stb/stb_image.h $(GFX) $(HEADERS) $(NOC_HEADERS)
+
+build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(MEDIA_APP) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
@@ -207,6 +209,7 @@ test: all test-media build/bunk-art-test build/document-test build/document-stor
 	build/parts-test
 	build/noc-media-test
 	SDL_VIDEODRIVER=dummy build/render-loop-test
+	python3 -B source/tests/test_rec_benchmark.py
 	SDL_VIDEODRIVER=dummy build/bunk-art-test
 	build/noc-worker-test
 	build/backfill-test
@@ -221,6 +224,15 @@ demo: all
 
 build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
+
+build/rec-benchmark: source/tests/rec_benchmark.h $(MEDIA_APP) | build/LICENSE-c-dt.txt
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
+	  $(filter %.c,$^) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
+
+.PHONY: bench-rec
+bench-rec: build/rec-benchmark
+	SDL_VIDEODRIVER=dummy build/rec-benchmark >build/rec-bench.log 2>&1
+	python3 scripts/rec_benchmark.py build/rec-bench.log
 
 bench: build/helm-benchmark
 	SDL_VIDEODRIVER=dummy build/helm-benchmark >build/bench.log 2>&1

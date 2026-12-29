@@ -24,6 +24,11 @@ DATE_SOURCES = [DATE / name for name in ('dt_core.c', 'dt_util.c')]
 NAME = 'refAInery'
 # Keep the installed identity and Keychain group stable across upgrades.
 BUNDLE_ID = 'test.refainery.foundry'
+REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
+if REC_BENCH:
+    OUT = ROOT / 'build/ios-bench'
+    NAME = 'HELMbench'
+    BUNDLE_ID = 'test.refainery.helmbench'
 # arm64 first exists in iOS 7.0; the ARMv7 slice keeps the iOS 5.0 floor.
 TARGETS = (('armv7', 'armv7-apple-ios5.0'), ('arm64', 'arm64-apple-ios7.0'))
 SDL_VERSION = '2.0.3'
@@ -44,6 +49,9 @@ def change(root, path, before, after):
 
 def prepare_sdl():
     archive = OUT / f'SDL2-{SDL_VERSION}.tar.gz'
+    cached = ROOT / 'build/ios-preview' / archive.name
+    if REC_BENCH and cached.is_file():
+        archive = cached
     if not archive.is_file():
         temporary = archive.with_suffix('.download')
         run('curl', '--fail', '--silent', '--show-error', '--location',
@@ -247,7 +255,7 @@ def build():
 
     benchmark = os.environ.get('HELM_BENCHMARK') == '1'
     media = not benchmark
-    account = not benchmark and os.environ.get('HELM_FILE_FIXTURE') != '1'
+    account = not benchmark and not REC_BENCH and os.environ.get('HELM_FILE_FIXTURE') != '1'
     if media:
         sources.extend(ROOT / 'source/shared' / f'media_{name}.c' for name in ('session', 'store'))
         sources.extend(ROOT / 'source/native' / f'media_{name}.c'
@@ -291,6 +299,8 @@ def build():
             flags.append('-DRF_TRACE_FRAMES')
         if benchmark:
             flags.append('-DRF_BENCHMARK')
+        if REC_BENCH:
+            flags.append('-DRF_REC_BENCHMARK')
         app = []
         for source in sources:
             unit_flags = [*flags, '-fno-objc-arc'] if source.suffix == '.m' else flags
@@ -362,7 +372,8 @@ def build():
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',
                                              'UIInterfaceOrientationLandscapeLeft',
                                              'UIInterfaceOrientationLandscapeRight'],
-        'CFBundleURLTypes': [{'CFBundleURLSchemes': ['refainery-foundry-preview']}],
+        'CFBundleURLTypes': [{'CFBundleURLSchemes': [
+            'refainery-helmbench' if REC_BENCH else 'refainery-foundry-preview']}],
     }))
     with ZipFile(OUT / (NAME + '.ipa'), 'w', ZIP_DEFLATED) as ipa:
         for path in sorted(bundle.rglob('*')):

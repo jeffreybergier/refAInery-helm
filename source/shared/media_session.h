@@ -60,6 +60,9 @@ RFMediaResult rf_media_session_open(RFMediaSession **, RFMediaObserveFn, void *)
 typedef void (*RFMediaLocalFailureFn)(void *, const RFMediaCopy *, RFMediaResult);
 /* Main-thread notification using the session's context; the copy is borrowed. */
 void rf_media_session_local_failure(RFMediaSession *, RFMediaLocalFailureFn);
+/* Main-thread wake after processing an accepted platform event. Schedule UI
+ * work; do not reenter the session from the callback. */
+void rf_media_session_wake(RFMediaSession *, void (*wake)(void *));
 
 /* Freeze IDs and positions, not a full copy descriptor per library episode.
  * lookup resolves one specific ID, never the current order of a playlist.

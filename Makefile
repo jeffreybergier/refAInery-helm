@@ -272,3 +272,10 @@ build/bunk-view-test: source/tests/bunk_view_test.c $(GUI) $(HEADERS) $(NOC_HEAD
 .PHONY: test-bunk-view
 test-bunk-view: build/bunk-view-test
 	SDL_VIDEODRIVER=dummy $<
+
+.PHONY: test-bunk-e2e
+test-bunk-e2e: | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) source/tests/bunk_e2e.c \
+	  $(NOC_CORE) source/native/noc_media.c source/shared/store.c $(LDFLAGS) \
+	  $(NOC_LIBS) $(DB_LIBS) -lm -o build/bunk-e2e
+	node --test scripts/test-bunk-e2e.mjs

@@ -23,6 +23,7 @@
     history.replaceState(null,'',event.oldURL);
     const x = Number(q.get('x')), y = Number(q.get('y'));
     if (q.has('width')) viewport.style.width = `min(${Number(q.get('width'))}px, 100vw)`;
+    if (q.has('height')) viewport.style.height = `min(${Number(q.get('height'))}px, 100dvh)`;
     if (q.has('x')) {
       delete aim.dataset.click;
       Object.assign(aim.style, {left:`${x-1}px`, top:`${y-1}px`});

@@ -102,12 +102,13 @@ class Browser {
     try { await verify(new Browser(tab,this.url)); }
     finally { await pw('close',tab); }
   }
-  async reload() {
+  async reload(fragment='') {
+    if (fragment) assert.match(fragment,/^#\/[a-zA-Z0-9._~/-]*$/);
     // Explicit full navigation even if the current URL has a test fragment.
     await this.state();
     await pw('goto',this.tab,'about:blank');
-    await pw('goto',this.tab,this.url);
-    await this.label('HELM');
+    await pw('goto',this.tab,this.url+fragment);
+    if (!fragment) await this.label('HELM');
   }
   async open(name) {
     await this.click('MESS');
@@ -126,9 +127,10 @@ class Browser {
     const s = await this.state(), p = s.panes.find(p=>p.screen===s.leaf);
     return this.raw({x:p.x+Math.floor(p.width/2),y:p.top+Math.floor(p.height/2),wheel:delta});
   }
-  async resize(width) {
-    await this.raw({width});
-    return this.wait(s=>s.width===width, `logical width ${width}`);
+  async resize(width,height) {
+    await this.raw(height === undefined ? {width} : {width,height});
+    return this.wait(s=>s.width===width && (height === undefined || s.height===height),
+      height === undefined ? `logical width ${width}` : `logical viewport ${width}x${height}`);
   }
   async emojiInk(rect) {
     const ink = await this.read(`(() => {

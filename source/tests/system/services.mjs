@@ -1,5 +1,6 @@
 // Never discover a service or use a caller-supplied origin. Only the listeners
 // created here can receive test requests. The provider boundary is synthetic.
+import { bunkSession } from './bunk-session.mjs';
 import { appendFile, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -12,12 +13,14 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
+export async function services({bunk, floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
   let echo = null, incoming = null;
-  const pats = createPatStore(() => []);
+  const auth = bunk && bunkSession(bunk,record);
+  const pats = auth?.pats ?? createPatStore(() => []);
+  let bridge;
   let fixture, listeners, port = 0;
   const history = Array.from({length:archiveRows || 32}, (_,i) => event(i,archiveRows
     ? 'Same opening.\n\nRow '+i+'\n\n'+(`row ${i} 内容です。 `).repeat(34)
@@ -26,7 +29,7 @@ export async function services({floor, markdown, chatDocument, documentProbe, ar
   extra[0].media = {kind:'image', name:'image.png', available:true};
   extra[1].media = {kind:'sticker', name:'sticker.png', available:true};
   const close = async () => {
-    try { await listeners?.close(); }
+    try { await bridge?.close(); await listeners?.close(); }
     finally { fixture?.close(); pats.close(); await rm(directory, {recursive:true,force:true}); }
   };
   try {
@@ -190,15 +193,19 @@ export async function services({floor, markdown, chatDocument, documentProbe, ar
     };
     async function online() {
       if (listeners) return;
-      listeners = await listenForWebListeners({port:0, localPort:port, hub, pats, helmDirectory});
+      if (auth && port) throw Error('BUNK fixture is single-session');
+      listeners = await listenForWebListeners({port:0, localPort:port, hub, pats, helmDirectory, bunk:auth?.bunk});
+      if (auth) bridge = await auth.connect(listeners.web.port);
       port = listeners.local.port;
       record({kind:'online'});
     }
     await online();
     return { events, state:fixture.state, room, lineRoom, session, archive, close, online,
-      url:`http://127.0.0.1:${port}/`,
+      url:bridge?.url ?? `http://127.0.0.1:${port}/`, protectedUrl:bridge?.protectedUrl,
+      ...(bridge && {revokeBunkPat:bridge.revokeBunkPat}),
       receiveLine() { incoming = {id:'$later',timestamp:912,sender:'Fixture sender',text:'New incoming message',fromMe:false}; },
       async offline() {
+        await bridge?.close(); bridge = null;
         await listeners.close(); listeners = null;
         record({kind:'offline'});
       },

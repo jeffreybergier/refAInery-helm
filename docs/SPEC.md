@@ -61,6 +61,31 @@ release, record target time and memory budgets, exercise repeated opens
 and reflows over long histories on iOS 6 and Chromium, and verify actual
 clipboard permissions, external handoff and media revocation on device.
 
+## BUNK V1
+
+An eligible authenticated profile opens a fresh **Contacts** / **Calendar**
+menu. Both readers query the last complete local SQLite replica. The BUNK
+worker syncs independently of navigation and calendar visibility. Its window
+is 12 civil months back through 24 months ahead, inclusive, in the display
+zone. A same-zone window roll uses the committed cursor for a delta. Changed
+coverage discards any in-progress continuation, and a display-zone change
+requests a full refresh to recompute timed fields. Publish rows, coverage and
+the final cursor together, including on an empty rollover delta. Expire only
+occurrences outside the new window, and only when that publication succeeds.
+Contact field copying and local calendar preferences do not send anything to
+the provider. BUNK is not a thread, composer or outbox target.
+
+Preferences belong to the local profile. Known denial hides the readers'
+private data and invalidates the replica; retry can restore the same profile's
+preferences but a different profile must not inherit them. A transient
+transport failure retains the last complete copy for offline reading.
+
+Host `make test` includes the BUNK view, sync, civil-date and artwork checks.
+`make test-bunk-e2e` is opt-in: it runs the real provider tools against a
+disposable PIM fixture and isolated loopback NOC with generated credentials.
+See [browser evidence](bunk-browser.md) and [artwork checks](bunk-art.md);
+host checks do not establish target acceptance.
+
 ## List cells (RF-SW-HELM-019)
 
 Use `source/shared/cell.h` for whole-row presentation. `RFListView` still owns scrolling, clipping and viewport math. Choose a style for the content, not the module:

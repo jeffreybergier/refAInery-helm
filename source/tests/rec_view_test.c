@@ -186,6 +186,14 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   assert(advance(a,0) && a->noc_revision==published);
   assert(p->reader.doc.serial==report && p->documents[0].serial==preview);
 
+  /* Even an unusable continuation can only affect backfill, not the
+   * committed tier or the authority of already-downloaded cards. */
+  RFStoreVersion before=rf_store_floor_version(&a->store);
+  assert(!sqlite3_exec(a->store.db,"UPDATE noc_transcripts SET cursor=hex(zeroblob(1025)),older=200"
+    " WHERE id='rev-fixture'",NULL,NULL,NULL));
+  assert(rf_store_same_version(before,rf_store_floor_version(&a->store)));
+  assert(rf_noc_tier(&a->store,p->thread)==4);
+
   /* A committed tier/permission change is visible before any notification. */
   assert(!sqlite3_exec(a->store.db,"BEGIN; UPDATE noc_transcripts SET tier=1 WHERE id='rev-fixture';"
     "UPDATE noc_targets SET enabled=0 WHERE id='rev-fixture'; COMMIT",NULL,NULL,NULL));

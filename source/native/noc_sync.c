@@ -569,10 +569,18 @@ static int transcript_get(RFStore *db, const char *id, char *cursor, long long *
 
 int rf_noc_tier(RFStore *db, const char *key)
 {
+  /* Tier is presentation authority; cursor validity belongs to backfill.
+   * Cursor-only writes deliberately do not advance the FLOOR generation. */
+  sqlite3_stmt *q = NULL;
   int tier = 2;
-  char cursor[RF_CURSOR_SIZE];
-  long long offset;
-  return transcript_get(db, key, cursor, &offset, &tier) ? tier : 2;
+  if (sqlite3_prepare_v2(db->db, "SELECT tier FROM noc_transcripts WHERE id=?1", -1, &q, NULL) == SQLITE_OK &&
+      sqlite3_bind_text(q, 1, key, -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW &&
+      sqlite3_column_type(q, 0) == SQLITE_INTEGER) {
+    sqlite3_int64 saved = sqlite3_column_int64(q, 0);
+    if (saved >= 1 && saved <= 4) tier = (int)saved;
+  }
+  sqlite3_finalize(q);
+  return tier;
 }
 
 static int transcript_set(RFStore *db, const char *id, const char *cursor, long long offset, int tier)

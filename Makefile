@@ -111,7 +111,10 @@ build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared
 build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
+build/rec-writes-test: source/tests/rec_writes_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -pthread -lm -o $@
+
+build/rec-view-test: source/tests/rec_view_test.c source/tests/rec_async_test.h $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
   source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
@@ -124,7 +127,8 @@ build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(H
 build/media-native-test: source/tests/media_native_test.c $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
-build/media-store-test: source/tests/media_store/media_store_test.c $(MEDIA_STORE) $(HEADERS) | build
+build/media-store-test: source/tests/media_store/media_store_test.c \
+  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
 build/media-view-test: $(MEDIA_UI)/media_view_test.c $(HEADERS) | build
@@ -203,7 +207,7 @@ build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) s
 build/bench-state-test: source/tests/bench_state_test.c source/tests/bench_state.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@
 
-test: all test-media build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
+test: all test-media build/bench-state-test build/text-ios-pixels-test build/bunk-art-test build/document-test build/document-store-test build/rec-test build/rec-writes-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
 	node --test source/tests/branding.test.mjs source/tests/noc_browser_test.mjs \
 	  source/tests/web_media.test.mjs source/tests/web_podcast.test.mjs
 	build/text-ios-pixels-test
@@ -226,6 +230,7 @@ test: all test-media build/bench-state-test build/text-ios-pixels-test build/bun
 	build/noc-worker-test
 	build/backfill-test
 	build/rec-test
+	build/rec-writes-test
 	SDL_VIDEODRIVER=dummy build/rec-view-test
 	build/assets-test
 	SDL_VIDEODRIVER=dummy build/refainery-preview --snapshot build/preview-home.bmp
@@ -271,7 +276,7 @@ analyze: | build
 	@set -e; for source in $(sort $(filter-out $(MD4C),$(GUI)) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c)); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
-	@set -e; for source in source/shared/main.c source/native/noc_worker.c $(MEDIA_LANE) \
+	@set -e; for source in source/shared/main.c source/native/noc_worker.c source/tests/rec_view_test.c $(MEDIA_LANE) \
 	  $(MEDIA_SESSION) source/shared/media_store.c $(MEDIA_HOST) $(wildcard source/tests/media_*/*.c); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/media-$$(basename "$${source}" .c).plist"; \
 	done

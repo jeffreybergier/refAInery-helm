@@ -46,7 +46,7 @@ static int menu_choose(RFMenu *m,int index)
 
 static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
 {
-  if (!menu->count) return;
+  if (menu->count<=0) return;
   int extent=menu->fullscreen ? app->viewport_w : app->width;
   int space=menu->fullscreen ? anchor.y-24 : app->height-24;
   /* A full-screen toolbar menu must expose every choice by touch, including
@@ -59,7 +59,7 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
   int width=SDL_min(extent-16,preferred*columns);
   int stride=SDL_min(RF_CELL_HEIGHT,SDL_max(44,space/rows));
   int count=menu->fullscreen ? menu->count : SDL_min(menu->count,SDL_max(1,space/stride));
-  int first=SDL_max(0,menu->focus-count+1);
+  int first=menu->focus<count ? 0 : SDL_min(menu->count-count,menu->focus-count+1);
   int height=SDL_min(rows,count)*stride+8;
   int x=SDL_max(8,SDL_min(anchor.x,extent-width-8));
   int y=anchor.y-height-6;

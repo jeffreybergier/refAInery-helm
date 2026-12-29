@@ -10,11 +10,13 @@ typedef struct {
   uint64_t revision, catalog_revision; /* membership changes only on catalog publication */
   RFMediaConnection connection;
   RFMediaAccess access;
+  int catalog_ready; /* projection schema and cached access have both been loaded */
   int device_ready; /* worker has revalidated the local index this foreground */
   RFMediaUsage usage;
   RFMediaResult error;
 } RFMediaWorkerStatus;
 typedef struct { uint64_t ticket; RFMediaResult result; char intent[RF_MEDIA_ID_CAP]; } RFMediaOutcome;
+/* The owning client must initialize the profile's RFStore before opening. */
 RFMediaResult rf_media_worker_open(RFMediaWorker **, const RFNocProfile *,
     const char *profile_namespace);
 RFMediaResult rf_media_worker_post(RFMediaWorker *, const RFMediaRequest *, uint64_t *ticket);

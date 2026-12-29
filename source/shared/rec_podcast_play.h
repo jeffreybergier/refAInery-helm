@@ -45,7 +45,6 @@ static void podcast_cancel_load(App *a)
   if (!a->podcast_loading) return;
   RFListLoader *l=a->loader;
   SDL_LockMutex(l->lock);
-  if (l->podcast.state==POD_LOAD_READING) sqlite3_interrupt(l->store.db);
   pod_load_reset(&l->podcast);
   SDL_UnlockMutex(l->lock);
   a->podcast_loading=0;
@@ -72,17 +71,9 @@ static void podcast_publish_load(App *a)
   a->dirty=1;
   int changed=0;
   if (ready.status==RF_MEDIA_OK || ready.status==RF_MEDIA_EMPTY) {
-    RFPodPlaylistVersion current;
-    if (sqlite3_exec(a->store.db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) ready.status=RF_MEDIA_IO;
-    else {
-      if (!podcast_read_version(&a->store,ready.request.scope,&current)) ready.status=RF_MEDIA_IO;
-      else changed=strcmp(current.cursor,ready.version.cursor) || current.local!=ready.version.local;
-      if (rf_store_commit(&a->store)!=SQLITE_OK) {
-        rf_store_rollback(&a->store);
-        ready.status=RF_MEDIA_IO;
-        changed=0;
-      }
-    }
+    RFRecSnapshot current;
+    if (!rec_snapshot_read(&a->store,&current)) ready.status=RF_MEDIA_IO;
+    else changed=!rec_same_playlist(&ready.version,&current,ready.request.scope);
   }
   if (changed) podcast_request_load(a,ready.request);
   else podcast_start(a,&ready);

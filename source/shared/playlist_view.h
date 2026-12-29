@@ -26,6 +26,10 @@ static void video_prepare(App *app,Pane *p,RFMediaPane *v)
     v->catalog_revision=app->media_status.catalog_revision;
     p->count=0;
     RFMediaResult result=denied ? RF_MEDIA_DENIED : v->resolved;
+    if (!denied && !app->media_store) {
+      v->empty_message=media_catalog_message(app);
+      return;
+    }
     if (result==RF_MEDIA_OK || result==RF_MEDIA_OFFLINE) {
       int total=0;
       result=rf_media_store_video_count(app->media_store,&v->key,&total);

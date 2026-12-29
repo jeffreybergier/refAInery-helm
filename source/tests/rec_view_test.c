@@ -102,6 +102,12 @@ static void check_history_states(App *a)
   a->width=320; a->height=548;
   assert(hit(a,38,505)==ELEM_NEW_GOAL);
   assert(hit(a,47,520)==ELEM_SCOPE);
+  /* A focus left over from a larger menu must not slide past the last choice. */
+  RFMenuItem items[]={{.id=ELEM_SCOPE_OPTION},{.id=ELEM_SCOPE_OPTION+1},{.id=ELEM_SCOPE_OPTION+2}};
+  RFMenu menu={.items=items,.count=2,.focus=2,.fullscreen=1};
+  RFControls first={.find_id=ELEM_SCOPE_OPTION};
+  choice_menu(a,&first,(SDL_Rect){8,520,100,28},&menu,174);
+  assert(first.result==ELEM_SCOPE_OPTION);
   p->screen=HOME; p->module=0;
   a->sync=(RFSyncStatus){0};
 }
@@ -317,73 +323,7 @@ static void check_podcasts(App *a)
 }
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
 
-static int wait_rec_page(RFListLoader *loader)
-{
-  for (int i=0;i<500;++i) {
-    SDL_LockMutex(loader->lock);
-    int ready=loader->state==PAGE_READY;
-    SDL_UnlockMutex(loader->lock);
-    if (ready) return 1;
-    SDL_Delay(10);
-  }
-  return 0;
-}
-
-static void check_rec_prefetch_after_commit(void)
-{
-  char path[]="build/rec-page-XXXXXX";
-  int fd=mkstemp(path);
-  assert(fd>=0 && !close(fd));
-  App *a=calloc(1,sizeof *a);
-  assert(a && rf_store_open(&a->store,path)==SQLITE_OK && rf_noc_outbox_init(&a->store));
-  RFStore writer;
-  assert(rf_store_open(&writer,path)==SQLITE_OK);
-  RFListLoader ready={.lock=SDL_CreateMutex(),.state=PAGE_READY,.articles=2,.first=40,.n=64,.generation=1};
-  assert(ready.lock);
-  a->loader=&ready;
-  Pane *p=a->pane=a->panes;
-  p->generation=1;
-  p->count=200;
-  p->rec.n=64;
-  p->rec.podcast=1;
-  p->rec.page_version=rec_scalar(&a->store,"PRAGMA data_version","");
-  strcpy(p->rec.rows[0].id,"old-window");
-  strcpy(ready.rows.items[0].id,"replacement");
-  assert(prefetch_page(a,(RFRange){64,70},2)==1 && !strcmp(p->rec.rows[0].id,"replacement"));
-  p->rec.first=0;
-  strcpy(p->rec.rows[0].id,"old-window");
-  ready.state=PAGE_READY;
-  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending VALUES('test','newer',1,NULL)",NULL,NULL,NULL));
-  assert(prefetch_page(a,(RFRange){64,70},2)==-1);
-  assert(p->rec.first==0 && !strcmp(p->rec.rows[0].id,"old-window"));
-  SDL_DestroyMutex(ready.lock);
-  /* Exercise the real readonly worker, including a reversal in equal-date
-   * records. The result must use the same offsets as a fresh model. */
-  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_sources VALUES(0,'show','Show',0,0,0);"
-    "INSERT INTO rec_shows VALUES(0,'show','Show',1,1);"
-    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200) "
-    "INSERT INTO rec_items(stage,id,source,stamp,title,read) SELECT 0,printf('%064x',i),'show',10,'Episode',0 FROM n",
-    NULL,NULL,NULL));
-  a->loader=loader_open(path);
-  assert(a->loader);
-  strcpy(p->thread,"up-next");
-  p->rec.page_version=rec_scalar(&a->store,"PRAGMA data_version","");
-  rec_window(&a->store,&p->rec,p->thread,0,64);
-  const RFRange scroll[]={{56,63},{36,43}};
-  for (size_t i=0;i<SDL_arraysize(scroll);++i) {
-    assert(prefetch_page(a,scroll[i],2)==1 && wait_rec_page(a->loader));
-    assert(prefetch_page(a,scroll[i],2)==1);
-    assert(p->rec.first==(int)scroll[i].first-WIN_OVER);
-    RFRecRow expect;
-    assert(rec_collection_fetch(&a->store,&expect,1,p->thread,(int)scroll[i].first,(RFRecSeek){0},1)==1);
-    assert(!strcmp(expect.id,p->rec.rows[scroll[i].first-p->rec.first].id));
-  }
-  loader_close(a->loader);
-  rf_store_close(&writer);
-  rf_store_close(&a->store);
-  assert(!unlink(path));
-  free(a);
-}
+#include "rec_async_test.h"
 
 static void same_geometry(const RFMarkdown *d,const RFMarkdown *ref)
 {
@@ -506,6 +446,28 @@ static void check_reader_clip(App *a)
 int main(void)
 {
   assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER)==0);
+  const char *async=getenv("RF_REC_ASYNC_CASE");
+  if (async) {
+    if (!strcmp(async,"page")) {
+      check_rec_prefetch_after_commit();
+      check_rec_prefetch_snapshot();
+    } else if (!strcmp(async,"first-window")) check_rec_first_visible_window();
+#ifdef RF_HELM_MEDIA
+    else if (!strcmp(async,"cancel")) check_cancel_playlist();
+    else if (!strcmp(async,"settings-start")) check_settings_before_storage();
+    else if (!strcmp(async,"downloaded")) check_downloaded_snapshot();
+#endif
+    else assert(!"unknown REC case");
+    SDL_Quit();
+    return 0;
+  }
+#ifdef RF_HELM_MEDIA
+  check_settings_before_storage();
+  check_cancel_playlist();
+  check_downloaded_snapshot();
+#endif
+  check_rec_prefetch_snapshot();
+  check_rec_first_visible_window();
   App *a=calloc(1,sizeof *a); assert(a);
   a->pane=a->panes; a->networked=1;
   a->window=SDL_CreateWindow("rec",0,0,360,600,SDL_WINDOW_HIDDEN);

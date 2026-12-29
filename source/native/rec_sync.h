@@ -2,7 +2,9 @@
  * The cursor belongs to the readable generation, never to a partial reset. */
 #include "rec_podcast_sync.h"
 #include "rec_podcast_order.h"
+#include "rec_snapshot_schema.h"
 #include "rec_list_schema.h"
+#include "rec_list_write.h"
 
 static const char *rec_cursor_part(const char *p)
 {
@@ -45,7 +47,7 @@ int rf_rec_init(RFStore *db)
     "CREATE VIEW IF NOT EXISTS rec_visible AS SELECT i.*,s.title AS publisher,s.active,"
     "coalesce((SELECT desired FROM rec_pending p WHERE p.id=i.id ORDER BY p.rowid DESC LIMIT 1),i.read) AS seen "
     "FROM rec_items i JOIN rec_sources s ON s.stage=0 AND s.id=i.source WHERE i.stage=0;");
-  return finish(db,ok && podcast_schema(db) && rec_list_schema(db));
+  return finish(db,ok && podcast_schema(db) && rec_snapshot_schema(db) && rec_list_schema(db));
 }
 static int rec_row(RFStore *db,const cJSON *row,int stage)
 {
@@ -71,16 +73,48 @@ static int rec_row(RFStore *db,const cJSON *row,int stage)
     stage,id,str(row,"source"),(long long)stamp,title,str_or(row,"author"),str_or(row,"url"),
     str_or(row,"summary"),str_or(row,"kind"),str(row,"ref"),cJSON_IsTrue(get(row,"read")));
 }
-static int rec_clear(RFStore *db,int stage)
+static int rec_clear_catalog(RFStore *db,int stage)
 {
-  return mail_sql(db,"DELETE FROM rec_items WHERE stage=%d;DELETE FROM rec_sources WHERE stage=%d;"
-    "DELETE FROM rec_folders WHERE stage=%d;DELETE FROM rec_state WHERE stage=%d;"
-    "DELETE FROM rec_descriptors WHERE stage=%d;DELETE FROM rec_config WHERE stage=%d;"
+  return mail_sql(db,"DELETE FROM rec_sources WHERE stage=%d;DELETE FROM rec_folders WHERE stage=%d;"
+    "DELETE FROM rec_state WHERE stage=%d;DELETE FROM rec_config WHERE stage=%d;"
     "DELETE FROM rec_news_known WHERE stage=%d;DELETE FROM rec_shows WHERE stage=%d;"
-    "DELETE FROM rec_show_folders WHERE stage=%d;DELETE FROM rec_podcasts WHERE stage=%d;"
-    "DELETE FROM rec_pod_order WHERE stage=%d;DELETE FROM rec_pod_state WHERE stage=%d",
-    stage,stage,stage,stage,stage,stage,stage,stage,stage,stage,stage,stage);
+    "DELETE FROM rec_show_folders WHERE stage=%d;DELETE FROM rec_pod_order WHERE stage=%d;"
+    "DELETE FROM rec_pod_state WHERE stage=%d",stage,stage,stage,stage,stage,stage,stage,stage,stage);
 }
+
+static int rec_clear_staging(RFStore *db)
+{
+  return rec_clear_catalog(db,1) && sql(db,"DELETE FROM rec_items WHERE stage=1;"
+    "DELETE FROM rec_descriptors WHERE stage=1;DELETE FROM rec_podcasts WHERE stage=1;");
+}
+
+#define REC_STAGED(table,cols) "(SELECT " cols " FROM " table " s WHERE s.stage=1 AND s.id=" table ".id"
+/* Keep old rows whose indexed fields still match, and promote only new
+ * ones. Avoid an INSERT ... SELECT of a whole snapshot into its own table
+ * (SQLite would spool every selected payload before inserting). */
+#define REC_PUBLISH_ROWS(table,payload,matching_indexes) \
+  "DELETE FROM " table " WHERE stage=0 AND NOT EXISTS" REC_STAGED(table,"1") matching_indexes ");" \
+  "UPDATE " table " SET (" payload ")=" REC_STAGED(table,payload) ") WHERE stage=0 " \
+    "AND (" payload ") IS NOT " REC_STAGED(table,payload) ");" \
+  "DELETE FROM " table " WHERE stage=1 AND EXISTS(SELECT 1 FROM " table " live WHERE live.stage=0 AND live.id=" table ".id);" \
+  "UPDATE " table " SET stage=0 WHERE stage=1;"
+
+static int rec_publish_snapshot(RFStore *db)
+{
+  return sql(db,"INSERT INTO rec_list_batch VALUES('snapshot');"
+    REC_PUBLISH_ROWS("rec_items","title,author,url,summary,kind,read",
+      " AND (s.source,s.stamp,s.ref) IS (rec_items.source,rec_items.stamp,rec_items.ref)")
+    REC_PUBLISH_ROWS("rec_descriptors","ref,state,revision","")
+    REC_PUBLISH_ROWS("rec_podcasts","ref,mime,bytes,duration,artwork,season,episode,read_at,expires,eligible,"
+      "position,listened,completed,ordinal", "")) && rec_clear_catalog(db,0) && sql(db,
+    "UPDATE rec_sources SET stage=0;UPDATE rec_folders SET stage=0;UPDATE rec_state SET stage=0,next=NULL;"
+    "UPDATE rec_config SET stage=0;UPDATE rec_news_known SET stage=0;UPDATE rec_shows SET stage=0;"
+    "UPDATE rec_show_folders SET stage=0;UPDATE rec_pod_order SET stage=0;"
+    "UPDATE rec_pod_state SET stage=0;UPDATE rec_pod_schema SET ready=1");
+}
+#undef REC_PUBLISH_ROWS
+#undef REC_STAGED
+
 static int rec_page(RFStore *db,const cJSON *doc,const char *previous,int continuing)
 {
   const cJSON *rows=get(doc,"rows"), *row;
@@ -91,22 +125,19 @@ static int rec_page(RFStore *db,const cJSON *doc,const char *previous,int contin
       (more && !rows->child) || (!stage && (!*previous || continuing || reset))) return -1;
   if (!stage && !rows->child && !strcmp(cursor,previous)) return 0;
   if (rf_store_begin(db)!=SQLITE_OK) return -1;
-  int ok=!stage || (continuing && !reset) || rec_clear(db,1);
+  int ok=!stage || (continuing && !reset) || rec_clear_staging(db);
   cJSON_ArrayForEach(row,rows) if (ok) ok=rec_row(db,row,stage);
   if (ok && stage && more) ok=mail_sql(db,"INSERT INTO rec_state VALUES(1,'setup',%Q) "
     "ON CONFLICT(stage) DO UPDATE SET next=excluded.next",cursor);
   else if (ok) {
-    if (stage) ok=rec_clear(db,0) && sql(db,"UPDATE rec_sources SET stage=0;UPDATE rec_items SET stage=0;"
-      "UPDATE rec_folders SET stage=0;UPDATE rec_descriptors SET stage=0;UPDATE rec_state SET stage=0,next=NULL;"
-      "UPDATE rec_config SET stage=0;UPDATE rec_news_known SET stage=0;UPDATE rec_shows SET stage=0;"
-      "UPDATE rec_show_folders SET stage=0;UPDATE rec_podcasts SET stage=0;UPDATE rec_pod_order SET stage=0;"
-      "UPDATE rec_pod_state SET stage=0;UPDATE rec_pod_schema SET ready=1") && rec_publish_epoch(db,cursor);
+    if (stage) ok=rec_publish_snapshot(db) && rec_publish_epoch(db,cursor);
     ok=ok && sql(db,"DELETE FROM rec_bodies WHERE NOT EXISTS "
       "(SELECT 1 FROM rec_items WHERE stage=0 AND ref=rec_bodies.ref);"
       "DELETE FROM documents WHERE module=3 AND NOT EXISTS "
       "(SELECT 1 FROM rec_items i JOIN rec_descriptors r ON r.stage=i.stage AND r.id=i.id "
       "WHERE i.stage=0 AND i.id=owner AND i.ref=documents.ref AND r.revision=documents.revision AND r.state=documents.state)") &&
-      rf_store_cursor_set(db,RF_REC,cursor)==SQLITE_OK && rf_rec_retire(db) && rf_rec_podcast_order(db);
+      rf_store_cursor_set(db,RF_REC,cursor)==SQLITE_OK && rec_retire(db,stage) &&
+      (!stage || rec_list_publish(db)) && rf_rec_podcast_order(db);
   }
   return finish(db,ok) ? (more?2:1) : -1;
 }

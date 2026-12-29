@@ -73,10 +73,10 @@ typedef struct {
   RFMediaConnection connection;
   RFMediaResult diagnostic;
   RFMediaUsage usage;
-  uint32_t catalog_at, work_at;
+  uint32_t catalog_at, work_at, reconcile_at, index_at;
   uint64_t catalog_revision;
   char last_device[RF_MEDIA_ID_CAP];
-  int need_catalog;
+  int need_catalog, indexes_done;
 #ifdef RF_HELM_MEDIA
   PodCache podcasts;
   unsigned podcast_turn;
@@ -112,6 +112,7 @@ static void status(Engine *e,RFMediaResult error)
   SDL_LockMutex(w->mutex);
   w->status.connection=e->connection;
   w->status.catalog_revision=e->catalog_revision;
+  w->status.catalog_ready=1;
   w->status.access=e->lane.access;
   w->status.usage=e->usage;
   w->status.error=error;
@@ -639,10 +640,12 @@ static RFMediaRecord *next_device(Engine *e)
 
 static int due(uint32_t now,uint32_t at) { return SDL_TICKS_PASSED(now,at); }
 
-static void idle(RFMediaWorker *w,uint32_t ms)
+static void idle(Engine *e,uint32_t ms)
 {
+  RFMediaWorker *w=e->owner;
   SDL_LockMutex(w->mutex);
-  if (active(w) && !w->count && !w->reconcile && w->link_result!=RF_MEDIA_PENDING && w->art_state!=1)
+  if (active(w) && !w->count && (!w->reconcile || !due(SDL_GetTicks(),e->reconcile_at)) &&
+      w->link_result!=RF_MEDIA_PENDING && w->art_state!=1)
     SDL_CondWaitTimeout(w->wake,w->mutex,ms);
   SDL_UnlockMutex(w->mutex);
 }
@@ -657,16 +660,16 @@ static void remote_step(Engine *e,int skip_idle)
     return;
   }
   if (e->connection!=RF_MEDIA_CURRENT || !due(now,e->work_at)) {
-    if (!skip_idle) idle(e->owner,80);
+    if (!skip_idle) idle(e,80);
     return;
   }
   RFMediaLane *lane=&e->lane;
   RFMediaResult r=compact(e,0);
   if (r!=RF_MEDIA_OK) { status(e,r); e->work_at=now+1200u; return; }
-  if (lane->access!=RF_ACCESS_CONFIRMED) { idle(e->owner,80); return; }
+  if (lane->access!=RF_ACCESS_CONFIRMED) { idle(e,80); return; }
   RFMediaRecord *cmd=next_command(e);
   RFMediaRecord *device=cmd ? NULL : next_device(e);
-  if (!cmd && !device) { if (!skip_idle) idle(e->owner,200); return; }
+  if (!cmd && !device) { if (!skip_idle) idle(e,200); return; }
   if (cmd) r=settle(e,cmd);
   else {
     strcpy(e->last_device,device->value.order);
@@ -692,6 +695,56 @@ static void remote_step(Engine *e,int skip_idle)
   status(e,r==RF_MEDIA_PENDING || r==RF_MEDIA_BUSY ? RF_MEDIA_OK : r);
 }
 
+static RFMediaResult open_projection(Engine *e,char cached[8])
+{
+  RFMediaLane *lane=&e->lane;
+  int rc=lane->db.db ? SQLITE_OK : rf_store_connect(&lane->db,e->owner->profile.db);
+  if ((rc&255)==SQLITE_BUSY || (rc&255)==SQLITE_LOCKED) return RF_MEDIA_BUSY;
+  if (rc!=SQLITE_OK) return RF_MEDIA_IO;
+  if (!lane->store) {
+    RFMediaResult r=rf_media_store_open(&lane->store,&lane->db,lane->disk);
+    if (r!=RF_MEDIA_OK) return r;
+  }
+  rc=rf_store_pref_get(&lane->db,AUTH_PREF,cached,8);
+  if ((rc&255)==SQLITE_BUSY || (rc&255)==SQLITE_LOCKED) return RF_MEDIA_BUSY;
+  /* An absent or malformed marker has never granted control access. An
+   * unread marker, however, must not expose a potentially rejected catalog. */
+  if (rc!=SQLITE_OK && rc!=SQLITE_RANGE) return RF_MEDIA_IO;
+  if (rc==SQLITE_RANGE) cached[0]=0;
+  if (!strcmp(cached,"ok") || !strcmp(cached,"read") || !strcmp(cached,"write"))
+    lane->access=RF_ACCESS_CONFIRMED;
+  else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
+  return RF_MEDIA_OK;
+}
+
+static RFMediaResult start_projection(Engine *e)
+{
+  RFMediaWorker *w=e->owner;
+  RFMediaLane *lane=&e->lane;
+  RFMediaResult r=rf_media_disk_open(&lane->disk,w->ns);
+  if (r!=RF_MEDIA_OK) return r;
+  char cached[8]={0};
+  do {
+    if (SDL_AtomicGet(&w->stopping)) return RF_MEDIA_BUSY;
+    r=open_projection(e,cached);
+    if (r==RF_MEDIA_BUSY) {
+      SDL_LockMutex(w->mutex);
+      if (w->status.error!=r) { w->status.error=r; ++w->status.revision; }
+      if (!SDL_AtomicGet(&w->stopping)) SDL_CondWaitTimeout(w->wake,w->mutex,200);
+      SDL_UnlockMutex(w->mutex);
+    }
+  } while (r==RF_MEDIA_BUSY);
+  if (r!=RF_MEDIA_OK) return r;
+  r=rf_media_store_intents(lane->store,load_record,lane);
+  if (r==RF_MEDIA_OK) {
+    e->reconcile_at=e->index_at=SDL_GetTicks();
+    status(e,RF_MEDIA_OK); /* Publish cached access and readiness together. */
+    if (!strcmp(cached,"read") || !strcmp(cached,"write"))
+      (void)rf_store_pref_set(&lane->db,AUTH_PREF,"ok");
+  }
+  return r;
+}
+
 static int thread_main(void *context)
 {
   RFMediaWorker *w=context;
@@ -700,7 +753,7 @@ static int thread_main(void *context)
   if (watch->lost && !rf_noc_watch_auth(watch)) watch->lost(watch->context);
 #endif
   Engine *e=calloc(1,sizeof *e);
-  RFMediaResult init=e ? RF_MEDIA_OK : RF_MEDIA_NOMEM;
+  RFMediaResult init=RF_MEDIA_NOMEM;
   if (e) {
     e->owner=w;
     e->connection=RF_MEDIA_CONNECTING;
@@ -708,34 +761,18 @@ static int thread_main(void *context)
     lane->end=&lane->records;
     lane->noc=(RFNoc){w->profile.origin,w->profile.pat,w->profile.ca};
     lane->cancelled=transfer_cancelled; lane->context=w;
-    init=rf_media_disk_open(&lane->disk,w->ns);
-    if (init==RF_MEDIA_OK && rf_store_open(&lane->db,w->profile.db)!=SQLITE_OK) init=RF_MEDIA_IO;
-    if (init==RF_MEDIA_OK) init=rf_media_store_open(&lane->store,&lane->db,lane->disk);
-    if (init==RF_MEDIA_OK) {
-      init=rf_media_store_intents(lane->store,load_record,lane);
-      if (init==RF_MEDIA_OK) {
-        char cached[8]={0};
-        (void)rf_store_pref_get(&lane->db,AUTH_PREF,cached,sizeof cached);
-        /* Both former positive values came from an authenticated listener.
-         * Normalize once, without losing offline intent or reviving a denial. */
-        if (!strcmp(cached,"read") || !strcmp(cached,"write")) {
-          strcpy(cached,"ok");
-          (void)rf_store_pref_set(&lane->db,AUTH_PREF,cached);
-        }
-        if (!strcmp(cached,"ok")) lane->access=RF_ACCESS_CONFIRMED;
-        else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
-      }
-    }
+    init=start_projection(e);
   }
-  if (init!=RF_MEDIA_OK) {
+  int ready=init==RF_MEDIA_OK;
+  if (!ready) {
     SDL_LockMutex(w->mutex);
     w->status.error=init; w->status.connection=RF_MEDIA_STALE_REMOTE; ++w->status.revision;
     SDL_UnlockMutex(w->mutex);
   }
   for (;;) {
     SDL_LockMutex(w->mutex);
-    int reconcile=w->reconcile;
-    w->reconcile=0;
+    int reconcile=ready && w->reconcile && due(SDL_GetTicks(),e->reconcile_at) && !SDL_AtomicGet(&w->stopping);
+    if (reconcile) w->reconcile=0;
     int have_mail=w->count!=0;
     Mail mail={0};
     if (have_mail) { mail=w->mail[w->head]; w->head=(w->head+1)%MAIL_CAP; --w->count; }
@@ -745,29 +782,32 @@ static int thread_main(void *context)
     int art=!have_mail && !stop && w->art_state==1;
     RFMediaKey art_key=w->art;
     if (art) w->art_state=2;
-    if (!stop && !have_mail && !reconcile && !gen && !art && (init!=RF_MEDIA_OK || !active(w)))
+    if (!stop && !have_mail && !reconcile && !gen && !art && (!ready || !active(w)))
       SDL_CondWaitTimeout(w->wake,w->mutex,200);
     SDL_UnlockMutex(w->mutex);
-    if (init==RF_MEDIA_OK && reconcile) {
+    if (reconcile) {
       RFMediaResult r=rf_media_device_reconcile(&e->lane);
-      RFMediaResult cleanup=compact_device(&e->lane);
-      if (r==RF_MEDIA_OK) r=cleanup;
+      if (r!=RF_MEDIA_BUSY) {
+        RFMediaResult cleanup=compact_device(&e->lane);
+        if (r==RF_MEDIA_OK) r=cleanup;
+      }
       SDL_LockMutex(w->mutex);
+      if (r==RF_MEDIA_BUSY) { w->reconcile=1; e->reconcile_at=SDL_GetTicks()+200u; }
       w->status.device_ready=!w->reconcile && r==RF_MEDIA_OK;
       SDL_UnlockMutex(w->mutex);
       usage(e); status(e,r);
-      e->need_catalog=1;
+      if (r!=RF_MEDIA_BUSY) e->need_catalog=1;
     }
     if (have_mail) {
       RFMediaOutcome out={0};
 #ifdef RF_HELM_MEDIA
-      if (init==RF_MEDIA_OK && mail.local_failure && !strcmp(mail.request.copy.item.scope,"podcast"))
+      if (ready && mail.local_failure && !strcmp(mail.request.copy.item.scope,"podcast"))
         out.result=pod_invalidate(&e->podcasts,&e->lane,&mail.request.copy,mail.local_failure);
       else
 #endif
-      out.result=init!=RF_MEDIA_OK ? init : mail.local_failure ?
+      out.result=!ready ? init : mail.local_failure ?
         rf_media_device_invalidate(&e->lane,&mail.request.copy,mail.local_failure) : admit(e,&mail,out.intent);
-      if (init==RF_MEDIA_OK && (mail.local_failure || rf_media_local_action(mail.request.action))) {
+      if (ready && (mail.local_failure || rf_media_local_action(mail.request.action))) {
         usage(e); status(e,out.result);
       }
       if (interrupts_transfer(mail.request.action)) SDL_AtomicAdd(&w->pending_interrupts,-1);
@@ -776,15 +816,15 @@ static int thread_main(void *context)
     }
     if (stop) break;
     if (gen) {
-      RFMediaResult r=init==RF_MEDIA_OK ? resolve(e,&route,gen) : RF_MEDIA_OFFLINE;
+      RFMediaResult r=ready ? resolve(e,&route,gen) : RF_MEDIA_OFFLINE;
       SDL_LockMutex(w->mutex);
       if (w->generation==gen && w->link_result==RF_MEDIA_PENDING) w->link_result=r;
       SDL_UnlockMutex(w->mutex);
     }
     if (art) {
       unsigned char *pixels=NULL; int width=0,height=0;
-      RFMediaResult r=init==RF_MEDIA_OK ? artwork(e,&art_key,&pixels,&width,&height) : init;
-      if (r==RF_MEDIA_DENIED && init==RF_MEDIA_OK) { set_access(e,RF_ACCESS_REJECTED); e->need_catalog=1; }
+      RFMediaResult r=ready ? artwork(e,&art_key,&pixels,&width,&height) : init;
+      if (r==RF_MEDIA_DENIED && ready) { set_access(e,RF_ACCESS_REJECTED); e->need_catalog=1; }
       SDL_LockMutex(w->mutex);
       w->rgba=pixels; w->width=width; w->height=height; w->art_result=r; w->art_state=3;
       SDL_UnlockMutex(w->mutex);
@@ -792,7 +832,7 @@ static int thread_main(void *context)
     int skip_idle=0;
 #ifdef RF_HELM_MEDIA
     // @relation(RF-SW-HELM-POD-002, RF-SW-REC-POD-002, scope=range_start, role=Implementation)
-    if (init==RF_MEDIA_OK) {
+    if (ready) {
       int turn=!e->podcast_turn && e->connection!=RF_MEDIA_CONNECTING;
       skip_idle=(int)e->podcast_turn;
       e->podcast_turn=0;
@@ -811,7 +851,17 @@ static int thread_main(void *context)
     }
     // @relation(RF-SW-HELM-POD-002, RF-SW-REC-POD-002, scope=range_end)
 #endif
-    if (init==RF_MEDIA_OK && active(w)) remote_step(e,skip_idle);
+    if (ready && active(w)) {
+      /* Optional maintenance must not change catalog readiness or access. */
+      if (!e->indexes_done && due(SDL_GetTicks(),e->index_at)) {
+        sqlite3_progress_handler(e->lane.db.db,4096,cancelled,w);
+        RFMediaResult r=rf_media_store_upgrade_indexes(e->lane.store);
+        sqlite3_progress_handler(e->lane.db.db,0,NULL,NULL);
+        e->indexes_done=r!=RF_MEDIA_BUSY;
+        e->index_at=SDL_GetTicks()+1200u;
+      }
+      remote_step(e,skip_idle);
+    }
   }
   if (e) {
     RFMediaLane *lane=&e->lane;

@@ -1,0 +1,392 @@
+/* Synthetic on-disk WAL only. The worker's SQLite hooks are installed before
+ * any request; all barrier state is worker-owned or read after handoff/join. */
+#define ASYNC_SLOT_SQL "SELECT i.id,CASE WHEN"
+#define ASYNC_PAGE_SQL "SELECT i.id,b.title"
+#define ASYNC_VERSION_SQL "SELECT coalesce((SELECT cursor FROM cursors"
+
+typedef struct {
+  SDL_sem *entered,*release;
+  const char *pause_sql;
+  int pause_begin;
+  int slots,pages;
+} RecReadBarrier;
+
+typedef struct {
+  App *app;
+  RFStore writer;
+  char path[64];
+  RecReadBarrier barrier;
+} RecAsyncFixture;
+
+static void async_sql(RFStore *store,const char *sql)
+{
+  int rc=sqlite3_exec(store->db,sql,NULL,NULL,NULL);
+  if (rc!=SQLITE_OK) fprintf(stderr,"%s\n%s\n",sql,sqlite3_errmsg(store->db));
+  assert(rc==SQLITE_OK);
+}
+
+static void async_pause(RecReadBarrier *b)
+{
+  assert(SDL_SemPost(b->entered)==0);
+  assert(SDL_SemWaitTimeout(b->release,5000)==0);
+}
+
+static int async_authorize(void *context,int action,const char *arg,const char *column,
+                           const char *database,const char *trigger)
+{
+  (void)column; (void)database; (void)trigger;
+  RecReadBarrier *b=context;
+  if (b->pause_begin && action==SQLITE_TRANSACTION && !strcmp(arg,"BEGIN")) {
+    b->pause_begin=0;
+    async_pause(b);
+  }
+  return SQLITE_OK;
+}
+
+static int async_trace(unsigned event,void *context,void *statement,void *unused)
+{
+  (void)unused;
+  RecReadBarrier *b=context;
+  const char *sql=sqlite3_sql(statement);
+  if (!sql) return 0;
+  if (event==SQLITE_TRACE_ROW && strstr(sql,ASYNC_SLOT_SQL)) ++b->slots;
+  if (event==SQLITE_TRACE_STMT && strstr(sql,ASYNC_PAGE_SQL)) ++b->pages;
+  /* When the token returns its row, SQLite has pinned the WAL snapshot.
+   * For cancellation tests this can also stop inside the playlist VM. */
+  if (event==SQLITE_TRACE_ROW && b->pause_sql && strstr(sql,b->pause_sql)) {
+    b->pause_sql=NULL;
+    async_pause(b);
+  }
+  return 0;
+}
+
+static void async_fixture_open(RecAsyncFixture *f,int episodes)
+{
+  strcpy(f->path,"build/rec-async-XXXXXX");
+  int fd=mkstemp(f->path);
+  assert(fd>=0 && !close(fd));
+  App *a=f->app=calloc(1,sizeof *a);
+  assert(a && rf_store_open(&a->store,f->path)==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  assert(rf_store_open(&f->writer,f->path)==SQLITE_OK);
+  assert(rec_scalar(&a->store,"SELECT journal_mode='wal' FROM pragma_journal_mode","")==1);
+  char sql[768];
+  sqlite3_snprintf(sizeof sql,sql,"INSERT INTO rec_sources VALUES(0,'show','Show',0,0,0),(0,'news','News',1,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'show','Show',1,1);"
+    "INSERT INTO rec_items(stage,id,source,stamp,title,read) VALUES(0,'" ITEM "','news',1,'News item',0);"
+    "CREATE TABLE unrelated(n);"
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d) "
+    "INSERT INTO rec_items(stage,id,source,stamp,title,read) SELECT 0,printf('%%064x',i),'show',10,'Episode',0 FROM n;",episodes);
+  async_sql(&a->store,sql);
+  assert(rf_store_cursor_set(&a->store,RF_REC,"00000000-0000-0000-0000-000000000001:1")==SQLITE_OK);
+  RFListLoader *l=a->loader=loader_open(f->path);
+  assert(l);
+  f->barrier.entered=SDL_CreateSemaphore(0); f->barrier.release=SDL_CreateSemaphore(0);
+  assert(f->barrier.entered && f->barrier.release);
+  assert(!sqlite3_set_authorizer(l->store.db,async_authorize,&f->barrier));
+  assert(!sqlite3_trace_v2(l->store.db,SQLITE_TRACE_STMT|SQLITE_TRACE_ROW,async_trace,&f->barrier));
+  Pane *p=a->pane=&a->panes[a->leaf=LIST];
+  p->screen=LIST; p->module=RF_REC; p->workspace=REC_ITEMS;
+  p->rec.podcast=p->rec.valid=1;
+  p->count=episodes;
+  p->generation=++a->next_generation;
+  strcpy(p->thread,"up-next");
+}
+
+static void async_fixture_close(RecAsyncFixture *f)
+{
+  loader_close(f->app->loader);
+  SDL_DestroySemaphore(f->barrier.entered);
+  SDL_DestroySemaphore(f->barrier.release);
+  rf_store_close(&f->writer);
+  rf_store_close(&f->app->store);
+  assert(!unlink(f->path));
+  free(f->app);
+}
+
+static void async_window(App *app,int first)
+{
+  assert(rec_snapshot_read(&app->store,&app->pane->rec.snapshot));
+  rec_window(&app->store,&app->pane->rec,app->pane->thread,first,WIN_ROWS);
+  assert(app->pane->rec.n==WIN_ROWS);
+}
+
+static void async_wait_ready(RFListLoader *l,int playlist)
+{
+  for (int i=0;i<500;++i) {
+    SDL_LockMutex(l->lock);
+    int ready=l->state==PAGE_READY;
+#ifdef RF_HELM_MEDIA
+    if (playlist) ready=l->podcast.state==POD_LOAD_READY;
+#else
+    (void)playlist;
+#endif
+    SDL_UnlockMutex(l->lock);
+    if (ready) return;
+    SDL_Delay(10);
+  }
+  assert(!"REC worker did not report ready");
+}
+
+typedef struct { int statements,steps; } RecUIWork;
+
+static int trace_rec_ui(unsigned event,void *context,void *statement,void *unused)
+{
+  (void)event; (void)unused;
+  RecUIWork *work=context;
+  ++work->statements;
+  work->steps+=sqlite3_stmt_status(statement,SQLITE_STMTSTATUS_VM_STEP,0);
+  return 0;
+}
+
+static void check_rec_prefetch_after_commit(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,50000);
+  App *a=f.app;
+  Pane *p=a->pane;
+  async_window(a,10000);
+  /* Equal-date records exercise both inclusive keyset directions. */
+  const RFRange scroll[]={{10056,10063},{10036,10043}};
+  for (size_t i=0;i<SDL_arraysize(scroll);++i) {
+    assert(prefetch_page(a,scroll[i],2)==1);
+    async_wait_ready(a->loader,0);
+    async_sql(&f.writer,"INSERT INTO unrelated VALUES(1);"
+      "INSERT OR REPLACE INTO rec_pending VALUES('" ITEM "','news-mark',1,NULL);"
+      "INSERT OR REPLACE INTO rec_items(stage,id,source,stamp,title,read) VALUES(1,'staged','show',1,'Staged',0)");
+    /* This commit really invalidates News, not Podcast. */
+    RFRecSnapshot latest;
+    assert(rec_snapshot_read(&a->store,&latest));
+    assert(!rec_same_page(&p->rec.snapshot,&latest,0,"unread"));
+    /* A live uncommitted writer does not block the UI's WAL validation. */
+    async_sql(&f.writer,"BEGIN IMMEDIATE; UPDATE rec_pending SET desired=0 WHERE op='news-mark';");
+    RecUIWork work={0};
+    assert(!sqlite3_trace_v2(a->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+    assert(prefetch_page(a,scroll[i],2)==1);
+    assert(work.statements==1 && work.steps<128); /* No rank/count/page on the UI. */
+    printf("REC READY validation: %d statement, %d VM steps under WAL writer\n",work.statements,work.steps);
+    for (int j=0;j<8;++j) assert(prefetch_page(a,scroll[i],2)==1);
+    assert(work.statements==1);
+    /* Even a coarse sync/outbox notification must not rerank this pane. */
+    work=(RecUIWork){0};
+    p->lv.pos=(double)scroll[i].first*RF_CELL_HEIGHT;
+    unsigned generation=p->generation;
+    rec_refresh_collection(a);
+    assert(p->generation==generation && work.statements==3 && work.steps<160);
+    assert(p->rec.pending); /* A coarse pending notice is not a page rebuild. */
+    assert(!sqlite3_trace_v2(a->store.db,0,NULL,NULL));
+    async_sql(&f.writer,"ROLLBACK");
+    assert(p->rec.first==(int)scroll[i].first-WIN_OVER);
+    RFRecRow expected;
+    assert(rec_collection_fetch(&a->store,&expected,1,p->thread,(int)scroll[i].first,(RFRecSeek){0},1)==1);
+    assert(!strcmp(expected.id,p->rec.rows[scroll[i].first-p->rec.first].id));
+  }
+  async_fixture_close(&f);
+}
+
+static void check_rec_first_visible_window(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,200);
+  App *a=f.app;
+  Pane *p=a->pane;
+  /* A model can have a count before layout exposes any rows. Later, the
+   * first visible window must not read new rows with the old model's count. */
+  assert(rec_snapshot_read(&a->store,&p->rec.snapshot));
+  a->height=600; a->width=360;
+  async_sql(&f.writer,"BEGIN IMMEDIATE; DELETE FROM rec_items WHERE source='show' AND id=printf('%064x',1);");
+  assert(rf_store_cursor_set(&f.writer,RF_REC,"00000000-0000-0000-0000-000000000001:2")==SQLITE_OK);
+  async_sql(&f.writer,"COMMIT");
+  rec_prepare(a);
+  assert(p->count==199 && p->rec.n>0);
+  assert(!strcmp(p->rec.snapshot.cursor,"00000000-0000-0000-0000-000000000001:2"));
+  async_fixture_close(&f);
+}
+
+static void check_rec_prefetch_snapshot(void)
+{
+  /* Relevant publication before the worker reads, during its pinned read,
+   * and after READY are distinct races. Also cover a same-connection mark,
+   * which a UI PRAGMA data_version would never report. */
+  for (int race=0;race<4;++race) {
+    RecAsyncFixture f={0};
+    async_fixture_open(&f,200);
+    App *a=f.app;
+    RFListLoader *l=a->loader;
+    f.barrier.pause_begin=race==0;
+    f.barrier.pause_sql=race==1 ? ASYNC_VERSION_SQL : NULL;
+    async_window(a,0);
+    RFRange range={56,63};
+    assert(prefetch_page(a,range,2)==1);
+    if (race<2) assert(SDL_SemWaitTimeout(f.barrier.entered,5000)==0);
+    else async_wait_ready(l,0);
+    if (race==3) {
+      char id[65];
+      snprintf(id,sizeof id,"%064x",1);
+      assert(rf_rec_queue(&a->store,id,1,NULL));
+    } else {
+      async_sql(&f.writer,"BEGIN IMMEDIATE; UPDATE rec_items SET title='Published';");
+      /* A reset can republish the same wire cursor, e.g. a richer cache
+       * projection after an upgrade. It is still a new local generation. */
+      const char *cursor=race==1 ? "00000000-0000-0000-0000-000000000001:1" :
+        "00000000-0000-0000-0000-000000000001:2";
+      assert(rf_store_cursor_set(&f.writer,RF_REC,cursor)==SQLITE_OK);
+      async_sql(&f.writer,"COMMIT");
+    }
+    if (race<2) {
+      assert(SDL_SemPost(f.barrier.release)==0);
+      async_wait_ready(l,0);
+    }
+    SDL_LockMutex(l->lock);
+    if (race==0) assert(f.barrier.pages==0); /* Never use old keyset anchors on a new model. */
+    else assert(f.barrier.pages==1 && !strcmp(l->rows.items[0].title,"Episode"));
+    SDL_UnlockMutex(l->lock);
+    assert(prefetch_page(a,range,2)==-1 && a->pane->rec.first==0);
+    async_fixture_close(&f);
+  }
+}
+
+#ifdef RF_HELM_MEDIA
+#include "../native/podcast_snapshot_schema.h"
+
+static void check_downloaded_snapshot(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,201);
+  App *a=f.app;
+  Pane *p=a->pane;
+  p->count=200;
+  /* Exercise the real file triggers; the cache worker suite also tests
+   * installation and writes through pod_save. No device files are opened. */
+  async_sql(&f.writer,
+    "CREATE TABLE podcast_files(id TEXT PRIMARY KEY,ref TEXT,state TEXT,error TEXT,received INTEGER,verified TEXT);"
+    "CREATE TABLE podcast_settings(allow_other,wifi,usage,available,persisted,error);"
+    "CREATE TABLE podcast_ready_version(version INTEGER NOT NULL);"
+    "INSERT INTO podcast_ready_version VALUES(42);"
+    "INSERT INTO rec_podcasts(stage,id,ref) SELECT 0,id,id FROM rec_items WHERE source='show';"
+    "INSERT INTO podcast_files SELECT id,ref,'ready','',0,'fixture' FROM rec_podcasts WHERE id<>printf('%064x',201);");
+  RFRecSnapshot legacy;
+  assert(rec_snapshot_read(&a->store,&legacy) && !legacy.downloaded);
+  assert(rf_store_begin(&f.writer)==SQLITE_OK && pod_snapshot_schema(&f.writer) && rf_store_commit(&f.writer)==SQLITE_OK);
+  assert(rec_scalar(&a->store,"SELECT count(*) FROM podcast_files WHERE state='ready'","")==200);
+  assert(rec_scalar(&a->store,"SELECT count(*) FROM sqlite_master WHERE name='podcast_ready_version'","")==0);
+  strcpy(p->thread,"downloaded");
+  async_window(a,0);
+  RFRange range={56,63};
+  assert(prefetch_page(a,range,2)==1);
+  async_wait_ready(a->loader,0);
+  RFRecSnapshot before=p->rec.snapshot,after;
+  async_sql(&f.writer,
+    "INSERT INTO rec_sources VALUES(0,'unknown','Unknown',0,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'unknown','Unknown',0,0);"
+    "INSERT INTO rec_items(stage,id,source,stamp,title,read) VALUES(0,'hidden','unknown',0,'Hidden',0);"
+    "INSERT INTO rec_podcasts(stage,id,ref) VALUES(0,'hidden','hidden-ref');"
+    "INSERT INTO podcast_files VALUES('hidden','hidden-ref','ready','',0,'fixture');"
+    "INSERT INTO podcast_files VALUES(printf('%064x',201),printf('%064x',201),'pending','',0,'');"
+    "UPDATE podcast_files SET received=123");
+  /* Neither a ready file for an unknown show nor a visible transfer that
+   * isn't ready changes Downloaded. The latter changes other lists' labels. */
+  assert(rec_collection_count(&a->store,p->thread,1)==200);
+  assert(rec_snapshot_read(&a->store,&after));
+  assert(rec_same_playlist(&before,&after,"downloaded"));
+  assert(!rec_same_page(&before,&after,1,"all"));
+  assert(prefetch_page(a,range,2)==1 && p->rec.first==56-WIN_OVER);
+
+  RFRange reverse={36,43};
+  assert(prefetch_page(a,reverse,2)==1);
+  async_wait_ready(a->loader,0);
+  RFPodLoadRequest request={.scope="downloaded"};
+  snprintf(request.id,sizeof request.id,"%064x",1);
+  podcast_request_load(a,request);
+  async_wait_ready(a->loader,1);
+  async_sql(&f.writer,"UPDATE podcast_files SET state='retired' WHERE id=printf('%064x',200);");
+  assert(rec_collection_count(&a->store,p->thread,1)==199);
+  assert(rec_snapshot_read(&a->store,&after));
+  assert(!rec_same_playlist(&before,&after,"downloaded") && rec_same_playlist(&before,&after,"up-next"));
+  assert(prefetch_page(a,reverse,2)==-1 && p->rec.first==56-WIN_OVER);
+  podcast_publish_load(a);
+  assert(a->podcast_loading); /* Refresh before handing any list to playback. */
+  async_wait_ready(a->loader,1);
+  SDL_LockMutex(a->loader->lock);
+  const RFPodLoadResult *result=&a->loader->podcast.value;
+  assert(result->status==RF_MEDIA_OK && result->count==199 && result->start==0);
+  SDL_UnlockMutex(a->loader->lock);
+  podcast_cancel_load(a);
+  async_fixture_close(&f);
+}
+
+static void check_settings_before_storage(void)
+{
+  RecAsyncFixture f={0};
+  async_fixture_open(&f,0);
+  RFPodSettings settings={0};
+  assert(sqlite3_errcode(f.app->store.db)==SQLITE_OK);
+  rec_podcast_settings(&f.app->store,&settings);
+  assert(!settings.ready && settings.available==-1 && settings.wifi==-1);
+  assert(sqlite3_errcode(f.app->store.db)==SQLITE_OK); /* No prepare against uncreated tables. */
+  async_sql(&f.writer,"BEGIN IMMEDIATE");
+  RecUIWork work={0};
+  assert(!sqlite3_trace_v2(f.app->store.db,SQLITE_TRACE_PROFILE,trace_rec_ui,&work));
+  assert(!rf_podcast_request(&f.app->store,ITEM,1));
+  assert(work.statements==0); /* No doomed writer wait before the mailbox exists. */
+  assert(!sqlite3_trace_v2(f.app->store.db,0,NULL,NULL));
+  async_sql(&f.writer,"ROLLBACK");
+  /* Older or interrupted caches may have published their settings row but
+   * not the files table. Show those settings without issuing a file query. */
+  async_sql(&f.writer,"CREATE TABLE podcast_settings(singleton PRIMARY KEY,allow_other,wifi,usage,available,persisted,error);"
+    "INSERT INTO podcast_settings VALUES(1,1,-1,0,67108864,-1,'')");
+  rec_podcast_settings(&f.app->store,&settings);
+  assert(settings.ready && settings.allow_other && settings.failed==0 && sqlite3_errcode(f.app->store.db)==SQLITE_OK);
+  async_fixture_close(&f);
+}
+
+static void check_cancel_playlist(void)
+{
+  /* Cancel before BEGIN, between version and rows, and during the archive VM.
+   * Also replace a request before BEGIN without canceling it separately.
+   * The same reader must still return the next page and the newer Play. */
+  for (int phase=0;phase<4;++phase) {
+    RecAsyncFixture f={0};
+    int episodes=phase==0 ? 20000 : 5000;
+    int replacing=phase==3;
+    async_fixture_open(&f,episodes);
+    App *a=f.app;
+    RFListLoader *l=a->loader;
+    f.barrier.pause_begin=phase==0 || replacing;
+    f.barrier.pause_sql=phase==1 ? ASYNC_VERSION_SQL : phase==2 ? ASYNC_SLOT_SQL : NULL;
+    async_window(a,0);
+    RFPodLoadRequest request={.scope="up-next"};
+    snprintf(request.id,sizeof request.id,"%064x",1);
+    podcast_request_load(a,request);
+    assert(SDL_SemWaitTimeout(f.barrier.entered,5000)==0);
+    if (replacing) {
+      snprintf(request.id,sizeof request.id,"%064x",2);
+      podcast_request_load(a,request);
+    } else podcast_cancel_load(a);
+    assert(a->podcast_loading==replacing);
+    RFRange range={56,63};
+    assert(prefetch_page(a,range,2)==1);
+    assert(SDL_SemPost(f.barrier.release)==0);
+    async_wait_ready(l,0);
+    SDL_LockMutex(l->lock);
+    if (replacing) {
+      assert(l->podcast.state==POD_LOAD_READY && f.barrier.slots==episodes);
+    } else {
+      assert(l->podcast.state==POD_LOAD_IDLE);
+      if (phase<2) assert(f.barrier.slots==0);
+      else assert(f.barrier.slots>0 && f.barrier.slots<32); /* Bounded VM work, not timing. */
+    }
+    SDL_UnlockMutex(l->lock);
+    assert(prefetch_page(a,range,2)==1 && a->pane->rec.first==56-WIN_OVER);
+    if (!replacing) {
+      snprintf(request.id,sizeof request.id,"%064x",2);
+      podcast_request_load(a,request);
+    }
+    async_wait_ready(l,1);
+    SDL_LockMutex(l->lock);
+    assert(l->podcast.value.status==RF_MEDIA_OK && l->podcast.value.start==1);
+    assert(!strcmp(l->podcast.value.slots[1].id,request.id));
+    SDL_UnlockMutex(l->lock);
+    async_fixture_close(&f);
+  }
+}
+#endif

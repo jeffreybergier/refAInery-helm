@@ -19,13 +19,13 @@ static int rec_can_mark(const App *a,const Pane *p,int bulk)
   if (p->rec.podcast && (a->sync.rec_absent || podcast_rejected(a))) return 0;
 #endif
   return a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
-    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.scope_cursor && p->count :
+    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.snapshot.cursor && p->count :
       p->workspace==REC_READER && (p->rec.podcast ? p->rec.present : p->rec.loaded));
 }
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
   if (!rec_can_mark(app,p,bulk)) return;
-  if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.scope_cursor : NULL)) {
+  if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.snapshot.cursor : NULL)) {
     p->notice=bulk ? "List changed · Check it and retry" : p->rec.podcast ?
       "Could not queue played state" : "Could not queue reading state";
     rec_invalidate(app); return;
@@ -127,19 +127,28 @@ static void rec_refresh_collection(App *app)
 {
   Pane *p=app->pane;
   RFRecView *v=&p->rec;
-  /* Counts, keyset anchor, bulk cursor and initial rows belong to one read
-   * snapshot. Capture data_version before the read, on the UI connection. */
-  int version=app->loader ? rec_scalar(&app->store,"PRAGMA data_version","") : 0;
+  /* Count, anchor, bulk cursor and initial rows belong to one WAL snapshot. */
+  RFRecSnapshot snapshot;
   if (sqlite3_exec(app->store.db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) { v->valid=0; return; }
+  if (!rec_snapshot_read(&app->store,&snapshot)) {
+    rf_store_rollback(&app->store);
+    v->valid=0;
+    return;
+  }
+  v->pending=rec_snapshot_pending(&snapshot,v->podcast);
+  if (app->loader && v->n && rec_same_page(&v->snapshot,&snapshot,v->podcast,p->thread)) {
+    /* Sync/outbox notifications may also be for other workspaces. */
+    if (rf_store_commit(&app->store)!=SQLITE_OK) {
+      rf_store_rollback(&app->store);
+      v->valid=0;
+    }
+    return;
+  }
   int first=(int)(p->lv.pos/RF_CELL_HEIGHT),slot=first-v->first;
   if (p->workspace==REC_ITEMS && slot>=0 && slot<v->n) {
     int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
     if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
   }
-  if (rf_store_cursor_get(&app->store,RF_REC,v->scope_cursor)!=SQLITE_OK) v->scope_cursor[0]=0;
-  v->pending=rec_scalar(&app->store,v->podcast ?
-    "SELECT EXISTS(SELECT 1 FROM rec_pending) OR EXISTS(SELECT 1 FROM rec_pod_pending)" :
-    "SELECT EXISTS(SELECT 1 FROM rec_pending)","");
   p->count=rec_collection_count(&app->store,p->thread,v->podcast);
   v->n=0;
   p->generation=++app->next_generation;
@@ -159,7 +168,7 @@ static void rec_refresh_collection(App *app)
     rf_store_rollback(&app->store);
     v->valid=0;
   }
-  v->page_version=version;
+  v->snapshot=snapshot;
 }
 
 static void rec_prepare(App *app)
@@ -173,9 +182,13 @@ static void rec_prepare(App *app)
   unsigned revision=app->sync.rec_revision+(reader ? app->sync.rec_body_revision : 0);
   if (!v->valid || (!p->down && (v->revision!=revision || (reader && v->loaded && v->document.width!=app->width)))) {
     v->valid=1; v->revision=revision;
-    if (reader) rec_reader(app,p);
+    if (reader) {
+      rec_snapshot_read(&app->store,&v->snapshot);
+      rec_reader(app,p);
+    }
 #ifdef RF_HELM_MEDIA
     else if (p->workspace==REC_POD_SETTINGS) {
+      rec_snapshot_read(&app->store,&v->snapshot);
       rec_podcast_settings(&app->store,&v->settings);
       p->count=POD_SETTINGS_ROWS;
     }
@@ -196,10 +209,14 @@ static void rec_prepare(App *app)
         d->runs[i].texture=1+rec_cached_picture(app,p,d->runs[i].url,1);
   } else if (p->workspace!=REC_POD_SETTINGS) {
     int prefetched=prefetch_page(app,visible,v->podcast ? 2 : 1);
-    if (prefetched<0) rec_refresh_collection(app);
-    else if (!prefetched) rec_visible_window(app);
+    if (prefetched<0 || (!prefetched && app->loader && visible.first<visible.end)) {
+      /* A count prepared before layout may still have no initial window. */
+      rec_refresh_collection(app);
 #ifdef RF_HELM_MEDIA
-    if (prefetched<0) visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
+      visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
+#endif
+    } else if (!prefetched) rec_visible_window(app);
+#ifdef RF_HELM_MEDIA
     if (v->podcast && p->workspace==REC_ITEMS)
       for (int row=SDL_max((int)visible.first,v->first);row<SDL_min((int)visible.end,v->first+v->n);++row) {
         const RFRecRow *r=&v->rows[row-v->first];
@@ -208,6 +225,41 @@ static void rec_prepare(App *app)
 #endif
   }
 }
+/* External overlay/cache commits need not have a network sync notification.
+ * Poll once for visible REC panes, outside draw, and defer during motion. */
+static void rec_poll_ui(App *a)
+{
+  Uint32 now=SDL_GetTicks();
+  if (a->background || !a->networked || !SDL_TICKS_PASSED(now,a->rec_poll)) return;
+  unsigned visible=0;
+  for (int i=LIST;i<=a->leaf;++i) {
+    const Pane *p=&a->panes[i];
+    if (p->module!=RF_REC || p->workspace==REC_MEDIA || !p->rec.valid) continue;
+    if (!a->multi && i!=a->leaf) continue;
+    if (a->multi && (pane_x(a,i)+a->width<=0 || pane_x(a,i)>=a->viewport_w)) continue;
+    if (p->down || p->lv.fling || p->lv.bar) return;
+    visible|=1u<<i;
+  }
+  if (!visible) return;
+  a->rec_poll=now+500;
+  RFRecSnapshot current;
+  if (!rec_snapshot_read(&a->store,&current)) return;
+  for (int i=LIST;i<=a->leaf;++i) if (visible&(1u<<i)) {
+    Pane *p=&a->panes[i];
+    RFRecView *v=&p->rec;
+    const RFRecSnapshot *old=&v->snapshot;
+    int same=p->workspace==REC_POD_SETTINGS ? old->valid && old->settings==current.settings :
+      p->workspace==REC_READER ? rec_same_catalog(old,&current) && (v->podcast ?
+        old->podcast==current.podcast && old->files==current.files : old->news==current.news) :
+      rec_same_page(old,&current,v->podcast,p->thread);
+    if (!same) { v->valid=0; a->dirty=1; }
+    if (p->workspace==REC_ITEMS || p->workspace==REC_SOURCES) {
+      int pending=rec_snapshot_pending(&current,v->podcast);
+      if (pending!=v->pending) { v->pending=pending; a->dirty=1; }
+    }
+  }
+}
+
 static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {
 #ifdef RF_HELM_MEDIA

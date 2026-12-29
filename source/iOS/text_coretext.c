@@ -5,32 +5,48 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 
-static CTTypesetterRef typesetter(const char *text, int size, int bold)
+static CFDictionaryRef font_attributes(int size, int face)
+{
+  /* Render thread only. Retain a bounded set of immutable face/size
+   * dictionaries, never a shaped line or user text. Measurement and paint
+   * still use exactly the same typesetter, fallback, and rounding as before. */
+  enum { SLOTS = 24 };
+  static struct { int size,face; CFDictionaryRef attrs; } cache[SLOTS];
+  static unsigned next;
+  face &= face & 4 ? 5 : 3;
+  for (unsigned i = 0; i < SLOTS; ++i)
+    if (cache[i].attrs && cache[i].size == size && cache[i].face == face) return cache[i].attrs;
+
+  CFStringRef name = face & 4 ? (face & 1 ? CFSTR("Courier-Bold") : CFSTR("Courier")) :
+    face & 2 ? (face & 1 ? CFSTR("HelveticaNeue-BoldItalic") : CFSTR("HelveticaNeue-Italic")) :
+    face & 1 ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue");
+  CTFontRef font = CTFontCreateWithName(name, (CGFloat)size, NULL);
+  if (!font) return NULL;
+  const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
+  const void *values[] = { font, kCFBooleanTrue };
+  CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 2,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFRelease(font);
+  if (!attrs) return NULL;
+  if (cache[next].attrs) CFRelease(cache[next].attrs);
+  cache[next].size = size;
+  cache[next].face = face;
+  cache[next].attrs = attrs;
+  next = (next + 1) % SLOTS;
+  return attrs;
+}
+
+static CTTypesetterRef typesetter(const char *text, int size, int face)
 {
   CFStringRef string = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
   if (!string) return NULL;
-  CFStringRef name = bold & 4 ? (bold & 1 ? CFSTR("Courier-Bold") : CFSTR("Courier")) :
-    bold & 2 ? (bold & 1 ? CFSTR("HelveticaNeue-BoldItalic") : CFSTR("HelveticaNeue-Italic")) :
-    bold & 1 ? CFSTR("HelveticaNeue-Bold") : CFSTR("HelveticaNeue");
-  CTFontRef font = CTFontCreateWithName(name, (CGFloat)size, NULL);
-  CTTypesetterRef result = NULL;
-  if (font) {
-    const void *keys[] = { kCTFontAttributeName, kCTForegroundColorFromContextAttributeName };
-    const void *values[] = { font, kCFBooleanTrue };
-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 2,
-      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (attrs) {
-      CFAttributedStringRef attributed = CFAttributedStringCreate(NULL, string, attrs);
-      if (attributed) {
-        result = CTTypesetterCreateWithAttributedString(attributed);
-        CFRelease(attributed);
-      }
-      CFRelease(attrs);
-    }
-    CFRelease(font);
-  }
+  CFDictionaryRef attrs = font_attributes(size, face);
+  CFAttributedStringRef attributed = attrs ? CFAttributedStringCreate(NULL, string, attrs) : NULL;
   CFRelease(string);
-  return result;
+  if (!attributed) return NULL;
+  CTTypesetterRef type = CTTypesetterCreateWithAttributedString(attributed);
+  CFRelease(attributed);
+  return type;
 }
 
 int rf_text_measure(const char *text, int size, int face)

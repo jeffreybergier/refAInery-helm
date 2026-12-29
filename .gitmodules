@@ -7,3 +7,6 @@
 [submodule "source/deps/SDL2_gfx"]
 	path = source/deps/SDL2_gfx
 	url = https://github.com/ferzkopp/SDL2_gfx.git
+[submodule "source/deps/c-dt"]
+	path = source/deps/c-dt
+	url = https://github.com/chansen/c-dt.git

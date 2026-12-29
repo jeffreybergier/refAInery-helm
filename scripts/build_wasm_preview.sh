@@ -4,6 +4,23 @@ set -eu
 src=build/wasm-src
 out=build/wasm-preview
 flags=
+date=source/deps/c-dt
+if [ ! -f "$date/LICENCE" ]; then
+  echo 'Missing c-dt: run git submodule update --init --recursive' >&2
+  exit 1
+fi
+if [ "${1:-}" = date-test ]; then
+  out=build/wasm-date-test
+  mkdir -p "$out"
+  emcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Werror -sENVIRONMENT=node \
+    -Isource/shared source/tests/helm_date_test.c "$date/dt_core.c" "$date/dt_util.c" -o "$out/helm-date.js"
+  cp "$date/LICENCE" "$out/LICENSE-c-dt.txt"
+  for zone in UTC0 Asia/Tokyo America/New_York Europe/Berlin Pacific/Apia; do
+    printf '%s: ' "$zone"
+    TZ="$zone" node "$out/helm-date.js"
+  done
+  exit 0
+fi
 if [ "${1:-}" = system-test ]; then
   out=build/wasm-system
   flags=-DRF_SYSTEM_TEST
@@ -33,13 +50,16 @@ gfx=source/deps/SDL2_gfx
 for unit in SDL2_gfxPrimitives SDL2_rotozoom; do
   emcc -O2 -pthread -sUSE_SDL=2 -c "$gfx/$unit.c" -o "$src/$unit.o"
 done
-emcc -O2 -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
+# HELM is served from a fixed route list; ship the notice in helm.js itself.
+{ printf '/*\n'; cat "$date/LICENCE"; printf '\n*/\n'; } > "$src/c-dt-notice.js"
+emcc -O2 --extern-pre-js "$src/c-dt-notice.js" -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
   -sPTHREAD_POOL_SIZE=3 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 -sABORTING_MALLOC=0 \
   -sWASM_BIGINT=1 -sEXPORTED_FUNCTIONS=_main,_malloc \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency,UTF8ToString \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   $flags -DRF_NOC_CLIENT -DRF_HELM_MEDIA -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \
   source/shared/markdown.c source/deps/md4c/md4c.c source/deps/md4c/entity.c \
+  source/deps/c-dt/dt_core.c source/deps/c-dt/dt_util.c \
   source/shared/main.c source/shared/ui.c source/shared/store.c \
   source/shared/viewport.c source/shared/listview.c source/shared/theme.c \
   source/shared/session_model.c source/shared/text_canvas.c \

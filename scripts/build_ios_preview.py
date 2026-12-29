@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import zlib
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -18,6 +19,8 @@ OUT = ROOT / 'build/ios-preview'
 SDK = Path('/osxcross/modern/SDK/iPhoneOS8.4.sdk')
 TOOLS = Path('/osxcross/modern/bin')
 CORE = Path('/altivec/libs/core/build-phone')
+DATE = ROOT / 'source/deps/c-dt'
+DATE_SOURCES = [DATE / name for name in ('dt_core.c', 'dt_util.c')]
 NAME = 'refAInery'
 # Keep the installed identity and Keychain group stable across upgrades.
 BUNDLE_ID = 'test.refainery.foundry'
@@ -198,6 +201,29 @@ def launch_image(width, height):
             chunk(b'IDAT', zlib.compress(scanline * height)) + chunk(b'IEND', b''))
 
 
+def compiler(target):
+    return ['clang', '-target', target, '-isysroot', str(SDK),
+            '-B' + str(TOOLS), '-O2', '-Wall', '-Werror', '-Wunguarded-availability']
+
+
+def copy_date_notice(out):
+    shutil.copyfile(DATE / 'LICENCE', out / 'LICENSE-c-dt.txt')
+
+
+def build_date_test():
+    if not SDK.is_dir():
+        raise SystemExit('The Altivec modern iOS SDK is required.')
+    out = ROOT / 'build/ios-date-test'
+    out.mkdir(parents=True, exist_ok=True)
+    copy_date_notice(out)
+    for arch, target in TARGETS:
+        binary = out / f'helm-date-test-{arch}'
+        run(*compiler(target), '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE',
+            '-I', ROOT / 'source/shared', ROOT / 'source/tests/helm_date_test.c',
+            *DATE_SOURCES, '-o', binary)
+        print(binary, flush=True)
+
+
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     if not SDK.is_dir() or not (CORE / 'lib/libsqlite3.a').is_file():
@@ -216,7 +242,7 @@ def build():
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model', 'markdown')]
     sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m'))
-    sources.extend([*native, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
+    sources.extend([*native, *DATE_SOURCES, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 
     benchmark = os.environ.get('HELM_BENCHMARK') == '1'
@@ -234,8 +260,7 @@ def build():
         libraries.append(cocoa / 'lib/libAltivecCocoa.a')
     binaries = []
     for arch, target in TARGETS:
-        base = ['clang', '-target', target, '-isysroot', str(SDK),
-                '-B' + str(TOOLS), '-O2', '-Wall', '-Werror', '-Wunguarded-availability']
+        base = compiler(target)
         objects = OUT / f'objects-{arch}'
         objects.mkdir(exist_ok=True)
 
@@ -286,11 +311,12 @@ def build():
             '-lobjc', '-lm', *network_frameworks,
             *(arg for framework in frameworks for arg in ('-framework', framework)))
         binaries.append(binary)
-        # Standalone guest smoke test; intentionally not included in the IPA.
+        # Standalone guest smoke tests; intentionally not included in the IPA.
+        date_objects = [app[sources.index(unit)] for unit in DATE_SOURCES]
         for name, source in (('noc-probe', 'noc_transport_test.c'), ('noc-sync-test', 'noc_sync_test.c')):
             probe = OUT / f'{name}-{arch}'
             extra = [app[sources.index(ROOT / 'source/native/noc_media.c')]] if name == 'noc-sync-test' else []
-            run(*base, *flags, *native, *extra, ROOT / 'source/shared/store.c',
+            run(*base, *flags, *native, *date_objects, *extra, ROOT / 'source/shared/store.c',
                 ROOT / 'source/tests' / source, '-o', probe, *libraries,
                 *network_frameworks, '-framework', 'CoreFoundation')
     for name in ('noc-probe', 'noc-sync-test'):
@@ -304,6 +330,8 @@ def build():
         shutil.rmtree(bundle)
     bundle.mkdir(parents=True)
     binary = bundle / NAME
+    copy_date_notice(bundle)
+    copy_date_notice(OUT)  # The standalone fixture probes also link c-dt.
     if media:
         player = ROOT / 'source/iOS/player'
         shutil.copyfile(player / 'LICENSE-Retro-DLP.txt', bundle / 'LICENSE-Retro-DLP.txt')
@@ -345,4 +373,11 @@ def build():
 
 if __name__ == '__main__':
     os.chdir(ROOT)
-    build()
+    if not (DATE / 'LICENCE').is_file():
+        raise SystemExit('Missing c-dt: run git submodule update --init --recursive')
+    if sys.argv[1:] == ['date-test']:
+        build_date_test()
+    elif len(sys.argv) == 1:
+        build()
+    else:
+        raise SystemExit('Usage: build_ios_preview.py [date-test]')

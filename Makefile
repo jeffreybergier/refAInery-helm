@@ -14,13 +14,16 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 $(WARNINGS)
 MD4C = source/deps/md4c/md4c.c source/deps/md4c/entity.c
 DOCUMENT = source/shared/markdown.c $(MD4C)
-GUI = $(DOCUMENT) source/shared/main.c source/shared/ui.c source/shared/theme.c source/shared/text_pango.c \
+HELM_DATE_DEPS = source/deps/c-dt
+HELM_DATE_CORE = $(addprefix $(HELM_DATE_DEPS)/,dt_core.c dt_util.c)
+GUI = $(DOCUMENT) $(HELM_DATE_CORE) source/shared/main.c source/shared/ui.c source/shared/theme.c source/shared/text_pango.c \
   source/shared/viewport.c source/shared/store.c source/shared/listview.c \
   source/shared/session_model.c
-HEADERS = $(wildcard source/shared/*.h source/deps/md4c/*.h) source/shared/grapheme_data.inc
+HEADERS = $(wildcard source/shared/*.h source/deps/md4c/*.h $(HELM_DATE_DEPS)/*.h) source/shared/grapheme_data.inc
 GFX = build/SDL2_gfxPrimitives.o build/SDL2_rotozoom.o
 CPPFLAGS += -isystem source/deps/SDL2_gfx
-NOC_CORE = source/native/noc_transport.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c
+NOC_SYNC_CORE = source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c $(HELM_DATE_CORE)
+NOC_CORE = source/native/noc_transport.c $(NOC_SYNC_CORE)
 NOC_HEADERS = $(wildcard source/native/*.h source/native/*.inc)
 NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
@@ -51,7 +54,10 @@ $(GFX): build/%.o: source/deps/SDL2_gfx/%.c $(wildcard source/deps/SDL2_gfx/*.h)
 	$(CC) -O2 $(SDL_FLAGS) -c $< -o $@
 
 build/refainery-preview build/render-loop-test build/helm-benchmark: $(GFX) source/deps/stb/stb_truetype.h
-build/refainery-preview: $(GUI) $(HEADERS) | build
+build/LICENSE-c-dt.txt: $(HELM_DATE_DEPS)/LICENCE | build
+	cp $< $@
+
+build/refainery-preview: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 build/store-test: source/tests/store_test.c source/shared/store.c source/shared/store.h | build
@@ -94,10 +100,10 @@ build/noc-worker-test: source/tests/noc_worker_test.c source/native/noc_worker.c
 build/assets-test: source/tests/assets_test.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
-build/backfill-test: source/tests/backfill_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/rec-test: source/tests/rec_test.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/rec-view-test: source/tests/rec_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
@@ -145,8 +151,8 @@ build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(GUI) $(NOC_CORE) $(MEDIA_
 build/media-parity-test: $(MEDIA_UI)/media_parity_test.c $(MEDIA_SESSION) $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
-build/podcast-player-test: $(MEDIA_UI)/podcast_player_test.c source/native/noc_sync.c \
-  source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/podcast-player-test: $(MEDIA_UI)/podcast_player_test.c $(NOC_SYNC_CORE) \
+  source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) -ffunction-sections $(filter %.c,$^) $(LDFLAGS) -Wl,--gc-sections $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/podcast-cache-test: $(MEDIA_TEST)/podcast_cache_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
@@ -181,7 +187,7 @@ test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/media-ios-sample-test build/medi
 build/document-test: source/tests/document_test.c $(DOCUMENT) source/shared/text_pango.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(NOC_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(NOC_LIBS) -o $@
 
-build/document-store-test: source/tests/test_document_store.c source/native/noc_sync.c source/native/noc_outbox.c source/native/noc_assets.c source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/document-store-test: source/tests/test_document_store.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 test: all test-media build/document-test build/document-store-test build/rec-test build/rec-view-test build/assets-test build/backfill-test build/screen-rows-test build/render-loop-test build/store-test build/session-model-test build/viewport-test build/listview-test build/noc-probe build/noc-sync-test build/parts-test build/noc-media-test build/noc-worker-test
@@ -209,7 +215,7 @@ test: all test-media build/document-test build/document-store-test build/rec-tes
 demo: all
 	build/refainery-preview
 
-build/helm-benchmark: $(GUI) $(HEADERS) | build
+build/helm-benchmark: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) -DRF_BENCHMARK $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
 bench: build/helm-benchmark
@@ -217,7 +223,7 @@ bench: build/helm-benchmark
 	python3 scripts/summarize_benchmark.py build/bench.log
 
 analyze: | build
-	@set -e; for source in $(filter-out $(MD4C),$(GUI)) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c); do \
+	@set -e; for source in $(sort $(filter-out $(MD4C),$(GUI)) $(NOC_CORE) source/native/noc_worker.c source/native/noc_platform.c $(wildcard source/tests/*.c)); do \
 		$(CC) --analyze -Xanalyzer -analyzer-werror $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(NOC_FLAGS) "$${source}" -o "build/$$(basename "$${source}" .c).plist"; \
 	done
 	@set -e; for source in source/shared/main.c source/native/noc_worker.c $(MEDIA_LANE) \
@@ -229,3 +235,18 @@ analyze: | build
 
 clean:
 	rm -rf build
+
+# Isolated civil-date vectors; no SDL, database or network libraries.
+
+.PHONY: test-date
+build/helm-date-test: source/tests/helm_date_test.c source/shared/helm_date.h $(HELM_DATE_CORE) \
+  $(wildcard $(HELM_DATE_DEPS)/*.h) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) $(LDFLAGS) -o $@
+
+test-date: build/helm-date-test
+	@set -eu; for zone in UTC0 Asia/Tokyo America/New_York Europe/Berlin Pacific/Apia; do \
+	  printf '%s: ' "$$zone"; TZ="$$zone" $<; \
+	done
+
+
+test: test-date

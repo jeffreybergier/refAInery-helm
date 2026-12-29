@@ -3,6 +3,30 @@
 #define RF_TEST_PLATFORM_EDITOR
 #include <SDL.h>
 
+/* Deterministic clock and queue for the SDL 2.0.3 wait, even on modern SDL. */
+static Uint32 pace_clock, pace_event_at;
+static int pace_event;
+static Uint32 pace_ticks(void) { return pace_clock; }
+static void pace_delay(Uint32 ms)
+{
+  if (!ms || ms > 10) abort();
+  pace_clock += ms;
+}
+static int pace_poll(SDL_Event *event)
+{
+  if (!pace_event || !SDL_TICKS_PASSED(pace_clock, pace_event_at)) return 0;
+  event->type = pace_event;
+  pace_event = 0;
+  return 1;
+}
+#define SDL_GetTicks pace_ticks
+#define SDL_Delay pace_delay
+#define SDL_PollEvent pace_poll
+#include "frame_pace.h"
+#undef SDL_PollEvent
+#undef SDL_Delay
+#undef SDL_GetTicks
+
 static unsigned presents, draws_at_last_present;
 static void count_present(SDL_Renderer *renderer);
 static int opened,deny_copy;
@@ -37,6 +61,68 @@ static void count_present(SDL_Renderer *renderer)
 #define CHECK(expr) do { if (!(expr)) { \
   fprintf(stderr, "render loop:%d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
+
+static void check_legacy_wait(void)
+{
+  SDL_Event event;
+  pace_clock = 101;
+  CHECK(!rf_legacy_wait(&event, 101, 1) && pace_clock == 102);
+  pace_clock = UINT32_MAX - 4;
+  CHECK(!rf_legacy_wait(&event, pace_clock, 17) && pace_clock == 12);
+  /* Account for time spent choosing another deadline before entering SDL. */
+  pace_clock = 104;
+  CHECK(!rf_legacy_wait(&event, 101, 2) && pace_clock == 104);
+  pace_clock = 200;
+  pace_event_at = 203;
+  pace_event = SDL_APP_WILLENTERBACKGROUND;
+  CHECK(rf_legacy_wait(&event, 200, 17) && event.type == SDL_APP_WILLENTERBACKGROUND);
+  CHECK(pace_clock == 210); /* Pump within the original ten-millisecond bound. */
+}
+
+static void check_native_cadence(void)
+{
+  App *app = calloc(1, sizeof *app);
+  CHECK(app);
+  const Uint32 origin = UINT32_MAX - 57; /* Cross the SDL clock wrap mid-motion. */
+  CHECK(native_frame_wait(app, origin, origin, 0) == -1);
+  app->dirty = 1;
+  app->background = 1;
+  CHECK(native_frame_wait(app, origin, origin, 0) == -1);
+  app->background = 0;
+  CHECK(native_frame_wait(app, origin, origin, 1) == 0); /* Present supplied VSync. */
+  app->motion_sampled = origin;
+  CHECK(native_frame_wait(app, origin, origin + 14, 0) == 3);
+  Uint32 sampled = origin;
+  for (unsigned phase = 0; phase < 60; ++phase) {
+    app->motion_sampled = sampled;
+    Uint32 now = sampled + 14;
+    int wait = native_frame_wait(app, origin, now, 0);
+    CHECK(wait == (phase % 3 == 2 ? 2 : 3));
+    sampled = now + wait;
+  }
+  CHECK(sampled - origin == 1000);
+
+  app->dirty = 0;
+  app->entering = 1;
+  app->enter_started = origin;
+  app->slide = RF_SLIDE_PHASES;
+  /* Input may sample early, and navigation has its own epoch. */
+  app->motion_sampled = origin + 14;
+  CHECK(native_frame_wait(app, origin - 20, origin + 14, 0) == 3);
+  /* Navigation may also start during the update, after the clock sample. */
+  app->motion_sampled = origin - 1;
+  CHECK(native_frame_wait(app, origin - 20, origin + 14, 0) == 3);
+  app->motion_sampled = origin;
+  CHECK(native_frame_wait(app, origin - 20, origin + 108, 0) == 0);
+  advance_effects(app, origin + 108);
+  CHECK(app->slide == RF_SLIDE_PHASES - 6); /* Skip expired phases after a stall. */
+  app->motion_sampled = origin + 108;
+  int wait = native_frame_wait(app, origin - 20, origin + 108, 0);
+  CHECK(wait == 9);
+  advance_effects(app, origin + 108 + wait);
+  CHECK(app->slide == RF_SLIDE_PHASES - 7);
+  free(app);
+}
 
 /* Sample the actual framebuffer, not the viewport SDL reports back. */
 static void check_sliding_layer(App *app)
@@ -152,6 +238,8 @@ int main(int argc, char **argv)
   int reader_only=argc>=2 && !strcmp(argv[1],"--reader-only");
   if (!reader_only && !(argc==2 && !strcmp(argv[1],"--reader-benchmark"))) check_floor_load(profile);
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
+  check_legacy_wait();
+  check_native_cadence();
   check_routes();
   check_podcast_routes();
   RFRoute rec_route;

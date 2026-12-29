@@ -73,11 +73,7 @@ static void check_room_zoom(App *app, RFModule module)
     app->pane = &app->panes[LIST];
     app->pane->screen = LIST;
     app->pane->module = module;
-    if (back) {
-      app->ghost.view = live_view(app);
-      app->leaf = HOME;
-      app->pane = &app->panes[HOME];
-    }
+    if (back) CHECK(go(app,HOME));
     Uint32 start = 840;
     app->enter_started = app->factory_start = start;
     app->entering = app->room_transition = app->factory_moving = 1;
@@ -92,16 +88,20 @@ static void check_room_zoom(App *app, RFModule module)
       draw(app);
       int room_visible = back ? phase > RF_ROOM_PHASES/2 && phase < RF_ROOM_PHASES
                               : phase < RF_ROOM_PHASES/2;
-      CHECK(zoom_room == (room_visible ? module_room(module) : -1));
+      if (phase<RF_ROOM_PHASES || !back)
+        CHECK(zoom_room == (room_visible ? module_room(module) : -1));
       if (room_visible) {
         CHECK(zoom_frame.w > 0);
         if (last_width) CHECK(back ? zoom_frame.w < last_width : zoom_frame.w > last_width);
         last_width = zoom_frame.w;
       }
-      if (!back || phase < RF_ROOM_PHASES) CHECK(!memcmp(home_pixels,f->surface->pixels,bytes));
+      CHECK(!memcmp(home_pixels,f->surface->pixels,bytes));
     }
   }
-  /* The first ordinary Home frame after pop catches up to wall time. */
+  /* The first Home frame after the zoom reuses the artwork. Subsequent
+   * ambient frames pick up wall time, not an animation backlog. */
+  advance_effects(app,app->enter_started+(RF_ROOM_PHASES*1000+RF_MOTION_HZ-1)/RF_MOTION_HZ+RF_FACTORY_STEP_MS);
+  draw(app);
   CHECK(memcmp(home_pixels,f->surface->pixels,bytes));
   CHECK(f->phase[RF_ROOM_MESS] == app->factory_phase && f->phase[RF_ROOM_FLOOR] == app->factory_phase &&
         f->phase[RF_ROOM_REC] == app->factory_phase);
@@ -135,12 +135,83 @@ static void check_berths(SDL_Renderer *r, SDL_Rect frame, int light)
   free(pixels);
 }
 
+static void check_sync_art(App *app)
+{
+  RFFactory *f=&app->factory;
+  const RFTheme *theme=app->theme;
+  Uint32 now=1680;
+  app->animate_feedback=1;
+  app->factory_start=now;
+  app->factory_moving=1;
+  advance_effects(app,now);
+  draw(app);
+  Uint32 phase[RF_ROOM_COUNT];
+  memcpy(phase,f->phase,sizeof phase);
+
+  activate_control(app,ELEM_SYNC);
+  advance_effects(app,now+=RF_FACTORY_STEP_MS);
+  int offset=app->overlay.offset;
+  CHECK(app->overlay.moving && offset>0);
+  advance_effects(app,now+=RF_FACTORY_STEP_MS);
+  CHECK(app->overlay.moving && app->overlay.offset<offset);
+  draw(app);
+  CHECK(!memcmp(phase,f->phase,sizeof phase));
+
+  advance_effects(app,now+=RF_PRESENT_MS);
+  CHECK(app->sync_open && !app->overlay.moving && !app->overlay.offset);
+  for (int i=0;i<6;++i) draw(app); /* Finish the normal text budget. */
+  CHECK(!app->dirty && !animating(app));
+  advance_effects(app,now+=RF_FACTORY_STEP_MS);
+  CHECK(!app->dirty);
+
+  /* Purging the atlas can recreate the held phase without retained pixels. */
+  SDL_Event memory={.type=SDL_APP_LOWMEMORY};
+  CHECK(input(app,app->window,&memory));
+  CHECK(!f->texture);
+  draw(app);
+  CHECK(f->theme==theme && f->ready==(1u<<RF_ROOM_COUNT)-1);
+  CHECK(f->phase[RF_ROOM_REC]==phase[RF_ROOM_REC]);
+
+  /* A theme change cannot reuse the wrong art. */
+  const RFTheme *other=theme==&rf_after_hours ? &rf_cleanroom : &rf_after_hours;
+  apply_theme(app,other);
+  draw(app);
+  CHECK(f->theme==other && f->ready==(1u<<RF_ROOM_COUNT)-1);
+  memcpy(phase,f->phase,sizeof phase);
+
+  dismiss_presentation(app,ELEM_SYNC_CLOSE,now);
+  advance_effects(app,now+=RF_DISMISS_MS/2);
+  CHECK(app->sync_open && app->overlay.moving && app->overlay.offset>0);
+  draw(app);
+  CHECK(!memcmp(phase,f->phase,sizeof phase));
+  advance_effects(app,now+=RF_DISMISS_MS/2);
+  CHECK(!app->sync_open && !app->overlay.moving);
+  draw(app);
+  CHECK(!memcmp(phase,f->phase,sizeof phase));
+  advance_effects(app,now+=RF_FACTORY_STEP_MS);
+  draw(app);
+  CHECK(f->phase[RF_ROOM_REC]==rf_motion_factory_phase(now));
+
+  memcpy(phase,f->phase,sizeof phase);
+  activate_control(app,ELEM_SYNC);
+  advance_effects(app,now);
+  advance_effects(app,now+RF_PRESENT_MS);
+  advance_effects(app,app->factory_start+RF_FACTORY_ACTIVE_MS);
+  CHECK(!app->factory_moving);
+  dismiss_presentation(app,ELEM_SYNC_CLOSE,app->factory_start+RF_FACTORY_ACTIVE_MS);
+  advance_effects(app,app->factory_start+RF_FACTORY_ACTIVE_MS+RF_DISMISS_MS);
+  CHECK(!app->sync_open && !animating(app));
+  draw(app); /* Reveal. */
+  draw(app); /* An unrelated repaint after the ambient window expired. */
+  CHECK(!memcmp(phase,f->phase,sizeof phase));
+}
+
 static void compare(int w, int h, const RFTheme *theme, const char *capture)
 {
   SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0,w,h,32,SDL_PIXELFORMAT_ARGB8888);
   CHECK(surface);
   App *app = calloc(1,sizeof *app);
-  CHECK(app);
+  CHECK(app && rf_store_open(&app->store,":memory:")==SQLITE_OK);
   app->renderer = SDL_CreateSoftwareRenderer(surface);
   CHECK(app->renderer);
   app->theme = theme;
@@ -162,8 +233,10 @@ static void compare(int w, int h, const RFTheme *theme, const char *capture)
   }
   check_room_zoom(app,RF_REC);
   check_room_zoom(app,RF_FLOOR);
+  check_sync_art(app);
   rf_ui_purge(&app->ui);
   rf_factory_clear(&app->factory);
+  rf_store_close(&app->store);
   SDL_DestroyRenderer(app->renderer);
   SDL_FreeSurface(surface);
   free(app);
@@ -188,7 +261,7 @@ static void check_atlas_updates(void)
   CHECK(before && after);
   RFFactory atlas={0}, fresh={0};
   const RFTheme *themes[]={&rf_after_hours,&rf_cleanroom,&rf_after_hours};
-  const Uint32 phases[]={0,1,23,74,191,12345,0};
+  const Uint32 phases[]={0,1,23,74,191,257,444,713,1543,12345,88881,UINT32_MAX,0};
   for (size_t t=0;t<SDL_arraysize(themes);++t) {
     const RFTheme *theme=themes[t];
     /* A cold zoom, including after a theme switch, paints only its room. */

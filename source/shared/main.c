@@ -2136,9 +2136,9 @@ static int go(App *app, int next)
   app->room_transition = next == HOME || origin->screen == HOME;
   /* A discarded private pane must never survive in an outgoing snapshot. */
   app->slide = app->multi || private_pop ? 0 : rf_motion_slide_phases(app->room_transition);
-  /* A private exit has no outgoing animation. Paint public room snapshots
-   * on the first Home draw without changing the ambient clock. */
-  app->factory_reveal = private_pop && next==HOME && !app->multi;
+  /* Show the same public artwork on the first full Home frame, with or
+   * without an outgoing animation. The ambient clock keeps running. */
+  app->factory_reveal = next==HOME && !app->multi;
   if (app->room_transition) wake_factory(app);
   app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
@@ -2251,7 +2251,12 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
 static void activate_control(App *app, int id)
 {
   if (id == ELEM_NONE) return;
-  if (id==ELEM_SYNC_CLOSE) { app->sync_open=0; app->dirty=1; return; }
+  if (id==ELEM_SYNC_CLOSE) {
+    app->sync_open=0;
+    app->factory_reveal=app->leaf==HOME || app->multi;
+    app->dirty=1;
+    return;
+  }
   if (id==ELEM_PHOTO_DONE) { app->pane->photo[0]=0; app->dirty=1; return; }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
@@ -3269,7 +3274,9 @@ static void advance_effects(App *app, Uint32 now)
   if (app->factory_moving) {
     if (app->background || (!app->multi && app->leaf != HOME && !app->slide) ||
         now - app->factory_start >= RF_FACTORY_ACTIVE_MS) app->factory_moving = 0;
-    else if (app->factory_phase != rf_motion_factory_phase(now)) {
+    /* Retain the requested phase as a cold-atlas fallback under overlays.
+     * Dismissal does not extend the activity window or replay missed phases. */
+    else if (!app_layer(app) && app->factory_phase != rf_motion_factory_phase(now)) {
       app->factory_phase = rf_motion_factory_phase(now);
       app->dirty = 1;
     }
@@ -3344,7 +3351,8 @@ static int animating(const App *app)
 #ifdef RF_HELM_MEDIA
   if (player_fading(app)) return 1;
 #endif
-  if (app->entering || app->fade || app->factory_moving || app->overlay.moving) return 1;
+  if (app->entering || app->fade || app->overlay.moving ||
+      (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
     if (pane->presentation.moving || pane->pop_id != ELEM_NONE || pane->lv.fling ||

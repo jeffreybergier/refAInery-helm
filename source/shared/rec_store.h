@@ -33,6 +33,7 @@ typedef struct {
   RFMarkdown document;
   RFDocState doc_state;
   unsigned revision;
+  int page_version;
   int valid,first,n,automatic,seen,pending,loaded,present;
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
@@ -57,26 +58,41 @@ static int rec_scalar(RFStore *db,const char *query,const char *id)
   int value=s && sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : 0;
   sqlite3_finalize(s); return value;
 }
+#define REC_NEWS_SOURCE " CROSS JOIN rec_sources s ON s.stage=0 AND s.id=i.source "
 static const char *rec_filter(const char *scope)
 {
-  if (!strcmp(scope,"all")) return "active=1";
-  if (!strcmp(scope,"unread")) return "active=1 AND seen=0";
-  if (!strcmp(scope,"history")) return "active=0 AND source IN (SELECT id FROM rec_news_known WHERE stage=0)";
-  return "active=1 AND (source=?1 OR source IN (SELECT source FROM rec_folders WHERE stage=0 AND id=?1))";
+  if (!strcmp(scope,"all")) return "s.active=1";
+  if (!strcmp(scope,"unread")) return "s.active=1 AND i.seen=0";
+  if (!strcmp(scope,"history")) return "s.active=0 AND i.source IN (SELECT id FROM rec_news_known WHERE stage=0)";
+  return "s.active=1 AND i.source IN (SELECT ?1 UNION SELECT source FROM rec_folders WHERE stage=0 AND id=?1)";
+}
+/* A plain feed can use one ordered source range. Keep the union for folders
+ * (and a possible feed/folder ID collision), not for every feed open. */
+static int rec_is_folder(RFStore *db,const char *scope,int podcast)
+{
+  return rec_scalar(db,podcast ?
+    "SELECT EXISTS(SELECT 1 FROM rec_show_folders WHERE stage=0 AND id=?1)" :
+    "SELECT EXISTS(SELECT 1 FROM rec_folders WHERE stage=0 AND id=?1)",scope);
+}
+static const char *rec_news_keys_filter(RFStore *db,const char *scope)
+{
+  if (strcmp(scope,"all") && strcmp(scope,"unread") && strcmp(scope,"history") && !rec_is_folder(db,scope,0))
+    return "s.active=1 AND i.source=?1";
+  return rec_filter(scope);
 }
 static int rec_count(RFStore *db,const char *scope)
 {
   if (!*scope) return 3+rec_scalar(db,"SELECT (SELECT count(*) FROM rec_sources WHERE stage=0 AND active=1)"
     "+(SELECT count(DISTINCT id) FROM rec_folders WHERE stage=0)",scope);
   char sql[512];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT count(*) FROM rec_visible WHERE %s",rec_filter(scope));
+  sqlite3_snprintf(sizeof sql,sql,"SELECT sum(i.n) FROM rec_list_totals i" REC_NEWS_SOURCE "WHERE %s",rec_filter(scope));
   return rec_scalar(db,sql,scope);
 }
 static int rec_position(RFStore *db,const char *scope,const char *id)
 {
   char sql[640];
-  sqlite3_snprintf(sizeof sql,sql,"SELECT count(*) FROM rec_visible WHERE %s AND (stamp>(SELECT stamp FROM rec_items "
-    "WHERE stage=0 AND id=?2) OR (stamp=(SELECT stamp FROM rec_items WHERE stage=0 AND id=?2) AND id<?2))",rec_filter(scope));
+  sqlite3_snprintf(sizeof sql,sql,"SELECT count(*) FROM rec_list_keys a CROSS JOIN rec_list_keys i" REC_NEWS_SOURCE
+    "WHERE a.id=?2 AND %s AND (i.date_key,i.id)<(a.date_key,a.id)",rec_news_keys_filter(db,scope));
   sqlite3_stmt *s=rec_query(db,sql,scope);
   if (!s) return 0;
   sqlite3_bind_text(s,2,id,-1,SQLITE_TRANSIENT);
@@ -90,15 +106,16 @@ static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int 
 {
   char sql[2048];
   if (*scope) sqlite3_snprintf(sizeof sql,sql,
-    "SELECT id,title,publisher,NOT seen,stamp,summary FROM rec_visible WHERE %s %s ORDER BY %s LIMIT ?2 OFFSET ?3",
-    rec_filter(scope),seek.direction>0 ? "AND stamp<=?4 AND (stamp<?4 OR id>=?5)" :
-    seek.direction<0 ? "AND stamp>=?4 AND (stamp>?4 OR id<=?5)" : "",
-    seek.direction<0 ? "stamp,id DESC" : "stamp DESC,id");
+    "SELECT i.id,b.title,s.title,NOT i.seen,i.stamp,b.summary,i.date_key FROM rec_list_keys i" REC_NEWS_SOURCE
+    "CROSS JOIN rec_items b ON b.stage=0 AND b.id=i.id WHERE %s %s ORDER BY %s LIMIT ?2 OFFSET ?3",
+    rec_news_keys_filter(db,scope),seek.direction>0 ? "AND (i.date_key,i.id)>=(?4,?5)" :
+    seek.direction<0 ? "AND (i.date_key,i.id)<=(?4,?5)" : "",
+    seek.direction<0 ? "i.date_key DESC,i.id DESC" : "i.date_key,i.id");
   else sqlite3_snprintf(sizeof sql,sql,
     "WITH RECURSIVE folders AS (SELECT DISTINCT id,title,parent FROM rec_folders WHERE stage=0),"
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "
     "SELECT f.id,p.path||' / '||f.title,p.depth+1 FROM paths p JOIN folders f ON f.parent=p.id WHERE p.depth<12),"
-    "totals AS (SELECT source,count(*) n FROM rec_visible WHERE seen=0 GROUP BY source),"
+    "totals AS (SELECT source,sum(n) n FROM rec_list_totals WHERE seen=0 GROUP BY source),"
     "menu(id,title,role,unread,failed) AS (SELECT 'all','All articles',0,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
     "UNION ALL SELECT 'unread','Unread',1,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
     "UNION ALL SELECT 'history','History',2,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=0 "
@@ -124,7 +141,8 @@ static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int 
     r->unread=sqlite3_column_int(s,3);
     if (*scope) {
       char age[32]="";
-      r->order=r->stamp=sqlite3_column_int64(s,4);
+      r->stamp=sqlite3_column_int64(s,4);
+      r->order=sqlite3_column_int64(s,6);
       r->tie=0;
       fmt_age(age,sizeof age,r->stamp/1000);
       sqlite3_snprintf(sizeof r->sub,r->sub,"%!.32s · %s  %!.80s",rec_column(s,2),age,rec_column(s,5));
@@ -139,10 +157,10 @@ static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int 
   return rc==SQLITE_DONE || n==limit ? n : -1;
 }
 #include "rec_podcast_store.h"
-static inline void rec_window(RFStore *db,RFRecView *v,const char *scope,int first)
+static inline void rec_window(RFStore *db,RFRecView *v,const char *scope,int first,int limit)
 {
   v->first=first;
-  v->n=rec_collection_fetch(db,v->rows,RF_PAGE_MAX,scope,first,(RFRecSeek){0},v->podcast);
+  v->n=rec_collection_fetch(db,v->rows,limit,scope,first,(RFRecSeek){0},v->podcast);
   if (v->n<0) v->n=0;
 }
 #endif

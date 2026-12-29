@@ -4,6 +4,7 @@
 #endif
 #include <SDL.h>
 #include <assert.h>
+#include <unistd.h>
 /* Capture the shared UI's worker request without starting a network client. */
 #define rf_noc_worker_mail capture_mail
 #define main helm_main
@@ -60,10 +61,10 @@ static void check_collections(App *a)
   assert(edge>300 && a->ui.icons[RF_ICON_FOLDER]);
   for (int i=0;i<3;++i) assert(count_edge(a,i,0)==edge);
   assert(a->ui.icons[RF_ICON_NEWS] && a->ui.icons[RF_ICON_DOT] && a->ui.icons[RF_ICON_CLOCK]);
-  rec_window(&a->store,v,"",5);
+  rec_window(&a->store,v,"",5,RF_PAGE_MAX);
   assert(count_edge(a,5,1)==edge); /* 0 unread */
   assert(count_edge(a,6,0)==edge);
-  rec_window(&a->store,v,"",8);
+  rec_window(&a->store,v,"",8,RF_PAGE_MAX);
   assert(count_edge(a,8,0)==edge);
   rf_ui_purge(&a->ui);
 }
@@ -119,6 +120,58 @@ static void check_floor_preview(App *a)
   assert(!rf_store_rollback(&a->store));
 }
 
+/* VM work, not wall time: opening a populated list must not walk thousands
+ * of episodes or their pending overlay rows to display the first page. */
+static int count_vm(void *context)
+{
+  ++*(int *)context;
+  return 0;
+}
+
+static void check_rec_open_work(RFStore *db)
+{
+  RFRecRow rows[RF_PAGE_MAX];
+  const struct {const char *scope; int podcast,count,unread;} cases[]={
+    {"",1,12,5002}, {"up-next",1,5002,1}, {"unplayed",1,5002,1},
+    {"",0,10,5001}, {"unread",0,5001,1}, {SRC,1,5001,1}, {SRC,0,5001,1}
+  };
+  int work[SDL_arraysize(cases)]={0};
+  for (size_t i=0;i<SDL_arraysize(cases);++i) {
+    sqlite3_progress_handler(db->db,100,count_vm,&work[i]);
+    assert(rec_collection_count(db,cases[i].scope,cases[i].podcast)==cases[i].count);
+    assert(rec_collection_fetch(db,rows,RF_PAGE_MAX,cases[i].scope,0,(RFRecSeek){0},cases[i].podcast)==
+      SDL_min(cases[i].count,RF_PAGE_MAX));
+    sqlite3_progress_handler(db->db,0,NULL,NULL);
+    assert(rows[0].unread==cases[i].unread);
+    fprintf(stderr,"REC first page (%s %s): ~%d VM steps\n",cases[i].podcast ? "podcast" : "news",
+      *cases[i].scope ? cases[i].scope : "menu",work[i]*100);
+  }
+  for (size_t i=0;i<SDL_arraysize(cases);++i) assert(work[i]<150);
+}
+
+static void check_rec_keyset_work(RFStore *db)
+{
+  /* One long run of equal publication stamps: seeking must use the ID as
+   * part of the index range, not walk all preceding ties on each page. */
+  static const char *scopes[]={"all","up-next","unplayed",SRC};
+  for (int podcast=0;podcast<=1;++podcast) for (size_t i=0;i<SDL_arraysize(scopes);++i) {
+    if (!podcast && (i==1 || i==2)) continue;
+    RFRecRow order[RF_PAGE_MAX],page[RF_PAGE_MAX];
+    assert(rec_collection_fetch(db,order,RF_PAGE_MAX,scopes[i],3000,(RFRecSeek){0},podcast)==RF_PAGE_MAX);
+    for (int direction=-1;direction<=1;direction+=2) {
+      const RFRecRow *anchor=&order[direction<0 ? RF_PAGE_MAX-1 : 0];
+      RFRecSeek seek={.direction=direction,.stamp=anchor->order,.tie=anchor->tie};
+      strcpy(seek.id,anchor->id);
+      int work=0;
+      sqlite3_progress_handler(db->db,100,count_vm,&work);
+      assert(rec_collection_fetch(db,page,RF_PAGE_MAX,scopes[i],0,seek,podcast)==RF_PAGE_MAX);
+      sqlite3_progress_handler(db->db,0,NULL,NULL);
+      for (int row=0;row<RF_PAGE_MAX;++row) assert(!strcmp(page[row].id,order[row].id));
+      assert(work<150);
+    }
+  }
+}
+
 // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
 static void check_podcasts(App *a)
 {
@@ -132,6 +185,8 @@ static void check_podcasts(App *a)
     "INSERT INTO rec_podcasts VALUES(0,'" ITEM "','" AUDIO "','audio/mpeg',100,60000,'',0,0,0,0,1,15000,200,0,2),"
       "(0,'" EP2 "','','',0,0,'',0,0,0,0,0,0,0,0,1);"
     "INSERT INTO rec_pod_order VALUES(0,'" ITEM "',2),(0,'" EP2 "',1);",NULL,NULL,NULL));
+  check_rec_open_work(&a->store);
+  check_rec_keyset_work(&a->store);
   assert(rec_count(&a->store,"history")==0); /* No Podcast-only entry in News. */
   assert(rec_collection_count(&a->store,"unplayed",1)==5002);
   assert(rec_collection_count(&a->store,"pod-parent",1)==5002); /* Distinct across placements. */
@@ -176,6 +231,24 @@ static void check_podcasts(App *a)
   assert(rec_collection_count(&a->store,"played",1)==1); /* Shared read state. */
   assert(rec_collection_count(&a->store,"history",1)==1); /* Marked read, not listened. */
   assert(rec_collection_position(&a->store,"unplayed",EP2,1)==-1);
+  /* A bulk operation remains visible through the newest per-episode override
+   * and after rejection of the older operation. Neither count scans overlays. */
+  assert(!sqlite3_exec(a->store.db,"SAVEPOINT overlay;"
+    "INSERT INTO rec_pending SELECT id,'bulk',1,NULL FROM rec_items WHERE stage=0;"
+    "INSERT INTO rec_pending VALUES('" ITEM "','single',0,NULL)",NULL,NULL,NULL));
+  int work=0;
+  sqlite3_progress_handler(a->store.db,100,count_vm,&work);
+  assert(rec_collection_count(&a->store,"up-next",1)==1);
+  assert(rec_collection_fetch(&a->store,rows,3,"up-next",0,(RFRecSeek){0},1)==1);
+  assert(!strcmp(rows[0].id,ITEM));
+  assert(rec_collection_fetch(&a->store,rows,3,"",0,(RFRecSeek){0},1)==3 && rows[0].unread==1);
+  assert(rec_count(&a->store,"unread")==1);
+  sqlite3_progress_handler(a->store.db,0,NULL,NULL);
+  assert(work<150);
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM rec_pending WHERE op='bulk';",NULL,NULL,NULL));
+  assert(rec_collection_count(&a->store,"up-next",1)==5001);
+  assert(!sqlite3_exec(a->store.db,"ROLLBACK TO overlay;RELEASE overlay",NULL,NULL,NULL));
+  assert(rec_collection_count(&a->store,"up-next",1)==5001);
 
 #ifdef RF_HELM_MEDIA
   int queued,unknown,failed,initial;
@@ -234,6 +307,74 @@ static void check_podcasts(App *a)
 #endif
 }
 // @relation(RF-SWT-HELM-POD-001, scope=range_end)
+
+static int wait_rec_page(RFListLoader *loader)
+{
+  for (int i=0;i<500;++i) {
+    SDL_LockMutex(loader->lock);
+    int ready=loader->state==PAGE_READY;
+    SDL_UnlockMutex(loader->lock);
+    if (ready) return 1;
+    SDL_Delay(10);
+  }
+  return 0;
+}
+
+static void check_rec_prefetch_after_commit(void)
+{
+  char path[]="build/rec-page-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && !close(fd));
+  App *a=calloc(1,sizeof *a);
+  assert(a && rf_store_open(&a->store,path)==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  RFStore writer;
+  assert(rf_store_open(&writer,path)==SQLITE_OK);
+  RFListLoader ready={.lock=SDL_CreateMutex(),.state=PAGE_READY,.articles=2,.first=40,.n=64,.generation=1};
+  assert(ready.lock);
+  a->loader=&ready;
+  Pane *p=a->pane=a->panes;
+  p->generation=1;
+  p->count=200;
+  p->rec.n=64;
+  p->rec.podcast=1;
+  p->rec.page_version=rec_scalar(&a->store,"PRAGMA data_version","");
+  strcpy(p->rec.rows[0].id,"old-window");
+  strcpy(ready.rows.items[0].id,"replacement");
+  assert(prefetch_page(a,(RFRange){64,70},2)==1 && !strcmp(p->rec.rows[0].id,"replacement"));
+  p->rec.first=0;
+  strcpy(p->rec.rows[0].id,"old-window");
+  ready.state=PAGE_READY;
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending VALUES('test','newer',1,NULL)",NULL,NULL,NULL));
+  assert(prefetch_page(a,(RFRange){64,70},2)==-1);
+  assert(p->rec.first==0 && !strcmp(p->rec.rows[0].id,"old-window"));
+  SDL_DestroyMutex(ready.lock);
+  /* Exercise the real readonly worker, including a reversal in equal-date
+   * records. The result must use the same offsets as a fresh model. */
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_sources VALUES(0,'show','Show',0,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'show','Show',1,1);"
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200) "
+    "INSERT INTO rec_items(stage,id,source,stamp,title,read) SELECT 0,printf('%064x',i),'show',10,'Episode',0 FROM n",
+    NULL,NULL,NULL));
+  a->loader=loader_open(path);
+  assert(a->loader);
+  strcpy(p->thread,"up-next");
+  p->rec.page_version=rec_scalar(&a->store,"PRAGMA data_version","");
+  rec_window(&a->store,&p->rec,p->thread,0,64);
+  const RFRange scroll[]={{56,63},{36,43}};
+  for (size_t i=0;i<SDL_arraysize(scroll);++i) {
+    assert(prefetch_page(a,scroll[i],2)==1 && wait_rec_page(a->loader));
+    assert(prefetch_page(a,scroll[i],2)==1);
+    assert(p->rec.first==(int)scroll[i].first-WIN_OVER);
+    RFRecRow expect;
+    assert(rec_collection_fetch(&a->store,&expect,1,p->thread,(int)scroll[i].first,(RFRecSeek){0},1)==1);
+    assert(!strcmp(expect.id,p->rec.rows[scroll[i].first-p->rec.first].id));
+  }
+  loader_close(a->loader);
+  rf_store_close(&writer);
+  rf_store_close(&a->store);
+  assert(!unlink(path));
+  free(a);
+}
 
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(void)
@@ -405,6 +546,8 @@ int main(void)
   assert(!strcmp(p->mail.document.doc->text,"Body unavailable"));
   mail_cleanup(&p->mail);
   for (int i=0;i<=READER_DEPTH;++i) rf_markdown_clear(&a->panes[i].rec.document);
-  rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a); SDL_Quit();
+  rf_store_close(&a->store); SDL_DestroyRenderer(a->renderer); SDL_DestroyWindow(a->window); free(a);
+  check_rec_prefetch_after_commit();
+  SDL_Quit();
   puts("rec-view-test ok");
 }

@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "media_session.h"
+#include "../../shared/text.h"
 
 static RFMediaResult reject_fast_rate;
 static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaCommand *command)
@@ -12,12 +13,22 @@ static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaComman
   if (reject_fast_rate && command->kind==RF_MEDIA_RATE && command->rate>2.) return reject_fast_rate;
   return rf_media_session_command(session,command);
 }
+static int video_measures;
+static int measure_video_text(const char *,int,int);
+#define rf_text_measure measure_video_text
 #define rf_media_session_command fixture_command
 #define main helm_main
 #include "../../native/media_storage.h"
 #include "../../shared/main.c"
 #undef main
 #undef rf_media_session_command
+#undef rf_text_measure
+
+static int measure_video_text(const char *text,int size,int face)
+{
+  ++video_measures;
+  return rf_text_measure(text,size,face);
+}
 
 static void choose(App *app,RFMediaLineKind kind,int value)
 {
@@ -238,6 +249,23 @@ static void playlist_window(App *app,RFMediaDisk *disk)
   prepare_rows(app);
   draw(app);
   assert(app->ui.icons[RF_ICON_CLOUD_ARROW_DOWN]);
+  SDL_Rect row_box={0,0,320,pane_row_height(p)};
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  ++app->media_status.revision;
+  prepare_rows(app);
+  video_measures=0;
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(!video_measures); /* A job/progress refresh doesn't change title layout. */
+  strcpy(item.entry.label.title,"A changed title with more words");
+  assert(rf_media_store_apply(writer,catalog+1,1,NULL)==RF_MEDIA_OK);
+  ++app->media_status.revision;
+  prepare_rows(app);
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(video_measures && !strcmp(p->media->videos[119-p->media->first].label.title,item.entry.label.title));
+  video_measures=0;
+  ++row_box.w;
+  video_draw(app,p->media,119,row_box,RF_STATE_NORMAL);
+  assert(video_measures);
   int depth=app->leaf;
   activate_control(app,ELEM_ROWS+119);
   assert(app->leaf==depth && pane_layer(p)==PRESENT_VIDEO && !app->media_ticket);
@@ -270,6 +298,32 @@ static void playlist_window(App *app,RFMediaDisk *disk)
   activate_control(app,ELEM_ROWS+119);
   assert(rf_video_state(&p->media->target)==VIDEO_MISSING);
   assert(rf_media_store_get(writer,RF_MEDIA_REC_JOBS,&job.key,&job)==RF_MEDIA_OK && job.state==RF_MEDIA_JOB_FAILED);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_MISSING); /* Same acknowledged job. */
+  layer_key(app,SDLK_ESCAPE);
+  ++job.activity_ms;
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  media_invalidate(app);
+  prepare_rows(app);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_FAILED);
+  activate_control(app,ELEM_ROWS+119);
+  ++job.activity_ms;
+  assert(rf_media_store_apply(writer,&change,1,NULL)==RF_MEDIA_OK);
+  activate_control(app,ELEM_VIDEO_DELETE); /* May not dismiss a failure newer than the dialog. */
+  assert(p->notice && strstr(p->notice,"changed"));
+  prepare_rows(app);
+  assert(rf_video_state(&p->media->videos[118-p->media->first])==VIDEO_FAILED);
+  activate_control(app,ELEM_ROWS+119);
+  assert(pane_layer(p)==PRESENT_VIDEO);
+  RFMediaChange move={RF_MEDIA_OCCURRENCES,member.key,0,&member};
+  member.ordinal=0;
+  assert(rf_media_store_apply(writer,&move,1,NULL)==RF_MEDIA_OK);
+  activate_control(app,ELEM_VIDEO_DELETE); /* The same item and job at a new rank aren't the same occurrence. */
+  assert(p->notice && strstr(p->notice,"Playlist or download changed"));
+  member.ordinal=119;
+  assert(rf_media_store_apply(writer,&move,1,NULL)==RF_MEDIA_OK);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS+119);
+  assert(pane_layer(p)==PRESENT_VIDEO && rf_video_state(&p->media->target)==VIDEO_FAILED);
   RFMediaChange drop={RF_MEDIA_OCCURRENCES,member.key,1,NULL};
   assert(rf_media_store_apply(writer,&drop,1,NULL)==RF_MEDIA_OK);
   activate_control(app,ELEM_VIDEO_CONFIRM);
@@ -884,7 +938,26 @@ static void podcast_speed_button(App *app,RFMediaDisk *disk,const char *audio)
   puts("PASS: shared speed menu applies only explicitly chosen, supported rates");
 }
 
-static void podcast_play_and_rejection(App *app)
+static int wait_podcast_snapshot(RFListLoader *loader)
+{
+  for (int i=0;i<500;++i) {
+    SDL_LockMutex(loader->lock);
+    int ready=loader->podcast.state==POD_LOAD_READY;
+    SDL_UnlockMutex(loader->lock);
+    if (ready) return 1;
+    SDL_Delay(10);
+  }
+  return 0;
+}
+
+static int deny_playlist_read(void *context,int action,const char *table,const char *column,
+                              const char *database,const char *trigger)
+{
+  (void)context; (void)column; (void)database; (void)trigger;
+  return action==SQLITE_READ && !strcmp(table,"rec_list_keys") ? SQLITE_DENY : SQLITE_OK;
+}
+
+static void podcast_play_and_rejection(App *app,const char *dbpath)
 {
   /* Stop the fixture worker before selecting the episode so the request
    * remains pending in the real mailbox while we poll it. */
@@ -945,9 +1018,53 @@ static void podcast_play_and_rejection(App *app)
   assert(podcast_can_play(app,&expired) && !podcast_can_download(app,&expired));
   rf_media_session_podcast(app->media_session,&(RFMediaPodcastOps){
     .prepare=media_podcast_prepare,.lookup=media_podcast_lookup,.pin=media_podcast_pin});
+  app->loader=loader_open(dbpath);
+  assert(app->loader);
+  /* A failed worker statement must leave neither a half-staged playlist nor
+   * an open read transaction. Exercise recovery on the same connection. */
+  assert(!sqlite3_set_authorizer(app->loader->store.db,deny_playlist_read,NULL));
   podcast_notes_action(app,notes,ELEM_POD_PLAY);
-  rf_media_session_update(app->media_session);
+  assert(wait_podcast_snapshot(app->loader));
+  podcast_publish_load(app);
   RFMediaSessionView v;
+  rf_media_session_view(app->media_session,&v);
+  assert(notes->notice && !v.entry && !app->podcast_loading);
+  assert(sqlite3_get_autocommit(app->loader->store.db));
+  assert(!sqlite3_set_authorizer(app->loader->store.db,NULL,NULL));
+  podcast_notes_action(app,notes,ELEM_POD_PLAY);
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry); /* Play must hand off the archive query before touching the session. */
+  assert(wait_podcast_snapshot(app->loader));
+  assert(go(app,list));
+  podcast_publish_load(app); /* Back discards even a ready snapshot. */
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry && !app->podcast_loading);
+  assert(rec_open(app,id,"Episode notes",1,1));
+  notes=app->pane;
+  podcast_notes_action(app,notes,ELEM_POD_PLAY);
+  assert(wait_podcast_snapshot(app->loader));
+  RFStore writer;
+  assert(rf_store_open(&writer,dbpath)==SQLITE_OK);
+  assert(!sqlite3_exec(writer.db,"INSERT INTO rec_pending SELECT id,'newer',1,NULL FROM rec_items WHERE stamp=50",NULL,NULL,NULL));
+  podcast_publish_load(app);
+  rf_media_session_view(app->media_session,&v);
+  assert(!v.entry && app->podcast_loading); /* Retry instead of staging an obsolete playlist. */
+  assert(wait_podcast_snapshot(app->loader));
+  assert(!sqlite3_exec(writer.db,"DELETE FROM rec_pending WHERE op='newer'",NULL,NULL,NULL));
+  podcast_publish_load(app);
+  assert(app->podcast_loading); /* Rejection also changes Up Next membership. */
+  assert(wait_podcast_snapshot(app->loader));
+  assert(rf_store_cursor_set(&writer,RF_REC,"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:2")==SQLITE_OK);
+  podcast_publish_load(app);
+  assert(app->podcast_loading); /* A new REC publication invalidates the snapshot. */
+  assert(wait_podcast_snapshot(app->loader));
+  /* Unrelated commits on both connections must not keep Play in Preparing. */
+  assert(!sqlite3_exec(writer.db,"CREATE TABLE unrelated_write(n);INSERT INTO unrelated_write VALUES(1)",NULL,NULL,NULL));
+  rf_store_close(&writer);
+  assert(!sqlite3_exec(app->store.db,"INSERT INTO unrelated_write VALUES(2)",NULL,NULL,NULL));
+  podcast_publish_load(app);
+  assert(!app->podcast_loading);
+  rf_media_session_update(app->media_session);
   rf_media_session_view(app->media_session,&v);
   assert(v.podcast && v.state==RF_MEDIA_LOADING && v.error==RF_MEDIA_OK);
   assert(v.index==1 && v.count==2);
@@ -1030,7 +1147,9 @@ int main(int argc,char **argv)
   reusable_player(app,disk,argv[1],argv[2]);
   podcast_speed_button(app,disk,argv[1]);
   lost_copy_in_foreground(app,disk,dbpath);
-  podcast_play_and_rejection(app);
+  podcast_play_and_rejection(app,dbpath);
+  loader_close(app->loader);
+  app->loader=NULL;
   media_stop(app);
   int drained=0;
   for (int n=0;n<500 && !(drained=media_drain(app));++n) SDL_Delay(10);

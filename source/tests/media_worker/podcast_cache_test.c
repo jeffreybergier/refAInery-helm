@@ -231,6 +231,19 @@ int main(int argc,char **argv)
   assert(!strcmp(copy.item.scope,"podcast") && !strcmp(copy.item.id,ID) &&
     !strcmp(copy.representation.scope,"podcast") && !strcmp(copy.representation.id,REF) &&
     !strcmp(copy.revision,REV) && copy.bytes==5);
+  /* Cache metadata/progress is not a Downloaded membership change. REPLACE
+   * into a non-ready state is, even without recursive DELETE triggers. */
+  sql(&db,"PRAGMA recursive_triggers=OFF; BEGIN IMMEDIATE");
+  int64_t version=scalar(&db,"SELECT version FROM podcast_ready_version");
+  assert(version>1);
+  sql(&db,"INSERT OR REPLACE INTO podcast_files SELECT id,ref,version,mime,bytes,received,state,'ignored',"
+    "hash,retry,attempt,mode,memory,temporary,was_active,verified FROM podcast_files;");
+  assert(scalar(&db,"SELECT version FROM podcast_ready_version")==version);
+  sql(&db,"INSERT OR REPLACE INTO podcast_files SELECT id,ref,version,mime,bytes,received,'pending',error,"
+    "hash,retry,attempt,mode,memory,temporary,was_active,verified FROM podcast_files;");
+  assert(scalar(&db,"SELECT version FROM podcast_ready_version")>version);
+  sql(&db,"ROLLBACK");
+  assert(scalar(&db,"SELECT version FROM podcast_ready_version")==version);
   SDL_AtomicSet(&online,0);
   sql(&db,"UPDATE rec_items SET read=1; UPDATE rec_podcasts SET eligible=0,read_at=1700000000000,expires=1700086400000");
   SDL_AtomicSet(&second,86399);

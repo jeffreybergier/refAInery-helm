@@ -285,6 +285,7 @@ typedef struct {
   double media_rate;
   int media_recent;
   char podcast_scope[65];
+  int podcast_loading;
   unsigned media_flags;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
@@ -2096,6 +2097,9 @@ static int go(App *app, int next)
     app->mail_pending = NULL;
   }
   boot("nav: %d->%d dir=%d\n", depth_of(app,origin), next, push ? 1 : -1);
+#ifdef RF_HELM_MEDIA
+  podcast_cancel_load(app);
+#endif
   if (!app->multi) freeze_outgoing(app);
   app->resume_editor=NULL;
   stop_text(app);
@@ -3473,6 +3477,7 @@ static int advance(App *app, int snapshot_chat)
 #ifdef RF_HELM_MEDIA
   media_update(app);
   podcast_poll_ui(app);
+  podcast_publish_load(app);
 #endif
   if (app->networked) navigation_tick(app);
   if (!app->background) reap_media(app);

@@ -55,7 +55,6 @@ static void video_prepare(App *app,Pane *p,RFMediaPane *v)
     RFMediaResult result=rf_media_store_video_window(app->media_store,&v->key,anchor.key.id[0] ? &anchor : NULL,
       skip,v->videos,capacity,&v->loaded);
     if (result!=RF_MEDIA_OK) { v->valid=0; p->notice=media_error(result); return; }
-    memset(v->titles,0,sizeof v->titles);
     for (int i=0;i<v->loaded;i++) v->videos[i].dismissed=video_failure_ack(app,&v->videos[i],0);
   }
   for (int i=(int)visible.first-v->first;i<v->loaded && i+v->first<(int)visible.end;i++)
@@ -108,11 +107,15 @@ static void video_draw(App *app,RFMediaPane *v,int row,SDL_Rect b,RFState state)
   rf_fill(app->renderer,(SDL_Rect){left,b.y,b.x+b.w-left,1},t->edge);
   if (width>0) {
     const char *title=*video->label.title ? video->label.title : "Untitled video";
-    if (v->titles[slot].width!=width) {
-      v->titles[slot].width=width;
-      v->titles[slot].split=video_title_break(title,width);
+    /* The window can slide or refresh for progress without changing this
+     * row's title. Verify the text before reusing layout at this position. */
+    int layout_slot=row%VIDEO_WINDOW;
+    if (v->titles[layout_slot].width!=width || strcmp(v->titles[layout_slot].text,title)) {
+      strcpy(v->titles[layout_slot].text,title);
+      v->titles[layout_slot].width=width;
+      v->titles[layout_slot].split=video_title_break(title,width);
     }
-    int split=v->titles[slot].split;
+    int split=v->titles[layout_slot].split;
     if (split) {
       char first[RF_MEDIA_TEXT_CAP];
       memcpy(first,title,(size_t)split);

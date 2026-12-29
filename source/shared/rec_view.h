@@ -114,6 +114,55 @@ static int rec_cached_picture(App *app,const Pane *p,const char *url,int request
   if (slot<0 && request && !media_failed(app,key)) rf_noc_worker_media_request(app->noc,p->thread,event,-1);
   return slot;
 }
+static void rec_visible_window(App *app)
+{
+  Pane *p=app->pane;
+  RFRecView *v=&p->rec;
+  RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
+  if (visible.first>=visible.end || ((int)visible.first>=v->first && (int)visible.end<=v->first+v->n)) return;
+  int first=SDL_clamp((int)visible.first-WIN_OVER,0,SDL_max(0,p->count-WIN_ROWS));
+  rec_window(&app->store,v,p->thread,first,SDL_min(WIN_ROWS,p->count-first));
+}
+
+static void rec_refresh_collection(App *app)
+{
+  Pane *p=app->pane;
+  RFRecView *v=&p->rec;
+  /* Counts, keyset anchor, bulk cursor and initial rows belong to one read
+   * snapshot. Capture data_version before the read, on the UI connection. */
+  int version=app->loader ? rec_scalar(&app->store,"PRAGMA data_version","") : 0;
+  if (sqlite3_exec(app->store.db,"BEGIN",NULL,NULL,NULL)!=SQLITE_OK) { v->valid=0; return; }
+  int first=(int)(p->lv.pos/RF_CELL_HEIGHT),slot=first-v->first;
+  if (p->workspace==REC_ITEMS && slot>=0 && slot<v->n) {
+    int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
+    if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
+  }
+  if (rf_store_cursor_get(&app->store,RF_REC,v->scope_cursor)!=SQLITE_OK) v->scope_cursor[0]=0;
+  v->pending=rec_scalar(&app->store,v->podcast ?
+    "SELECT EXISTS(SELECT 1 FROM rec_pending) OR EXISTS(SELECT 1 FROM rec_pod_pending)" :
+    "SELECT EXISTS(SELECT 1 FROM rec_pending)","");
+  p->count=rec_collection_count(&app->store,p->thread,v->podcast);
+  v->n=0;
+  p->generation=++app->next_generation;
+  v->status[0]=0;
+  if (p->workspace==REC_SOURCES) {
+    sqlite3_stmt *s=rec_query(&app->store,v->podcast ?
+      "SELECT status FROM rec_pod_state WHERE stage=0" : "SELECT status FROM rec_state WHERE stage=0","");
+    const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
+    if (!strcmp(status,"invalid")) strcpy(v->status,"Invalid OPML · Last good subscriptions retained");
+    else if (!strcmp(status,"setup")) strcpy(v->status,v->podcast ?
+      "Add rec/podcasts.opml to get started" : "Add rec/subscriptions.opml to get started");
+    else if (!*status) strcpy(v->status,"Waiting for subscriptions…");
+    sqlite3_finalize(s);
+  }
+  rec_visible_window(app);
+  if (rf_store_commit(&app->store)!=SQLITE_OK) {
+    rf_store_rollback(&app->store);
+    v->valid=0;
+  }
+  v->page_version=version;
+}
+
 static void rec_prepare(App *app)
 {
   Pane *p=app->pane;
@@ -132,31 +181,7 @@ static void rec_prepare(App *app)
       p->count=POD_SETTINGS_ROWS;
     }
 #endif
-    else {
-      int first=(int)(p->lv.pos/RF_CELL_HEIGHT),slot=first-v->first;
-      if (p->workspace==REC_ITEMS && slot>=0 && slot<v->n) {
-        int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
-        if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
-      }
-      if (rf_store_cursor_get(&app->store,RF_REC,v->scope_cursor)!=SQLITE_OK) v->scope_cursor[0]=0;
-      v->pending=rec_scalar(&app->store,v->podcast ?
-        "SELECT EXISTS(SELECT 1 FROM rec_pending) OR EXISTS(SELECT 1 FROM rec_pod_pending)" :
-        "SELECT EXISTS(SELECT 1 FROM rec_pending)","");
-      p->count=rec_collection_count(&app->store,p->thread,v->podcast);
-      v->n=0;
-      p->generation=++app->next_generation;
-      v->status[0]=0;
-      if (p->workspace==REC_SOURCES) {
-        sqlite3_stmt *s=rec_query(&app->store,v->podcast ?
-          "SELECT status FROM rec_pod_state WHERE stage=0" : "SELECT status FROM rec_state WHERE stage=0","");
-        const char *status=s && sqlite3_step(s)==SQLITE_ROW ? rec_column(s,0) : "";
-        if (!strcmp(status,"invalid")) strcpy(v->status,"Invalid OPML · Last good subscriptions retained");
-        else if (!strcmp(status,"setup")) strcpy(v->status,v->podcast ?
-          "Add rec/podcasts.opml to get started" : "Add rec/subscriptions.opml to get started");
-        else if (!*status) strcpy(v->status,"Waiting for subscriptions…");
-        sqlite3_finalize(s);
-      }
-    }
+    else rec_refresh_collection(app);
     app->dirty=1;
   }
   RFRange visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
@@ -172,12 +197,10 @@ static void rec_prepare(App *app)
         d->runs[i].texture=1+rec_cached_picture(app,p,d->runs[i].url,1);
   } else if (p->workspace!=REC_POD_SETTINGS) {
     int prefetched=prefetch_page(app,visible,v->podcast ? 2 : 1);
-    if (!prefetched && visible.first<visible.end &&
-        ((int)visible.first<v->first || (int)visible.end>v->first+v->n)) {
-      int first=SDL_max(0,(int)visible.first-WIN_OVER);
-      rec_window(&app->store,v,p->thread,first);
-    }
+    if (prefetched<0) rec_refresh_collection(app);
+    else if (!prefetched) rec_visible_window(app);
 #ifdef RF_HELM_MEDIA
+    if (prefetched<0) visible=rf_list_range(&p->lv,list_height(app),pane_row_height(p),total_rows(app));
     if (v->podcast && p->workspace==REC_ITEMS)
       for (int row=SDL_max((int)visible.first,v->first);row<SDL_min((int)visible.end,v->first+v->n);++row) {
         const RFRecRow *r=&v->rows[row-v->first];

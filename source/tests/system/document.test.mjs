@@ -302,12 +302,13 @@ function articlePeer(doc,{projection={}, media, stale=false}={}) {
   const cursor = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1';
   const source = 'a'.repeat(64);
   const {offset,nextOffset,markdown,...document} = doc;
-  const item = {type:'item',id:'b'.repeat(64),source,ref:'c'.repeat(64),document,
+  const item = {type:'item',id:'b'.repeat(64),source,ref:'c'.repeat(64),
     title:'Shared article',summary:'Summary',author:'Author',url:'',kind:'full',
     read:true,published:0,received:9000,...projection};
   const rows = [
     {type:'source',id:source,title:'Reference feed',folders:[],active:true,failed:false,success:1},
-    item
+    // The unversioned rec.item lookup returns only metadata, not this descriptor.
+    {...item,document}
   ];
   return {callModule(_role,method,q) {
     if (method==='rec.sync') return {result:{cursor,snapshot:q.cursor!==cursor,reset:false,more:false,rows:q.cursor===cursor?[]:rows}};
@@ -384,7 +385,11 @@ for (const mode of ['authorized REC','stale REC ref','REC token in Mail','REC to
           assert.equal(await d.count(rgb),0,'no decoded image before delivery');
           if (mode==='authorized REC') {
             await d.wait(()=>fetches(f).length>0,'scoped rec.media lookup');
-            assert.deepEqual(fetches(f).map(({input:q})=>[q.id,q.ref,q.asset]),[[rec.media.id,rec.media.ref,rec.media.asset]]);
+            const media=fetches(f);
+            const itemLookup=lookups(f).find(e=>e.input.id===rec.media.id);
+            assert.ok(itemLookup && f.events.indexOf(itemLookup)<f.events.indexOf(media[0]),
+              'NOC checks the current article before requesting its image');
+            assert.deepEqual(media.map(({input:q})=>[q.id,q.ref,q.asset]),[[rec.media.id,rec.media.ref,rec.media.asset]]);
             gate.resolve();
             await d.wait(async s=>(await d.count(rgb))>=200*s.ratio*s.ratio,'decoded fixture image painted');
           } else {
@@ -398,6 +403,7 @@ for (const mode of ['authorized REC','stale REC ref','REC token in Mail','REC to
             await d.label('Cup');
             assert.equal(await d.count(rgb),0);
             assert.deepEqual(fetches(f),[],'must refuse before contacting the media peer');
+            if (mode!=='stale REC ref') assert.deepEqual(lookups(f),[],'foreign text must not look up a REC item');
           }
         } finally { gate.resolve(); }
       },{markdown:document.markdown,rec:peer});

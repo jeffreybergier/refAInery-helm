@@ -1,5 +1,7 @@
-#include "text.h"
+#include "text_pixels.h"
+#include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -93,38 +95,30 @@ SDL_Texture *rf_text_bake(SDL_Renderer *renderer, const char *text,
   int height = step * lines + 2 * pad;
   width = rf_text_px(width, scale);
   size = rf_text_px(size, scale);
+  if (width <= 0 || height <= 0 || width > INT_MAX / (int)sizeof(Uint32)) return NULL;
+  int pitch = width * (int)sizeof(Uint32);
+  if (height > INT_MAX / pitch) return NULL;
   CTTypesetterRef type = typesetter(text, size, bold);
   if (!type) return NULL;
-  SDL_Surface *surface = SDL_CreateRGBSurface(0, width, height, 32,
-    0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000);
+  /* The zeroed raster already starts transparent. Keep the old Quartz
+   * bitmap layout and row pitch, with no extra clear or SDL surface. */
+  Uint32 *pixels = calloc((size_t)height, (size_t)pitch);
   SDL_Texture *texture = NULL;
-  if (surface && SDL_LockSurface(surface) == 0) {
+  if (pixels) {
     CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
     if (color) {
-      CGContextRef context = CGBitmapContextCreate(surface->pixels,
-        (size_t)width, (size_t)height, 8, (size_t)surface->pitch, color,
+      CGContextRef context = CGBitmapContextCreate(pixels,
+        (size_t)width, (size_t)height, 8, (size_t)pitch, color,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
       if (context) {
-        CGContextClearRect(context, CGRectMake(0, 0, width, height));
         paint(context, type, size, width, lines, height, step, pad, ink);
         CGContextRelease(context);
-        for (int y = 0; y < height; ++y) {
-          Uint32 *line = (Uint32 *)((unsigned char *)surface->pixels + y * surface->pitch);
-          for (int x = 0; x < width; ++x) line[x] = rf_straight_argb(line[x]);
-        }
-        rf_ink_bounds(bounds,surface->pixels,surface->pitch,width,height);
-        SDL_UnlockSurface(surface);
-        texture = SDL_CreateTextureFromSurface(renderer, surface);
-      } else {
-        SDL_UnlockSurface(surface);
+        texture = rf_text_upload(renderer, pixels, pitch, width, height, bounds);
       }
       CGColorSpaceRelease(color);
-    } else {
-      SDL_UnlockSurface(surface);
     }
+    free(pixels);
   }
-  SDL_FreeSurface(surface);
   CFRelease(type);
-  if (texture) (void)SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
   return texture;
 }

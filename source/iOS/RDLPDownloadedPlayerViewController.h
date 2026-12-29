@@ -11,6 +11,13 @@
              files:(const RFIOSMediaFiles *)files event:(RFMediaPlayerEventFn)event
            context:(void *)context;
 - (void)prepareOnQueue:(NSOperationQueue *)queue;
+/* A reservation owns at most one silent, prepared legacy decoder and
+ * lease, until invalidated or claimed as a regular load. Main thread. */
+- (void)reserveOnQueue:(NSOperationQueue *)queue;
+- (BOOL)canReserve;
+- (BOOL)matchesReservation:(const RFMediaCopy *)copy;
+- (BOOL)hasPreparedReservation;
+- (void)claimReservation:(uint64_t)loadID start:(int64_t)start;
 - (void)invalidate;
 - (uint64_t)loadID;
 - (AVPlayer *)player;

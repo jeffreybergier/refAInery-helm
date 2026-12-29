@@ -68,6 +68,13 @@ typedef struct {
 RFMediaResult rf_media_player_open(RFMediaPlayer **, RFMediaPlayerEventFn, void *);
 RFMediaResult rf_media_player_load(RFMediaPlayer *, uint64_t load_id,
     const RFMediaCopy *, int64_t start_ms);
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+/* Optional legacy iOS decoder reservation. Only for the current local
+ * podcast's successor while audio is already playing. Never plays or
+ * publishes a load; a subsequent exact-copy load can claim it. NULL clears. */
+int rf_media_player_can_reserve(RFMediaPlayer *);
+void rf_media_player_reserve(RFMediaPlayer *, const RFMediaCopy *);
+#endif
 RFMediaResult rf_media_player_control(RFMediaPlayer *, uint64_t load_id,
     uint64_t serial, const RFMediaCommand *);
 void rf_media_player_surface(RFMediaPlayer *, const RFMediaSurface *);

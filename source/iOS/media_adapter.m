@@ -92,7 +92,7 @@ enum { RFToggle = -1 };
   RFIOSMediaFiles files;
   RFMediaPlayerEventFn event;
   void *context;
-  RDLPDownloadedPlayerViewController *load;
+  RDLPDownloadedPlayerViewController *load, *reserved;
   AVPlayerLayer *layer;
   RFMediaRemoteTarget *remote;
   RFMediaSurface surface;
@@ -102,6 +102,7 @@ enum { RFToggle = -1 };
 }
 - (void)updateSurface;
 - (void)clearNow;
+- (void)clearReservation;
 - (void)unload;
 - (void)releaseIdleAudio;
 - (void)remote:(int)kind position:(int64_t)position loadID:(uint64_t)loadID;
@@ -356,8 +357,15 @@ static void deactivate_audio(void *context)
   } else [session setActive:NO error:NULL];
 }
 
+- (void)clearReservation
+{
+  [reserved invalidate];
+  [reserved release]; reserved = nil;
+}
+
 - (void)releaseIdleAudio
 {
+  if (!load) [self clearReservation];
   rf_ios_media_audio_cleanup(&audio, load != nil, deactivate_audio, NULL);
 }
 
@@ -369,7 +377,10 @@ static void deactivate_audio(void *context)
   load = nil;
   picture = NO;
   [self updateSurface];
-  [leaseQueue cancelAllOperations];
+  if (![reserved hasPreparedReservation]) {
+    [self clearReservation];
+    [leaseQueue cancelAllOperations];
+  }
   [old invalidate];
   [old release];
   if (checkAudio) {
@@ -415,7 +426,7 @@ struct RFMediaPlayer { RFIOSMediaBridge *bridge; };
 static void player_event(void *context, const RFMediaPlayerEvent *value)
 {
   RFIOSMediaBridge *bridge = context;
-  if (!bridge->event || value->load_id != [bridge->load loadID]) return;
+  if (!bridge->event || !value->load_id || value->load_id != [bridge->load loadID]) return;
   if (value->kind == RF_MEDIA_READY || value->kind == RF_MEDIA_FAILED) {
     bridge->picture = value->kind == RF_MEDIA_READY;
     [bridge updateSurface];
@@ -462,28 +473,67 @@ RFMediaResult rf_media_player_open(RFMediaPlayer **out, RFMediaPlayerEventFn eve
   return RF_MEDIA_OK;
 }
 
+static BOOL valid_copy(const RFMediaCopy *copy)
+{
+  return copy && copy->bytes &&
+      valid_text(copy->item.scope, sizeof(copy->item.scope), YES) &&
+      valid_text(copy->item.id, sizeof(copy->item.id), YES) &&
+      valid_text(copy->representation.scope, sizeof(copy->representation.scope), YES) &&
+      valid_text(copy->representation.id, sizeof(copy->representation.id), YES) &&
+      valid_text(copy->revision, sizeof(copy->revision), YES) &&
+      valid_text(copy->mime, sizeof(copy->mime), YES);
+}
+
+int rf_media_player_can_reserve(RFMediaPlayer *player)
+{
+  return player && [player->bridge->load canReserve];
+}
+
+void rf_media_player_reserve(RFMediaPlayer *player, const RFMediaCopy *copy)
+{
+  if (!player) return;
+  RFIOSMediaBridge *bridge = player->bridge;
+  if (!copy) { [bridge clearReservation]; return; }
+  if (!rf_media_player_can_reserve(player) || !valid_copy(copy) ||
+      strcmp(copy->item.scope, "podcast") ||
+      strcmp(copy->representation.scope, "podcast") || strncmp(copy->mime, "audio/", 6) ||
+      [bridge->reserved matchesReservation:copy]) return;
+  [bridge clearReservation];
+  [leaseQueue cancelAllOperations]; /* the audible load is already resolved */
+  bridge->reserved = [[RDLPDownloadedPlayerViewController alloc]
+      initWithLoadID:0 copy:copy start:0 profile:bridge->profile files:&bridge->files
+      event:player_event context:bridge];
+  [bridge->reserved reserveOnQueue:leaseQueue];
+}
+
 RFMediaResult rf_media_player_load(RFMediaPlayer *player, uint64_t loadID,
                                     const RFMediaCopy *copy, int64_t start)
 {
-  if (!player || !loadID || !copy || start < 0 || !copy->bytes ||
-      !valid_text(copy->item.scope, sizeof(copy->item.scope), YES) ||
-      !valid_text(copy->item.id, sizeof(copy->item.id), YES) ||
-      !valid_text(copy->representation.scope, sizeof(copy->representation.scope), YES) ||
-      !valid_text(copy->representation.id, sizeof(copy->representation.id), YES) ||
-      !valid_text(copy->revision, sizeof(copy->revision), YES) ||
-      !valid_text(copy->mime, sizeof(copy->mime), YES)) return RF_MEDIA_INVALID;
+  if (!player || !loadID || start < 0 || !valid_copy(copy)) return RF_MEDIA_INVALID;
   RFIOSMediaBridge *bridge = player->bridge;
   if (loadID == [bridge->load loadID]) return RF_MEDIA_INVALID;
-  RDLPDownloadedPlayerViewController *load = [[RDLPDownloadedPlayerViewController alloc]
-    initWithLoadID:loadID copy:copy start:start profile:bridge->profile files:&bridge->files
-    event:player_event context:bridge];
+  /* Keep the normal foreground decoder selection (and its format and
+   * rate capabilities). The reserved legacy decoder is a lifecycle fallback. */
+  BOOL prepared = (!bridge->active || !bridge->foreground) &&
+      [bridge->reserved hasPreparedReservation] && [bridge->reserved matchesReservation:copy];
+  RDLPDownloadedPlayerViewController *load;
+  if (prepared) {
+    load = bridge->reserved;
+    bridge->reserved = nil;
+  } else {
+    [bridge clearReservation];
+    load = [[RDLPDownloadedPlayerViewController alloc]
+      initWithLoadID:loadID copy:copy start:start profile:bridge->profile files:&bridge->files
+      event:player_event context:bridge];
+  }
   if (!load) return RF_MEDIA_NOMEM;
   [bridge unload];
   bridge->load = load;
   // @relation(RF-SW-HELM-POD-003, scope=line, role=Implementation)
   bridge->podcast = !strcmp(copy->item.scope, "podcast");
   [bridge updateSurface];
-  [load prepareOnQueue:leaseQueue];
+  if (prepared) [load claimReservation:loadID start:start];
+  else [load prepareOnQueue:leaseQueue];
   return RF_MEDIA_OK;
 }
 

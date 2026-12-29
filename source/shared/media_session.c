@@ -176,6 +176,25 @@ static RFMediaResult preparation_failed(RFMediaSession *s, RFMediaResult r)
 // @relation(RF-SW-MEDIA-HELM-013, RF-SW-MEDIA-HELM-014, RF-SW-MEDIA-HELM-023, scope=range_end)
 
 // @relation(RF-SW-HELM-POD-003, scope=range_start, role=Implementation)
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+static void reserve_local_successor(RFMediaSession *s)
+{
+  if (!s->view.podcast || !s->wants_play || !rf_media_player_can_reserve(s->player)) return;
+  RFMediaEntry entry;
+  RFMediaCopy copy = {0};
+  if (s->podcast.next(s->context, s->view.entry->label.item.id, &entry) == RF_MEDIA_OK &&
+      s->podcast.prepare(s->context, &entry, &copy, 0) == RF_MEDIA_OK) {
+    entry.copy = copy;
+    if (valid(&entry) && !strcmp(copy.representation.scope, "podcast") &&
+        !strncmp(copy.mime, "audio/", 6)) {
+      rf_media_player_reserve(s->player, &copy);
+      return;
+    }
+  }
+  rf_media_player_reserve(s->player, NULL);
+}
+#endif
+
 static RFMediaResult prepare_podcast(RFMediaSession *s, int request)
 {
   RFMediaEntry *e = &s->queue[0];
@@ -457,6 +476,9 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
         s->played = 1;
         observe(s, RF_MEDIA_OBS_PLAYED);
       }
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+      reserve_local_successor(s);
+#endif
       break;
     case RF_MEDIA_POSITION:
       if (!s->played && s->started && e->position_ms >= 0) {
@@ -471,8 +493,12 @@ static void player_event(void *context, const RFMediaPlayerEvent *e)
         }
         observe(s, RF_MEDIA_OBS_SEEK);
       } else if (v->state == RF_MEDIA_PLAYING && e->position_ms >= 0 && s->last_sample >= 0 &&
-               v->position_ms >= s->last_sample && v->position_ms - s->last_sample >= TICK_MS)
+               v->position_ms >= s->last_sample && v->position_ms - s->last_sample >= TICK_MS) {
         observe(s, RF_MEDIA_OBS_TICK);
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+        reserve_local_successor(s);
+#endif
+      }
       break;
     case RF_MEDIA_PAUSED:
       v->state = RF_MEDIA_SESSION_PAUSED;

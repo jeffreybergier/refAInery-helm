@@ -245,7 +245,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
   NSTimer *timer_;
   RFLoadPhase phase_;
   RFPendingControl pending_;
-  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_;
+  BOOL activeAudio_, interrupted_, wantsPlay_, podcast_, reservation_;
   int64_t initial_, seekTarget_, anchor_, endAnchor_;
   int64_t lastPosition_, lastDuration_;
   float selectedRate_;
@@ -378,13 +378,18 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 }
 
 // @relation(RF-SW-MEDIA-HELM-022, scope=range_start, role=Implementation)
-- (void)prepareOnQueue:(NSOperationQueue *)queue
+- (void)startSampling
 {
   deadline_ = CACurrentMediaTime() + 20;
   timer_ = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.1]
                                   interval:0.1 target:self selector:@selector(sample:)
                                   userInfo:nil repeats:YES];
   [[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];
+}
+
+- (void)prepareOnQueue:(NSOperationQueue *)queue
+{
+  [self startSampling];
   NSInvocationOperation *op = [[NSInvocationOperation alloc] initWithTarget:self
                                                   selector:@selector(resolve:) object:nil];
   [queue addOperation:op];
@@ -403,8 +408,8 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     [legacyAudio_ release]; legacyAudio_ = nil;
     return RF_MEDIA_CORRUPT;
   }
-  /* Configure speed before play prepares the engine. Do not warm up audio
-   * at READY: the shared session alone decides when to activate and play. */
+  /* Configure speed before the engine is prepared. The shared session
+   * alone decides when to activate and play. */
   [legacyAudio_ setEnableRate:YES];
   [legacyAudio_ setDelegate:self];
   return RF_MEDIA_OK;
@@ -413,6 +418,51 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
 // @relation(RF-SW-HELM-POD-002, RF-SW-HELM-POD-003, scope=range_end)
 
 // @relation(RF-SW-MEDIA-HELM-014, scope=range_start, role=Implementation)
+- (void)reserveOnQueue:(NSOperationQueue *)queue
+{
+  reservation_ = YES;
+  [self prepareOnQueue:queue];
+}
+
+- (BOOL)canReserve
+{
+  return podcast_ && activeAudio_ && wantsPlay_ && [self playingRate] > 0 &&
+      !memory_playback_available();
+}
+
+- (BOOL)matchesReservation:(const RFMediaCopy *)copy
+{
+  return reservation_ && copy_.bytes == copy->bytes &&
+      !strcmp(copy_.item.scope, copy->item.scope) && !strcmp(copy_.item.id, copy->item.id) &&
+      !strcmp(copy_.representation.scope, copy->representation.scope) &&
+      !strcmp(copy_.representation.id, copy->representation.id) &&
+      !strcmp(copy_.revision, copy->revision) && !strcmp(copy_.mime, copy->mime);
+}
+
+- (BOOL)hasPreparedReservation
+{
+  return reservation_ && phase_ == Ready;
+}
+
+- (void)observeAudioInterruptions
+{
+  NSString *name = interruption_name();
+  if (name) [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(interruption:)
+                       name:name object:[AVAudioSession sharedInstance]];
+}
+
+- (void)claimReservation:(uint64_t)loadID start:(int64_t)start
+{
+  reservation_ = NO;
+  loadID_ = loadID;
+  initial_ = start;
+  /* Seek to the current authoritative resume point, then emit normal
+   * deferred READY. Only an explicit PLAY command may run the decoder. */
+  phase_ = Preparing;
+  [self observeAudioInterruptions];
+  [self startSampling];
+}
+
 - (void)resolved:(RFLocalResolution *)local
 {
   if (!event_ || phase_ != Resolving) return;
@@ -449,6 +499,25 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
       (void)[self openLegacy:local bytes:[local->legacyFile bytes] skipping:local->legacyOffset];
     if (!legacyAudio_) url = lease_url(local);
   }
+  if (reservation_) {
+    if (!legacyAudio_ && url) {
+      legacyAudio_ = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL];
+      [legacyAudio_ setEnableRate:YES];
+      [legacyAudio_ setDelegate:self];
+    }
+    /* Legacy iOS can refuse to allocate a new output after the active
+     * episode ends under lock. Prepare the engine now, without playing. */
+    if (legacyAudio_ && [self duration] > 0 && [legacyAudio_ prepareToPlay]) {
+      local_ = [local retain];
+      phase_ = Ready;
+      [self stopTimer];
+    } else {
+      [self finish:RF_MEDIA_FAILED error:RF_MEDIA_IO serial:0];
+      [legacyAudio_ setDelegate:nil];
+      [legacyAudio_ release]; legacyAudio_ = nil;
+    }
+    return;
+  }
   if (!url && !legacyAudio_) {
     [self finish:RF_MEDIA_FAILED error:RF_MEDIA_CORRUPT serial:0];
     return;
@@ -473,9 +542,7 @@ typedef enum { NoCommand, Playing, Pausing, Seeking, Rating } RFPendingControl;
     [center addObserver:self selector:@selector(itemNotification:)
                    name:AVPlayerItemFailedToPlayToEndTimeNotification object:item_];
   }
-  NSString *name = interruption_name();
-  if (name) [center addObserver:self selector:@selector(interruption:)
-                           name:name object:[AVAudioSession sharedInstance]];
+  [self observeAudioInterruptions];
   phase_ = Preparing;
   deadline_ = CACurrentMediaTime() + 20;
 }

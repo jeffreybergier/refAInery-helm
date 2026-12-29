@@ -277,7 +277,7 @@ typedef struct {
   } player;
   RFMediaWorker *media_worker;
   RFMediaWorkerStatus media_status;
-  RFMediaResult media_observation, media_player_error, media_session_error;
+  RFMediaResult media_observation, media_player_error, media_session_error, media_open_error;
   RFMediaSurface media_surface;
   RFMediaKey media_playing, media_occurrence;
   RFMediaPlayback media_state;

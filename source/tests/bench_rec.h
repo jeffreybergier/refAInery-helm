@@ -46,6 +46,7 @@ static int bench_youtube_seed(App *app)
     RFMediaChange changes[]={{RF_MEDIA_REC_JOBS,job.key,0,&job},{RF_MEDIA_SYNC,sync.key,0,&sync}};
     ok=rf_media_store_apply(writer,changes,SDL_arraysize(changes),NULL)==RF_MEDIA_OK;
   }
+  if (ok) ok=rf_media_store_upgrade_indexes(writer)==RF_MEDIA_OK;
   if (writer) rf_media_store_close(writer);
   if (disk) rf_media_disk_close(disk);
   return ok && rf_media_store_open(&app->media_store,&app->store,NULL)==RF_MEDIA_OK;

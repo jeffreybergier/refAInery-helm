@@ -126,7 +126,8 @@ build/media-session-test: source/tests/media_session_test.c $(MEDIA_SESSION) $(H
 build/media-native-test: source/tests/media_native_test.c $(MEDIA_HOST) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
-build/media-store-test: source/tests/media_store/media_store_test.c $(MEDIA_STORE) $(HEADERS) | build
+build/media-store-test: source/tests/media_store/media_store_test.c \
+  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
 build/media-view-test: $(MEDIA_UI)/media_view_test.c $(HEADERS) | build

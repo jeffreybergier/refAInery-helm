@@ -100,43 +100,137 @@ void rf_factory_clear(RFFactory *f)
   if (f->texture) SDL_DestroyTexture(f->texture);
   if (f->brush) SDL_DestroyRenderer(f->brush);
   if (f->surface) SDL_FreeSurface(f->surface);
+  if (f->shell) SDL_FreeSurface(f->shell);
   *f = (RFFactory){0};
+}
+
+static SDL_Surface *factory_surface(int height)
+{
+  SDL_Surface *surface = SDL_CreateRGBSurface(0,ROOM_W,height,32,0xff0000,0xff00,0xff,0xff000000);
+  if (surface && SDL_SetSurfaceBlendMode(surface,SDL_BLENDMODE_NONE)) {
+    SDL_FreeSurface(surface);
+    return NULL;
+  }
+  return surface;
+}
+
+static void factory_materials(const RFTheme *theme)
+{
+  cleanroom = theme == &rf_cleanroom;
+  pitch = cleanroom ? .08 : .17;
+  p = cleanroom ? (Materials){0x142a41,0x005fe1,0xe8f1fc,0xfaffff,0x466187,0x91b8ee,0x459aff,0xb7efff,0xffffff}
+                 : (Materials){0xfff6ea,0xffa378,0x635578,0x554469,0x22213d,0x5483a0,0xeb8067,0xffb576,0xffdb89};
+}
+
+static int factory_upload(RFFactory *f, SDL_Rect patch)
+{
+  const Uint8 *pixels = f->surface->pixels;
+  int pitch = f->surface->pitch;
+  return SDL_UpdateTexture(f->texture,&patch,pixels + patch.y*pitch + patch.x*4,pitch);
+}
+
+/* Linear upscaling can sample a texel across an internal slot boundary.
+ * Seed both sides of each seam with the backdrop even for unpainted rooms. */
+static int factory_seams(RFFactory *f, SDL_Color soot)
+{
+  Uint32 pixel = SDL_MapRGBA(f->surface->format,soot.r,soot.g,soot.b,soot.a);
+  for (int room=1;room<RF_ROOM_COUNT;room++) {
+    SDL_Rect seam = {0,room*ROOM_H-1,ROOM_W,2};
+    if (SDL_FillRect(f->surface,&seam,pixel) || factory_upload(f,seam)) return 0;
+  }
+  return 1;
+}
+
+/* All rooms share the same static shell. Bake it in the first atlas slot
+ * before publishing any rooms for this theme, then reuse that backdrop. */
+static int factory_prepare(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme)
+{
+  if (f->theme == theme) return 1;
+  if (!f->texture) {
+    f->shell = factory_surface(ROOM_H);
+    f->surface = factory_surface(ROOM_H*RF_ROOM_COUNT);
+    if (f->surface) f->brush = SDL_CreateSoftwareRenderer(f->surface);
+    /* SDL 2.0.3 can upload the whole texture when unlocking a streaming
+     * fallback format. We use rect updates and need no lock/shadow buffer. */
+    if (f->brush) f->texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+                                                 SDL_TEXTUREACCESS_STATIC,ROOM_W,ROOM_H*RF_ROOM_COUNT);
+  }
+  if (!f->surface || !f->brush || !f->texture || !f->shell) {
+    rf_factory_clear(f);
+    return 0;
+  }
+  SDL_Rect frame = {0,0,ROOM_W,ROOM_H};
+  factory_materials(theme);
+  brush = f->brush;
+  base_y = 0;
+  SDL_SetRenderDrawBlendMode(brush,SDL_BLENDMODE_NONE);
+  rf_fill(brush,frame,theme->soot);
+  shell();
+  SDL_RenderPresent(brush);
+  brush = NULL;
+  if (SDL_BlitSurface(f->surface,&frame,f->shell,NULL) || !factory_seams(f,theme->soot)) {
+    rf_factory_clear(f);
+    return 0;
+  }
+  f->theme = theme;
+  f->ready = 0;
+  return 1;
+}
+
+static int factory_paint(RFFactory *f, int room, Uint32 phase)
+{
+  unsigned bit = 1u << room;
+  int ready = (f->ready & bit) != 0;
+  if (ready && (f->phase[room] == phase || (room == RF_ROOM_BUNK && f->theme == &rf_cleanroom))) return 1;
+  factory_materials(f->theme);
+
+  SDL_Rect patch = {0,0,ROOM_W,ROOM_H};
+  base_y = 0;
+  if (ready && room == RF_ROOM_BUNK) {
+    /* Nothing in the bunk furnishings reaches the wheel on the left wall.
+     * Restore and upload just the wheel's footprint, not the beds again. */
+    Point hub = wall_wheel_center();
+    int r = 2*(WALL_WHEEL_RADIUS+2);
+    patch = (SDL_Rect){sx(hub.x)-r,sy(hub.y)-r,2*r+1,2*r+1};
+  }
+  SDL_Rect dst = {patch.x,room*ROOM_H+patch.y,patch.w,patch.h};
+  if (SDL_BlitSurface(f->shell,&patch,f->surface,&dst)) return 0;
+  brush = f->brush;
+  base_y = room*ROOM_H;
+  clock_s = rf_motion_factory_seconds(phase);
+  if (!cleanroom) wall_wheel(room);
+  if (room==RF_ROOM_MESS) hall();
+  else if (room==RF_ROOM_FLOOR) floor_room();
+  else if (room==RF_ROOM_REC) recreation_room();
+  else if (!ready) bunk_room();
+  SDL_RenderPresent(brush);
+  brush = NULL;
+  if (factory_upload(f,dst)) {
+    f->ready &= ~bit;
+    return 0;
+  }
+  f->ready |= bit;
+  f->phase[room] = phase;
+  return 1;
+}
+
+static void factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
+                         int room, SDL_Rect dest, Uint32 phase, int snapshot)
+{
+  if (room<0 || room>=RF_ROOM_COUNT || !factory_prepare(f,renderer,theme)) return;
+  if ((!snapshot || !(f->ready & (1u << room))) && !factory_paint(f,room,phase)) return;
+  SDL_Rect src = {0,room*ROOM_H,ROOM_W,ROOM_H};
+  SDL_RenderCopy(renderer,f->texture,&src,&dest);
 }
 
 void rf_factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
                      int room, SDL_Rect dest, Uint32 phase)
 {
-  if (room<0 || room>=RF_ROOM_COUNT) return;
-  if (!f->texture) {
-    f->surface = SDL_CreateRGBSurface(0,ROOM_W,ROOM_H*RF_ROOM_COUNT,32,0xff0000,0xff00,0xff,0xff000000);
-    if (f->surface) f->brush = SDL_CreateSoftwareRenderer(f->surface);
-    if (f->brush) f->texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-                                                 SDL_TEXTUREACCESS_STREAMING,ROOM_W,ROOM_H*RF_ROOM_COUNT);
-  }
-  if (!f->surface || !f->brush || !f->texture) { rf_factory_clear(f); return; }
-  if (f->theme != theme || f->phase != phase) {
-    brush = f->brush;
-    cleanroom = theme == &rf_cleanroom;
-    pitch = cleanroom ? .08 : .17;
-    p = cleanroom ? (Materials){0x142a41,0x005fe1,0xe8f1fc,0xfaffff,0x466187,0x91b8ee,0x459aff,0xb7efff,0xffffff}
-                   : (Materials){0xfff6ea,0xffa378,0x635578,0x554469,0x22213d,0x5483a0,0xeb8067,0xffb576,0xffdb89};
-    clock_s = rf_motion_factory_seconds(phase);
-    color(brush,theme->soot);
-    SDL_RenderClear(brush);
-    for (int i=0;i<RF_ROOM_COUNT;i++) {
-      base_y = i*ROOM_H;
-      shell(i);
-      if (i==RF_ROOM_MESS) hall();
-      else if (i==RF_ROOM_FLOOR) floor_room();
-      else if (i==RF_ROOM_BUNK) bunk_room();
-      else recreation_room();
-    }
-    SDL_RenderPresent(brush);
-    brush = NULL;
-    if (SDL_UpdateTexture(f->texture,NULL,f->surface->pixels,f->surface->pitch)) return;
-    f->theme = theme;
-    f->phase = phase;
-  }
-  SDL_Rect src = {0,room*ROOM_H,ROOM_W,ROOM_H};
-  SDL_RenderCopy(renderer,f->texture,&src,&dest);
+  factory_draw(f,renderer,theme,room,dest,phase,0);
+}
+
+void rf_factory_snapshot(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
+                         int room, SDL_Rect dest, Uint32 fallback_phase)
+{
+  factory_draw(f,renderer,theme,room,dest,fallback_phase,1);
 }

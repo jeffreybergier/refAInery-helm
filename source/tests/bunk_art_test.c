@@ -2,7 +2,8 @@
 #define SDL_MAIN_HANDLED
 #include "../shared/ui.h"
 
-static SDL_Rect bunk_frame;
+static SDL_Rect bunk_frame, zoom_frame;
+static int zoom_room;
 
 static void capture_room(RFFactory *factory, SDL_Renderer *r, const RFTheme *theme,
                          int room, SDL_Rect frame, Uint32 phase)
@@ -11,9 +12,19 @@ static void capture_room(RFFactory *factory, SDL_Renderer *r, const RFTheme *the
   rf_factory_draw(factory,r,theme,room,frame,phase);
 }
 
+static void capture_zoom(RFFactory *factory, SDL_Renderer *r, const RFTheme *theme,
+                         int room, SDL_Rect frame, Uint32 phase)
+{
+  zoom_room = room;
+  zoom_frame = frame;
+  rf_factory_snapshot(factory,r,theme,room,frame,phase);
+}
+
 #define main helm_main
 #define rf_factory_draw capture_room
+#define rf_factory_snapshot capture_zoom
 #include "../shared/main.c"
+#undef rf_factory_snapshot
 #undef rf_factory_draw
 #undef main
 
@@ -42,6 +53,59 @@ static void check_bunk(SDL_Renderer *r, RFFactory *factory, const RFTheme *theme
     changed += bunk[y][x] != rec[y][x];
   }
   CHECK(changed > W*H/20); /* Not a fallback copy of the REC room. */
+}
+
+/* Every intermediate navigation phase is driven by synthetic wall time. The
+ * camera may change the destination, but not the already displayed atlas. */
+static void check_room_zoom(App *app, RFModule module)
+{
+  RFFactory *f = &app->factory;
+  app->factory_phase = 0;
+  draw(app);
+  CHECK(f->surface && f->surface->w == 720 && f->surface->h == 4*460);
+  size_t bytes = (size_t)f->surface->pitch * f->surface->h;
+  unsigned char *home_pixels = malloc(bytes);
+  CHECK(home_pixels);
+  memcpy(home_pixels,f->surface->pixels,bytes);
+
+  for (int back=0; back<2; ++back) {
+    app->leaf = LIST;
+    app->pane = &app->panes[LIST];
+    app->pane->screen = LIST;
+    app->pane->module = module;
+    if (back) {
+      app->ghost.view = live_view(app);
+      app->leaf = HOME;
+      app->pane = &app->panes[HOME];
+    }
+    Uint32 start = 840;
+    app->enter_started = app->factory_start = start;
+    app->entering = app->room_transition = app->factory_moving = 1;
+    app->dir = back ? -1 : 1;
+    app->slide = RF_ROOM_PHASES;
+    int last_width = 0;
+    for (unsigned phase=0; phase<=RF_ROOM_PHASES; ++phase) {
+      Uint32 now = start + (phase*1000 + RF_MOTION_HZ - 1)/RF_MOTION_HZ;
+      advance_effects(app,now);
+      CHECK(app->enter_t == phase && app->slide == RF_ROOM_PHASES-(int)phase);
+      zoom_room = -1;
+      draw(app);
+      int room_visible = back ? phase > RF_ROOM_PHASES/2 && phase < RF_ROOM_PHASES
+                              : phase < RF_ROOM_PHASES/2;
+      CHECK(zoom_room == (room_visible ? module_room(module) : -1));
+      if (room_visible) {
+        CHECK(zoom_frame.w > 0);
+        if (last_width) CHECK(back ? zoom_frame.w < last_width : zoom_frame.w > last_width);
+        last_width = zoom_frame.w;
+      }
+      if (!back || phase < RF_ROOM_PHASES) CHECK(!memcmp(home_pixels,f->surface->pixels,bytes));
+    }
+  }
+  /* The first ordinary Home frame after pop catches up to wall time. */
+  CHECK(memcmp(home_pixels,f->surface->pixels,bytes));
+  CHECK(f->phase[RF_ROOM_MESS] == app->factory_phase && f->phase[RF_ROOM_FLOOR] == app->factory_phase &&
+        f->phase[RF_ROOM_REC] == app->factory_phase);
+  free(home_pixels);
 }
 
 /* The two contrasting quilts must survive the actual selector's downsampling.
@@ -96,11 +160,84 @@ static void compare(int w, int h, const RFTheme *theme, const char *capture)
     CHECK(!SDL_SaveBMP(surface,capture));
     printf("%s: %dx%d selector, %dx%d BUNK artwork\n",capture,w,h,bunk_frame.w,bunk_frame.h);
   }
+  check_room_zoom(app,RF_REC);
+  check_room_zoom(app,RF_FLOOR);
   rf_ui_purge(&app->ui);
   rf_factory_clear(&app->factory);
   SDL_DestroyRenderer(app->renderer);
   SDL_FreeSurface(surface);
   free(app);
+}
+
+static void read_room(SDL_Renderer *r, SDL_Rect frame, Uint32 *pixels)
+{
+  CHECK(!SDL_RenderReadPixels(r,&frame,SDL_PIXELFORMAT_ARGB8888,pixels,frame.w*4));
+  CHECK(pixels[0]!=0xffff00ff);
+  rf_fill(r,frame,(SDL_Color){255,0,255,255});
+}
+
+static void check_atlas_updates(void)
+{
+  enum { W=720, H=460 };
+  const SDL_Rect frame = {0,0,W,H};
+  SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0,W,H,32,SDL_PIXELFORMAT_ARGB8888);
+  CHECK(surface);
+  SDL_Renderer *r = SDL_CreateSoftwareRenderer(surface);
+  CHECK(r);
+  Uint32 *before = malloc(W*H*sizeof *before), *after = malloc(W*H*sizeof *after);
+  CHECK(before && after);
+  RFFactory atlas={0}, fresh={0};
+  const RFTheme *themes[]={&rf_after_hours,&rf_cleanroom,&rf_after_hours};
+  const Uint32 phases[]={0,1,23,74,191,12345,0};
+  for (size_t t=0;t<SDL_arraysize(themes);++t) {
+    const RFTheme *theme=themes[t];
+    /* A cold zoom, including after a theme switch, paints only its room. */
+    rf_factory_snapshot(&atlas,r,theme,RF_ROOM_REC,frame,phases[0]);
+    CHECK(atlas.ready == (1u << RF_ROOM_REC));
+    read_room(r,frame,before);
+    rf_factory_snapshot(&atlas,r,theme,RF_ROOM_REC,frame,phases[1]);
+    read_room(r,frame,after);
+    CHECK(!memcmp(before,after,W*H*sizeof *before));
+    CHECK(atlas.phase[RF_ROOM_REC] == phases[0]);
+
+    /* A linearly magnified slot can sample the neighboring row. A cold
+     * neighbor must supply the current theme's backdrop, not old texels. */
+    Uint32 soot = SDL_MapRGBA(surface->format,theme->soot.r,theme->soot.g,theme->soot.b,theme->soot.a);
+    for (int room=1;room<RF_ROOM_COUNT;++room) {
+      SDL_Rect src={0,room*H-1,W,2}, dst={0,0,W,2};
+      CHECK(!SDL_RenderCopy(r,atlas.texture,&src,&dst));
+      CHECK(!SDL_RenderReadPixels(r,&dst,SDL_PIXELFORMAT_ARGB8888,after,W*4));
+      for (int i=0;i<2*W;++i) CHECK(after[i]==soot);
+    }
+
+    for (int room=0;room<RF_ROOM_COUNT;++room) {
+      rf_factory_draw(&atlas,r,theme,room,frame,phases[0]);
+      read_room(r,frame,before);
+      for (size_t i=1;i<SDL_arraysize(phases);++i) {
+        rf_factory_draw(&atlas,r,theme,room,frame,phases[i]);
+        read_room(r,frame,after);
+        if (i==2) {
+          int stationary = theme==&rf_cleanroom && room==RF_ROOM_BUNK;
+          CHECK((memcmp(before,after,W*H*sizeof *before)==0)==stationary);
+        }
+        /* No seams, stale pixels, or painter-order changes from partial
+         * updates: warmed texture pixels must match a full cold paint. */
+        rf_factory_draw(&fresh,r,theme,room,frame,phases[i]);
+        read_room(r,frame,before);
+        CHECK(!memcmp(before,after,W*H*sizeof *before));
+        rf_factory_clear(&fresh);
+      }
+    }
+  }
+  rf_factory_clear(&atlas);
+  CHECK(!atlas.ready && !atlas.theme && !atlas.texture && !atlas.surface && !atlas.shell && !atlas.brush);
+  rf_factory_snapshot(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,frame,74);
+  CHECK(atlas.ready == (1u << RF_ROOM_FLOOR) && atlas.phase[RF_ROOM_FLOOR] == 74);
+  rf_factory_clear(&atlas);
+  free(after);
+  free(before);
+  SDL_DestroyRenderer(r);
+  SDL_FreeSurface(surface);
 }
 
 int main(int argc, char **argv)
@@ -112,6 +249,7 @@ int main(int argc, char **argv)
   SDL_SetMainReady();
   CHECK(!SDL_Init(SDL_INIT_VIDEO));
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
+  check_atlas_updates();
   compare(WIDTH,HEIGHT,&rf_after_hours,argc == 5 ? argv[1] : NULL);
   compare(320,320,&rf_after_hours,argc == 5 ? argv[2] : NULL);
   compare(WIDTH,HEIGHT,&rf_cleanroom,argc == 5 ? argv[3] : NULL);

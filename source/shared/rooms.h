@@ -32,7 +32,14 @@ static void plant(int x, int y) {
         line(a.x, a.y, a.x + 6 * j + sin(clock_s * RF_PLANT_RATE + j), a.y - 26 + abs(j) * 7, 6,
              j % 2 ? 0x468b72 : 0x80b58c);
 }
-static void shell(int room) {
+enum { WALL_WHEEL_RADIUS = 18 };
+static Point wall_wheel_center(void) { return project(6, 53, 33); }
+static void wall_wheel(int room) {
+    wheel(wall_wheel_center(), WALL_WHEEL_RADIUS, clock_s * RF_WALL_WHEEL_RATE + room);
+}
+/* The wall wheel is above the front trim; it can be painted after the cached
+ * shell without disturbing the trim or moving in front of the furnishings. */
+static void shell(void) {
     for (int i = 8; i > 0; i--) {
         double r = 115 + i * 7;
         oval((Point){90, 31 + pitch * 120}, r, r * .23, p.deep, .018);
@@ -64,7 +71,6 @@ static void shell(int room) {
             rod(a, b, 4, p.trim);
             rod(b, d, 4, p.trim);
         }
-        wheel(project(6, 53, 33), 18, clock_s * RF_WALL_WHEEL_RATE + room);
     }
     box(0, 99, -4, 260, 1, 2, p.trim);
 }

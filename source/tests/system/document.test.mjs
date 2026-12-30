@@ -77,11 +77,15 @@ test('MESS bubble padding copies on double-click and expands on single click', {
 // A sheet is painted over its timeline; ignore the covered timeline's labels
 // even when their coordinates would otherwise qualify as visible.
 function body(s) {
-  const footer = done(s) ? s.labels.findLastIndex(l=>l.screen===s.leaf &&
-    /^(Read only|Conversation$)/.test(l.text)) : -1;
+  // The timeline no longer has a footer. The modal paints its pinned Done
+  // button after the timeline and before the first document row.
+  const modal = done(s);
+  const header = modal ? s.labels.findLastIndex(l=>l.screen===s.leaf &&
+    l.text==='Done' && l.y+l.h/2<44) : -1;
+  if (modal && header<0) return [];
   const pane = s.panes.find(p=>p.screen===s.leaf);
-  const top = done(s) ? 50 : pane.top, bottom = done(s) ? s.height : pane.top+pane.height;
-  return s.labels.slice(footer+1).filter(l=>l.screen===s.leaf &&
+  const top = modal ? 44 : pane.top, bottom = modal ? s.height : pane.top+pane.height;
+  return s.labels.slice(header+1).filter(l=>l.screen===s.leaf &&
     l.y+l.h/2>=top && l.y+l.h/2<bottom);
 }
 const find = (s,p) => body(s).find(l=>typeof p==='string' ? l.text===p : p.test(l.text));
@@ -154,6 +158,8 @@ test('reference blocks copy exactly, report denied writes, and keep tasks inert'
     const list = await show(d,/^First item/);
     assert.ok(find(list,'Inner quote').x>find(list,'Outer quote').x);
     for (const task of ['☑','☐']) {
+      const marker=find(list,task);
+      assert.deepEqual([marker.w,marker.h],[10,10]);
       assert.ok(find(list,'3.').y<find(list,task).y && find(list,task).y<find(list,'4.').y);
       await tap(d,task);
       await show(d,task);

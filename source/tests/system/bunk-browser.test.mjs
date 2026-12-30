@@ -108,6 +108,9 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
   await d.wait(()=>f.events.some(e=>e.kind==='denied' && e.path==='/api/mess/media' && e.status===403),
     'synthetic MESS attachment refused');
   await f.offline();
+  // The worker can still be awaiting a request when the listener goes away.
+  // Allow that poll to fail before checking offline navigation and calendar dots.
+  await d.wait(s=>match(s,/Offline|Stale/),'offline sync poll',75000);
   await check('offline','#/bunk/contacts',/Offline|Stale/,'Akira Test');
   await d.wheel(4000);
   const list=await check('scrolled','#/bunk/contacts','Reader 23');

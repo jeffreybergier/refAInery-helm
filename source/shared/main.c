@@ -2759,7 +2759,10 @@ static void activate_control(App *app, int id)
         child->query=m->query;
         child->local=w==MAIL_ACCOUNTS ? m->rows[i].local : m->local;
         if (w==MAIL_LIST) { child->unread=m->rows[i].unread; list->notice=NULL; }
-        if (w==MAIL_ACCOUNTS) snprintf(child->query.account,sizeof child->query.account,"%s",m->rows[i].id);
+        if (w==MAIL_ACCOUNTS) {
+          strcpy(child->query.account,m->rows[i].id);
+          strcpy(child->folder_name,m->rows[i].title);
+        }
         if (w==MAIL_FOLDERS) {
           snprintf(child->folder_name,sizeof child->folder_name,"%s",m->rows[i].title);
           snprintf(child->query.folder,sizeof child->query.folder,"%s",m->rows[i].id);

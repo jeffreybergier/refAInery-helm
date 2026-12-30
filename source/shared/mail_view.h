@@ -15,11 +15,26 @@ static const char *workspace_title(const Pane *p)
   switch (p->workspace) {
     case CHAT_LIST: return chat_destinations[chat_destination(p)].title;
     case MAIL_ACCOUNTS: return "Mailboxes";
-    case MAIL_FOLDERS: return p->mail.query.account;
+    case MAIL_FOLDERS: return *p->mail.folder_name ? p->mail.folder_name : p->mail.query.account;
     case MAIL_READ: return "Message";
     case MAIL_LIST: return p->mail.folder_name;
     default: return "MESS";
   }
+}
+
+/* Both routes retain the parent projection, including acknowledgments. Never
+ * estimate a folder total from the current page of envelopes. */
+static int mail_list_unread(const Pane *parent,const RFMailQuery *q)
+{
+  const RFMailView *m=&parent->mail;
+  if (parent->workspace==MESS_MENU) {
+    for (int i=0;i<m->count;i++)
+      if (inbox_matches(&m->inboxes[i],q)) return m->inboxes[i].unread;
+  } else if (parent->workspace==MAIL_FOLDERS && !strcmp(m->query.account,q->account)) {
+    for (int i=0;i<m->count;i++)
+      if (!strcmp(m->rows[i].id,q->folder)) return m->rows[i].unread;
+  }
+  return 0;
 }
 
 static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int width, RFState state)

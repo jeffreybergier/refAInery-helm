@@ -520,6 +520,7 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q)
   cJSON_ArrayForEach(row,rows) {
     const char *id = str(row,q->kind == MAIL_ACCOUNTS ? "name" : "id");
     const char *title = str_or(row,q->kind == MAIL_LIST ? "subject" : "name");
+    if (q->kind==MAIL_ACCOUNTS && *str_or(row,"displayName")) title=str_or(row,"displayName");
     char subtitle[RF_TITLE_SIZE];
     if (q->kind == MAIL_LIST) mail_subtitle(subtitle,row);
     else if (q->kind==MAIL_ACCOUNTS) utf8_copy(subtitle,sizeof subtitle,cJSON_IsTrue(get(row,"local")) ? "local" : "remote");

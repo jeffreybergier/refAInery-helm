@@ -43,7 +43,7 @@ static void mess_inboxes(App *app,Pane *p,unsigned revision)
     RFInbox *box=&boxes[count++];
     sqlite3_snprintf(sizeof box->account,box->account,"%s",sqlite3_column_text(s,0));
     sqlite3_snprintf(sizeof box->folder,box->folder,"%s",sqlite3_column_text(s,1));
-    sqlite3_snprintf(sizeof box->title,box->title,"%!.120s Inbox",box->account);
+    sqlite3_snprintf(sizeof box->title,box->title,"%!.120s Inbox",sqlite3_column_text(s,6));
     box->unread=sqlite3_column_int(s,2);
     box->archive=sqlite3_column_int(s,3);
     box->trash=sqlite3_column_int(s,4);

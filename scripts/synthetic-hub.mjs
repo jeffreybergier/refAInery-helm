@@ -270,7 +270,7 @@ const hub = {
         {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
         {id:'f',name:'Local inbox',role:'inbox',unread:17,pages:[{key,archive:false}]}
       ].map(folder=>({pages:[],...folder}));
-      return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
+      return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',displayName:'Cached Mail',local:true,folders}]}};
     }
     if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
         input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};

@@ -203,8 +203,12 @@ int main(void)
   rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK);
   assert(count("SELECT tier FROM noc_transcripts WHERE id='old'")==1);
+  /* Older clients retained the current server revision but dropped unread totals. */
+  assert(!sqlite3_exec(db.db,"CREATE TABLE mail_state(revision TEXT PRIMARY KEY);"
+    "INSERT INTO mail_state VALUES('" KEY "')",NULL,NULL,NULL));
   RFNoc mail = {.origin="mail"};
-  assert(rf_mail_step(&mail,&db,1)>0);
+  assert(rf_mail_step(&(RFNoc){.origin="mail-again"},&db,1)>0);
+  assert(count("SELECT unread FROM mail_counts WHERE a='a' AND f='f'")==17);
   /* Seed an old envelope and the two permitted offline projections. */
   assert(!sqlite3_exec(db.db,
     "INSERT INTO mail_pages VALUES('old','a','f',0,0,1,1);"

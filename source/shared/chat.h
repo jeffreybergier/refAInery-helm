@@ -113,7 +113,7 @@ static void chat_emoji(ChatFlow *f, int index, const RFSendArt *art)
   if (f->app) {
     int loaded = art ? chat_pack(f->app, f->room, art, box) :
                        chat_image(f->app, f->room, f->event, index, box);
-    if (loaded <= 0) rf_label(&f->app->ui, "◇", box.x, box.y, 21, 1, RF_ACCENT);
+    if (loaded <= 0) rf_icon(&f->app->ui,RF_ICON_IMAGE,box.x+box.w/2,box.y+box.h/2,f->app->theme->brass);
   }
   f->used += 23;
 }
@@ -415,7 +415,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     snprintf(caption, sizeof caption, "%s%s%s%s%s",e->speaker,*e->speaker ? " · " : "", e->author, *e->context ? " · " : "", e->context);
     rf_label(&app->ui, caption, left+11, y+5, span-34, 1, e->failed ? RF_ACCENT : RF_SIGNAL);
     rf_label(&app->ui, *e->preview ? e->preview : "No additional details", left+11, y+24, span-34, 1, RF_CAPTION);
-    rf_label(&app->ui, "›", left+span-18, y+12, 15, 1, RF_ACCENT);
+    rf_icon(&app->ui,RF_ICON_NEXT,left+span-13,y+23,theme->brass);
     return;
   }
   int thinking = floor && e && !strcmp(e->card,"thinking");
@@ -426,12 +426,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
       tint.g = (3*tint.g + theme->brass.g)/4;
       tint.b = (3*tint.b + theme->brass.b)/4;
     }
-    rf_fill(app->renderer, (SDL_Rect){x, y+7, w, bottom-y-14}, tint);
-    for (int j = 0; j < 7; ++j) {
-      int inset = (int[]){6,4,3,2,1,1,0}[j];
-      rf_fill(app->renderer, (SDL_Rect){x+inset,y+j,w-2*inset,1}, tint);
-      rf_fill(app->renderer, (SDL_Rect){x+inset,bottom-1-j,w-2*inset,1}, tint);
-    }
+    rf_round_fill(&app->ui,(SDL_Rect){x,y,w,bottom-y},tint,7,0);
   }
   if (doc && !floor) doc->bubble=(SDL_Rect){x,y,w,bottom-y};
   x += 12; y += 6;
@@ -477,6 +472,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   } else if (e && !e->redacted && e->doc_state!=RF_DOC_STALE && !rc->outgoing) {
     if (!art) chat_text(&flow,"Document unavailable",20);
   } else chat_flow(&flow, e, send, text);
+  int more=0;
   if (floor) {
     if (doc) doc->bubble=(SDL_Rect){0};
     label[0] = 0;
@@ -484,19 +480,24 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     else if (e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
     if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
       size_t used = strlen(label);
-      snprintf(label+used, sizeof label-used, "%sRead more ›", used ? "   ·   " : "");
+      snprintf(label+used, sizeof label-used, "%sRead more", used ? "   ·   " : "");
+      more=1;
       if (doc) doc->bubble=(SDL_Rect){x,bottom-19,w-24,19};
     }
   } else if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
-  if (doc && !floor && flow.clipped) strcpy(label,"Read more ›");
-  else if (doc && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped)
+  if (doc && !floor && flow.clipped) { strcpy(label,"Read more"); more=1; }
+  else if (doc && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped) {
     strcpy(label,"Offline copy · Not refreshed");
+    more=0;
+  }
   if (e && !rc->outgoing && app->pane->reactions[k][0]) {
     size_t used = strlen(label);
     if (used + strlen(app->pane->reactions[k]) + 2 <= sizeof label)
       snprintf(label + used, sizeof label - used, " %s", app->pane->reactions[k]);
   }
-  rf_label(&app->ui, label, x, bottom-19, w-24, 1, send && send->status == RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION);
+  SDL_Color ink=send && send->status==RF_FAILED ? theme->brass : theme->dim;
+  if (more) rf_text_icon(&app->ui,label,x,bottom-19,w-24,12,0,ink,RF_ICON_INLINE_NEXT);
+  else rf_label(&app->ui,label,x,bottom-19,w-24,1,send && send->status==RF_FAILED ? RF_CAPTION_ALERT : RF_CAPTION);
 }
 #endif

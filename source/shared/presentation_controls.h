@@ -185,7 +185,7 @@ static void pack_sheet(App *app,RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   sheet_header(app,pass,assets ? p->picker_kind : "LINE PACKS",ELEM_PICKERCLOSE);
   if (assets) {
-    rf_header_action(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"‹ Packs",0);
+    rf_header_link(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"Packs",0,1);
     if (!picker_pack_imported(app))
       rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
   }

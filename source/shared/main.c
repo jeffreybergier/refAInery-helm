@@ -1478,7 +1478,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
      * re-queues the same durable operation for the worker's status lookup
      * before any re-dispatch (see click()). */
     if (app->networked && item->status == RF_FAILED)
-      rf_label(&app->ui, "RETRY ›", 281 + dx, y + 11, 57, 1, RF_ACCENT);
+      rf_text_icon(&app->ui,"RETRY",width-83+dx,y+11,66,13,1,theme->brass,RF_ICON_INLINE_NEXT);
     rf_label(&app->ui, item->text, 61 + dx, y + 34, 263 + extra, 2, RF_BODY);
   }
 }

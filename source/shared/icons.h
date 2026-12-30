@@ -13,33 +13,12 @@
 #include "icon_paths.h"
 #include "mail_icon_paths.h"
 #include "mail_action_paths.h"
-#include "sync_icon_paths.h"
+#include "ui_icon_paths.h"
 #include "arrows_icon_paths.h"
-#include "rec_icon_paths.h"
 #include "video_icon_paths.h"
 #include "cloud_icon_paths.h"
 #include "player_icon_paths.h"
 #include "scale_icon_paths.h"
-
-/* Original cell symbols, 24-unit grid, y up. */
-#define M(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
-#define L(x,y) {x,y,0,0,0,0,STBTT_vline,0}
-static stbtt_vertex cell_chat[] = {
-  M(3,22),L(21,22),L(24,19),L(24,8),L(21,5),L(10,5),L(3,0),L(3,5),L(0,8),L(0,19),L(3,22),
-  M(5,17),L(5,15),L(19,15),L(19,17),L(5,17),
-  M(5,12),L(5,10),L(14,10),L(14,12),L(5,12)
-};
-static stbtt_vertex cell_down[] = {
-  M(10,23),L(14,23),L(14,9),L(20,15),L(23,12),L(12,1),L(1,12),L(4,15),L(10,9),L(10,23)
-};
-static stbtt_vertex cell_check[] = {
-  M(0,11),L(3,14),L(9,8),L(21,21),L(24,18),L(9,2),L(0,11)
-};
-static stbtt_vertex arrow_north_east[] = {
-  M(10,23),L(23,23),L(23,10),L(19,10),L(19,16),L(4,1),L(1,4),L(16,19),L(10,19),L(10,23)
-};
-#undef M
-#undef L
 
 typedef struct {
   stbtt_vertex *path;
@@ -69,23 +48,37 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_DISC] = GLYPH(circle, 36, 256, 192, 512),
   [RF_ICON_HALO] = GLYPH(circle, 16, 256, 192, 512),
   [RF_ICON_SYNC] = GLYPH(arrows_rotate, 20, 256, 192, 512),
-  [RF_ICON_WARNING] = GLYPH(warning, 21, 256, 208, 516),
+  [RF_ICON_WARNING] = GLYPH(triangle_exclamation, 21, 256, 208, 516),
   [RF_ICON_CLOUD_ARROW_DOWN] = GLYPH(cloud_arrow_down, 25, 288, 192, 576),
-  [RF_ICON_STOP] = GLYPH(stop, 18, 224, 192, 448),
+  [RF_ICON_STOP] = GLYPH(octagon, 18, 256, 192, 512),
   [RF_ICON_DOT] = GLYPH(circle, 12, 256, 192, 512),
   [RF_ICON_INBOX] = GLYPH(inbox, 22, 256, 192, 512),
   [RF_ICON_DRAFTS] = GLYPH(drafts, 21, 256, 192, 512),
   [RF_ICON_SENT] = GLYPH(sent, 22, 295, 199, 558),
   [RF_ICON_ARCHIVE] = GLYPH(archive, 22, 256, 192, 512),
-  [RF_ICON_JUNK] = GLYPH(junk, 22, 256, 208, 516),
+  [RF_ICON_JUNK] = GLYPH(triangle_exclamation, 22, 256, 208, 516),
   [RF_ICON_TRASH] = GLYPH(trash, 21, 224, 200, 528),
   [RF_ICON_FOLDER] = GLYPH(folder, 20, 256, 208, 512),
-  [RF_ICON_CHAT] = {cell_chat, SDL_arraysize(cell_chat), 22, 12, 12, 24},
-  [RF_ICON_DOWN] = {cell_down, SDL_arraysize(cell_down), 20, 12, 12, 24},
-  [RF_ICON_CHECK] = {cell_check, SDL_arraysize(cell_check), 17, 12, 12, 24},
-  [RF_ICON_NORTH_EAST] = {arrow_north_east, SDL_arraysize(arrow_north_east), 9, 12, 12, 24},
-  [RF_ICON_NEWS] = {rec_news, SDL_arraysize(rec_news), 22, 12, 12, 24},
-  [RF_ICON_CLOCK] = {rec_clock, SDL_arraysize(rec_clock), 20, 12, 12, 24},
+  [RF_ICON_CHAT] = GLYPH(comment_dots, 22, 255, 191, 514),
+  [RF_ICON_DOWN] = GLYPH(arrow_down, 20, 192, 191, 515),
+  [RF_ICON_CHECK] = GLYPH(check, 17, 224, 178, 455),
+  [RF_ICON_NORTH_EAST] = GLYPH(external_link, 11, 256, 192, 512),
+  [RF_ICON_NEWS] = GLYPH(newspaper, 22, 256, 192, 512),
+  [RF_ICON_CLOCK] = GLYPH(clock, 20, 256, 192, 512),
+  [RF_ICON_CARET] = GLYPH(caret_down, 10, 160, 159, 325),
+  [RF_ICON_BOX] = GLYPH(square, 12, 224, 192, 448),
+  [RF_ICON_BOX_CHECKED] = GLYPH(square_check, 12, 224, 192, 448),
+  [RF_ICON_TASK] = GLYPH(square, 10, 224, 192, 448),
+  [RF_ICON_TASK_DONE] = GLYPH(square_check, 10, 224, 192, 448),
+  [RF_ICON_GEAR] = GLYPH(gear, 20, 256, 192, 544),
+  [RF_ICON_DOWNLOAD] = GLYPH(download, 20, 224, 208, 480),
+  [RF_ICON_PODCAST] = GLYPH(podcast, 22, 224, 192, 512),
+  [RF_ICON_RSS] = GLYPH(rss, 19, 224, 192, 448),
+  [RF_ICON_LIST] = GLYPH(list_ul, 22, 256, 192, 512),
+  [RF_ICON_IMAGE] = GLYPH(image, 16, 224, 192, 448),
+  [RF_ICON_PREVIOUS] = GLYPH(chevron, 14, 192, 192, 456),
+  [RF_ICON_INLINE_NEXT] = GLYPH(chevron, 10, 192, 192, 456),
+  [RF_ICON_RECURRING] = GLYPH(rotate_right, 12, 256, 192, 562),
   [RF_ICON_REPLY] = GLYPH(reply, 22, 255, 201, 515),
   [RF_ICON_FORWARD] = GLYPH(forward, 22, 258, 201, 515),
   [RF_ICON_OPEN_MAIL] = GLYPH(open_mail, 20, 256, 224, 512),
@@ -95,8 +88,10 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
 
 int rf_icon_size(RFIcon icon) { return glyphs[icon].points; }
 
-static SDL_Texture *bake_icon(SDL_Renderer *renderer, const Glyph *g, int pixels)
+static SDL_Texture *bake_icon(SDL_Renderer *renderer,RFIcon icon,int pixels)
 {
+  const Glyph *g=&glyphs[icon];
+  int mirror=icon==RF_ICON_BACK || icon==RF_ICON_PREVIOUS;
   unsigned char *alpha = SDL_calloc((size_t)pixels, (size_t)pixels);
   if (!alpha) return NULL;
   stbtt__bitmap bitmap = { pixels, pixels, pixels, alpha };
@@ -109,7 +104,9 @@ static SDL_Texture *bake_icon(SDL_Renderer *renderer, const Glyph *g, int pixels
   if (mask) {
     for (int y = 0; y < pixels; ++y) {
       Uint32 *row = (Uint32 *)((Uint8 *)mask->pixels + y * mask->pitch);
-      for (int x = 0; x < pixels; ++x) row[x] = ((Uint32)alpha[y*pixels + x] << 24) | 0xffffff;
+      /* Flip at native resolution, before SDL can resample to logical points. */
+      for (int x = 0; x < pixels; ++x)
+        row[mirror ? pixels-1-x : x] = ((Uint32)alpha[y*pixels + x] << 24) | 0xffffff;
     }
     texture = SDL_CreateTextureFromSurface(renderer, mask);
     SDL_FreeSurface(mask);
@@ -121,18 +118,15 @@ static SDL_Texture *bake_icon(SDL_Renderer *renderer, const Glyph *g, int pixels
 static void draw_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink,
                       int side, SDL_Texture **cache)
 {
-  const Glyph *g = &glyphs[icon];
   if (!cache[icon]) {
     int pixels = (int)(side * SDL_min(ui->scale, 4.f) + .5f);
-    cache[icon] = bake_icon(ui->renderer, g, pixels);
+    cache[icon] = bake_icon(ui->renderer,icon,pixels);
     if (!cache[icon]) return;
   }
   SDL_Rect dst = {x - side/2, y - side/2, side, side};
   SDL_SetTextureColorMod(cache[icon], ink.r, ink.g, ink.b);
   if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255-ui->texture_fade);
-  if (icon == RF_ICON_BACK)
-    SDL_RenderCopyEx(ui->renderer, cache[icon], NULL, &dst, 0, NULL, SDL_FLIP_HORIZONTAL);
-  else SDL_RenderCopy(ui->renderer, cache[icon], NULL, &dst);
+  SDL_RenderCopy(ui->renderer, cache[icon], NULL, &dst);
   if (ui->texture_fade) SDL_SetTextureAlphaMod(cache[icon],255);
 }
 

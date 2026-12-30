@@ -98,7 +98,19 @@ static void check_collections(App *a)
   assert(count_edge(a,5,1)==edge); /* 0 unread */
   assert(count_edge(a,6,0)==edge);
   rec_window(&a->store,v,"",8,RF_PAGE_MAX);
-  assert(count_edge(a,8,0)==edge);
+  assert(count_edge(a,8,0)==edge && a->ui.icons[RF_ICON_RSS]);
+  /* The same roles in a podcast collection must not inherit news artwork. */
+  v->podcast=1;
+  RFRecRole saved=v->rows[0].role;
+  const RFRecRole roles[]={REC_FEED,REC_ALL,REC_DOWNLOADED,REC_SETTINGS};
+  const RFIcon expected[]={RF_ICON_PODCAST,RF_ICON_LIST,RF_ICON_DOWNLOAD,RF_ICON_GEAR};
+  for (size_t i=0;i<SDL_arraysize(roles);++i) {
+    v->rows[0].role=roles[i];
+    rec_draw(a,a->pane,8,0,0,360,RF_STATE_NORMAL);
+    assert(a->ui.icons[expected[i]]);
+  }
+  v->rows[0].role=saved;
+  v->podcast=0;
   rf_ui_purge(&a->ui);
 }
 

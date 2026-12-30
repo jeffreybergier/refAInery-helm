@@ -9,7 +9,7 @@ static void check_task_markers(App *a)
   SDL_Renderer *renderer=a->renderer;
   const RFTheme *theme=a->theme;
   int cold_boxes=0;
-  for (int width=320;width<=440;width+=120) for (int scale=1;scale<=2;scale++) {
+  for (int width=320;width<=440;width+=120) for (int scale=1;scale<=4;scale++) {
     RFMarkdown d={0};
     CHECK(rf_markdown(&d,body,width) && d.nblocks==6 && d.rows==8);
     CHECK(!strcmp(rf_md_copy(&d,0),"Checked ☑\n\nSecond paragraph."));
@@ -54,29 +54,36 @@ static void check_task_markers(App *a)
         /* Identical square bounds, stroke color, empty vs. checked interior,
          * and no stray ink in the gutter when the text cache is cold. */
         int left=(20+indent-3-10)*scale,top=(12+row*RF_MD_LINE+7)*scale;
-        int inner=0,edge=0,outside=0;
+        int inner=0,edge=0,outside=0,partial=0,cutout=0;
         for (int y=(12+row*RF_MD_LINE)*scale;y<(12+(row+1)*RF_MD_LINE)*scale;y++) {
           const Uint32 *p=(const Uint32 *)((Uint8 *)s->pixels+y*s->pitch);
           for (int x=0;x<(20+indent)*scale;x++) {
             int dx=x-left,dy=y-top,side=10*scale;
             if (dx<0 || dx>=side || dy<0 || dy>=side) outside+=p[x]!=background;
-            else if (dx<scale || dx>=side-scale || dy<scale || dy>=side-scale) edge+=p[x]==brass;
-            else inner+=p[x]==brass;
+            else {
+              partial+=p[x]!=background && p[x]!=brass;
+              if (dx<scale || dx>=side-scale || dy<scale || dy>=side-scale) edge+=p[x]==brass;
+              else if (dx>=2*scale && dx<8*scale && dy>=2*scale && dy<8*scale) {
+                inner+=p[x]==brass;
+                cutout+=p[x]!=brass;
+              }
+            }
           }
         }
-        int ok=!outside && edge==36*scale*scale && (i==1 ? inner==0 : inner>=8*scale*scale);
+        int ok=!outside && partial && edge>=20*scale*scale && (i==1 ? inner==0 : inner>=5*scale*scale && cutout>=5*scale*scale);
         if (!ok) fprintf(stderr,"task marker: %dpx %dx palette=%d item=%d edge=%d inner=%d outside=%d\n",
           width,scale,palette,i,edge,inner,outside);
         cold_boxes+=ok;
       }
     }
+    rf_ui_purge(&a->ui);
     SDL_DestroyRenderer(a->renderer);
     SDL_FreeSurface(s);
     rf_markdown_clear(&d);
   }
   a->renderer=renderer;
   a->theme=theme;
-  CHECK(cold_boxes==24);
+  CHECK(cold_boxes==48);
 
   /* Keep the old minimum gutter even when the depth-based indent is capped. */
   RFMarkdown narrow={0};

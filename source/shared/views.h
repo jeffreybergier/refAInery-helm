@@ -235,8 +235,15 @@ static void draw_pane(App *app)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     RFListView shown;
-    rf_list_bar(list_presented(app,&shown), &model, app->renderer, theme, list_top(app),
-                app->width, list_height(app));
+    const RFListView *list=list_presented(app,&shown);
+    SDL_Rect bar=rf_list_bar(list,&model,list_top(app),app->width,list_height(app));
+    if (bar.h) {
+      SDL_Color tint=theme->ink;
+      tint.a=(Uint8)list->bar;
+      SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
+      rf_round_fill(&app->ui,bar,tint,bar.w/2,0);
+      SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
+    }
   }
   Pane *p=app->pane;
 #ifdef RF_NOC_CLIENT

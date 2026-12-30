@@ -13,7 +13,6 @@ extern const RFTheme rf_after_hours;
 extern const RFTheme rf_cleanroom;
 
 void rf_fill(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color);
-void rf_round_fill(SDL_Renderer *renderer,SDL_Rect box,SDL_Color color,int radius,int square_bottom);
 void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme,
               RFState state);
 void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color color,
@@ -26,6 +25,10 @@ typedef struct {
   const RFTheme *theme;
   Uint32 phase[RF_ROOM_COUNT];
   unsigned ready;
+  int density, requested_density;
+  SDL_Texture *zoom;
+  int zoom_room;
+  Uint32 zoom_phase;
 } RFFactory;
 void rf_factory_clear(RFFactory *factory);
 void rf_factory_draw(RFFactory *factory, SDL_Renderer *renderer, const RFTheme *theme,

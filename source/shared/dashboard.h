@@ -1,6 +1,5 @@
 #ifndef RF_DASHBOARD_H
 #define RF_DASHBOARD_H
-#include <SDL2_gfxPrimitives.h>
 
 /* The same logical coordinates drive rendering, tapping, and scroll extent. */
 static int stats_top(const Pane *p) { return NAV_BAR_H+(p->stats_ready && p->stats.combined ? 48 : 6); }
@@ -97,24 +96,19 @@ static void token_plot(App *app, const RFSummary *s, int y)
 {
   if (y > app->height || y+150 < stats_top(app->pane)) return;
   const RFTheme *t = app->theme;
-  SDL_Color colors[] = {t->signal,t->brass,{130,170,229,255},{206,147,201,255}};
+  SDL_Color colors[] = {t->signal,t->brass,{130,170,229,255},{206,147,201,255},t->edge};
   const char *names[] = {"Input", "Output", "Cache read", "Cache write"};
   double total = 0, used = 0;
   int partial = 0;
   for (int i=0;i<4;++i) { total += fmax(0,s->tokens[i]); partial |= s->tokens[i] >= 0 && s->partial[i]; }
   stats_label(app,"TOKEN MIX",20,y,150,RF_ACCENT);
   int cx = 76, cy = y+82;
-  filledCircleRGBA(app->renderer,cx,cy,51,t->edge.r,t->edge.g,t->edge.b,255);
+  double ends[4];
   for (int i=0;i<4;++i) {
     SDL_Color c = colors[i];
     double amount = s->tokens[i];
-    if (amount > 0) {
-      int from = (int)round(360*used/total);
-      used += amount;
-      int to = (int)round(360*used/total);
-      if (to-from == 360) filledCircleRGBA(app->renderer,cx,cy,51,c.r,c.g,c.b,255);
-      else if (to>from) filledPieRGBA(app->renderer,cx,cy,51,from-90,to-90,c.r,c.g,c.b,255);
-    }
+    used+=fmax(0,amount);
+    ends[i]=total>0 ? used/total : 0;
     int row = y+31+i*26;
     rf_fill(app->renderer,(SDL_Rect){144,row+4,9,9},c);
     stats_label(app,names[i],160,row,83,RF_CAPTION);
@@ -122,7 +116,7 @@ static void token_plot(App *app, const RFSummary *s, int y)
     if (amount >= 0) snprintf(text,sizeof text,"%.0f%s",amount,s->partial[i] ? "*" : "");
     stats_label(app,text,241,row,app->width-251,RF_DETAIL);
   }
-  filledCircleRGBA(app->renderer,cx,cy,34,t->soot.r,t->soot.g,t->soot.b,255);
+  rf_token_ring(&app->ui,cx,cy,ends,colors);
   char sum[32] = "—";
   if (total >= 1000000) snprintf(sum,sizeof sum,"%.1fM",total/1000000);
   else if (total >= 1000) snprintf(sum,sizeof sum,"%.1fk",total/1000);

@@ -24,17 +24,6 @@ void rf_fill(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color value)
   (void)SDL_RenderFillRect(renderer, &rect);
 }
 
-void rf_round_fill(SDL_Renderer *renderer,SDL_Rect b,SDL_Color c,int radius,int square_bottom)
-{
-  int bottom=square_bottom ? 0 : radius;
-  rf_fill(renderer,(SDL_Rect){b.x,b.y+radius,b.w,b.h-radius-bottom},c);
-  for (int y=0;y<radius;++y) {
-    int dx=radius-(int)SDL_sqrt((double)radius*radius-(radius-y-.5)*(radius-y-.5));
-    rf_fill(renderer,(SDL_Rect){b.x+dx,b.y+y,b.w-2*dx,1},c);
-    if (bottom) rf_fill(renderer,(SDL_Rect){b.x+dx,b.y+b.h-y-1,b.w-2*dx,1},c);
-  }
-}
-
 void rf_plate(SDL_Renderer *renderer, SDL_Rect rect, const RFTheme *theme, RFState state)
 {
   rf_fill(renderer, rect, state == RF_STATE_NORMAL ? theme->plate : theme->edge);
@@ -51,10 +40,10 @@ void rf_ring(SDL_Renderer *renderer, SDL_Rect rect, SDL_Color tint, Uint8 alpha)
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 }
 
-/* Project all rooms into a single, bounded 2x atlas on the UI thread. The
- * camera uses ordinary texture copies even on SDL 2.0.3. No geometry or
- * graphics context is shared with the network worker. */
-enum { ROOM_W = 720, ROOM_H = 460 };
+/* The UI-thread brush projects a 360 x 230 point scene into the current
+ * atlas or the single frozen zoom frame. Keep 2x oversampling for small cards. */
+enum { ROOM_W = 360, ROOM_H = 230, MAX_DENSITY = 4 };
+static int density, smooth_edges;
 typedef Uint32 Color;
 typedef struct { Color ink,accent,deck,wall,deep,metal,trim,glass,lamp; } Materials;
 static Materials p;
@@ -67,16 +56,16 @@ static Color mix(Color a, Color b, double t)
     out |= (Color)(((a>>i)&255)*(1-t)+((b>>i)&255)*t+.5)<<i;
   return out;
 }
-static Sint16 sx(double x) { return (Sint16)(ROOM_W/2 + (cleanroom ? -2 : 2)*(x-96)); }
-static Sint16 sy(double y) { return (Sint16)(base_y + 242 + 2*y); }
+static Sint16 sx(double x) { return (Sint16)(density*(ROOM_W/2 + (cleanroom ? 96-x : x-96))); }
+static Sint16 sy(double y) { return (Sint16)(base_y + density*(121+y)); }
 #define RGB_OF(k) (Uint8)((k)>>16), (Uint8)((k)>>8), (Uint8)(k)
 static void line(double x, double y, double u, double v, double w, Color k)
 {
-  thickLineRGBA(brush,sx(x),sy(y),sx(u),sy(v),(Uint8)(2*w),RGB_OF(k),255);
+  thickLineRGBA(brush,sx(x),sy(y),sx(u),sy(v),(Uint8)SDL_max(1,(int)(density*w)),RGB_OF(k),255);
 }
 static void dot(double x, double y, double r, Color k)
 {
-  filledCircleRGBA(brush,sx(x),sy(y),(Sint16)(2*r),RGB_OF(k),255);
+  filledCircleRGBA(brush,sx(x),sy(y),(Sint16)(density*r),RGB_OF(k),255);
 }
 #include "rooms.h"
 static void face(Point a, Point b, Point d, Point e, Color k)
@@ -84,10 +73,13 @@ static void face(Point a, Point b, Point d, Point e, Color k)
   Sint16 x[] = {sx(a.x),sx(b.x),sx(d.x),sx(e.x)};
   Sint16 y[] = {sy(a.y),sy(b.y),sy(d.y),sy(e.y)};
   filledPolygonRGBA(brush,x,y,4,RGB_OF(k),255);
+  /* SDL_gfx antialiased outlines issue individual pixel draws. Pay that
+   * cost for static layers, never for every face on every animation tick. */
+  if (smooth_edges) aapolygonRGBA(brush,x,y,4,RGB_OF(k),255);
 }
 static void oval(Point a, double rx, double ry, Color k, double opacity)
 {
-  filledEllipseRGBA(brush,sx(a.x),sy(a.y),(Sint16)(2*rx),(Sint16)(2*ry),RGB_OF(k),(Uint8)(255*opacity));
+  filledEllipseRGBA(brush,sx(a.x),sy(a.y),(Sint16)(density*rx),(Sint16)(density*ry),RGB_OF(k),(Uint8)(255*opacity));
 }
 static void glow(Point a, double r)
 {
@@ -97,6 +89,7 @@ static void glow(Point a, double r)
 
 void rf_factory_clear(RFFactory *f)
 {
+  if (f->zoom) SDL_DestroyTexture(f->zoom);
   if (f->texture) SDL_DestroyTexture(f->texture);
   if (f->brush) SDL_DestroyRenderer(f->brush);
   if (f->surface) SDL_FreeSurface(f->surface);
@@ -104,9 +97,9 @@ void rf_factory_clear(RFFactory *f)
   *f = (RFFactory){0};
 }
 
-static SDL_Surface *factory_surface(int height)
+static SDL_Surface *factory_surface(int width,int height)
 {
-  SDL_Surface *surface = SDL_CreateRGBSurface(0,ROOM_W,height,32,0xff0000,0xff00,0xff,0xff000000);
+  SDL_Surface *surface = SDL_CreateRGBSurface(0,width,height,32,0xff0000,0xff00,0xff,0xff000000);
   if (surface && SDL_SetSurfaceBlendMode(surface,SDL_BLENDMODE_NONE)) {
     SDL_FreeSurface(surface);
     return NULL;
@@ -135,7 +128,7 @@ static int factory_seams(RFFactory *f, SDL_Color soot)
 {
   Uint32 pixel = SDL_MapRGBA(f->surface->format,soot.r,soot.g,soot.b,soot.a);
   for (int room=1;room<RF_ROOM_COUNT;room++) {
-    SDL_Rect seam = {0,room*ROOM_H-1,ROOM_W,2};
+    SDL_Rect seam = {0,room*f->shell->h-1,f->shell->w,2};
     if (SDL_FillRect(f->surface,&seam,pixel) || factory_upload(f,seam)) return 0;
   }
   return 1;
@@ -143,28 +136,33 @@ static int factory_seams(RFFactory *f, SDL_Color soot)
 
 /* All rooms share the same static shell. Bake it in the first atlas slot
  * before publishing any rooms for this theme, then reuse that backdrop. */
-static int factory_prepare(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme)
+static int factory_prepare(RFFactory *f,SDL_Renderer *renderer,const RFTheme *theme,int requested)
 {
-  if (f->theme == theme) return 1;
-  if (!f->texture) {
-    f->shell = factory_surface(ROOM_H);
-    f->surface = factory_surface(ROOM_H*RF_ROOM_COUNT);
-    if (f->surface) f->brush = SDL_CreateSoftwareRenderer(f->surface);
-    /* SDL 2.0.3 can upload the whole texture when unlocking a streaming
-     * fallback format. We use rect updates and need no lock/shadow buffer. */
-    if (f->brush) f->texture = SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-                                                 SDL_TEXTUREACCESS_STATIC,ROOM_W,ROOM_H*RF_ROOM_COUNT);
+  if (f->requested_density!=requested) rf_factory_clear(f);
+  if (f->theme==theme && f->shell && f->texture) return 1;
+  if (f->zoom) { SDL_DestroyTexture(f->zoom); f->zoom=NULL; }
+  /* Fall back on limited GLES texture sizes or allocation failure. Remember
+   * the request so a 2048px device doesn't retry on every frame. */
+  for (int d=requested;!f->texture && d>=2;d--) {
+    int w=ROOM_W*d,h=ROOM_H*d;
+    f->texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h*RF_ROOM_COUNT);
+    if (!f->texture) continue;
+    f->shell=factory_surface(w,h);
+    f->surface=factory_surface(w,h*RF_ROOM_COUNT);
+    if (f->surface) f->brush=SDL_CreateSoftwareRenderer(f->surface);
+    if (!f->shell || !f->brush) { rf_factory_clear(f); continue; }
+    f->density=d;
+    f->requested_density=requested;
   }
-  if (!f->surface || !f->brush || !f->texture || !f->shell) {
-    rf_factory_clear(f);
-    return 0;
-  }
-  SDL_Rect frame = {0,0,ROOM_W,ROOM_H};
+  if (!f->texture || !f->shell) return 0;
+  density=f->density;
+  SDL_Rect frame = {0,0,f->shell->w,f->shell->h};
   factory_materials(theme);
   brush = f->brush;
   base_y = 0;
   SDL_SetRenderDrawBlendMode(brush,SDL_BLENDMODE_NONE);
   rf_fill(brush,frame,theme->soot);
+  smooth_edges=1;
   shell();
   SDL_RenderPresent(brush);
   brush = NULL;
@@ -178,6 +176,16 @@ static int factory_prepare(RFFactory *f, SDL_Renderer *renderer, const RFTheme *
   return 1;
 }
 
+static void furnishings(int room,Uint32 phase,int ready)
+{
+  clock_s = rf_motion_factory_seconds(phase);
+  if (!cleanroom) wall_wheel(room);
+  if (room==RF_ROOM_MESS) hall();
+  else if (room==RF_ROOM_FLOOR) floor_room();
+  else if (room==RF_ROOM_REC) recreation_room();
+  else if (!ready) bunk_room();
+}
+
 static int factory_paint(RFFactory *f, int room, Uint32 phase)
 {
   unsigned bit = 1u << room;
@@ -185,38 +193,35 @@ static int factory_paint(RFFactory *f, int room, Uint32 phase)
   if (ready && (f->phase[room] == phase || (room == RF_ROOM_BUNK && f->theme == &rf_cleanroom))) return 1;
   factory_materials(f->theme);
 
-  SDL_Rect patch = {0,0,ROOM_W,ROOM_H};
+  density=f->density;
+  SDL_Rect patch = {0,0,f->shell->w,f->shell->h};
   base_y = 0;
   if (ready && room == RF_ROOM_BUNK) {
     /* Nothing in the bunk furnishings reaches the wheel on the left wall.
      * Restore and upload just the wheel's footprint, not the beds again. */
     Point hub = wall_wheel_center();
-    int r = 2*(WALL_WHEEL_RADIUS+2);
+    int r = density*(WALL_WHEEL_RADIUS+2);
     patch = (SDL_Rect){sx(hub.x)-r,sy(hub.y)-r,2*r+1,2*r+1};
   } else if (ready) {
-    /* Conservative motion bounds in 720x460 artwork coordinates. The
+    /* Conservative motion bounds in logical artwork coordinates. The
      * hall lights/plants and REC lamp/steam/plant stay inside the middle
      * band, including the wall wheel. FLOOR's smoke reaches higher than
      * the Cleanroom conveyor and arm. Keep full rows (no GLES repacking). */
-    int top = room==RF_ROOM_FLOOR ? (cleanroom ? 152 : 24) : 56;
-    int end = room==RF_ROOM_FLOOR ? 384 : 376;
-    patch.y = top;
-    patch.h = end-top;
+    int top = room==RF_ROOM_FLOOR ? (cleanroom ? 76 : 12) : 28;
+    int end = room==RF_ROOM_FLOOR ? 192 : 188;
+    patch.y = top*density;
+    patch.h = (end-top)*density;
   }
-  SDL_Rect dst = {patch.x,room*ROOM_H+patch.y,patch.w,patch.h};
+  SDL_Rect dst = {patch.x,room*f->shell->h+patch.y,patch.w,patch.h};
   /* SDL's software renderer may defer its clip reset until the next draw.
    * A direct blit uses the surface clip immediately and shrinks dst in place. */
   SDL_SetClipRect(f->surface,NULL);
   if (SDL_BlitSurface(f->shell,&patch,f->surface,&dst)) return 0;
   brush = f->brush;
-  base_y = room*ROOM_H;
+  base_y = room*f->shell->h;
   SDL_RenderSetClipRect(brush,&dst);
-  clock_s = rf_motion_factory_seconds(phase);
-  if (!cleanroom) wall_wheel(room);
-  if (room==RF_ROOM_MESS) hall();
-  else if (room==RF_ROOM_FLOOR) floor_room();
-  else if (room==RF_ROOM_REC) recreation_room();
-  else if (!ready) bunk_room();
+  smooth_edges=room==RF_ROOM_BUNK;
+  furnishings(room,phase,ready);
   SDL_RenderSetClipRect(brush,NULL);
   SDL_RenderPresent(brush);
   brush = NULL;
@@ -229,12 +234,54 @@ static int factory_paint(RFFactory *f, int room, Uint32 phase)
   return 1;
 }
 
+/* Reproject just the selected room once, not a new atlas for each zoom
+ * step. The live atlas and its cached animation phases remain untouched. */
+static SDL_Texture *zoom_frame(RFFactory *f,SDL_Renderer *renderer,int room)
+{
+  if (f->zoom && f->zoom_room==room && f->zoom_phase==f->phase[room]) return f->zoom;
+  if (f->zoom) { SDL_DestroyTexture(f->zoom); f->zoom=NULL; }
+  SDL_Surface *s=factory_surface(ROOM_W*MAX_DENSITY,ROOM_H*MAX_DENSITY);
+  if (!s) return NULL;
+  brush=SDL_CreateSoftwareRenderer(s);
+  if (brush) {
+    density=MAX_DENSITY;
+    base_y=0;
+    factory_materials(f->theme);
+    smooth_edges=1;
+    rf_fill(brush,(SDL_Rect){0,0,s->w,s->h},f->theme->soot);
+    shell();
+    furnishings(room,f->phase[room],0);
+    SDL_RenderPresent(brush);
+    SDL_DestroyRenderer(brush);
+    brush=NULL;
+    f->zoom=SDL_CreateTextureFromSurface(renderer,s);
+    if (f->zoom) SDL_SetTextureBlendMode(f->zoom,SDL_BLENDMODE_NONE);
+    f->zoom_room=room;
+    f->zoom_phase=f->phase[room];
+  }
+  SDL_FreeSurface(s);
+  return f->zoom;
+}
+
 static void factory_draw(RFFactory *f, SDL_Renderer *renderer, const RFTheme *theme,
                          int room, SDL_Rect dest, Uint32 phase, int snapshot)
 {
-  if (room<0 || room>=RF_ROOM_COUNT || !factory_prepare(f,renderer,theme)) return;
+  float sx,sy;
+  SDL_RenderGetScale(renderer,&sx,&sy);
+  float scale=SDL_max(sx,sy);
+  /* Small cards usually fit the 2x atlas even on a 3x phone. Grow only
+   * for the largest live card; hover and zoom must not thrash the cache. */
+  int limit=SDL_max(2,SDL_min(MAX_DENSITY,(int)ceil(scale)));
+  int needed=snapshot ? 2 : (int)ceil(dest.w*scale/ROOM_W);
+  int requested=SDL_min(limit,SDL_max(2,SDL_max(needed,f->requested_density)));
+  if (room<0 || room>=RF_ROOM_COUNT || !factory_prepare(f,renderer,theme,requested)) return;
   if ((!snapshot || !(f->ready & (1u << room))) && !factory_paint(f,room,phase)) return;
-  SDL_Rect src = {0,room*ROOM_H,ROOM_W,ROOM_H};
+  if (snapshot && f->density<MAX_DENSITY && dest.w*scale>f->shell->w && zoom_frame(f,renderer,room)) {
+    SDL_RenderCopy(renderer,f->zoom,NULL,&dest);
+    return;
+  }
+  if (!snapshot && f->zoom) { SDL_DestroyTexture(f->zoom); f->zoom=NULL; }
+  SDL_Rect src = {0,room*f->shell->h,f->shell->w,f->shell->h};
   SDL_RenderCopy(renderer,f->texture,&src,&dest);
 }
 

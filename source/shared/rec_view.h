@@ -301,9 +301,9 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     if (p->workspace==REC_SOURCES) {
       static const RFIcon icons[]={
         [REC_ALL]=RF_ICON_NEWS, [REC_UNREAD]=RF_ICON_DOT, [REC_HISTORY]=RF_ICON_CLOCK,
-        [REC_FOLDER]=RF_ICON_FOLDER, [REC_FEED]=RF_ICON_NEWS, [REC_UP_NEXT]=RF_ICON_NEXT,
-        [REC_PROGRESS]=RF_ICON_CLOCK, [REC_DOWNLOADED]=RF_ICON_DOWN, [REC_PLAYED]=RF_ICON_CHECK,
-        [REC_SETTINGS]=RF_ICON_SYNC
+        [REC_FOLDER]=RF_ICON_FOLDER, [REC_FEED]=RF_ICON_RSS, [REC_UP_NEXT]=RF_ICON_NEXT,
+        [REC_PROGRESS]=RF_ICON_CLOCK, [REC_DOWNLOADED]=RF_ICON_DOWNLOAD, [REC_PLAYED]=RF_ICON_CHECK,
+        [REC_SETTINGS]=RF_ICON_GEAR
       };
       snprintf(count,sizeof count,"%d",r->unread);
       cell.value=r->role==REC_SETTINGS ? NULL : count;
@@ -311,6 +311,8 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
       cell.subtitle_tone=CELL_ALERT;
       cell.image=CELL_SYMBOL;
       cell.icon=icons[r->role];
+      if (v->podcast && r->role==REC_FEED) cell.icon=RF_ICON_PODCAST;
+      if (v->podcast && r->role==REC_ALL) cell.icon=RF_ICON_LIST;
       cell.emphasized=r->role!=REC_FEED;
       cell.muted_icon=!cell.emphasized;
       cell.divider=r->divider;

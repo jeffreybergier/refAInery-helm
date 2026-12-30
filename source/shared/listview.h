@@ -65,10 +65,8 @@ int rf_list_bar_tick(RFListView *view, int active, unsigned now);
 void rf_list_draw(const RFListView *view, const RFListModel *model,
                   SDL_Renderer *renderer, const RFTheme *theme, int top,
                   int width, int area, int dx, int anim, double exitp);
-/* The iOS-style indicator pill; two fill rects, nothing drawn when idle. */
-void rf_list_bar(const RFListView *view, const RFListModel *model,
-                 SDL_Renderer *renderer, const RFTheme *theme, int top,
-                 int width, int area);
+/* Indicator geometry, empty when idle. */
+SDL_Rect rf_list_bar(const RFListView *view,const RFListModel *model,int top,int width,int area);
 /* Display row under y inside the content band, or -1. */
 int rf_list_row_at(const RFListView *view, const RFListModel *model, int top,
                    int y, int area);

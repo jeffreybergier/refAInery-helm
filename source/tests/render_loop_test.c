@@ -377,6 +377,46 @@ int main(int argc, char **argv)
     return 0;
   }
   check_sliding_layer(app);
+  /* Logical-point stair steps have no intermediate shades. Exercise the
+   * actual control paint path with text disabled at each backing scale. */
+  for (int scale=1;scale<=4;scale++) {
+    CHECK(!SDL_RenderSetScale(app->renderer,scale,scale));
+    rf_ui_begin(&app->ui,app->renderer,app->theme,0,0);
+    for (int shape=0;shape<3;shape++) {
+      const RFTheme *t=app->theme;
+      rf_fill(app->renderer,(SDL_Rect){0,0,40,40},t->soot);
+      if (shape==2) rf_round_fill(&app->ui,(SDL_Rect){4,4,32,32},t->plate,7,0);
+      else rf_control(&(RFControls){.paint=&app->ui},(RFControl){.id=1,.title="",
+        .frame={0,0,40,40},.style=shape ? RF_CHECKBOX : RF_SELECTOR,.selected=shape});
+      SDL_Color pixels[160][160];
+      SDL_Rect area={0,0,40*scale,40*scale};
+      CHECK(!SDL_RenderReadPixels(app->renderer,&area,SDL_PIXELFORMAT_RGBA32,pixels,sizeof pixels[0]));
+      int mixed=0;
+      for (int y=0;y<area.h;y++) for (int x=0;x<area.w;x++) {
+        Uint8 v=pixels[y][x].r;
+        mixed+=v!=t->plate.r && v!=t->edge.r && v!=t->soot.r && v!=t->dark.r && v!=t->signal.r && v!=t->brass.r;
+      }
+      CHECK(mixed>0);
+    }
+    /* Back and forward must stay equally sharp. SDL's software CopyEx
+     * can shrink to logical size before flipping and stretching back. */
+    rf_fill(app->renderer,(SDL_Rect){0,0,32,16},app->theme->soot);
+    rf_icon(&app->ui,RF_ICON_PREVIOUS,8,8,app->theme->ink);
+    rf_icon(&app->ui,RF_ICON_NEXT,24,8,app->theme->ink);
+    SDL_Rect pair={0,0,32*scale,16*scale};
+    Uint32 pair_pixels[64][128];
+    CHECK(!SDL_RenderReadPixels(app->renderer,&pair,SDL_PIXELFORMAT_ARGB8888,pair_pixels,sizeof pair_pixels[0]));
+    for (int y=0;y<pair.h;y++) for (int x=0;x<pair.w/2;x++)
+      CHECK(pair_pixels[y][x]==pair_pixels[y][pair.w-1-x]);
+    rf_progress_circle(&app->ui,24,24,13,.5,0);
+    int side;
+    CHECK(!SDL_QueryTexture(app->ui.progress_circle,NULL,NULL,&side,NULL) && side>=26*scale);
+    const SDL_Color slices[]={app->theme->ink,app->theme->signal,app->theme->ink,app->theme->signal,app->theme->edge};
+    rf_token_ring(&app->ui,51,51,(double[]){.25,.5,.75,1},slices);
+    CHECK(!SDL_QueryTexture(app->ui.donut,NULL,NULL,&side,NULL) && side==102*scale);
+  }
+  CHECK(!SDL_RenderSetScale(app->renderer,1,1));
+  rf_ui_purge(&app->ui);
   /* A mixed label must not reuse a differently colored text texture. */
   rf_ui_begin(&app->ui, app->renderer, app->theme, 0, 3);
   rf_label(&app->ui, "Hi 😆", 0, 0, 120, 1, RF_BODY);

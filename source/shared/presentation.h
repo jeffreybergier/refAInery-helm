@@ -83,7 +83,7 @@ static SDL_Rect picker_row_box(const App *app,int i)
 /* Small corner cuts, matching the two HELM palettes. */
 static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
 {
-  rf_round_fill(app->renderer,b,app->theme->plate,radius,square_bottom);
+  rf_round_fill(&app->ui,b,app->theme->plate,radius,square_bottom);
 }
 
 /* One navigation bar geometry for stack screens and modal readers. */

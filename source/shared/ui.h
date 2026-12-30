@@ -29,7 +29,9 @@ typedef enum {
   RF_ICON_NEWS, RF_ICON_CLOCK, RF_ICON_CHAT, RF_ICON_DOWN, RF_ICON_CHECK, RF_ICON_VIDEO_SLASH,
   RF_ICON_HEADPHONES, RF_ICON_BACKWARD_FAST, RF_ICON_FORWARD_FAST, RF_ICON_PLAY,
   RF_ICON_PAUSE, RF_ICON_ROTATE_LEFT, RF_ICON_ROTATE_RIGHT, RF_ICON_SCALE_FILL, RF_ICON_SCALE_FIT,
-  RF_ICON_CLOUD_ARROW_DOWN, RF_ICON_NORTH_EAST, RF_ICON_COUNT
+  RF_ICON_CLOUD_ARROW_DOWN, RF_ICON_NORTH_EAST, RF_ICON_CARET, RF_ICON_BOX, RF_ICON_BOX_CHECKED,
+  RF_ICON_TASK, RF_ICON_TASK_DONE, RF_ICON_GEAR, RF_ICON_DOWNLOAD, RF_ICON_PODCAST, RF_ICON_RSS,
+  RF_ICON_LIST, RF_ICON_IMAGE, RF_ICON_PREVIOUS, RF_ICON_INLINE_NEXT, RF_ICON_RECURRING, RF_ICON_COUNT
 } RFIcon;
 
 /* Zero-initialize once per renderer. Purge before destroying the renderer. */
@@ -38,6 +40,10 @@ typedef struct {
   const RFTheme *theme;
   RFInk cache[RF_INK_SLOTS];
   SDL_Texture *icons[RF_ICON_COUNT], *empty_icons[RF_ICON_COUNT], *progress_circle;
+  SDL_Texture *circles[65]; /* Exact logical diameter, shared with rounded corners. */
+  SDL_Texture *donut;
+  double donut_ends[4];
+  SDL_Color donut_colors[5];
   size_t ink_bytes;
   float scale;
   unsigned frame, misses;
@@ -52,6 +58,10 @@ void rf_ui_purge(RFUIContext *ui);
 void rf_progress_circle(RFUIContext *,int x,int y,int radius,double progress,Uint32 now);
 int rf_icon_size(RFIcon icon);
 void rf_icon(RFUIContext *ui, RFIcon icon, int x, int y, SDL_Color ink);
+void rf_circle(RFUIContext *ui,int x,int y,int diameter,SDL_Color color);
+void rf_round_fill(RFUIContext *ui,SDL_Rect box,SDL_Color color,int radius,int square_bottom);
+void rf_token_ring(RFUIContext *ui,int x,int y,const double ends[4],const SDL_Color colors[5]);
+void rf_text_icon(RFUIContext *ui,const char *label,int x,int y,int width,int size,int bold,SDL_Color ink,RFIcon icon);
 typedef enum {
   RF_LARGE_TITLE, RF_NAV_TITLE, RF_PANEL_TITLE, RF_CARD_SMALL, RF_ROW_TITLE, RF_HEADLINE,
   RF_DETAIL_TITLE, RF_BODY, RF_BODY_MUTED, RF_NOTE, RF_NOTE_MUTED, RF_DETAIL,
@@ -90,6 +100,7 @@ void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text);
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message);
 void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
+void rf_header_link(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled,int back);
 void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled);
 void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
                   int size, int lines, int bold, SDL_Color color);

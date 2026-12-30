@@ -121,7 +121,7 @@ static stbtt_vertex fa_archive[] = {
 };
 
 /* U+F071 */
-static stbtt_vertex fa_junk[] = {
+static stbtt_vertex fa_triangle_exclamation[] = {
   {256,448,0,0,0,0,STBTT_vmove,0},
   {291,427,271,448,284,440,STBTT_vcubic,0},
   {507,27,0,0,0,0,STBTT_vline,0},

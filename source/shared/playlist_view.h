@@ -92,7 +92,7 @@ static void video_draw(App *app,RFMediaPane *v,int row,SDL_Rect b,RFState state)
   int mid=b.y+b.h/2, right=b.x+b.w-24;
   rf_fill(app->renderer,b,state==RF_STATE_NORMAL ? t->soot : state==RF_STATE_PRESSED ? t->edge : t->plate);
   SDL_Rect thumb={b.x+12,mid-27,SDL_min(96,b.w/4),54};
-  rf_round_fill(app->renderer,thumb,t->plate,5,0);
+  rf_round_fill(ui,thumb,t->plate,5,0);
   SDL_Texture *image=NULL;
   for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
     if (app->media_art[i].texture && rf_media_ui_key_equal(&video->label.artwork,&app->media_art[i].key)) {

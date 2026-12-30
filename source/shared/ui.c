@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "ui_shapes.h"
 #ifdef RF_SYSTEM_TEST
 extern void rf_observe_control(RFControl c, int dx);
 extern void rf_observe_text(const char *text, SDL_Rect r, int size, int pixels);
@@ -11,6 +12,13 @@ extern void rf_observe_text(const char *text, SDL_Rect r, int size, int pixels);
 
 static void purge_icons(RFUIContext *ui)
 {
+  if (ui->progress_circle) SDL_DestroyTexture(ui->progress_circle);
+  if (ui->donut) SDL_DestroyTexture(ui->donut);
+  ui->progress_circle=ui->donut=NULL;
+  for (size_t i=0;i<SDL_arraysize(ui->circles);i++) {
+    if (ui->circles[i]) SDL_DestroyTexture(ui->circles[i]);
+    ui->circles[i]=NULL;
+  }
   for (int i = 0; i < RF_ICON_COUNT; ++i) {
     if (ui->icons[i]) SDL_DestroyTexture(ui->icons[i]);
     ui->icons[i] = NULL;
@@ -45,8 +53,6 @@ void rf_ui_purge(RFUIContext *ui)
     item->bytes = 0;
   }
   purge_icons(ui);
-  if (ui->progress_circle) SDL_DestroyTexture(ui->progress_circle);
-  ui->progress_circle=NULL;
   ui->ink_bytes = 0;
 }
 
@@ -55,20 +61,28 @@ void rf_ui_purge(RFUIContext *ui)
  * renderer doesn't stretch individual logical pixels into jagged steps. */
 void rf_progress_circle(RFUIContext *ui,int x,int y,int radius,double progress,Uint32 now)
 {
-  enum { side=64 };
+  enum { max_side=128 };
+  int pixels_w=(int)(2*radius*SDL_min(ui->scale,4.f)+.5f);
+  int side=SDL_max(64,SDL_min(pixels_w,max_side));
+  int previous;
+  if (ui->progress_circle && (SDL_QueryTexture(ui->progress_circle,NULL,NULL,&previous,NULL) || previous!=side)) {
+    SDL_DestroyTexture(ui->progress_circle);
+    ui->progress_circle=NULL;
+  }
   if (!ui->progress_circle) {
     ui->progress_circle=SDL_CreateTexture(ui->renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STREAMING,side,side);
     if (!ui->progress_circle) return;
     SDL_SetTextureBlendMode(ui->progress_circle,SDL_BLENDMODE_BLEND);
   }
-  Uint32 pixels[side*side]={0};
+  Uint32 pixels[max_side*max_side];
+  memset(pixels,0,side*side*sizeof *pixels);
   const double turn=6.283185307179586;
   double start=progress<0 ? (now%1080)/1080. : 0.;
   double half=turn*.5*(progress<0 ? .27 : fmin(progress,1.));
   double dx=sin(turn*start+half),dy=-cos(turn*start+half),edge=cos(half);
   for (int j=0;j<side;j++) for (int i=0;i<side;i++) {
     double u=i+.5-side/2, v=j+.5-side/2, distance=sqrt(u*u+v*v);
-    double alpha=4.-fabs(distance-28.);
+    double alpha=side/16.-fabs(distance-side*7./16.);
     if (alpha<=0.) continue;
     SDL_Color c=u*dx+v*dy>distance*edge ? ui->theme->brass : ui->theme->edge;
     Uint32 a=(Uint32)(fmin(alpha,1.)*(255-ui->texture_fade));
@@ -117,22 +131,18 @@ enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_RUN };
 static int draw_text(RFUIContext *, const char *, int x, int y, int width,
                      int size, int lines, int bold, SDL_Color, int alignment);
 
-static void draw_icon_label(RFUIContext *ui, RFControl c, SDL_Rect box, Metrics m, SDL_Color ink)
+void rf_text_icon(RFUIContext *ui,const char *label,int x,int y,int width,int size,int bold,SDL_Color ink,RFIcon icon)
 {
   enum { gap = 4 };
-  int x = box.x + m.left, y = box.y + m.top;
-  int width = box.w - m.left - m.right;
-  int side = rf_icon_size(c.trailing_icon);
+  int side = rf_icon_size(icon);
   if (width <= side + gap) {
-    rf_text_draw(ui, c.icon_label, x, y, width, m.size, 1, m.bold, ink);
+    rf_text_draw(ui, label, x, y, width, size, 1, bold, ink);
     return;
   }
   /* Reserve the suffix before shaping the label. Position it from the cached
    * ink edge in the middle of the one-line advance (size + 5). */
-  int advance = draw_text(ui, c.icon_label, x, y, width - side - gap,
-                          m.size, 1, m.bold, ink, ALIGN_RUN);
-  if (advance)
-    rf_icon(ui, c.trailing_icon, x + advance + gap + side/2, y + (m.size+5)/2, ink);
+  int advance = draw_text(ui,label,x,y,width-side-gap,size,1,bold,ink,ALIGN_RUN);
+  if (advance) rf_icon(ui,icon,x+advance+gap+side/2,y+(size+5)/2,ink);
 }
 
 RFState rf_control(RFControls *pass, RFControl c)
@@ -179,25 +189,14 @@ RFState rf_control(RFControls *pass, RFControl c)
   if (c.style == RF_SELECTOR || c.style == RF_CHECKBOX) {
     int cy = box.y + box.h / 2;
     if (box.w < 78) m.size = 11;
-    if (c.style == RF_SELECTOR) {
-      int cx = box.x + box.w - 10;
-      for (int i = 0; i < 5; ++i)
-        rf_fill(ui->renderer, (SDL_Rect){cx-4+i, cy-2+i, 9-2*i, 1}, color);
-    } else {
-      int x = box.x + 6;
-      cy += 2; /* Clear the plate rivet above the checkbox. */
-      if (c.selected) color = t->signal;
-      rf_fill(ui->renderer, (SDL_Rect){x, cy-6, 12, 12}, color);
-      rf_fill(ui->renderer, (SDL_Rect){x+1, cy-5, 10, 10}, t->dark);
-      if (c.selected) {
-        for (int i = 0; i < 8; ++i) {
-          int y = i < 2 ? cy+i : cy+4-i;
-          rf_fill(ui->renderer, (SDL_Rect){x+2+i, y-1, 1, 2}, color);
-        }
-      }
+    if (c.style == RF_SELECTOR) rf_icon(ui,RF_ICON_CARET,box.x+box.w-10,cy,color);
+    else {
+      if (c.selected) color=t->signal;
+      rf_icon(ui,c.selected ? RF_ICON_BOX_CHECKED : RF_ICON_BOX,box.x+12,cy,color);
     }
   }
-  if (c.icon_label) draw_icon_label(ui, c, box, m, color);
+  if (c.icon_label) rf_text_icon(ui,c.icon_label,box.x+m.left,box.y+m.top,box.w-m.left-m.right,
+                                 m.size,m.bold,color,c.trailing_icon);
   else rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
                     box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
   return state;
@@ -333,7 +332,7 @@ void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
 
 void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text)
 {
-  rf_round_fill(ui->renderer,frame,ui->theme->ink,frame.h/2,0);
+  rf_round_fill(ui,frame,ui->theme->ink,frame.h/2,0);
   draw_text(ui,text,frame.x+frame.w/2,frame.y+frame.h/2,frame.w-40,13,2,1,ui->theme->soot,ALIGN_CENTER);
 }
 
@@ -356,7 +355,7 @@ void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SD
 }
 
 /* Inset feedback without reducing the full header hit target. */
-void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled)
+void rf_header_link(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled,int back)
 {
   RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=frame,.style=RF_CUSTOM,.disabled=disabled});
   if (!pass->paint) return;
@@ -364,7 +363,17 @@ void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,i
   frame.x+=pass->dx;
   if (state!=RF_STATE_NORMAL) {
     SDL_Rect tile={frame.x+4,frame.y+5,frame.w-8,frame.h-10};
-    rf_round_fill(pass->paint->renderer,tile,theme->edge,4,0);
+    rf_round_fill(pass->paint,tile,theme->edge,4,0);
   }
-  rf_center_label(pass->paint,frame,title,16,disabled ? theme->dim : state==RF_STATE_PRESSED ? theme->signal : theme->brass);
+  SDL_Color ink=disabled ? theme->dim : state==RF_STATE_PRESSED ? theme->signal : theme->brass;
+  if (back) {
+    rf_icon(pass->paint,RF_ICON_PREVIOUS,frame.x+9,frame.y+frame.h/2,ink);
+    frame.x+=16; frame.w-=16;
+  }
+  rf_center_label(pass->paint,frame,title,16,ink);
+}
+
+void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled)
+{
+  rf_header_link(pass,id,frame,title,disabled,0);
 }

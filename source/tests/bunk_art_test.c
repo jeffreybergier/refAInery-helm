@@ -315,6 +315,32 @@ static void check_atlas_updates(void)
   rf_factory_snapshot(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,frame,74);
   CHECK(atlas.ready == (1u << RF_ROOM_FLOOR) && atlas.phase[RF_ROOM_FLOOR] == 74);
   rf_factory_clear(&atlas);
+  /* Zoom must freeze the room phase, not magnify a low-res snapshot.
+   * A backing-scale change must also rebuild the animated atlas. */
+  for (int scale=2;scale<=4;scale++) {
+    CHECK(!SDL_RenderSetScale(r,scale,scale));
+    SDL_Rect card={0,0,360,230};
+    rf_factory_draw(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,card,23);
+    CHECK(atlas.surface && atlas.surface->w==360*scale && atlas.surface->h==230*scale*RF_ROOM_COUNT);
+    rf_factory_snapshot(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,frame,74);
+    CHECK(atlas.phase[RF_ROOM_FLOOR]==23);
+    if (scale<4) {
+      int width,height;
+      CHECK(atlas.zoom && !SDL_QueryTexture(atlas.zoom,NULL,NULL,&width,&height));
+      CHECK(width==1440 && height==920 && atlas.zoom_phase==23);
+      SDL_Texture *snapshot=atlas.zoom;
+      rf_factory_snapshot(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,frame,99);
+      CHECK(atlas.zoom==snapshot && atlas.zoom_phase==23);
+    } else CHECK(!atlas.zoom);
+    rf_factory_draw(&atlas,r,&rf_after_hours,RF_ROOM_FLOOR,card,74);
+    CHECK(!atlas.zoom);
+    rf_factory_draw(&fresh,r,&rf_after_hours,RF_ROOM_FLOOR,card,74);
+    size_t bytes=(size_t)atlas.surface->pitch*230*scale;
+    CHECK(!memcmp((Uint8 *)atlas.surface->pixels+RF_ROOM_FLOOR*bytes,
+                  (Uint8 *)fresh.surface->pixels+RF_ROOM_FLOOR*bytes,bytes));
+    rf_factory_clear(&fresh);
+  }
+  rf_factory_clear(&atlas);
   free(after);
   free(before);
   SDL_DestroyRenderer(r);

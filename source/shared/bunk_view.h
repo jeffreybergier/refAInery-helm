@@ -25,15 +25,19 @@ static void bunk_button(RFControls *pass,int id,int x,int y,int w,const char *la
   if (!pass->paint) return;
   const RFTheme *t=pass->paint->theme;
   box.x+=pass->dx;
-  if (state!=RF_STATE_NORMAL) rf_round_fill(pass->paint->renderer,box,t->plate,8,0);
-  rf_center_label(pass->paint,box,label,14,state==RF_STATE_PRESSED ? t->signal : t->brass);
+  if (state!=RF_STATE_NORMAL) rf_round_fill(pass->paint,box,t->plate,8,0);
+  SDL_Color ink=state==RF_STATE_PRESSED ? t->signal : t->brass;
+  if (id==BUNK_PREV || id==BUNK_NEXT)
+    rf_icon(pass->paint,id==BUNK_PREV ? RF_ICON_PREVIOUS : RF_ICON_NEXT,box.x+w/2,y+18,ink);
+  else if (id==BUNK_INDEX)
+    rf_text_icon(pass->paint,"Sections",box.x+18,y+9,w-18,14,1,ink,RF_ICON_CARET);
+  else rf_center_label(pass->paint,box,label,14,ink);
 }
 
 static void bunk_dot(App *a,int x,int y,SDL_Color color,int radius)
 {
-  rf_round_fill(a->renderer,(SDL_Rect){x-radius-1,y-radius-1,2*radius+3,2*radius+3},
-                a->theme->dim,radius+1,0);
-  rf_round_fill(a->renderer,(SDL_Rect){x-radius,y-radius,2*radius+1,2*radius+1},color,radius,0);
+  rf_circle(&a->ui,x,y,2*radius+3,a->theme->dim);
+  rf_circle(&a->ui,x,y,2*radius+1,color);
 }
 
 static void bunk_grid(App *a,RFControls *pass,BunkView *v)
@@ -79,7 +83,7 @@ static void bunk_grid(App *a,RFControls *pass,BunkView *v)
     int today=!rf_date_compare(d,v->today);
     SDL_Rect tile={box.x+2,box.y+1,box.w-4,h-2};
     if (selected || state!=RF_STATE_NORMAL)
-      rf_round_fill(a->renderer,tile,selected ? t->brass : t->plate,6,0);
+      rf_round_fill(&a->ui,tile,selected ? t->brass : t->plate,6,0);
     SDL_Color ink=selected ? t->soot : d.month!=v->day.month || !bunk_covered(v,d) ? t->dim : t->ink;
     if (today) rf_ring(a->renderer,tile,selected ? t->ink : t->brass,255);
     box.h-=h<27 ? 4 : 7;
@@ -177,10 +181,12 @@ static void bunk_draw(App *a,Pane *p,int row,int x,int y,int w,RFState state)
     rf_label(&a->ui,r->sub,x+78,y+33,w-120,1,RF_CAPTION);
   } else {
     char info[512];
-    snprintf(info,sizeof info,"%s%s   ·   %s",r->time,r->recurring ? "  ↻" : "",r->sub);
+    snprintf(info,sizeof info,"%s   ·   %s",r->time,r->sub);
+    int inset=r->recurring ? 16 : 0;
+    if (r->recurring) rf_icon(&a->ui,RF_ICON_RECURRING,x+42,y+43,t->ink);
     bunk_dot(a,x+19,y+20,r->color,5);
     rf_label(&a->ui,*r->title ? r->title : "Untitled event",x+36,y+7,w-76,1,RF_ROW_TITLE);
-    rf_label(&a->ui,info,x+36,y+34,w-76,1,RF_NOTE);
+    rf_label(&a->ui,info,x+36+inset,y+34,w-76-inset,1,RF_NOTE);
     if (*r->place) rf_label(&a->ui,r->place,x+36,y+57,w-76,1,RF_CAPTION);
   }
 }

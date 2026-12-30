@@ -232,14 +232,11 @@ void rf_list_draw(const RFListView *view, const RFListModel *model,
   (void)SDL_RenderSetClipRect(renderer, NULL);
 }
 
-void rf_list_bar(const RFListView *view, const RFListModel *model,
-                 SDL_Renderer *renderer, const RFTheme *theme, int top,
-                 int width, int area)
+SDL_Rect rf_list_bar(const RFListView *view,const RFListModel *model,int top,int width,int area)
 {
-  long total = model->count(model->ctx);
-  if (!view->bar || total <= 0) return;
+  if (!view->bar || area<=8 || model->count(model->ctx)<=0) return (SDL_Rect){0};
   double max = list_max(view, model, area);
-  if (max <= 0) return;
+  if (max <= 0) return (SDL_Rect){0};
   int track = area - 8;
   int len = (int)((double)area / (max + area) * track);
   if (len < BAR_MIN) len = BAR_MIN;
@@ -249,12 +246,7 @@ void rf_list_bar(const RFListView *view, const RFListModel *model,
   if (p > max) p = max;
   int y = top + 4 + (int)(p / max * (track - len));
   int x = width - BAR_W - 3;
-  SDL_Color tint = theme->ink;
-  tint.a = (Uint8)view->bar;
-  SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-  rf_fill(renderer, (SDL_Rect){ x + 1, y, 1, len }, tint);
-  rf_fill(renderer, (SDL_Rect){ x, y + 1, BAR_W, len - 2 }, tint);
-  SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+  return (SDL_Rect){x,y,BAR_W,len};
 }
 
 int rf_list_row_at(const RFListView *view, const RFListModel *model, int top,

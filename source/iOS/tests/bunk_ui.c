@@ -12,7 +12,7 @@ static void report_frame(void *context)
   App *app=context;
   if (app->multi || app->slide || app->entering) return;
   Pane *p=&app->panes[app->leaf];
-  if (p->down || p->lv.fling) return;
+  if (p->down || p->lv.fling || p->bunk.agenda.moving || p->bunk.agenda.marking) return;
   BunkView *v=&p->bunk;
   const char *screen="other";
   if (app->leaf==HOME) screen="home";
@@ -24,7 +24,7 @@ static void report_frame(void *context)
     else if (v->kind==LINK_OCCURRENCE) screen="event";
   }
   /* Report only recognized synthetic content, never arbitrary text. */
-  int reader=-1;
+  int reader=bunk_agenda(v) && v->meta.ready ? rf_date_distance(v->today,v->day) : -1;
   if (v->kind==LINK_CONTACT && v->length>=2)
     (void)sscanf(v->lines[1].text,"Reader %d",&reader);
   if (v->kind==LINK_OCCURRENCE &&

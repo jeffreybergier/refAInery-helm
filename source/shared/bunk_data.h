@@ -73,6 +73,9 @@ static void bunk_erase(App *a)
     Pane *p=a->panes+i;
     if (p->module!=RF_BUNK) continue;
     bunk_clear(&p->bunk);
+    p->bunk.agenda=(BunkAgenda){0};
+    p->bunk.selected[0]=0;
+    p->lv.last_anchor=p->lv.measured=0;
     p->bunk.meta=(BunkMeta){0};
     p->bunk.message="Data unavailable";
     p->bunk.hint=NULL;
@@ -140,39 +143,7 @@ static int bunk_covered(const BunkView *v,RFCivil d)
   " THEN printf('%d · %s',(SELECT count(*) FROM bunk_calendars z WHERE z.name=c.name AND z.id<=c.id),c.name)" \
   " ELSE c.name END"
 
-static int bunk_month_data(App *a,BunkView *v)
-{
-  v->monday=bunk_number(a,"SELECT coalesce((SELECT monday FROM bunk_week WHERE singleton=1),0)",NULL);
-  if (v->monday<0) return 0;
-  v->days=rf_date_grid(v->day,v->monday,v->grid);
-  if (!v->days) return 0;
-  char first[11],last[11];
-  rf_date_format(v->grid[0],first);
-  rf_date_format(v->grid[v->days-1],last);
-  sqlite3_stmt *s=bunk_query(a,"SELECT DISTINCT c.id,color,first_day,last_day FROM bunk_occurrences o "
-    "JOIN bunk_calendars c ON c.id=o.parent WHERE last_day>=?1 AND first_day<=?2 AND" BUNK_VISIBLE
-    " ORDER BY c.id",first);
-  if (!s) return 0;
-  int rc=sqlite3_bind_text(s,2,last,-1,SQLITE_TRANSIENT);
-  char previous[65]="";
-  int seen[42]={0};
-  if (rc==SQLITE_OK) while ((rc=sqlite3_step(s))==SQLITE_ROW) {
-    const char *id=bunk_text(s,0);
-    if (strcmp(previous,id)) {
-      memset(seen,0,sizeof seen);
-      sqlite3_snprintf(sizeof previous,previous,"%s",id);
-    }
-    RFCivil from=rf_date_parse(bunk_text(s,2)), to=rf_date_parse(bunk_text(s,3));
-    for (int i=0;i<v->days;i++) {
-      RFCivil d=v->grid[i];
-      if (seen[i] || !bunk_covered(v,d) || rf_date_compare(d,from)<0 || rf_date_compare(d,to)>0) continue;
-      seen[i]=1;
-      if (v->dots[i]<4) v->colors[i][v->dots[i]++]=bunk_color(bunk_text(s,1),id);
-    }
-  }
-  sqlite3_finalize(s);
-  return rc==SQLITE_DONE;
-}
+#include "bunk_agenda.h"
 
 static int bunk_line(BunkView *v,const char *text,size_t n,int ordinal,int label)
 {
@@ -288,11 +259,7 @@ static int bunk_count(App *a,Pane *p)
     p->count=bunk_number(a,"SELECT count(*) FROM bunk_contacts",NULL);
     if (!p->count) v->message="No contacts";
   } else {
-    if (!bunk_month_data(a,v)) return 0;
-    if (!bunk_covered(v,v->day)) { v->message="Outside synced dates"; return 1; }
-    char day[11]; rf_date_format(v->day,day);
-    p->count=bunk_number(a,"SELECT count(*)" BUNK_AGENDA,day);
-    if (!p->count) v->message="No visible events";
+    return bunk_index(a,v);
   }
   return p->count>=0;
 }
@@ -302,7 +269,45 @@ static BunkRow *bunk_at(BunkView *v,int row)
   return row>=v->first && row<v->first+v->n ? v->rows+row-v->first : NULL;
 }
 
-/* Uniform columns for the three list windows. Never retain sqlite pointers. */
+/* Reuse one prepared query for the visible slices of adjacent sections. */
+static int bunk_events(App *a,BunkView *v,int end)
+{
+  sqlite3_stmt *s=bunk_query(a,"SELECT o.id,title," BUNK_SOURCE ",color,c.id,location,all_day,recurring,"
+    "start_time,end_time,first_day,last_day" BUNK_AGENDA BUNK_ORDER " LIMIT ?2 OFFSET ?3",NULL);
+  if (!s) return 0;
+  while (v->first+v->n<end) {
+    int row=v->first+v->n,index=bunk_section(&v->agenda,row);
+    BunkDate *d=&v->agenda.dates[index];
+    RFCivil date=rf_date_add_days(v->meta.first,index);
+    if (!d->count) {
+      v->rows[v->n++]=(BunkRow){.date=date};
+      continue;
+    }
+    char day[11]; rf_date_format(date,day);
+    int n=SDL_min(d->first+d->count,end)-row;
+    sqlite3_reset(s);
+    if (sqlite3_bind_text(s,1,day,-1,SQLITE_TRANSIENT)!=SQLITE_OK ||
+        sqlite3_bind_int(s,2,n)!=SQLITE_OK || sqlite3_bind_int(s,3,row-d->first)!=SQLITE_OK) break;
+    for (int i=0;i<n;i++) {
+      if (sqlite3_step(s)!=SQLITE_ROW) { sqlite3_finalize(s); return 0; }
+      BunkRow *r=&v->rows[v->n++];
+      *r=(BunkRow){.date=date,.recurring=sqlite3_column_int(s,7)};
+      sqlite3_snprintf(sizeof r->id,r->id,"%s",bunk_text(s,0));
+      sqlite3_snprintf(sizeof r->title,r->title,"%!.90s",bunk_text(s,1));
+      sqlite3_snprintf(sizeof r->sub,r->sub,"%!.90s",bunk_text(s,2));
+      r->color=bunk_color(bunk_text(s,3),bunk_text(s,4));
+      sqlite3_snprintf(sizeof r->place,r->place,"%!.90s",bunk_text(s,5));
+      if (sqlite3_column_int(s,6)) strcpy(r->time,"All day");
+      else sqlite3_snprintf(sizeof r->time,r->time,"%s%s – %s%s",
+        strcmp(bunk_text(s,10),day)<0 ? "← " : "",bunk_text(s,8),bunk_text(s,9),
+        strcmp(bunk_text(s,11),day)>0 ? " →" : "");
+    }
+  }
+  sqlite3_finalize(s);
+  return v->first+v->n==end;
+}
+
+/* Never retain sqlite pointers. */
 static int bunk_window(App *a,Pane *p)
 {
   BunkView *v=&p->bunk;
@@ -313,17 +318,16 @@ static int bunk_window(App *a,Pane *p)
   v->n=0;
   if (!v->rows) v->rows=calloc(WIN_ROWS,sizeof *v->rows);
   if (!v->rows) return 0;
-  char day[11]; rf_date_format(v->day,day);
+  if (bunk_agenda(v)) return bunk_events(a,v,SDL_min(v->first+WIN_ROWS,
+    SDL_min((int)p->count,(int)range.end+12)));
   const char *sql;
   if (v->panel==BUNK_SECTIONS) sql="SELECT count(*)," BUNK_INITIAL BUNK_GROUPS;
   else if (v->panel==BUNK_SOURCES) sql="SELECT c.id," BUNK_SOURCE ",color,"
     "NOT EXISTS(SELECT 1 FROM bunk_hidden WHERE id=c.id) FROM bunk_calendars c "
     "ORDER BY c.name COLLATE NOCASE,c.id LIMIT ?2 OFFSET ?3";
-  else if (v->kind==LINK_CONTACTS) sql="SELECT p.id,p.name,b.name," BUNK_INITIAL
+  else sql="SELECT p.id,p.name,b.name," BUNK_INITIAL
     " FROM bunk_contacts p JOIN bunk_books b ON b.id=p.parent" BUNK_NAMES " LIMIT ?2 OFFSET ?3";
-  else sql="SELECT o.id,title," BUNK_SOURCE ",color,c.id,location,all_day,recurring,start_time,end_time,"
-    "first_day,last_day" BUNK_AGENDA BUNK_ORDER " LIMIT ?2 OFFSET ?3";
-  sqlite3_stmt *s=bunk_query(a,sql,v->panel==BUNK_SECTIONS ? NULL : day);
+  sqlite3_stmt *s=bunk_query(a,sql,NULL);
   if (!s) return 0;
   if (v->panel!=BUNK_SECTIONS) {
     sqlite3_bind_int(s,2,WIN_ROWS); sqlite3_bind_int(s,3,v->first);
@@ -346,17 +350,7 @@ static int bunk_window(App *a,Pane *p)
       continue;
     }
     sqlite3_snprintf(sizeof r->sub,r->sub,"%!.90s",bunk_text(s,2));
-    if (v->kind==LINK_CONTACTS) {
-      sqlite3_snprintf(sizeof r->section,r->section,"%s",bunk_text(s,3));
-      continue;
-    }
-    r->color=bunk_color(bunk_text(s,3),bunk_text(s,4));
-    sqlite3_snprintf(sizeof r->place,r->place,"%!.90s",bunk_text(s,5));
-    r->recurring=sqlite3_column_int(s,7);
-    if (sqlite3_column_int(s,6)) strcpy(r->time,"All day");
-    else sqlite3_snprintf(sizeof r->time,r->time,"%s%s – %s%s",
-      strcmp(bunk_text(s,10),day)<0 ? "← " : "",bunk_text(s,8),bunk_text(s,9),
-      strcmp(bunk_text(s,11),day)>0 ? " →" : "");
+    sqlite3_snprintf(sizeof r->section,r->section,"%s",bunk_text(s,3));
   }
   sqlite3_finalize(s);
   return (rc==SQLITE_DONE || (rc==SQLITE_ROW && v->n==WIN_ROWS)) &&
@@ -395,8 +389,14 @@ static void bunk_locate(App *a,Pane *p)
     }
     sqlite3_finalize(s);
   }
-  int row=bunk_position(a,v,p->thread);
-  list->lv.pos=SDL_max(0,row)*bunk_height(v);
+  if (v->kind==LINK_DAY) {
+    strcpy(v->agenda.anchor,p->thread);
+    v->agenda.inset=0;
+    v->agenda.selected=v->day;
+  } else {
+    int row=bunk_position(a,v,p->thread);
+    list->lv.pos=SDL_max(0,row)*bunk_height(v);
+  }
   v->valid=0;
   p->bunk.locate=0;
 }
@@ -413,7 +413,7 @@ static void bunk_prepare_observed(App *a,BunkMeta m)
   if (reload) {
     if (m.ready && v->valid && bunk_changed(m,v->meta)) {
       p->pressed=ELEM_NONE;
-      if (v->panel==BUNK_MAIN && v->rows) {
+      if (v->kind==LINK_CONTACTS && v->panel==BUNK_MAIN && v->rows) {
         int height=bunk_height(v), old=(int)p->lv.pos/height;
         BunkRow *anchor=bunk_at(v,old);
         if (anchor) {
@@ -431,9 +431,21 @@ static void bunk_prepare_observed(App *a,BunkMeta m)
       v->message=m.denied ? "Access denied" : m.failed ? "Data unavailable" : "Loading…";
     } else if (!bunk_count(a,p)) goto error;
     v->valid=1;
-    p->lv.pos=rf_scroll_clamp((int)p->lv.pos,list_height(a),bunk_height(v),(size_t)p->count);
+    if (!bunk_agenda(v))
+      p->lv.pos=rf_scroll_clamp((int)p->lv.pos,list_height(a),bunk_height(v),(size_t)p->count);
   }
   if (v->locate && m.ready && v->length) bunk_locate(a,p);
+  if (m.ready && bunk_agenda(v)) {
+    BunkAgenda *g=&v->agenda;
+    if ((reload || g->seek || g->height!=a->height) && !bunk_seek(a,p,reload)) goto error;
+    if (!bunk_follow(a,p) || !bunk_window(a,p)) goto error;
+    if (!g->moving && p->count) {
+      int row=SDL_min(p->count-1,rf_list_index(&p->lv,(int)p->lv.pos,bunk_height(v)));
+      BunkRow *r=bunk_at(v,row);
+      if (r) strcpy(g->anchor,r->id);
+    }
+    return;
+  }
   if (bunk_window(a,p)) return;
 error:
   bunk_clear(v);

@@ -76,6 +76,14 @@ occurrences outside the new window, and only when that publication succeeds.
 Contact field copying and local calendar preferences do not send anything to
 the provider. BUNK is not a thread, composer or outbox target.
 
+Calendar shows the [continuous agenda](../spec/SPEC-calendar-agenda.md) for
+all visible calendars in the replica. The selected date anchors the list; it
+does not filter it. A tap scrolls to that date, and scrolling the list moves
+the highlight and displayed month. Skip empty dates unless explicitly
+selected. Keep the grid height stable across month changes and the last
+section reachable at the top. Calendar scrolling replaces the current URL
+rather than adding browser history entries.
+
 On compact displays, push Contacts, Calendar and their details on the shared navigation stack. Start the slide when the destination is ready to draw. Back slides the parent into place at its saved scroll position without retaining an outgoing private snapshot. Exiting BUNK to Home still clears private content immediately.
 
 Preferences belong to the local profile. Known denial hides the readers'

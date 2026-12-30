@@ -365,7 +365,7 @@ static int extra_calendar_day(App *app,RFCivil day)
   if (!rf_date_compare(day,bench_day)) return bench_calendar(app);
   if (p->module!=RF_BUNK || p->workspace!=BUNK_VIEW || v->kind!=LINK_DAY || v->panel!=BUNK_MAIN ||
       !v->valid || !v->meta.ready || rf_date_compare(v->day,day) || !bunk_covered(v,day) ||
-      p->count || !v->message || strcmp(v->message,"No visible events")) return 0;
+      p->count!=BENCH_EVENTS+1 || v->message || v->agenda.empty!=rf_date_distance(v->meta.first,day)) return 0;
   for (int i=0;i<v->days;i++)
     if (!rf_date_compare(v->grid[i],day)) return !v->dots[i] && extra_control(app,BUNK_DAY+i);
   return 0;

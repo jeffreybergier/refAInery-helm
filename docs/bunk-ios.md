@@ -83,9 +83,12 @@ NOC, and waits for the next automatic poll to mark the cache stale. It scrolls,
 opens the expected reader, taps Note Copy twice and checks each write and
 general pasteboard string in the guest (Snow, space, 雪, LF, Second line,
 two trailing spaces). Only PASS/FAIL is recorded. Back must restore the
-settled scroll offset. It returns home, re-enters Calendar, opens today's
-synthetic workshop, goes back, hides and restores all calendars and returns
-to the menu. Frame checks inspect pane state, not pixels. Manually review
+settled scroll offset. It returns home and enters Calendar with four events
+on different days. Check that today starts at the second row, three rows fit,
+a drag reaches the final date four days ahead, and Today returns to the same
+position. Open today's synthetic workshop, go back, hide and restore all
+calendars and return to the menu. The final frame field in Calendar is a
+signed day offset from today. Frame checks inspect pane state, not pixels. Manually review
 artwork, clipping, My Card, stale indication, detail text and calendar dots
 in the screenshots. Avoid crossing guest midnight during the run.
 

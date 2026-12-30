@@ -18,6 +18,12 @@ async function readBunk({ zone }) {
     { type:'occurrence', id:id(3), parent:id(2), title:'Synthetic workshop',
       start:day, end, location:'Studio', allDay:true, recurring:true,
       fields:[{ label:'Title', value:'Synthetic workshop' }, { label:'Date', value:day }] },
+    ...[-2, 1, 4].map((offset,i)=>{
+      const date=n=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
+      const title=['Planning','Review','Demo'][i];
+      return {type:'occurrence',id:id(4+i),parent:id(2),title,start:date(offset),end:date(offset+1),
+        location:'Studio',allDay:true,recurring:false,fields:[{label:'Title',value:title}]};
+    }),
     ...Array.from({ length:24 }, (_, i) => {
       const name = 'Reader ' + String(i).padStart(2, '0');
       return { type:'contact', id:id(10+i), parent:id(1), name, sort:name, mine:i===0,

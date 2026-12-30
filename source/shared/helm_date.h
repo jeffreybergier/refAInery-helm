@@ -41,6 +41,12 @@ static inline RFCivil rf_date_from_serial(dt_t serial)
   return d;
 }
 
+/* Signed distance between two valid civil dates, independent of DST. */
+static inline int rf_date_distance(RFCivil from, RFCivil to)
+{
+  return dt_from_ymd(to.year, to.month, to.day) - dt_from_ymd(from.year, from.month, from.day);
+}
+
 static inline RFCivil rf_date_add_days(RFCivil d, int days)
 {
   if (!rf_date_valid(d)) return (RFCivil){0};

@@ -29,7 +29,8 @@ typedef struct {
   double drag_anchor, drag_total;
   unsigned last_move, pressed_at;
   double carry, sample;
-  /* Measured prefix sums for the bounded chat window only. Outside this
+  int last_anchor; /* Allow the final section to reach the top, even in a short list. */
+  /* Measured prefix sums for a bounded window. Outside this
    * interval use the model estimate; snapshots copy the geometry by value. */
   long first;
   int measured, offset[73], bubble[72], day[72], date[72], name[72];

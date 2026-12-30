@@ -48,7 +48,7 @@ long rf_list_index(const RFListView *v, int y, int h)
 
 RFRange rf_list_range(const RFListView *v, int area, int h, size_t count)
 {
-  if (!v->measured) return rf_visible((int)v->pos, area, h, count);
+  if (!v->measured && !v->last_anchor) return rf_visible((int)v->pos, area, h, count);
   size_t first = (size_t)rf_list_index(v, (int)v->pos, h);
   size_t end = (size_t)rf_list_index(v, (int)fmin(INT_MAX, v->pos + area), h) + 1;
   return (RFRange){first < count ? first : count, end < count ? end : count};
@@ -58,7 +58,7 @@ static double list_max(const RFListView *view, const RFListModel *model, int are
 {
   double total = rf_list_y(view, model->count(model->ctx), model->row_height(model->ctx));
   double max = total - area;
-  return max > 0 ? max : 0;
+  return fmax(view->last_anchor,max);
 }
 
 void rf_list_reset(RFListView *view)

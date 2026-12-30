@@ -205,7 +205,11 @@ static int navigation_bunk(App *a,const RFRoute *r)
   if (r->kind==LINK_BUNK) return 1;
   int contact=r->kind==LINK_CONTACTS || r->kind==LINK_CONTACT;
   if (!bunk_open(a,contact ? LINK_CONTACTS : LINK_DAY,NULL)) return -1;
-  if (r->kind==LINK_DAY) { bunk_select(a,day); bunk_prepare(a); }
+  if (r->kind==LINK_DAY) {
+    a->pane->bunk.day=day;
+    a->pane->bunk.valid=0;
+    bunk_prepare(a);
+  }
   if (r->kind!=LINK_CONTACT && r->kind!=LINK_OCCURRENCE) return 1;
   if (!bunk_open(a,r->kind,r->id[0])) return -1;
   a->pane->bunk.locate=1;
@@ -344,7 +348,10 @@ static void navigation_tick(App *app)
 #endif
       }
       app->navigation.pending=0;
-      app->navigation.write(url,0);
+      /* The agenda is one history stop, not a new entry per scrolled day. */
+      int replace=app->panes[app->leaf].bunk.kind==LINK_DAY &&
+        !strncmp(current,"/bunk/calendar/",15);
+      app->navigation.write(url,replace);
       strcpy(current,url);
     }
   }

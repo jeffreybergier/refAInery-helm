@@ -1775,6 +1775,8 @@ static int hit(App *app, int x, int y)
     RFListModel model = make_model(&rc);
     RFListView shown;
     int i = rf_list_row_at(list_presented(app,&shown), &model, list_top(app), y, list_height(app));
+    if (p->module==RF_BUNK && bunk_agenda(&p->bunk) && p->lv.measured && i==p->lv.first)
+      return ELEM_NONE;
     if (p->module==RF_BUNK && bunk_detail(&p->bunk) &&
         (p->bunk.kind!=LINK_CONTACT || x<app->width-78 || i<0 || i>=p->bunk.length ||
          !p->bunk.lines[i].label)) return ELEM_NONE;
@@ -1794,6 +1796,13 @@ static int box_for(App *app, int id, SDL_Rect *out)
   if (id >= ELEM_ROWS && app->pane->screen == LIST && app->pane->count > 0) {
     int i = id - ELEM_ROWS;
     if (i >= 0 && (long)i < app->pane->count) {
+      if (bunk_agenda(&app->pane->bunk)) {
+        const RFListView *lv=&app->pane->lv;
+        if (lv->measured && i==lv->first) return 0;
+        int y=list_top(app)+rf_list_y(lv,i,row_height(app))-(int)lv->pos;
+        *out=(SDL_Rect){16,y+4,app->width-32,row_height(app)-9};
+        return 1;
+      }
       int s = rf_scroll_clamp((int)list_display_pos(app), list_height(app),
                               row_height(app), total_rows(app));
       *out = (SDL_Rect){ 16, list_top(app) + i * row_height(app) - s + 4,
@@ -2992,6 +3001,10 @@ static void pointer(App *app, int event, int x, int y, int mouse)
     app->pane->y_down = y;
     app->pane->y_last = y;
     owner->stop_coast=!mouse && (surface ? layer->touch.view.fling : owner->lv.fling);
+    if (owner->bunk.agenda.moving && y>=list_top(app)) {
+      owner->bunk.agenda.moving=0;
+      owner->stop_coast=app->dirty=1;
+    }
     if (surface) surface_press(app,layer,y,now);
     else rf_list_press(&owner->lv,owner->lv.pos,now);
     int id = hit(app, x, y);
@@ -3289,6 +3302,7 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   app->pane=target;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
+  target->bunk.agenda.moving=0;
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
   target->lv.continuous=1;
   /* Wheel and trackpad events have no press/release. Each pulse restarts
@@ -3660,6 +3674,9 @@ static void advance_effects(App *app, Uint32 now)
     app->pane=pane;
     /* A delayed tap can open the reader. Start its transition in this
      * frame, before native idle waits for another input event. */
+#ifdef RF_NOC_CLIENT
+    if (bunk_agenda(&pane->bunk)) bunk_agenda_tick(app,pane,now);
+#endif
     if (i>=LIST) document_tick(app,now);
     tick_presentation(app,&pane->presentation,pane_layer(pane),now);
     surface_tick(app,&pane->presentation,now);
@@ -3699,7 +3716,8 @@ static int animating(const App *app)
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
+    if (pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
+        pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }
   return 0;
@@ -4024,6 +4042,7 @@ static int render_frame(App *app, const char *snapshot)
 #ifdef RF_SYSTEM_TEST
   rf_observe_metrics(prepared_sql,ui_sql-prepared_sql,app->ui.misses,emscripten_get_now()-frame_started);
   rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving ||
+                     app->pane->bunk.agenda.moving || app->pane->bunk.agenda.marking ||
                      app->panes[LIST].presentation.moving || app->pane->presentation.moving);
 #endif
 #ifdef RF_BENCHMARK

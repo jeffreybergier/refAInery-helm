@@ -43,47 +43,42 @@ static void bunk_dot(App *a,int x,int y,SDL_Color color,int radius)
 static void bunk_grid(App *a,RFControls *pass,BunkView *v)
 {
   static const char *const days[]={"Su","Mo","Tu","We","Th","Fr","Sa"};
-  int w=a->width,x=pass->dx,y=NAV_BAR_H,h=bunk_cell_height(a->height,v->days);
+  int w=a->width,x=pass->dx,y=NAV_BAR_H;
   const RFTheme *t=a->theme;
   char label[64];
   int compact=a->height<400;
-  if (compact) {
-    snprintf(label,sizeof label,"%.3s %d",bunk_months[v->day.month-1],v->day.year);
-    bunk_button(pass,BUNK_PREV,0,y,28,"‹");
-    bunk_button(pass,BUNK_MONTH,28,y,82,label);
-    bunk_button(pass,BUNK_NEXT,110,y,28,"›");
-    bunk_button(pass,BUNK_TODAY,138,y,58,"Today");
-    bunk_button(pass,BUNK_WEEK,196,y,36,v->monday ? "Mo" : "Su");
-    bunk_button(pass,BUNK_CALENDARS,232,y,w-232,"Calendars");
-  } else {
-    snprintf(label,sizeof label,"%s %d",bunk_months[v->day.month-1],v->day.year);
-    bunk_button(pass,BUNK_PREV,2,y,42,"‹");
-    bunk_button(pass,BUNK_MONTH,44,y,w-88,label);
-    bunk_button(pass,BUNK_NEXT,w-44,y,42,"›");
-    y+=36;
-    bunk_button(pass,BUNK_TODAY,0,y,w/4,"Today");
-    bunk_button(pass,BUNK_WEEK,w/4,y,w*3/8,v->monday ? "Mon first" : "Sun first");
-    bunk_button(pass,BUNK_CALENDARS,w*5/8,y,w-w*5/8,"Calendars");
-  }
+  int wide=w>=488, arrow=SDL_min(44,32+(w-320)/6);
+  int sources=SDL_min(110,84+(w-320)/6),week=wide ? 82 : 36,today=wide ? 64 : 54;
+  int next=w-sources-week-today-arrow;
+  snprintf(label,sizeof label,wide ? "%s %d" : "%.3s %d",bunk_months[v->day.month-1],v->day.year);
+  bunk_button(pass,BUNK_PREV,0,y,arrow,"‹");
+  bunk_button(pass,BUNK_MONTH,arrow,y,next-arrow,label);
+  bunk_button(pass,BUNK_NEXT,next,y,arrow,"›");
+  bunk_button(pass,BUNK_TODAY,next+arrow,y,today,"Today");
+  bunk_button(pass,BUNK_WEEK,w-sources-week,y,week,v->monday ? (wide ? "Mon first" : "Mo") : (wide ? "Sun first" : "Su"));
+  bunk_button(pass,BUNK_CALENDARS,w-sources,y,sources,"Calendars");
   y+=36;
   if (pass->paint) for (int i=0;i<7;i++) {
     SDL_Rect box={x+i*w/7,y,w/7,bunk_weekday_height(a->height)};
     rf_center_label(&a->ui,box,days[(i+v->monday)%7],12,t->dim);
   }
-  y=bunk_grid_header(a->height);
+  SDL_Rect marker=v->agenda.marker;
+  marker.x+=x+2; marker.y++; marker.w-=4; marker.h-=2;
+  if (pass->paint) rf_round_fill(&a->ui,marker,t->brass,6,0);
   for (int i=0;i<v->days;i++) {
-    int col=i%7;
-    SDL_Rect box={col*w/7,y+i/7*h,(col+1)*w/7-col*w/7,h};
+    SDL_Rect box=bunk_cell(w,a->height,v->days,i);
+    int h=box.h;
     RFCivil d=v->grid[i];
     snprintf(label,sizeof label,"%d",d.day);
     RFState state=rf_control(pass,(RFControl){.id=BUNK_DAY+i,.frame=box,.style=RF_CUSTOM,.title=label});
     if (!pass->paint) continue;
     box.x+=x;
-    int selected=!rf_date_compare(d,v->day);
+    /* Text changes contrast as the moving tile passes behind its center. */
+    int selected=abs(box.x+box.w/2-marker.x-marker.w/2)<marker.w/2 &&
+      abs(box.y+box.h/2-marker.y-marker.h/2)<marker.h/2;
     int today=!rf_date_compare(d,v->today);
     SDL_Rect tile={box.x+2,box.y+1,box.w-4,h-2};
-    if (selected || state!=RF_STATE_NORMAL)
-      rf_round_fill(&a->ui,tile,selected ? t->brass : t->plate,6,0);
+    if (!selected && state!=RF_STATE_NORMAL) rf_round_fill(&a->ui,tile,t->plate,6,0);
     SDL_Color ink=selected ? t->soot : d.month!=v->day.month || !bunk_covered(v,d) ? t->dim : t->ink;
     if (today) rf_ring(a->renderer,tile,selected ? t->ink : t->brass,255);
     box.h-=h<27 ? 4 : 7;
@@ -93,7 +88,7 @@ static void bunk_grid(App *a,RFControls *pass,BunkView *v)
       box.y+h-r-(h<27 ? 2 : 5),v->colors[i][j],r);
   }
   if (!pass->paint) return;
-  y+=h*(v->days/7);
+  y=bunk_grid_header(a->height)+bunk_grid_height(a->height);
   rf_fill(a->renderer,(SDL_Rect){x,y,w,bunk_agenda_heading_height(a->height)},t->dark);
   char iso[11];
   rf_date_format(v->day,iso);
@@ -137,7 +132,15 @@ static void bunk_draw(App *a,Pane *p,int row,int x,int y,int w,RFState state)
   const RFTheme *t=a->theme;
   int h=bunk_height(v);
   BunkRow *r=bunk_at(v,row);
-  int selected=r && *r->id && !strcmp(v->selected,r->id);
+  int selected=r && *r->id && !strcmp(v->selected,r->id) &&
+    (!bunk_agenda(v) || !rf_date_compare(v->agenda.selected,r->date));
+  if (r && bunk_agenda(v) && !*r->id) {
+    char date[11]; rf_date_format(r->date,date);
+    rf_fill(a->renderer,(SDL_Rect){x,y,w,1},t->edge);
+    rf_center_label(&a->ui,(SDL_Rect){x,y,112,BUNK_EMPTY_H},date,13,t->dim);
+    rf_center_label(&a->ui,(SDL_Rect){x+112,y,w-112,BUNK_EMPTY_H},"No events",14,t->dim);
+    return;
+  }
   if (selected || state!=RF_STATE_NORMAL)
     rf_fill(a->renderer,(SDL_Rect){x,y,w,h},state==RF_STATE_PRESSED ? t->edge : t->plate);
   if (selected) rf_fill(a->renderer,(SDL_Rect){x,y,4,h},t->brass);
@@ -181,13 +184,21 @@ static void bunk_draw(App *a,Pane *p,int row,int x,int y,int w,RFState state)
     rf_label(&a->ui,r->sub,x+78,y+33,w-120,1,RF_CAPTION);
   } else {
     char info[512];
-    snprintf(info,sizeof info,"%s   ·   %s",r->time,r->sub);
-    int inset=r->recurring ? 16 : 0;
-    if (r->recurring) rf_icon(&a->ui,RF_ICON_RECURRING,x+42,y+43,t->ink);
-    bunk_dot(a,x+19,y+20,r->color,5);
-    rf_label(&a->ui,*r->title ? r->title : "Untitled event",x+36,y+7,w-76,1,RF_ROW_TITLE);
-    rf_label(&a->ui,info,x+36+inset,y+34,w-76-inset,1,RF_NOTE);
-    if (*r->place) rf_label(&a->ui,r->place,x+36,y+57,w-76,1,RF_CAPTION);
+    int index=rf_date_distance(v->meta.first,r->date);
+    if (row==v->agenda.dates[index].first) {
+      rf_fill(a->renderer,(SDL_Rect){x,y,w,1},t->dim);
+      snprintf(info,sizeof info,"%.3s",bunk_months[r->date.month-1]);
+      rf_center_label(&a->ui,(SDL_Rect){x,y+6,46,17},info,12,t->dim);
+      snprintf(info,sizeof info,"%d",r->date.day);
+      rf_center_label(&a->ui,(SDL_Rect){x,y+23,46,24},info,18,t->brass);
+    }
+    snprintf(info,sizeof info,"%s  ·  %s",r->time,r->sub);
+    int inset=r->recurring ? 18 : 0;
+    if (r->recurring) rf_icon(&a->ui,RF_ICON_RECURRING,x+70,y+37,t->ink);
+    bunk_dot(a,x+52,y+17,r->color,4);
+    rf_label(&a->ui,*r->title ? r->title : "Untitled event",x+64,y+4,w-102,1,RF_ROW_TITLE);
+    rf_label(&a->ui,info,x+64+inset,y+28,w-102-inset,1,RF_NOTE);
+    if (*r->place) rf_label(&a->ui,r->place,x+64,y+49,w-102,1,RF_CAPTION);
   }
 }
 // @relation(RF-SW-BUNK-UI, scope=range_end)

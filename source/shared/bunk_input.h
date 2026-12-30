@@ -36,9 +36,12 @@ static void bunk_select(App *a,RFCivil day)
 {
   RFCivil grid[42];
   if (!rf_date_grid(day,a->pane->bunk.monday,grid)) return;
-  a->pane->bunk.day=day;
-  a->pane->bunk.selected[0]=0;
-  bunk_panel(a,BUNK_MAIN,0);
+  BunkView *v=&a->pane->bunk;
+  if (v->panel!=BUNK_MAIN) bunk_panel(a,BUNK_MAIN,v->saved);
+  v->day=day;
+  v->selected[0]=0;
+  v->agenda.seek=1;
+  a->dirty=1;
 }
 
 static void bunk_preference(App *a,const char *sql,const char *id)
@@ -98,6 +101,8 @@ static void bunk_activate(App *a,int id)
     if (row>=0 && row<12) bunk_select(a,rf_date_clamp_day((RFCivil){v->year,row+1,v->day.day}));
     a->dirty=1;
   } else if (r) {
+    if (!*r->id) return;
+    if (v->kind==LINK_DAY) v->agenda.selected=r->date;
     bunk_open(a,v->kind==LINK_DAY ? LINK_OCCURRENCE : LINK_CONTACT,r->id);
   } else if (v->kind==LINK_CONTACTS) {
     if (id==BUNK_INDEX) bunk_panel(a,BUNK_SECTIONS,0);

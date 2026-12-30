@@ -13,6 +13,8 @@ const pane = s => s.panes.find(p=>p.screen===s.leaf);
 const firstAddress = '1 Sample Lane';
 const secondAddress = '2 Example Walk\n架空町 二丁目';
 
+const plusDays=(day,n)=>new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
+
 function rows(day, addresses) {
   const end = new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
   return [
@@ -26,6 +28,9 @@ function rows(day, addresses) {
       name:'Reader '+i,sort:'Reader '+String(i).padStart(2,'0'),
       fields:[{label:'Notes',value:'Replica note '+i}]
     })),
+    {type:'occurrence',id:id(6),parent:id(2),title:'Later workshop',start:plusDays(day,3),
+      end:plusDays(day,4),location:'Studio',allDay:true,recurring:false,
+      fields:[{label:'Title',value:'Later workshop'}]},
     ...[4,5].map(n=>({type:'occurrence',id:id(n),parent:id(2),title:'Workshop '+n,
       start:day,end,location:'Hall '+n,allDay:true,recurring:true,
       fields:[{label:'Title',value:'Workshop '+n},{label:'Description',value:'Session only '+n},
@@ -131,7 +136,7 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
   const calendar=await check('calendar',agenda,'Today',new RegExp(day),'Workshop 4');
   const dates=calendar.controls.filter(c=>c.screen===calendar.leaf && /^\d+$/.test(c.text));
   assert.ok([28,35,42].includes(dates.length));
-  const grid={x:pane(calendar).x,y:120,w:pane(calendar).width,h:pane(calendar).top-120};
+  const grid={x:pane(calendar).x,y:94,w:pane(calendar).width,h:pane(calendar).top-94};
   const dots=()=>d.count([0,119,204],grid);
   assert.ok(await dots()>0);
   await d.click('Workshop 4');
@@ -141,7 +146,7 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
   await d.click('Calendars');
   await d.click('Hide All');
   await d.click('Done');
-  const hidden=await check('hidden',agenda,'No visible events');
+  const hidden=await check('hidden',agenda,'All calendars hidden');
   assert.ok(!match(hidden,/Workshop/));
   assert.equal(await dots(),0);
   await d.click('Calendars');
@@ -155,6 +160,28 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
 // @relation(RF-SYST-BUNK-001, RF-SYST-BUNK-002, RF-SYST-BUNK-SYNC-004, RF-SYST-BUNK-CALENDAR-004, scope=range_end)
 
 // @relation(RF-SYST-BUNK-002, scope=range_start, role=Test)
+scenario('continuous-agenda',async ({d,check,day})=>{
+  await d.resize(320,548);
+  const route=date=>'#/bunk/calendar/'+date;
+  await d.follow(route(day));
+  const start=await check('today',route(day),new RegExp(day),'Workshop 4','Later workshop');
+  assert.ok(pane(start).height>=230);
+  const dates=start.controls.filter(c=>c.screen===start.leaf && /^\d+$/.test(c.text));
+  const first=dates.findIndex(c=>c.text==='1');
+  const offset=Number(day.slice(-2))===1 ? 1 : -1;
+  const empty=dates[first+Number(day.slice(-2))-1+offset];
+  await d.at(empty.x+empty.w/2,empty.y+empty.h/2);
+  const selected=plusDays(day,offset);
+  await check('empty',route(selected),new RegExp(selected),'No events','Later workshop');
+  await d.wheel(4000);
+  const next=plusDays(day,3);
+  const later=await check('later',route(next),new RegExp(next),'Later workshop');
+  assert.ok(pane(later).pos>0 && !match(later,'No events'));
+  await d.click('Today');
+  const back=await check('return',route(day),new RegExp(day),'Workshop 4');
+  assert.equal(pane(back).pos,0);
+});
+
 scenario('links',async ({d,check})=>{
   await d.follow(card);
   await check('explicit-card',card,'雪 · Card only');

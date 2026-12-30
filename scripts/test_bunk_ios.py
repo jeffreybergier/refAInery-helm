@@ -158,13 +158,19 @@ def journey(container, evidence):
     tap(410, 995)
     check('again', 'menu', 2)
     tap(170, 302)
-    _, top, height = check('calendar', 'day', 1, 1)
+    pos, top, height = check('calendar', 'day', 4, 1, reader=0)
+    if pos != height or 548 - top < max(230, 3 * height):
+        raise RuntimeError('Expected three visible agenda rows, anchored on today')
+    display('drag', 320, 1040, 320, 680)
+    check('later', 'day', 4, 1, 3 * height, reader=4)
+    tap(348, 164)  # Today in the single-row toolbar
+    check('today', 'day', 4, 1, pos, reader=0)
     tap(300, 40 + 2 * top + height)
     check('occurrence', 'event', 4, 1)
     tap(44, 84)
-    check('agenda-back', 'day', 1, 1)
-    for action, x, rows in [('hide', 375, 0), ('show', 125, 1)]:
-        tap(520, 234)
+    check('agenda-back', 'day', 4, 1, pos, reader=0)
+    for action, x, rows in [('hide', 375, 0), ('show', 125, 4)]:
+        tap(540, 164)
         check(action, 'sources', 1, 1)
         tap(x, 166)
         tap(570, 166)

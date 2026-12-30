@@ -10,7 +10,13 @@ node --test --test-concurrency=1 source/tests/system/{bunk,bunk-browser}.test.mj
 
 `bunk.test.mjs` exercises the fixture independently. `services.mjs` creates ephemeral sibling NOC listeners with a synthetic hub and injected normalized rows, not a PIM store. `bunk-session.mjs` creates a random in-memory PAT, logs in through NOC's PAT store and checks the session identity. A disposable 127.0.0.2 loopback bridge supplies that cookie only upstream to the protected 127.0.0.1 listener. Browser cookies and authorization are not forwarded; no session is set in the persistent profile. The bridge translates same-origin authority and passes HELM's cache scope through unchanged. Anonymous protected requests and a mismatched cache scope must return 401 before a provider read. The authenticated context must grant BUNK. Revocation removes the disposable PAT from the in-memory loader and refreshes NOC's real PAT store. The bridge keeps forwarding the same now-invalid session cookie. The fixture test requires context and a correctly scoped BUNK read to return 401 without another provider read. No local-listener fallback, credential entry, PIM store or production configuration is involved.
 
-`bunk-browser.test.mjs` runs six sequential cases with the existing `withBrowser` harness. Each gets a fresh origin, session, replica and owned tab. Both readers cases close the bridge and both NOC listeners after the initial contacts list, before scrolling to the last card or entering Calendar. This proves the disconnected interactions can complete without a server, not that the background worker never attempts a retry. Links use real fragment navigation and browser history. Reload means a full navigation through `about:blank` back to the exact URL in that tab, not a synthetic redraw or a browser restart.
+`bunk-browser.test.mjs` runs seven sequential cases with the existing `withBrowser` harness. Each gets a fresh origin, session, replica and owned tab. Both readers cases close the bridge and both NOC listeners after the initial contacts list, before scrolling to the last card or entering Calendar. This proves the disconnected interactions can complete without a server, not that the background worker never attempts a retry. Links use real fragment navigation and browser history. Reload means a full navigation through `about:blank` back to the exact URL in that tab, not a synthetic redraw or a browser restart.
+
+`continuous-agenda` uses a 320 × 548 viewport. It opens a day with two
+workshops and verifies the next event three days later is already visible.
+It taps a neighboring empty date, wheels to the last section, checks the
+date and URL, and taps Today to return to the first event. The readers
+cases also exercise calendar filters and occurrence Back while offline.
 
 ## Extended run — December 29, 2026
 

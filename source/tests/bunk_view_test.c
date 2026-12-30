@@ -138,23 +138,74 @@ static void history(App *a)
   navigation_tick(a);
   expect(a,"/bunk/calendar/2028-02-29");
   int count=pushes;
-  a->pane->lv.pos=12;
-  navigation_tick(a);
-  assert(count==pushes);
-  tap(a,ELEM_ROWS+1); navigation_tick(a);
+  assert(a->pane->lv.pos==BUNK_AGENDA_ROW_H);
+  a->pane->lv.pos=0; prepare_rows(a); navigation_tick(a);
+  assert(count==pushes && !strcmp(address,"/bunk/calendar/2028-02-28"));
+  a->pane->lv.pos=BUNK_AGENDA_ROW_H+12; prepare_rows(a); navigation_tick(a);
+  assert(count==pushes && !strcmp(address,"/bunk/calendar/2028-02-29"));
+  tap(a,ELEM_ROWS+2); navigation_tick(a);
   assert(pushes==count+1 && !strcmp(address,"/bunk/occurrences/" G));
   incoming="/bunk/calendar/2028-02-29"; navigation_tick(a);
-  assert(a->pane->lv.pos==12 && !strcmp(a->pane->bunk.selected,G));
+  assert(a->pane->lv.pos==BUNK_AGENDA_ROW_H+12 && !strcmp(a->pane->bunk.selected,G));
   incoming="/bunk/occurrences/" G; navigation_tick(a);
   expect(a,"/bunk/occurrences/" G);
   assert(a->pane->count==4 && pushes==count+1);
-  assert(a->panes[WORKSPACE_DEPTH].lv.pos==12);
+  assert(a->panes[WORKSPACE_DEPTH].lv.pos==BUNK_AGENDA_ROW_H+12);
   tap(a,ELEM_BACK); expect(a,"/bunk/calendar/2028-02-29");
   incoming="/bunk/occurrences/" E; navigation_tick(a);
   assert(a->pane->count==0 && a->pane->bunk.message);
   incoming="/bunk/contacts/bad"; navigation_tick(a);
   assert(!a->leaf && a->pane->notice);
   a->navigation.read=NULL;
+}
+
+static void agenda_motion(App *a)
+{
+  Pane *p=a->pane;
+  BunkView *v=&p->bunk;
+  BunkAgenda *g=&v->agenda;
+  int h=bunk_height(v);
+  a->animate_feedback=1;
+  bunk_select(a,(RFCivil){2028,2,28}); prepare_rows(a);
+  assert(g->moving && g->marking && animating(a));
+  bunk_agenda_tick(a,p,g->started+60); prepare_rows(a);
+  assert(p->lv.pos>0 && p->lv.pos<h && g->marker.x!=g->target.x);
+  expect(a,"/bunk/calendar/2028-02-28");
+  bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
+  assert(g->moving && g->to==h);
+  bunk_agenda_tick(a,p,g->started+310); prepare_rows(a);
+  assert(!g->moving && !g->marking && p->lv.pos==h);
+  /* The first event stays put initially as a new empty stop slides in above it. */
+  bunk_select(a,(RFCivil){2028,2,28}); prepare_rows(a);
+  bunk_agenda_tick(a,p,g->started+310); prepare_rows(a);
+  bunk_select(a,(RFCivil){2028,2,27}); prepare_rows(a);
+  assert(g->moving && p->lv.pos==BUNK_EMPTY_H);
+  bunk_agenda_tick(a,p,g->started+310); prepare_rows(a);
+  assert(!p->lv.pos && p->count==5);
+  bunk_select(a,(RFCivil){2028,2,28}); prepare_rows(a);
+  assert(g->moving && g->to==BUNK_EMPTY_H);
+  bunk_agenda_tick(a,p,g->started+310); prepare_rows(a);
+  assert(!p->lv.pos && p->count==4);
+  bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
+  bunk_agenda_tick(a,p,g->started+310); prepare_rows(a);
+  bunk_select(a,(RFCivil){2028,2,28}); prepare_rows(a);
+  bunk_agenda_tick(a,p,g->started+10);
+  int y=list_top(a)+32;
+  pointer(a,0,100,y,0);
+  assert(!g->moving);
+  pointer(a,1,100,y-42,0); prepare_rows(a);
+  expect(a,"/bunk/calendar/2028-02-29");
+  pointer(a,2,100,y-42,0);
+  bunk_select(a,(RFCivil){2028,2,28}); prepare_rows(a);
+  assert(!p->lv.fling && g->moving);
+  if (!a->multi) {
+    wheel_at(a,100,0,-3); prepare_rows(a);
+    assert(!g->moving);
+    expect(a,"/bunk/calendar/2028-02-29");
+  }
+  a->animate_feedback=0;
+  bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
+  assert(!g->moving && !g->marking && p->lv.pos==h);
 }
 
 static void contact_sort(App *a)
@@ -330,23 +381,44 @@ static void exercise(int w,int h)
   assert(!rf_date_compare(a->pane->bunk.day,rf_date_today()));
   bunk_select(a,(RFCivil){2028,1,31}); prepare_rows(a);
   tap(a,BUNK_NEXT); expect(a,"/bunk/calendar/2028-02-29");
-  assert(a->pane->count==3 && !strcmp(a->pane->bunk.rows[0].id,F));
+  assert(a->pane->count==4 && a->pane->lv.pos==BUNK_AGENDA_ROW_H);
+  SDL_Rect event;
+  assert(box_for(a,ELEM_ROWS+1,&event) && event.y==list_top(a)+4);
+  assert(!strcmp(a->pane->bunk.rows[0].id,F) && !strcmp(a->pane->bunk.rows[1].id,F));
+  int top=list_top(a);
+  if (h==548) assert(list_height(a)>=230 && list_height(a)>=3*BUNK_AGENDA_ROW_H);
   shot(a,"calendar");
   a->theme=&rf_after_hours;
   shot(a,"calendar");
   a->theme=&rf_cleanroom;
   BunkView *v=&a->pane->bunk;
   bunk_select(a,(RFCivil){2028,4,30}); prepare_rows(a);
-  assert(v->days==42 && list_height(a)>=bunk_height(v));
+  assert(v->days==42 && list_top(a)==top && list_height(a)>=bunk_height(v));
+  assert(a->pane->count==5 && a->pane->lv.pos==4*BUNK_AGENDA_ROW_H);
+  assert(hit(a,120,top+12)==ELEM_NONE);
+  a->pane->lv.pos+=50; prepare_rows(a); /* rubber band past the final empty day */
+  expect(a,"/bunk/calendar/2028-04-30");
+  a->pane->lv.pos-=50; prepare_rows(a);
+  shot(a,"empty");
   bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
   int selected=0;
   while (selected<v->days && rf_date_compare(v->grid[selected],v->day)) ++selected;
   assert(selected<v->days && v->dots[selected]==2 && v->dots[selected-1]==1 && !v->dots[selected+1]);
   assert(v->colors[selected][0].r==0xe4 && v->colors[selected][0].g==0x63);
-  assert(strcmp(v->rows[0].sub,v->rows[1].sub));
-  assert(!strcmp(v->rows[1].time,"10:00 – 11:00") && v->rows[1].recurring);
+  assert(strcmp(v->rows[1].sub,v->rows[2].sub));
+  assert(!strcmp(v->rows[2].time,"10:00 – 11:00") && v->rows[2].recurring);
+  agenda_motion(a);
   tap(a,BUNK_DAY+selected+1); expect(a,"/bunk/calendar/2028-03-01");
-  assert(!a->pane->count && !strcmp(v->message,"No visible events"));
+  assert(a->pane->count==5 && !v->message && !v->rows[4].id[0]);
+  tap(a,ELEM_ROWS+4); expect(a,"/bunk/calendar/2028-03-01");
+  bunk_select(a,(RFCivil){2028,1,1}); prepare_rows(a);
+  assert(!v->rows[0].id[0] && !strcmp(v->rows[1].id,F));
+  int gap=rf_list_y(&a->pane->lv,1,bunk_height(v));
+  assert(gap>0 && gap<bunk_height(v));
+  a->pane->lv.pos=gap+6; prepare_rows(a);
+  expect(a,"/bunk/calendar/2028-02-28");
+  assert(a->pane->count==4 && a->pane->lv.pos==6);
+  bunk_select(a,(RFCivil){2028,3,1}); prepare_rows(a);
   tap(a,BUNK_MONTH); tap(a,BUNK_NEXT); tap(a,ELEM_ROWS+1);
   expect(a,"/bunk/calendar/2029-02-01");
   tap(a,BUNK_TODAY); assert(!rf_date_compare(v->day,rf_date_today()));
@@ -355,7 +427,11 @@ static void exercise(int w,int h)
   bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
   tap(a,BUNK_WEEK); assert(a->pane->bunk.monday);
   tap(a,BUNK_CALENDARS); tap(a,BUNK_HIDE); tap(a,BUNK_DONE);
-  assert(!a->pane->count);
+  assert(!a->pane->count && !strcmp(v->message,"All calendars hidden"));
+  bunk_select(a,(RFCivil){2030,5,1}); prepare_rows(a);
+  assert(!strcmp(v->message,"Outside synced dates"));
+  bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
+  assert(!strcmp(v->message,"All calendars hidden"));
   tap(a,ELEM_BACK); tap(a,ELEM_ROWS+1);
   bunk_select(a,(RFCivil){2028,2,29}); prepare_rows(a);
   assert(!a->pane->count && a->pane->bunk.monday);
@@ -371,15 +447,15 @@ static void exercise(int w,int h)
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
   revoked=0; prepare_rows(a);
   tap(a,BUNK_SHOW); tap(a,BUNK_DONE);
-  tap(a,ELEM_ROWS+1); expect(a,"/bunk/occurrences/" G);
-  tap(a,ELEM_BACK); tap(a,ELEM_ROWS+2); expect(a,"/bunk/occurrences/" E);
+  tap(a,ELEM_ROWS+2); expect(a,"/bunk/occurrences/" G);
+  tap(a,ELEM_BACK); tap(a,ELEM_ROWS+3); expect(a,"/bunk/occurrences/" E);
   shot(a,"event");
   assert(!strcmp(a->pane->bunk.lines[a->pane->count-1].text,"Confirmed"));
   assert(hit(a,a->width-25,list_top(a)+5)==ELEM_NONE);
   sql(a,"DELETE FROM bunk_occurrences WHERE id='" E "'; UPDATE bunk_meta SET revision=revision+1");
   prepare_rows(a); assert(!a->pane->count && a->pane->bunk.message);
   tap(a,ELEM_BACK); expect(a,"/bunk/calendar/2028-02-29");
-  tap(a,BUNK_NEXT); assert(!a->pane->count);
+  tap(a,BUNK_NEXT); assert(a->pane->count==4 && !a->pane->bunk.rows[3].id[0]);
   tap(a,ELEM_BACK); tap(a,ELEM_BACK);
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
   tap(a,ELEM_BUNK); expect(a,"/bunk");
@@ -408,13 +484,20 @@ static void exercise(int w,int h)
     "'2028-03-01T01:00:00Z','2028-03-01T02:00:00Z',0,0,'2028-03-01','2028-03-01','10:00','11:00' FROM n;"
     "UPDATE bunk_meta SET revision=revision+1");
   tap(a,ELEM_BUNK); tap(a,ELEM_ROWS+1); bunk_select(a,(RFCivil){2028,3,1}); prepare_rows(a);
-  assert(a->pane->count==6000 && a->pane->bunk.n<=64);
-  a->pane->lv.pos=5100*86+4; prepare_rows(a);
+  assert(a->pane->count==6003 && a->pane->bunk.n<=64);
+  assert(a->pane->lv.pos==3*BUNK_AGENDA_ROW_H);
+  a->pane->lv.pos=5100*BUNK_AGENDA_ROW_H+4; prepare_rows(a);
   unsigned agenda_sql=scroll_frame(a);
   if (getenv("BUNK_PROFILE")) printf("agenda scroll: %u statements/frame\n",agenda_sql);
   assert(agenda_sql==1);
   tap(a,ELEM_ROWS+5100); tap(a,ELEM_BACK);
-  assert(a->pane->lv.pos==5100*86+5);
+  assert(a->pane->lv.pos==5100*BUNK_AGENDA_ROW_H+5);
+  tap(a,BUNK_CALENDARS); tap(a,ELEM_ROWS+1); tap(a,BUNK_DONE);
+  assert(a->pane->lv.pos==5099*BUNK_AGENDA_ROW_H+5);
+  sql(a,"DELETE FROM bunk_occurrences WHERE title='Holiday'; UPDATE bunk_meta SET revision=revision+1");
+  prepare_rows(a);
+  assert(a->pane->lv.pos==5097*BUNK_AGENDA_ROW_H+5);
+  expect(a,"/bunk/calendar/2028-03-01");
   if (a->multi) {
     a->pane=a->panes;
     tap(a,ELEM_BUNK); expect(a,"/bunk");
@@ -468,7 +551,7 @@ static void exercise(int w,int h)
 int main(void)
 {
   assert(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER));
-  exercise(320,320); exercise(320,480); exercise(390,844); exercise(1320,760);
+  exercise(320,320); exercise(320,480); exercise(320,548); exercise(568,320); exercise(390,844); exercise(1320,760);
   SDL_Quit();
   puts("BUNK views OK");
   return 0;

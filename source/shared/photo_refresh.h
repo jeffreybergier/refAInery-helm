@@ -39,7 +39,7 @@ static void photo_refresh(App *app)
   for (int i = LIST; i <= app->leaf; ++i) {
     Pane *p = &app->panes[i];
     if (!p->photo[0]) continue;
-    if (p->photo_source ? live & (UINT64_C(1) << (FIRST_PANE+i)) :
+    if (p->photo_source ? (live & (UINT64_C(1) << (FIRST_PANE+i))) != 0 :
         rf_asset_photo_allowed(&app->store, p->thread, p->photo)) continue;
     if (app->captured == p) cancel_pointer(app);
     p->photo[0] = 0;

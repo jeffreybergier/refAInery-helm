@@ -4462,7 +4462,7 @@ int main(int argc, char **argv)
   /* Scripted input doesn't reset UIKit's idle timer. This is HELMbench
    * only; re-enable normal auto-lock once the journey has finished. */
   (void)SDL_SetHint(SDL_HINT_IDLE_TIMER_DISABLED,"1");
-#elif defined(__APPLE__)
+#elif defined(__IPHONEOS__)
   char exe[1024];
   uint32_t size = sizeof exe;
   if (_NSGetExecutablePath(exe, &size) == 0) {
@@ -4498,8 +4498,16 @@ int main(int argc, char **argv)
 #endif
   const char *snapshot = NULL;
   int snapshot_chat = 0;
+#ifdef RF_MAC
+  int connect_profile = 0;
+#endif
 #ifndef RF_REC_BENCHMARK
   for (int i = 1; i < argc; ++i) {
+#ifdef RF_MAC
+    /* Tiger Launch Services passes the process serial number to GUI apps. */
+    if (i == 1 && !strncmp(argv[i], "-psn_", 5)) continue;
+    if (!strcmp(argv[i], "--connect")) { connect_profile = 1; continue; }
+#endif
     if (!strcmp(argv[i], "--preview-db") && i + 1 < argc) path = argv[++i];
     else if (!strcmp(argv[i], "--snapshot") && i + 1 < argc) snapshot = argv[++i];
     else if (!strcmp(argv[i], "--snapshot-chat") && i + 1 < argc) {
@@ -4509,6 +4517,12 @@ int main(int argc, char **argv)
       fprintf(stderr, "usage: %s [--preview-db PATH] [--snapshot PATH | --snapshot-chat PATH]\n", argv[0]);
       return 2;
     }
+  }
+#endif
+#ifdef RF_MAC
+  if (connect_profile && (snapshot || strcmp(path, ":memory:"))) {
+    fprintf(stderr, "--connect cannot be combined with a preview database or snapshot\n");
+    return 2;
   }
 #endif
 #ifdef __IPHONEOS__
@@ -4533,8 +4547,16 @@ int main(int argc, char **argv)
   SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,8);
 #endif
   boot("boot: sdl-init-ok\n");
+  int initial_width = WIDTH, initial_height = HEIGHT;
+#ifdef RF_MAC
+  SDL_Rect desktop;
+  if (!SDL_GetDisplayUsableBounds(0, &desktop)) {
+    initial_width = SDL_min(3 * MIN_PANE, desktop.w - 32);
+    initial_height = SDL_min(HEIGHT, desktop.h - 48);
+  }
+#endif
   SDL_Window *window = SDL_CreateWindow("refAInery", SDL_WINDOWPOS_CENTERED,
-    SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_WINDOWPOS_CENTERED, initial_width, initial_height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
   boot("boot: window=%p\n", (void *)window);
 #ifdef RF_IOS_ACCOUNT
   const RFTheme *edit_account = NULL;
@@ -4554,7 +4576,7 @@ start_session: ;
   if (!app->renderer) app->renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
   boot("boot: renderer=%p err=%s\n", (void *)app->renderer, SDL_GetError());
   if (!app->renderer) goto cleanup;
-#if defined(__IPHONEOS__) || defined(RF_REC_BENCHMARK) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
+#if defined(__IPHONEOS__) || defined(RF_MAC) || defined(RF_REC_BENCHMARK) || (defined(__EMSCRIPTEN__) && defined(RF_NOC_CLIENT))
   char local_path[2048];
 #endif
 #if defined(RF_REC_BENCHMARK) && !defined(__IPHONEOS__)
@@ -4567,6 +4589,17 @@ start_session: ;
   if (mode < 0) { SDL_SetError("Invalid browser NOC profile"); goto cleanup; }
   app->networked = mode;
   if (mode) path = local_path;
+#endif
+#ifdef RF_MAC
+  if (connect_profile) {
+    pref = SDL_GetPrefPath("refAInery", "HELM");
+    if (!pref || rf_noc_worker_config(&app->noc, pref, local_path, sizeof local_path) != 1) {
+      SDL_SetError("--connect requires a valid private noc.profile in HELM Application Support");
+      goto cleanup;
+    }
+    app->networked = 1;
+    path = local_path;
+  }
 #endif
 #if defined(__IPHONEOS__)
   rf_ios_prepare_view(window);

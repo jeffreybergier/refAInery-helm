@@ -138,6 +138,22 @@ Verify the layout and navigation with `make -j4 test analyze` and the isolated C
   WASM builds. On disposable iOS 6, check launch, the actual application class,
   input, background/resume and a standalone fixture without deployed credentials.
 
+## Native Mac preview — AppKit text
+
+- Deliver a resizable `refAInery.app` using the existing shared HELM renderer,
+  controls, storage and synthetic data. Keep the browser and iOS clients.
+  No separate Mac workflows. A native NOC connection must be opt-in; never
+  open an existing account implicitly during a preview test.
+- Use Altivec's static Core, SDL2 and SDL2_gfx with its default four Mac
+  slices (PPC/i386 10.4, x86_64 10.9, arm64 11.0). Build with Podman Compose.
+- Implement `text.h` in one MRC AppKit adapter: use the system font, handle
+  UTF-8 fallback, emphasis, monospaced text, wrapping, end truncation, scale,
+  transparent edges and ink bounds. Support both byte orders. Do not require
+  Core Text, Pango or a bundled UI font. No QuickTime fallback.
+- Acceptance: inspect the four Mach-O slices and resources, exercise the
+  actual text backend and navigate the shared UI on disposable Tiger PPC,
+  and regression-test host, WASM and iOS. Explicitly report untested runtimes.
+
 ## Shared SDL presentations
 
 See [presentation styles and interaction contract](SPEC-presentations.md). A pane may present an anchored choice menu, a conversation action sheet, a secondary sheet, or a full-pane reader or dashboard. Confirmations and photos also belong to their originating pane. Only Sync Status is application-wide. Presentations rise from the bottom; Done belongs at the upper right. Cancel and Keep Running abandon operations. Ordinary navigation, search and transient notices remain independent. Chat inspection scrolls continuously, and LINE catalog and asset windows scroll independently of the conversation.

@@ -3,12 +3,17 @@
 #ifndef __clang_analyzer__
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
+/* Tiger's Apple GCC 4.2 cannot push or pop diagnostic state. */
+#if defined(__clang__) || __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)
+#define RF_STB_DIAGNOSTIC_PUSHED
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #endif
+#endif
 #include "../deps/stb/stb_truetype.h"
-#ifndef __clang_analyzer__
+#ifdef RF_STB_DIAGNOSTIC_PUSHED
 #pragma GCC diagnostic pop
+#undef RF_STB_DIAGNOSTIC_PUSHED
 #endif
 #include "icon_paths.h"
 #include "mail_icon_paths.h"

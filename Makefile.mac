@@ -1,0 +1,42 @@
+# Standalone Mac entry point. Run via the mac-preview Compose service.
+ALTIVEC_ROOT ?= /altivec
+include $(ALTIVEC_ROOT)/make/entry.mk
+
+# Keep Altivec's managed output separate from downloaded WASM sources.
+BUILD_ROOT = build/apple
+PRODUCTS = refAInery
+# Let the 10.4 deployment target select the Tiger libc ABI. Defining
+# _DARWIN_C_SOURCE globally forces Leopard's $UNIX2003 imports instead.
+CPPFLAGS += -Isource/shared -Isource/native
+refAInery_TYPE = app
+refAInery_PLIST = source/Mac/Info.plist
+refAInery_MAC_SIGN = 1
+refAInery_CORE = static
+refAInery_SDL2 = static
+refAInery_SDL2_GFX = static
+refAInery_FLAGS = -DRF_NOC_CLIENT -DRF_MAC
+# GCC 4.2 diagnoses even C99's conventional aggregate zero initializer {0}.
+legacy_flags = -include source/Mac/legacy.h -Wno-missing-field-initializers -Wno-missing-braces
+refAInery_FLAGS_ppc = $(legacy_flags)
+refAInery_FLAGS_i386 = $(legacy_flags)
+refAInery_SOURCES = source/Mac/text_appkit.m \
+  $(addprefix source/shared/,main.c ui.c theme.c store.c listview.c viewport.c session_model.c markdown.c) \
+  $(addprefix source/native/noc_,transport.c sync.c outbox.c assets.c worker.c platform.c) \
+  source/deps/c-dt/dt_core.c source/deps/c-dt/dt_util.c \
+  source/deps/md4c/md4c.c source/deps/md4c/entity.c
+refAInery_GROUPS = image
+GROUP_image_SOURCES = source/native/noc_media.c
+GROUP_image_CFLAGS = -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS
+refAInery_RESOURCES = source/shared/LICENSE-Font-Awesome.txt source/shared/LICENSE-ICU.txt
+refAInery_RESOURCE_MAP = source/deps/c-dt/LICENCE=LICENSE-c-dt.txt \
+  source/deps/md4c/LICENSE.md=LICENSE-md4c.md source/deps/stb/LICENSE=LICENSE-stb.txt
+
+ifeq ($(TEXT_TEST),1)
+PRODUCTS += text-test
+text-test_TYPE = executable
+text-test_SOURCES = source/Mac/text_appkit.m source/Mac/tests/text_test.m
+text-test_SDL2 = static
+text-test_FLAGS_ppc = $(legacy_flags)
+text-test_FLAGS_i386 = $(legacy_flags)
+endif
+include $(ALTIVEC_ROOT)/altivec_common_mac.mk

@@ -1,6 +1,6 @@
 # refAInery HELM
 
-HELM is one SDL2 application for iOS and the browser. The WASM version is the permanent desktop client and the only [NOC browser UI](docs/browser.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. On compact displays, use Back to return to the previous screen. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
+HELM is one SDL2 application for iOS and the browser, with a native Mac preview. The WASM version is the permanent desktop client and the only [NOC browser UI](docs/browser.md). Switch between **After Hours** and **Cleanroom** with the sun or moon in the rightmost visible header. It moves with the sync indicator as panes open and close. The selection lives in the current profile's SQLite preferences. Tap MESS or FLOOR (or press 1 or 2) to enter. On compact displays, use Back to return to the previous screen. On desktop the factory starts centered, slides left as panels open, and recenters when the list closes. Use the × to close a panel. Machinery animates briefly on entry, hover or theme change, then settles to avoid idle redraws. The shell uses a standard home → list → detail stack; MESS and FLOOR share the scroll and composer machinery.
 
 New panels slide in as a unit with no per-row entrance animation. Gravity takes 230 ms to reach the previous pane’s right edge (the screen’s left edge in compact mode), then rebounds 14 logical pixels and settles over 150 ms. If the strip is full, it moves left to make room and stops at contact. Only the new panel bounces.
 
@@ -35,7 +35,7 @@ git submodule update --init --recursive
 - `stb` supplies `stb_image.h` for media decoding and `stb_truetype.h` for icon rasterization on all targets. The shared renderer uses Font Awesome 7 Free Solid and Regular outlines (Fonticons, Inc.; see `source/shared/LICENSE-Font-Awesome.txt`), extracted with `stbtt_GetCodepointShape`. `source/shared/*_paths.h` stores paths only. `icons.h` assigns logical sizes. Unchecked boxes use Regular Square, critical sync uses Solid Octagon and both warnings share Triangle Exclamation. Masks are baked at drawable density (up to 4×), cached per renderer and tinted for each theme. Rounded surfaces reuse quadrants of Circle. No installed fonts, downloads or Objective-C runtime are needed for icons.
 - The four original room illustrations share a 2×–4× atlas sized for the largest live card at the current display density, with a fallback for smaller texture limits. A zoom that outgrows the atlas can reuse one higher-resolution rendering of the selected room at its frozen animation phase.
 - `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
-- `SDL2_gfx` v1.0.4 supplies the shared FLOOR charts. Host and WASM use the submodule; iOS uses the matching Altivec archive.
+- `SDL2_gfx` v1.0.4 supplies the shared FLOOR charts. Host and WASM use the submodule; iOS and Mac use the matching Altivec archives.
 
 The WASM SQLite amalgamation is a checksum-verified build input under `build/`. iOS does not download or compile SDL.
 
@@ -96,6 +96,35 @@ For the browser-free media component checks and adapter ownership review, see [M
 For the isolated Chromium acceptance suite, requirement links and evidence reports, see [HELM system tests](docs/SYSTEM-TESTS.md). Its instrumented `build/wasm-system/` is test-only. With sibling REC and NOC checkouts, `node --test source/tests/system/media-transfer.test.mjs` checks explicit transfer through the real REC child and NOC and exercises the shared player in Chromium with an FFmpeg-generated silent video.
 
 NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bundle together: the loader requires the full bundle, including the four `media-*.mjs` modules for REC downloads and playback. To update `/`, stage a copy of the tested `build/wasm-preview/` directory there and restart NOC when idle. For a synthetic standalone preview, open the explicit `index.html` path, not `/`.
+
+## Native Mac preview
+
+Use the same SDL-equipped Altivec image as iOS (the local preview, not v2.0.14).
+The SDK installer above also seeds the Mac OS X 10.5 and macOS 11.3 SDKs.
+Use the same `COMPOSE_PROJECT_NAME` for installation and builds.
+
+```sh
+podman compose run --rm mac-preview
+podman compose run --rm --entrypoint python3 mac-preview source/Mac/tests/check.py
+# Also build a native AppKit probe, to run in a logged-in Mac GUI session:
+podman compose run --rm mac-preview TEXT_TEST=1 release
+```
+
+`build/apple/macOS/release/refAInery/refAInery.zip` contains one `refAInery.app`
+with PPC and i386 (10.4), x86_64 (10.9) and arm64 (11.0) slices. AppKit measures
+and draws system fonts into the shared SDL texture cache. The test executable is
+`build/apple/macOS/release/text-test/text-test`. Check both the text probe and
+Finder launch on Tiger; open MESS, resize through the pane breakpoints, and
+check wrapped text, Japanese glyphs, text entry and navigation.
+
+Finder opens the synthetic in-memory preview. The executable also accepts
+`--preview-db PATH`, `--snapshot PATH` and `--snapshot-chat PATH`. Only an
+explicit `--connect` reads `~/Library/Application Support/refAInery/HELM/noc.profile`
+using the native fixture loader (owner-only `0600`, HTTPS origin and PAT on
+separate newline-terminated lines). Use isolated test credentials only: this is
+a plaintext fixture, **not** Keychain sign-in, and connected commands are real.
+Missing or invalid profiles fail closed. This preview does not include the iOS
+media player, a Mac playback backend or QuickTime.
 
 ## Frame pacing and diagnostics
 

@@ -180,10 +180,14 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *s)
 {
   if (s->stopped || (s->floor.state <= RF_OFFLINE && s->mess.state <= RF_OFFLINE))
     return RF_SYNC_STOP;
+  int bunk=s->bunk_eligible && !s->bunk_disabled;
   if (s->floor.state<0 || s->mess.state<0 || s->mail.state<0 || s->rec.state<0 ||
+      (bunk && s->bunk.state<0) ||
       (s->selected && s->history.state<0) || s->unknown || s->failed || s->counts_missing)
     return RF_SYNC_WARN;
-  if (s->refreshing || s->backfilling || s->hydrating || s->floor.state==RF_CONNECTING ||
+  if (s->queued || s->rec_hydrating || (!s->rec_absent && s->rec.state==RF_CONNECTING) ||
+      (bunk && s->bunk.state==RF_CONNECTING) ||
+      s->refreshing || s->backfilling || s->hydrating || s->floor.state==RF_CONNECTING ||
       s->mess.state==RF_CONNECTING || s->mail.state==RF_CONNECTING ||
       (s->selected && s->history.state==RF_CONNECTING)) return RF_SYNC_BUSY;
   return RF_SYNC_OK;
@@ -195,6 +199,8 @@ RFSyncStatus rf_noc_status(RFNocWorker *w)
   SDL_LockMutex(w->lock);
   RFSyncStatus status=w->sync;
   status.stopped |= !w->thread;
+  status.bunk_eligible=rf_noc_bunk_eligible(w);
+  if (rf_noc_bunk_revoked(w) && !status.bunk_disabled) status.bunk.state=RF_UNAUTHORIZED;
   SDL_UnlockMutex(w->lock);
   return status;
 }
@@ -283,6 +289,12 @@ static void bunk_tick(BunkWorker *b,const RFNoc *noc,int poll,int manual)
   int result=rf_bunk_sync_step(noc,b->store,date,zone);
   b->last=SDL_GetTicks();
   b->more=result==2;
+  SDL_LockMutex(b->worker->lock);
+  RFSyncStatus *sync=&b->worker->sync;
+  sync->bunk_disabled=result==-2;
+  record_poll(&sync->bunk,result==RF_UNAUTHORIZED ? RF_UNAUTHORIZED :
+    result<0 ? RF_STALE : b->more ? RF_CONNECTING : RF_CURRENT);
+  SDL_UnlockMutex(b->worker->lock);
   if (result==-2 || result==RF_UNAUTHORIZED) {
     session_lost(b->worker);
     (void)bunk_purge(b);
@@ -620,6 +632,9 @@ static int work(void *opaque)
       }
       /* Body hydration changes readers but never the subscription totals
        * or article ordering. Catalog pages may include visible deltas. */
+      int hydrating=rec_catalog ? result>=0 && w->sync.rec_hydrating : result>0;
+      changed|=w->sync.rec_hydrating!=hydrating;
+      w->sync.rec_hydrating=hydrating;
       if (rec_catalog && result>0) ++w->sync.rec_revision;
       if (!rec_catalog && result>0) ++w->sync.rec_body_revision;
       SDL_UnlockMutex(w->lock);

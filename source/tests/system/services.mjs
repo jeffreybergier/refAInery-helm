@@ -54,7 +54,8 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
     const hub = {...base,
       async callModule(role, method, input) {
         if (role==='rec') {
-          if (!rec) return {status:404};
+          // Media RPC uses a typed result; bare status:404 becomes HTTP 502.
+          if (!rec) return method==='rec.catalog' ? {result:{error:'not_found'}} : {status:404};
           record({kind:method, input});
           return rec.callModule(role,method,input);
         }

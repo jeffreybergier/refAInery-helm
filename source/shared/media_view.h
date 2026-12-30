@@ -41,13 +41,30 @@ static int go(App *,int);
 static void select_screen(App *);
 static void rec_invalidate(App *);
 
-static const char *media_connection(const App *app)
+static const char *media_storage_error(const App *app)
 {
   if (!app->media_worker) return "Media service unavailable";
+  RFMediaResult r=app->media_open_error;
+  if (!r && !app->media_status.catalog_ready) r=app->media_status.error;
+  switch (r) {
+    case RF_MEDIA_OK: case RF_MEDIA_BUSY: return NULL;
+    case RF_MEDIA_DENIED: return "Media storage denied";
+    case RF_MEDIA_CORRUPT: return "Invalid media cache";
+    case RF_MEDIA_SPACE: return "Media storage full";
+    case RF_MEDIA_NOMEM: return "Not enough memory";
+    default: return "Media storage unavailable";
+  }
+}
+
+static const char *media_connection(const App *app)
+{
+  const char *storage=media_storage_error(app);
+  if (storage) return storage;
   if (app->media_status.access==RF_ACCESS_REJECTED) return "REC access denied · Local files only";
   switch (app->media_status.connection) {
     case RF_MEDIA_CURRENT: return "REC projection current";
-    case RF_MEDIA_STALE_REMOTE: return "Offline or sync failed · Cached REC catalog";
+    case RF_MEDIA_STALE_REMOTE: return app->media_status.error==RF_MEDIA_OFFLINE ?
+      "Media catalog offline" : "Media sync failed";
     case RF_MEDIA_REC_UNAVAILABLE: return "REC unavailable · Cached catalog";
     default: return "Checking REC and device downloads…";
   }
@@ -396,7 +413,7 @@ static int media_sync_read(App *app,RFMediaRow *row)
 static MediaSyncInfo media_sync_info(App *app)
 {
   RFMediaRow row;
-  MediaSyncInfo info={0};
+  MediaSyncInfo info={.level=RF_SYNC_WARN};
   if (!media_sync_read(app,&row)) {
     info.state=app->media_status.access==RF_ACCESS_REJECTED ? "Access denied" : "No sync data";
     return info;
@@ -407,6 +424,8 @@ static MediaSyncInfo media_sync_info(App *app)
   };
   info.state=row.refresh==RF_MEDIA_REFRESH_UNKNOWN ? "Never synchronized" : media_refresh(row.refresh);
   info.reason=reasons[row.sync_failure];
+  if (row.refresh==RF_MEDIA_REFRESH_RUNNING) info.level=RF_SYNC_BUSY;
+  else if (row.refresh==RF_MEDIA_REFRESH_CURRENT && !info.reason) info.level=RF_SYNC_OK;
   if (row.refreshed_ms>0) media_date(info.last,sizeof info.last,row.refreshed_ms,1);
   if (row.next_eligible_ms>0) media_date(info.next,sizeof info.next,row.next_eligible_ms,1);
   return info;
@@ -579,13 +598,13 @@ static void media_prepare(App *app)
       for (size_t i=0;i<SDL_arraysize(media_downloads);i++)
         media_line(v,MV_TABLE,media_downloads[i].table,-1,media_downloads[i].title,NULL);
     } else {
-      if (app->media_status.access==RF_ACCESS_REJECTED ||
-          (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT))
+      if (app->media_store && (app->media_status.access==RF_ACCESS_REJECTED ||
+          (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT)))
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
       media_rows_read(app,p,v);
       if (v->object) media_show_item(app,v);
       else {
-        if (!v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
+        if (app->media_store && !v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
            v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,&v->rows[MEDIA_SYNC_ROW]))
@@ -927,6 +946,10 @@ static void media_poll(App *app,Uint32 now)
       app->media_open_error=rf_media_store_open(&app->media_store,&app->store,NULL);
       if (app->media_open_error!=RF_MEDIA_BUSY) media_invalidate(app);
     }
+    if (status.connection!=old.connection || status.catalog_ready!=old.catalog_ready ||
+        status.device_ready!=old.device_ready)
+      boot("media: catalog=%s reader=%d device=%d error=%d\n",media_connection(app),
+           !!app->media_store,status.device_ready,status.error);
     if (status.access==RF_ACCESS_REJECTED && old.access!=RF_ACCESS_REJECTED) media_forget_art(app);
     if (status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) {
       for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {

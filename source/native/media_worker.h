@@ -13,7 +13,9 @@ typedef struct {
   int catalog_ready; /* projection schema and cached access have both been loaded */
   int device_ready; /* worker has revalidated the local index this foreground */
   RFMediaUsage usage;
-  RFMediaResult error;
+  RFMediaResult error, device_error;
+  int64_t catalog_success;
+  int queued, failed, paused;
 } RFMediaWorkerStatus;
 typedef struct { uint64_t ticket; RFMediaResult result; char intent[RF_MEDIA_ID_CAP]; } RFMediaOutcome;
 /* The owning client must initialize the profile's RFStore before opening. */
@@ -28,6 +30,7 @@ RFMediaResult rf_media_worker_observe(RFMediaWorker *, const RFMediaObservation 
 RFMediaResult rf_media_worker_local_failure(RFMediaWorker *, const RFMediaCopy *, RFMediaResult);
 void rf_media_worker_link(RFMediaWorker *, uint64_t generation, const RFRoute *);
 RFMediaResult rf_media_worker_link_result(RFMediaWorker *, uint64_t generation);
+void rf_media_worker_refresh(RFMediaWorker *);
 void rf_media_worker_foreground(RFMediaWorker *, int foreground);
 RFMediaWorkerStatus rf_media_worker_status(RFMediaWorker *);
 RFMediaResult rf_media_worker_take(RFMediaWorker *, RFMediaOutcome *);

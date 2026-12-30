@@ -74,7 +74,19 @@ static void sync_status(void)
   s.floor.state=s.mess.state=RF_CURRENT;
   assert(rf_sync_level(&s)==RF_SYNC_BUSY);
   s.mail.state=RF_CURRENT;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY); /* first REC page still pending */
+  s.rec_absent=1;
+  assert(rf_sync_level(&s)==RF_SYNC_OK);
+  s.rec_absent=0; s.rec.state=RF_CURRENT;
   s.queued=2;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.queued=0; s.rec_hydrating=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.rec_hydrating=0; s.bunk_eligible=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.bunk.state=RF_STALE;
+  assert(rf_sync_level(&s)==RF_SYNC_WARN);
+  s.bunk.state=RF_CURRENT;
   assert(rf_sync_level(&s)==RF_SYNC_OK);
   s.backfilling=1;
   assert(rf_sync_level(&s)==RF_SYNC_BUSY);

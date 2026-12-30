@@ -79,7 +79,9 @@ static RFMediaResult directory(const char *path, int create, int private)
   struct stat st;
   if ((private ? lstat(path, &st) : stat(path, &st)) != 0) return io_error();
   if (!S_ISDIR(st.st_mode)) return RF_MEDIA_CORRUPT;
-  if (private && (st.st_uid != geteuid() || (st.st_mode & 077))) return RF_MEDIA_DENIED;
+  /* IPA upgrades can restore app-owned directories as 0755. Only foreign
+   * writers could replace the entries we open underneath these directories. */
+  if (private && (st.st_uid != geteuid() || (st.st_mode & 022))) return RF_MEDIA_DENIED;
   return RF_MEDIA_OK;
 }
 

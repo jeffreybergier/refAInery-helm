@@ -597,6 +597,27 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   rf_media_worker_foreground(app->media_worker,0);
   for (int n=0;n<500 && !rf_media_worker_status(app->media_worker).device_ready;++n) SDL_Delay(10);
   assert(rf_media_worker_status(app->media_worker).device_ready);
+  RFSyncStatus saved=app->sync;
+  app->sync=(RFSyncStatus){0};
+  app->sync.floor.state=app->sync.mess.state=app->sync.mail.state=app->sync.rec.state=RF_CURRENT;
+  app->media_status=(RFMediaWorkerStatus){.connection=RF_MEDIA_STALE_REMOTE,.error=RF_MEDIA_DENIED};
+  assert(sync_health(app).level==RF_SYNC_WARN);
+  assert(!strcmp(sync_health(app).summary,"Media storage denied"));
+  assert(!strstr(media_connection(app),"Offline"));
+  app->media_status=rf_media_worker_status(app->media_worker);
+  app->media_status.connection=RF_MEDIA_CURRENT;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
+  media_invalidate(app);
+  assert(sync_health(app).level==RF_SYNC_WARN); /* provider backoff */
+  app->youtube_sync.level=RF_SYNC_OK;
+  assert(sync_health(app).level==RF_SYNC_OK);
+  app->media_status.device_ready=0;
+  assert(sync_health(app).level==RF_SYNC_BUSY);
+  app->media_status.device_error=RF_MEDIA_IO;
+  assert(sync_health(app).level==RF_SYNC_WARN);
+  app->media_status=rf_media_worker_status(app->media_worker);
+  app->sync=saved;
+  media_invalidate(app);
   RFControls refresh={.find_id=ELEM_SYNC_YOUTUBE}, now={.find_id=ELEM_SYNC_NOW};
   app->media_status.access=RF_ACCESS_CONFIRMED;
   sync_dialog(app,&refresh);

@@ -47,7 +47,7 @@ struct RFMediaWorker {
   SDL_Thread *thread;
   SDL_mutex *mutex;
   SDL_cond *wake;
-  SDL_atomic_t stopping, foreground, done, pending_interrupts;
+  SDL_atomic_t stopping, foreground, done, pending_interrupts, refresh;
   RFNocProfile profile;
   char ns[RF_MEDIA_ID_CAP];
   RFMediaWorkerStatus status;
@@ -109,7 +109,18 @@ static int same_key(const RFMediaKey *a,const RFMediaKey *b)
 static void status(Engine *e,RFMediaResult error)
 {
   RFMediaWorker *w=e->owner;
+  int queued=0, failed=0, paused=0;
+  for (RFMediaRecord *r=e->lane.records;r;r=r->next) {
+    if (r->value.request.action!=RF_MEDIA_DEVICE_DOWNLOAD) queued+=!r->value.receipt[0];
+    else if (r->value.transfer==RF_MEDIA_JOB_FAILED) failed++;
+    else if (r->value.transfer==RF_MEDIA_JOB_PAUSED) paused++;
+    else queued+=!!rf_media_device_active(r);
+  }
   SDL_LockMutex(w->mutex);
+  w->status.queued=queued;
+  w->status.failed=failed;
+  w->status.paused=paused;
+  if (w->status.catalog_revision!=e->catalog_revision) w->status.catalog_success=time(NULL);
   w->status.connection=e->connection;
   w->status.catalog_revision=e->catalog_revision;
   w->status.catalog_ready=1;
@@ -653,7 +664,7 @@ static void idle(Engine *e,uint32_t ms)
 static void remote_step(Engine *e,int skip_idle)
 {
   uint32_t now=SDL_GetTicks();
-  if (due(now,e->catalog_at) || e->need_catalog) {
+  if (SDL_AtomicSet(&e->owner->refresh,0) || due(now,e->catalog_at) || e->need_catalog) {
     RFMediaResult r=catalog(e,0);
     e->catalog_at=SDL_GetTicks()+(r==RF_MEDIA_OK && !next_device(e) ? 12000u : 1200u);
     e->work_at=SDL_GetTicks();
@@ -801,6 +812,7 @@ static int thread_main(void *context)
       SDL_LockMutex(w->mutex);
       if (r==RF_MEDIA_BUSY) { w->reconcile=1; e->reconcile_at=SDL_GetTicks()+200u; }
       w->status.device_ready=!w->reconcile && r==RF_MEDIA_OK;
+      w->status.device_error=w->reconcile ? RF_MEDIA_OK : r;
       SDL_UnlockMutex(w->mutex);
       usage(e); status(e,r);
       if (r!=RF_MEDIA_BUSY) e->need_catalog=1;
@@ -1029,6 +1041,13 @@ RFMediaResult rf_media_worker_link_result(RFMediaWorker *w,uint64_t generation)
 }
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_end)
 
+void rf_media_worker_refresh(RFMediaWorker *w)
+{
+  if (!w) return;
+  SDL_AtomicSet(&w->refresh,1);
+  SDL_CondSignal(w->wake);
+}
+
 void rf_media_worker_foreground(RFMediaWorker *w,int foreground)
 {
   if (!w) return;
@@ -1037,6 +1056,7 @@ void rf_media_worker_foreground(RFMediaWorker *w,int foreground)
   if (foreground) {
     w->reconcile=1;
     w->status.device_ready=0;
+    w->status.device_error=RF_MEDIA_OK;
   }
   SDL_CondSignal(w->wake);
   SDL_UnlockMutex(w->mutex);

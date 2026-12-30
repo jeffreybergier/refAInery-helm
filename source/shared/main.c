@@ -105,6 +105,7 @@ typedef struct {
 #ifdef RF_HELM_MEDIA
 typedef struct {
   const char *state, *reason;
+  RFSyncLevel level;
   char last[64], next[64];
 } MediaSyncInfo;
 #endif
@@ -3098,7 +3099,12 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
       if (pass.result && pass.result==app->sync_pressed) {
         if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
-        else if (pass.result==ELEM_SYNC_NOW) rf_noc_refresh(app->noc);
+        else if (pass.result==ELEM_SYNC_NOW) {
+          rf_noc_refresh(app->noc);
+#ifdef RF_HELM_MEDIA
+          rf_media_worker_refresh(app->media_worker);
+#endif
+        }
 #ifdef RF_HELM_MEDIA
         else if (pass.result==ELEM_SYNC_YOUTUBE) media_refresh_youtube(app);
 #endif
@@ -3698,7 +3704,7 @@ static int advance(App *app, int snapshot_chat)
           old.failed!=app->sync.failed || old.unknown!=app->sync.unknown || old.queued!=app->sync.queued)
         rec_invalidate(app);
     }
-    int level=rf_sync_level(&app->sync);
+    int level=sync_health(app).level;
     if (level!=app->sync_level || (app->sync_open && SDL_GetTicks()-app->sync_tick>=1000u)) {
       app->sync_tick=SDL_GetTicks();
       app->dirty=1;

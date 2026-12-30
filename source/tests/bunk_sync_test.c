@@ -156,6 +156,8 @@ static void worker_test(const char *file)
   SDL_SemPost(resume);
   for (int i=0;i<500 && rf_noc_worker_revision(worker)==before;i++) SDL_Delay(10);
   assert(check("SELECT name='Worker' FROM bunk_contacts"));
+  RFSyncStatus published=rf_noc_status(worker);
+  assert(published.bunk_eligible && published.bunk.state==RF_CURRENT && published.bunk.success);
   /* Resource denial from another module is not session revocation. */
   SDL_AtomicSet(&denied,OTHER_FORBIDDEN);
   rf_noc_refresh(worker);
@@ -169,6 +171,7 @@ static void worker_test(const char *file)
   SDL_SemPost(resume);
   for (int i=0;i<150 && !rf_noc_bunk_revoked(worker);i++) SDL_Delay(10);
   assert(rf_noc_bunk_revoked(worker) && check("SELECT ready FROM bunk_meta"));
+  assert(rf_noc_status(worker).bunk_disabled);
   /* REC runs after the BUNK turn: the first purge has now failed busy. */
   assert(SDL_SemWaitTimeout(catalog,5000)==0);
   assert(rf_noc_bunk_revoked(worker) && check("SELECT ready FROM bunk_meta"));
@@ -192,6 +195,7 @@ static void worker_test(const char *file)
   assert(!rf_noc_bunk_revoked(worker));
   observe_status(401);
   assert(rf_noc_bunk_revoked(worker));
+  assert(rf_noc_status(worker).bunk.state==RF_UNAUTHORIZED);
   assert(rf_noc_watch_auth(NULL));
   for (int i=0;i<500 && check("SELECT ready FROM bunk_meta");i++) SDL_Delay(10);
   assert(check("SELECT NOT ready FROM bunk_meta"));

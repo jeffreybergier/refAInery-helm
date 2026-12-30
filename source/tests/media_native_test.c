@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -38,6 +39,13 @@ static void native_publication_and_leases(void)
   assert(rf_media_disk_commit(disk, &copy) != RF_MEDIA_OK);
   assert(rf_media_lease_acquire("profile/one", &copy, &lease) == RF_MEDIA_MISSING);
   rf_media_disk_close(disk);
+  /* An IPA update can preserve the cache but reset its permissions. */
+  char root[PATH_MAX];
+  int n=snprintf(root,sizeof root,"%s/refainery-media-v1",getenv("XDG_STATE_HOME"));
+  assert(n>0 && (size_t)n<sizeof root);
+  assert(!chmod(root,0777));
+  assert(rf_media_disk_open(&disk,"profile/one")==RF_MEDIA_DENIED);
+  assert(!chmod(root,0755));
   /* Model a power loss after payload sync but before offset publication. */
   char pattern[PATH_MAX];
   int length = snprintf(pattern, sizeof pattern, "%s/refainery-media-v1/*/copies/*/partial",

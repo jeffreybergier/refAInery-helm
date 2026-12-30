@@ -50,6 +50,33 @@ test('one global sync header reports partial failure, offline and recovery', {ti
   });
 });
 
+test('Sync Status distinguishes a failed catalog from working feeds and provider recovery', {timeout:45000}, async()=>{
+  let state='offline';
+  const rec={async callModule(role,method,input){
+    const cursor='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1';
+    if (method==='rec.sync') return {result:{cursor,snapshot:input.cursor!==cursor,reset:false,more:false,rows:[]}};
+    if (method!=='rec.catalog' || state==='offline') return {status:503};
+    const rows=[{type:'status',kind:'sync',state,lastAttemptAt:null,lastSuccessAt:null,nextEligibleAt:null,
+      failure:state==='backoff' ? 'network' : null,historyEpoch:0,completeBytes:0,incompleteBytes:0}];
+    return {result:{cursor:null,next:null,rows}};
+  }};
+  await withBrowser(async ({driver:d})=>{
+    await d.click('Sync Status');
+    await d.label('REC feeds');
+    await d.label('Catalog');
+    await d.label('Device');
+    await d.label(/^REC unavailable/);
+    state='backoff';
+    await d.click('Sync Now');
+    await d.label('Provider backoff');
+    await d.label('Check YouTube sync');
+    state='current';
+    await d.click('Sync Now');
+    await d.label('Confirmed');
+    await d.label('Up to date');
+  },{rec,mailSync:{enabled:true}});
+});
+
 test('a trusted canvas click works after HELM presents the startup gate and Home', {timeout:30000}, async () => {
   await withBrowser(async ({driver}) => {
     const first = await driver.read("JSON.parse(document.getElementById('helm-frame').dataset.firstFrame)");

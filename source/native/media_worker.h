@@ -1,6 +1,7 @@
 #ifndef RF_MEDIA_WORKER_H
 #define RF_MEDIA_WORKER_H
 #include "media_store.h"
+#include "noc_assets.h"
 #include "noc_platform.h"
 #include "destination.h"
 typedef struct RFMediaWorker RFMediaWorker;
@@ -16,6 +17,8 @@ typedef struct {
   RFMediaResult error, device_error;
   int64_t catalog_success;
   int queued, failed, paused;
+  RFArtworkCounts artwork;
+  int artwork_error;
 } RFMediaWorkerStatus;
 typedef struct { uint64_t ticket; RFMediaResult result; char intent[RF_MEDIA_ID_CAP]; } RFMediaOutcome;
 /* The owning client must initialize the profile's RFStore before opening. */

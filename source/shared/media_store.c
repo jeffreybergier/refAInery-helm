@@ -1,4 +1,5 @@
 #include "media_store.h"
+#include "noc_assets.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -10,7 +11,7 @@ struct RFMediaStore {
   sqlite3 *db;
   RFMediaDisk *disk;
   sqlite3_stmt *get[READ_SHAPES], *page[READ_SHAPES], *item_job, *video_count, *video_window;
-  int staging, schema_version, schema_known, indexed;
+  int staging, schema_version, schema_known, indexed, assets_ready;
 };
 
 /* The SQLite replica is disposable. Its indexed relationship/order columns
@@ -649,7 +650,17 @@ RFMediaResult rf_media_store_snapshot_begin(RFMediaStore *s)
   if (!s) return RF_MEDIA_INVALID;
   if (!s->disk) return RF_MEDIA_DENIED;
   if (s->staging || !sqlite3_get_autocommit(s->db)) return RF_MEDIA_BUSY;
-  int rc = sql(s, "CREATE TABLE " STAGE COLUMNS);
+  /* The normal owner initializes the asset schema before worker startup.
+   * Standalone media stores can also bootstrap it on their first sync. */
+  if (!s->assets_ready) {
+    int exists=0;
+    int check=read_int(s,"SELECT count(*) FROM sqlite_master WHERE name='noc_assets'",&exists);
+    if (check!=SQLITE_OK) return db_result(check);
+    if (!exists && !rf_assets_init(&(RFStore){.db=s->db})) return db_result(sqlite3_errcode(s->db));
+    s->assets_ready=1;
+  }
+  int rc = sql(s, "CREATE TABLE IF NOT EXISTS " RF_ART_STAGE "(id TEXT PRIMARY KEY) WITHOUT ROWID;"
+                   "DELETE FROM " RF_ART_STAGE ";CREATE TABLE " STAGE COLUMNS);
   if (rc == SQLITE_OK) s->staging = 1;
   return db_result(rc);
 }
@@ -666,6 +677,21 @@ RFMediaResult rf_media_store_snapshot_stage(RFMediaStore *s, const RFMediaChange
   if (!s->staging) return RF_MEDIA_INVALID;
   if (!sqlite3_get_autocommit(s->db)) return RF_MEDIA_BUSY;
   RFMediaResult result = count && !changes ? RF_MEDIA_INVALID : write_changes(s, changes, count, 1);
+  for (size_t i=0;result==RF_MEDIA_OK && i<count;i++) {
+    if (changes[i].table!=RF_MEDIA_ITEMS && changes[i].table!=RF_MEDIA_PLAYLISTS) continue;
+    const RFMediaKey *key=&changes[i].row->entry.label.artwork;
+    if (!key->id[0]) continue;
+    if (strcmp(key->scope,"rec") || strlen(key->id)>=sizeof ((RFAsset *)0)->event) {
+      result=RF_MEDIA_INVALID;
+      break;
+    }
+    sqlite3_stmt *insert=NULL;
+    int rc=sqlite3_prepare_v2(s->db,"INSERT OR IGNORE INTO " RF_ART_STAGE " VALUES(?)",-1,&insert,NULL);
+    if (rc==SQLITE_OK) rc=sqlite3_bind_text(insert,1,key->id,-1,SQLITE_STATIC);
+    if (rc==SQLITE_OK) rc=sqlite3_step(insert);
+    sqlite3_finalize(insert);
+    result=db_result(rc);
+  }
   if (result != RF_MEDIA_OK) rf_media_store_snapshot_abort(s);
   return result;
 }
@@ -700,6 +726,7 @@ RFMediaResult rf_media_store_snapshot_publish(RFMediaStore *s)
     if (rc == SQLITE_OK) {
       result = db_result(sql(s, "DELETE FROM " ROWS " WHERE kind NOT IN (4,6);"
           "INSERT INTO " ROWS " SELECT * FROM " STAGE ";DROP TABLE " STAGE));
+      if (result==RF_MEDIA_OK) result=db_result(rf_art_publish(s->db));
       result = finish_write(s, result);
       if (result == RF_MEDIA_OK) s->staging = 0;
     }

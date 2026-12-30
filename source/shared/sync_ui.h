@@ -53,7 +53,7 @@ typedef struct {
   const char *summary;
 #ifdef RF_HELM_MEDIA
   int media;
-  RFSyncLevel catalog, device;
+  RFSyncLevel catalog, device, artwork;
   const char *catalog_text, *device_text;
 #endif
 } SyncHealth;
@@ -95,6 +95,12 @@ static SyncHealth sync_health(App *app)
   } else if (m->queued || app->media_ticket) { h.device=RF_SYNC_BUSY; h.device_text="Media work queued"; }
   else h.device_text="Ready";
   sync_include(&h,h.device,h.device_text);
+  if (m->access==RF_ACCESS_CONFIRMED) {
+    h.artwork=m->artwork_error || m->artwork.deferred ? RF_SYNC_WARN :
+      m->artwork.pending ? RF_SYNC_BUSY : RF_SYNC_OK;
+    sync_include(&h,h.artwork,m->artwork_error ? "Artwork status unavailable" :
+      m->artwork.deferred ? "Artwork retries pending" : "Caching artwork…");
+  }
   if (!app->youtube_sync.state) app->youtube_sync=media_sync_info(app);
   if (h.catalog==RF_SYNC_OK) sync_include(&h,app->youtube_sync.level,
     app->youtube_sync.level==RF_SYNC_BUSY ? "Refreshing YouTube…" : "Check YouTube sync");
@@ -151,8 +157,10 @@ static void sync_dialog(App *app, RFControls *pass)
     {"Next eligible",info->next}, {NULL,app->youtube_notice}
   };
   int jobs=m->queued || m->paused || m->failed;
+  const RFArtworkCounts *a=&m->artwork;
+  int show_art=m->access==RF_ACCESS_CONFIRMED && (m->artwork_error || a->cached || a->pending || a->deferred);
   if (youtube) {
-    lines+=2+jobs;
+    lines+=2+jobs+show_art;
     for (size_t i=0;i<SDL_arraysize(details);i++)
       if (details[i].value && *details[i].value) lines++;
     buttons++;
@@ -204,7 +212,16 @@ static void sync_dialog(App *app, RFControls *pass)
       else sync_detail(app,"Catalog",health.catalog_text,health.catalog,x,y,width);
       y+=step;
       sync_detail(app,"Device",health.device_text,health.device,x,y,width);
-      if (jobs) rf_label(&app->ui,work,x,y+step,width,1,RF_CAPTION);
+      if (jobs) { y+=step; rf_label(&app->ui,work,x,y,width,1,RF_CAPTION); }
+      if (show_art) {
+        char progress[80];
+        if (m->artwork_error) snprintf(progress,sizeof progress,"Unavailable");
+        else if (a->deferred) snprintf(progress,sizeof progress,"%d/%d · %d retrying",a->cached,
+          a->cached+a->pending+a->deferred,a->deferred);
+        else if (a->pending) snprintf(progress,sizeof progress,"Caching %d / %d",a->cached,a->cached+a->pending);
+        else snprintf(progress,sizeof progress,"%d cached",a->cached);
+        sync_detail(app,"Artwork",progress,health.artwork,x,y+step,width);
+      }
     }
 #endif
 #endif

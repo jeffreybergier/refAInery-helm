@@ -29,7 +29,7 @@ NOC_FLAGS = -Isource/native $(shell $(PKG_CONFIG) --cflags libcurl libcjson)
 NOC_LIBS = $(shell $(PKG_CONFIG) --libs libcurl libcjson)
 
 MEDIA_LANE = $(addprefix source/native/media_,worker.c wire.c catalog.c device.c)
-MEDIA_STORE = source/shared/media_store.c source/shared/store.c
+MEDIA_STORE = source/shared/media_store.c source/shared/store.c source/native/noc_assets.c
 MEDIA_SESSION = source/shared/media_session.c
 MEDIA_DISK = source/native/media_storage.c
 MEDIA_HOST = $(MEDIA_DISK) source/native/media_host.c
@@ -131,8 +131,8 @@ build/media-native-test: source/tests/media_native_test.c $(MEDIA_HOST) $(HEADER
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
 build/media-store-test: source/tests/media_store/media_store_test.c \
-  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
+  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) source/native/noc_assets.h $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
 build/media-view-test: $(MEDIA_UI)/media_view_test.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -o $@

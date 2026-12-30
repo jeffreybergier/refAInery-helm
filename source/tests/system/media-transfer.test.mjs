@@ -3,6 +3,59 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { assembled } from '../../../../refAInery-rec/tests/assembled.mjs';
 import { withBrowser, match } from './browser.mjs';
+import { solidPng } from '../../../scripts/synthetic-hub.mjs';
+
+test('Home sync fills the visual cache before browsing a playlist larger than RAM slots', {timeout:60000}, async()=>{
+  const rgb=[24,197,235], data=solidPng(rgb).toString('base64');
+  const videos=Array.from({length:24},(_,i)=>{
+    const n=String(i).padStart(2,'0');
+    return {type:'video',id:`ytv_${n}`,title:`Clip ${n}`,channel:null,durationMs:60000,publishedAt:null,
+      artworkId:`rca_${n}`,availability:'available',file:null,view:{version:0,viewed:false,completed:false,positionMs:null}};
+  });
+  const rows=[{type:'status',kind:'sync',state:'current',lastAttemptAt:null,lastSuccessAt:null,nextEligibleAt:null,
+    failure:null,historyEpoch:0,completeBytes:0,incompleteBytes:0},
+    {type:'playlist',id:'ytp_test',kind:'playlist',title:'Cached list',artworkId:'rca_cover',
+      entryCount:videos.length,downloadedCount:0,syncState:'current'},...videos,
+    ...videos.map((v,ordinal)=>({type:'entry',id:`yte_${ordinal}`,playlistId:'ytp_test',ordinal,
+      videoId:v.id,availability:v.availability,title:v.title}))];
+  const requests=[], effects=[];
+  let offline=false;
+  const rec={async callModule(role,method,input){
+    if (method==='rec.catalog') return offline ? {status:503} : {result:{cursor:null,next:null,rows}};
+    if (method==='rec.artwork') {
+      requests.push(input.id);
+      return {result:{id:input.id,mime:'image/png',data}};
+    }
+    if (method==='rec.file' || method==='rec.control') effects.push(method);
+    return {status:404};
+  }};
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(320,480);
+    await d.wait(()=>requests.length>=25,'all artwork fetched on Home');
+    assert.equal(new Set(requests).size,25);
+    await d.click('Sync Status');
+    await d.label('25 cached');
+    await d.click('Sync Now');
+    await d.click('Done');
+    for (const title of ['REC','YouTube','Cached list']) await d.click(title);
+    const painted=()=>d.wait(async()=>await d.count(rgb)>300,'cached thumbnails painted');
+    await d.label('Clip 00');
+    await painted();
+    for (let i=0;i<6;i++) { await d.raw({x:100,y:180,wheel:100,frames:6}); await painted(); }
+    await d.label('Clip 23');
+    await d.raw({x:100,y:180,wheel:-100,frames:48});
+    await d.label('Clip 00');
+    await painted();
+    offline=true;
+    await d.reload();
+    await d.resize(320,480);
+    for (const title of ['REC','YouTube','Cached list']) await d.click(title);
+    await d.label('Clip 00');
+    await painted();
+    assert.equal(requests.length,25);
+    assert.deepEqual(effects,[]);
+  },{rec});
+});
 
 // Flat playlist metadata can identify a video without proving availability.
 // @relation(RF-SWT-MEDIA-HELM-004, RF-SWT-MEDIA-HELM-008, scope=line, role=Test)

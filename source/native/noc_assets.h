@@ -14,6 +14,15 @@ typedef struct {
 int rf_assets_init(RFStore *db);
 int rf_asset_schedule(RFStore *db, const char *room, const char *event, int part, int kind);
 int rf_asset_next(RFStore *db, int64_t now, RFAsset *out);
+/* REC artwork shares the visual budget, but only the media worker may
+ * dispatch it. The empty room and reserved part cannot name a chat part. */
+#define RF_ART_PART (-4)
+#define RF_ART_STAGE "temp.rec_art_stage"
+typedef struct { int cached, pending, deferred; } RFArtworkCounts;
+int rf_art_publish(sqlite3 *db); /* inside the catalog transaction */
+int rf_art_next(RFStore *db, int64_t now, RFAsset *out);
+int rf_art_due(RFStore *db, const RFAsset *key, int64_t *due);
+int rf_art_counts(RFStore *db, RFArtworkCounts *counts);
 int rf_asset_kind(RFStore *db, const RFAsset *key);
 int rf_asset_share(RFStore *db, const RFAsset *key);
 int rf_asset_defer(RFStore *db, const RFAsset *key, int64_t until);

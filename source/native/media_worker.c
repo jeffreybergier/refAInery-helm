@@ -43,6 +43,15 @@ int rf_bench_publish_podcast(RFStore *db,RFMediaDisk *disk,const char *id,const 
 #endif
 #endif
 
+/* Four decoded 512x512 RGBA results fit the existing 4 MiB handoff budget. */
+enum { ART_SLOTS=4, ART_FREE=0, ART_QUEUED, ART_LOADING, ART_READY };
+typedef struct {
+  RFMediaKey key;
+  unsigned char *rgba;
+  RFMediaResult result;
+  int width, height, state;
+} ArtSlot;
+
 struct RFMediaWorker {
   SDL_Thread *thread;
   SDL_mutex *mutex;
@@ -58,11 +67,8 @@ struct RFMediaWorker {
   RFRoute route;
   uint64_t generation;
   RFMediaResult link_result;
-  int reconcile, art_state;
-  RFMediaKey art;
-  unsigned char *rgba;
-  int width, height;
-  RFMediaResult art_result;
+  int reconcile, art_waiting;
+  ArtSlot art[ART_SLOTS];
 };
 
 typedef struct {
@@ -76,7 +82,8 @@ typedef struct {
   uint32_t catalog_at, work_at, reconcile_at, index_at;
   uint64_t catalog_revision;
   char last_device[RF_MEDIA_ID_CAP];
-  int need_catalog, indexes_done;
+  int need_catalog, indexes_done, art_dirty;
+  uint32_t art_at, art_count_at;
 #ifdef RF_HELM_MEDIA
   PodCache podcasts;
   unsigned podcast_turn;
@@ -548,6 +555,8 @@ static int catalog_cancelled(void *context)
   return superseded;
 }
 
+static void artwork_counts(Engine *e);
+
 static RFMediaResult catalog(Engine *e,uint64_t generation)
 {
   RFMediaLane *lane=&e->lane;
@@ -559,6 +568,8 @@ static RFMediaResult catalog(Engine *e,uint64_t generation)
   if (r==RF_MEDIA_BUSY && catalog_cancelled(&walk)) return r;
   if (r==RF_MEDIA_OK) {
     ++e->catalog_revision;
+    e->art_at=e->art_count_at=SDL_GetTicks();
+    artwork_counts(e);
     set_access(e,RF_ACCESS_CONFIRMED);
   }
   if (r==RF_MEDIA_DENIED) set_access(e,RF_ACCESS_REJECTED);
@@ -604,30 +615,7 @@ static RFMediaResult resolve(Engine *e,const RFRoute *route,uint64_t generation)
 }
 
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, scope=range_start, role=Implementation)
-static RFMediaResult artwork(Engine *e,const RFMediaKey *key,unsigned char **rgba,int *width,int *height)
-{
-  if (!active(e->owner)) return RF_MEDIA_OFFLINE;
-  if (e->lane.access!=RF_ACCESS_CONFIRMED) return RF_MEDIA_DENIED;
-  char path[160];
-  snprintf(path,sizeof path,"/api/rec/artwork?id=%s",key->id);
-  unsigned char *bytes=malloc(RF_MEDIA_PAGE_BYTES);
-  if (!bytes) return RF_MEDIA_NOMEM;
-  RFNocMediaResponse response={0};
-  int ok=rf_noc_media_get(&e->lane.noc,path,NULL,NULL,bytes,RF_MEDIA_PAGE_BYTES,&response,cancelled,e->owner);
-  RFMediaResult r=rf_media_wire_http(ok,response.status);
-  if (r==RF_MEDIA_OK) r=RF_MEDIA_CORRUPT; /* success requires a bounded, decoded raster */
-  if (ok && response.status==200 && response.length<=RF_MEDIA_PAGE_BYTES) {
-    char length[32]; snprintf(length,sizeof length,"%zu",response.length);
-    int png=!strcmp(response.content_type,"image/png") && response.length>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8);
-    int jpeg=!strcmp(response.content_type,"image/jpeg") && response.length>=2 && bytes[0]==0xff && bytes[1]==0xd8;
-    r=RF_MEDIA_CORRUPT;
-    if ((png || jpeg) && !strcmp(length,response.content_length) &&
-        rf_media_decode(bytes,response.length,512u*512u,rgba,width,height) && *width<=512 && *height<=512) r=RF_MEDIA_OK;
-    if (r!=RF_MEDIA_OK) { free(*rgba); *rgba=NULL; *width=*height=0; }
-  }
-  free(bytes);
-  return r;
-}
+#include "media_artwork.inc"
 
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, scope=range_end)
 
@@ -656,7 +644,7 @@ static void idle(Engine *e,uint32_t ms)
   RFMediaWorker *w=e->owner;
   SDL_LockMutex(w->mutex);
   if (active(w) && !w->count && (!w->reconcile || !due(SDL_GetTicks(),e->reconcile_at)) &&
-      w->link_result!=RF_MEDIA_PENDING && w->art_state!=1)
+      w->link_result!=RF_MEDIA_PENDING && !w->art_waiting)
     SDL_CondWaitTimeout(w->wake,w->mutex,ms);
   SDL_UnlockMutex(w->mutex);
 }
@@ -680,7 +668,10 @@ static void remote_step(Engine *e,int skip_idle)
   if (lane->access!=RF_ACCESS_CONFIRMED) { idle(e,80); return; }
   RFMediaRecord *cmd=next_command(e);
   RFMediaRecord *device=cmd ? NULL : next_device(e);
-  if (!cmd && !device) { if (!skip_idle) idle(e,200); return; }
+  if (!cmd && !device) {
+    if (!skip_idle && !artwork_prefetch(e)) idle(e,200);
+    return;
+  }
   if (cmd) r=settle(e,cmd);
   else {
     strcpy(e->last_device,device->value.order);
@@ -756,6 +747,7 @@ static RFMediaResult start_projection(Engine *e)
   if (!strcmp(cached,"ok") || !strcmp(cached,"read") || !strcmp(cached,"write"))
     lane->access=RF_ACCESS_CONFIRMED;
   else if (!strcmp(cached,"none")) lane->access=RF_ACCESS_REJECTED;
+  if (lane->access==RF_ACCESS_CONFIRMED) artwork_counts(e);
   e->reconcile_at=e->index_at=SDL_GetTicks();
   status(e,RF_MEDIA_OK); /* Publish cached access and readiness together. */
   if (!strcmp(cached,"read") || !strcmp(cached,"write"))
@@ -797,9 +789,13 @@ static int thread_main(void *context)
     int stop=SDL_AtomicGet(&w->stopping);
     uint64_t gen=w->link_result==RF_MEDIA_PENDING ? w->generation : 0;
     RFRoute route=w->route;
-    int art=!have_mail && !stop && w->art_state==1;
-    RFMediaKey art_key=w->art;
-    if (art) w->art_state=2;
+    ArtSlot *art=NULL;
+    if (!have_mail && !stop && w->art_waiting) {
+      for (int i=0;i<ART_SLOTS;i++) if (w->art[i].state==ART_QUEUED) {
+        art=&w->art[i]; art->state=ART_LOADING; --w->art_waiting;
+        break;
+      }
+    }
     if (!stop && !have_mail && !reconcile && !gen && !art && (!ready || !active(w)))
       SDL_CondWaitTimeout(w->wake,w->mutex,200);
     SDL_UnlockMutex(w->mutex);
@@ -841,11 +837,10 @@ static int thread_main(void *context)
       SDL_UnlockMutex(w->mutex);
     }
     if (art) {
-      unsigned char *pixels=NULL; int width=0,height=0;
-      RFMediaResult r=ready ? artwork(e,&art_key,&pixels,&width,&height) : init;
-      if (r==RF_MEDIA_DENIED && ready) { set_access(e,RF_ACCESS_REJECTED); e->need_catalog=1; }
+      /* The loading slot is owned by this thread until publication. */
+      art->result=ready ? artwork(e,art,0) : init;
       SDL_LockMutex(w->mutex);
-      w->rgba=pixels; w->width=width; w->height=height; w->art_result=r; w->art_state=3;
+      art->state=ART_READY;
       SDL_UnlockMutex(w->mutex);
     }
     int skip_idle=0;
@@ -879,7 +874,7 @@ static int thread_main(void *context)
         e->indexes_done=r!=RF_MEDIA_BUSY;
         e->index_at=SDL_GetTicks()+1200u;
       }
-      remote_step(e,skip_idle);
+      remote_step(e,skip_idle || art!=NULL);
     }
   }
   if (e) {
@@ -1092,8 +1087,19 @@ RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
   RFMediaResult r=RF_MEDIA_PENDING;
   if (!active(w)) r=RF_MEDIA_BUSY;
   else if (w->status.access!=RF_ACCESS_CONFIRMED) r=RF_MEDIA_DENIED;
-  else if (w->art_state) r=same_key(&w->art,key) ? RF_MEDIA_PENDING : RF_MEDIA_BUSY;
-  else { w->art=*key; w->art_state=1; SDL_CondSignal(w->wake); }
+  else {
+    ArtSlot *slot=NULL;
+    for (int i=0;i<ART_SLOTS;i++) {
+      if (w->art[i].state==ART_FREE) { if (!slot) slot=&w->art[i]; }
+      else if (same_key(&w->art[i].key,key)) { SDL_UnlockMutex(w->mutex); return RF_MEDIA_PENDING; }
+    }
+    if (!slot) r=RF_MEDIA_BUSY;
+    else {
+      *slot=(ArtSlot){.key=*key,.state=ART_QUEUED};
+      ++w->art_waiting;
+      SDL_CondSignal(w->wake);
+    }
+  }
   SDL_UnlockMutex(w->mutex);
   return r;
 }
@@ -1104,9 +1110,11 @@ RFMediaResult rf_media_worker_artwork_take(RFMediaWorker *w,RFMediaKey *key,unsi
   if (!w || !key || !rgba || !width || !height || !result) return RF_MEDIA_INVALID;
   SDL_LockMutex(w->mutex);
   RFMediaResult r=RF_MEDIA_EMPTY;
-  if (w->art_state==3) {
-    *key=w->art; *rgba=w->rgba; *width=w->width; *height=w->height; *result=w->art_result;
-    w->rgba=NULL; w->art_state=0; r=RF_MEDIA_OK;
+  for (int i=0;i<ART_SLOTS;i++) if (w->art[i].state==ART_READY) {
+    ArtSlot *art=&w->art[i];
+    *key=art->key; *rgba=art->rgba; *width=art->width; *height=art->height; *result=art->result;
+    art->rgba=NULL; art->state=ART_FREE; r=RF_MEDIA_OK;
+    break;
   }
   SDL_UnlockMutex(w->mutex);
   return r;
@@ -1129,6 +1137,7 @@ RFMediaResult rf_media_worker_close(RFMediaWorker *w)
   if (!SDL_AtomicGet(&w->done)) return RF_MEDIA_PENDING;
   SDL_WaitThread(w->thread,NULL);
   SDL_DestroyCond(w->wake); SDL_DestroyMutex(w->mutex);
-  rf_noc_profile_clear(&w->profile); free(w->rgba); free(w);
+  for (int i=0;i<ART_SLOTS;i++) free(w->art[i].rgba);
+  rf_noc_profile_clear(&w->profile); free(w);
   return RF_MEDIA_OK;
 }

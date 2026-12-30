@@ -45,6 +45,7 @@ static const char snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "\"revision\":\"rv_fixture\",\"mime\":\"video/mp4\",\"total\":3},"
   "\"view\":{\"version\":0,\"viewed\":false,\"completed\":false,\"positionMs\":null}}]}";
 
+static SDL_atomic_t art_catalog, art_requests;
 static SDL_atomic_t retry_count;
 static const char pending_snapshot[]="{\"cursor\":null,\"next\":null,\"rows\":["
   "{\"type\":\"status\",\"kind\":\"sync\",\"state\":\"current\",\"lastAttemptAt\":null,\"lastSuccessAt\":null,"
@@ -71,6 +72,17 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
     snprintf(failed,sizeof failed,"%.*s\"failed\",\"bytes\":0,\"total\":3,\"etaSeconds\":null,\"failure\":\"no_space\",%s",
       (int)(state-pending_snapshot),pending_snapshot,tail);
     body=failed;
+  }
+  char illustrated[sizeof snapshot+512];
+  if (SDL_AtomicGet(&art_catalog)) {
+    const char *v=strstr(snapshot,"{\"type\":\"video\""), *id=strstr(v,"\"artworkId\":null")+12;
+    snprintf(illustrated,sizeof illustrated,"%.*s"
+      "{\"type\":\"playlist\",\"id\":\"ytp_a\",\"kind\":\"playlist\",\"title\":null,\"artworkId\":\"rca_cover\","
+      "\"entryCount\":0,\"downloadedCount\":0,\"syncState\":\"current\"},"
+      "{\"type\":\"playlist\",\"id\":\"ytp_b\",\"kind\":\"playlist\",\"title\":null,\"artworkId\":\"rca_cover\","
+      "\"entryCount\":0,\"downloadedCount\":0,\"syncState\":\"current\"},%.*s\"rca_fixture\"%s",
+      (int)(v-snapshot),snapshot,(int)(id-v),v,id+4);
+    body=illustrated;
   }
   char large[sizeof snapshot+20];
   if (body==snapshot && (SDL_AtomicGet(&resume_fixture) || SDL_AtomicGet(&many_ranges))) {
@@ -176,8 +188,12 @@ int rf_noc_media_get(const RFNoc *n,const char *path,const char *range,const cha
   if (!strncmp(path,"/api/rec/artwork?",17)) {
     static const unsigned char png[]={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,144,179,137,250,15,0,2,228,1,180,30,120,21,150,0,0,0,0,73,69,78,68,174,66,96,130};
     assert(!range && !tag && cap>=sizeof png);
-    assert(strcmp(path,"/api/rec/artwork?id=rca_fixture")==0 || strcmp(path,"/api/rec/artwork?id=rca_malformed")==0);
-    if (SDL_AtomicGet(&revoked)) { out->status=403; return 1; }
+    SDL_AtomicAdd(&art_requests,1);
+    assert(SDL_AtomicGet(&online));
+    assert(!strcmp(path,"/api/rec/artwork?id=rca_cover") || !strcmp(path,"/api/rec/artwork?id=rca_fixture") || !strcmp(path,"/api/rec/artwork?id=rca_malformed"));
+    if (SDL_AtomicGet(&revoked) || (SDL_AtomicGet(&art_catalog)==2 && strstr(path,"rca_cover"))) {
+      out->status=403; return 1;
+    }
     *out=(RFNocMediaResponse){.status=200,.length=sizeof png,.content_type="image/png"};
     snprintf(out->content_length,sizeof out->content_length,"%zu",sizeof png);
     memcpy(body,png,sizeof png);
@@ -766,6 +782,48 @@ static void startup_recovers_after_writer_releases(RFNocProfile *p)
   rf_store_close(&peer);
 }
 
+static void artwork_sync(RFNocProfile *p)
+{
+  RFStore db={0}; RFMediaWorker *w=NULL;
+  assert(rf_store_open(&db,p->db)==SQLITE_OK);
+  SDL_AtomicSet(&online,1); SDL_AtomicSet(&art_catalog,1);
+  assert(rf_media_worker_open(&w,p,"art-sync")==RF_MEDIA_OK);
+  wait_current(w);
+  /* No UI, no list, no foreground artwork requests. */
+  for (int n=0;n<200 && SDL_AtomicGet(&art_requests)<2;n++) SDL_Delay(10);
+  assert(SDL_AtomicGet(&art_requests)==2 && !SDL_AtomicGet(&pulls));
+  fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
+  fetch_artwork(w,"rca_cover",RF_MEDIA_OK);
+  assert(SDL_AtomicGet(&art_requests)==2);
+  close_worker(w);
+  SDL_AtomicSet(&online,0);
+  assert(rf_media_worker_open(&w,p,"art-sync")==RF_MEDIA_OK);
+  for (int n=0;n<200 && !rf_media_worker_status(w).catalog_ready;n++) SDL_Delay(10);
+  fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
+  close_worker(w);
+  /* Model the normal trim operation: drop payload, keep the scheduling marker. */
+  assert(sqlite3_exec(db.db,"UPDATE noc_assets SET size=0,content=NULL WHERE event='rca_fixture'",NULL,NULL,NULL)==SQLITE_OK);
+  assert(sqlite3_changes(db.db)==1);
+  SDL_AtomicSet(&online,1);
+  assert(rf_media_worker_open(&w,p,"art-sync")==RF_MEDIA_OK);
+  wait_current(w);
+  SDL_Delay(300);
+  assert(SDL_AtomicGet(&art_requests)==2);
+  fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
+  assert(SDL_AtomicGet(&art_requests)==3);
+  close_worker(w);
+  /* Even a denied artwork endpoint must yield to other work, rather than
+   * hammering a still-authorized catalog and immediately trying again. */
+  assert(sqlite3_exec(db.db,"UPDATE noc_assets SET size=0,content=NULL,due=0 WHERE event='rca_cover'",NULL,NULL,NULL)==SQLITE_OK);
+  SDL_AtomicSet(&art_catalog,2);
+  assert(rf_media_worker_open(&w,p,"art-sync")==RF_MEDIA_OK);
+  for (int n=0;n<200 && !rf_media_worker_status(w).artwork.deferred && SDL_AtomicGet(&art_requests)<6;n++) SDL_Delay(10);
+  assert(rf_media_worker_status(w).artwork.deferred==1 && SDL_AtomicGet(&art_requests)==4);
+  close_worker(w);
+  SDL_AtomicSet(&art_catalog,0);
+  rf_store_close(&db);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
@@ -777,7 +835,8 @@ int main(int argc,char **argv)
     RFStore db={0};
     assert(rf_store_open(&db,p.db)==SQLITE_OK);
     rf_store_close(&db);
-    if (!strcmp(focused,"replay")) repeated_offline_plays(&p,1);
+    if (!strcmp(focused,"artwork")) artwork_sync(&p);
+    else if (!strcmp(focused,"replay")) repeated_offline_plays(&p,1);
     else if (!strcmp(focused,"retry")) unaccepted_acquisition_can_be_cancelled(&p);
     else if (!strcmp(focused,"retained")) journal_capacity(&p,1);
     else if (!strcmp(focused,"tombstones")) journal_capacity(&p,0);
@@ -788,6 +847,7 @@ int main(int argc,char **argv)
   }
   startup_recovers_after_writer_releases(&p);
   offline_access(&p);
+  artwork_sync(&p);
   RFMediaWorker *w=NULL;
   SDL_AtomicSet(&online,1);
   assert(rf_media_worker_open(&w,&p,"fixture")==RF_MEDIA_OK);

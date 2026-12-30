@@ -67,6 +67,27 @@ int main(void)
   assert(sqlite3_exec(db.db, "DELETE FROM noc_assets WHERE room='A'", NULL, NULL, NULL) == SQLITE_OK);
   strcpy(key.room, "B");
   assert(hit("pack:p/x", 52));
+  /* A REC publication is a manifest, not a request to refill evictions. */
+  assert(sqlite3_exec(db.db,"CREATE TEMP TABLE rec_art_stage(id TEXT PRIMARY KEY);"
+    "INSERT INTO rec_art_stage VALUES('rca_a'),('rca_b')",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_art_publish(db.db)==SQLITE_OK);
+  assert(rf_asset_next(&db,60,&work) && !strcmp(work.room,"C"));
+  assert(rf_asset_defer(&db,&work,120) && !rf_asset_next(&db,60,&work));
+  assert(rf_art_next(&db,60,&work) && work.kind==RF_VISUAL && work.part==RF_ART_PART);
+  assert(rf_asset_defer(&db,&work,100));
+  RFAsset retry=work;
+  assert(rf_art_next(&db,60,&work) && strcmp(retry.event,work.event));
+  assert(rf_asset_save(&db,&work,bytes,4,61,10));
+  put("chat1", RF_VISUAL, 62);
+  put("chat2", RF_VISUAL, 63);
+  RFArtworkCounts counts;
+  assert(rf_art_publish(db.db)==SQLITE_OK && rf_art_counts(&db,&counts));
+  assert(!counts.cached && !counts.pending && counts.deferred==1);
+  assert(!rf_art_next(&db,99,&work) && rf_art_next(&db,100,&work) && !strcmp(retry.event,work.event));
+  assert(sqlite3_exec(db.db,"DELETE FROM rec_art_stage;INSERT INTO rec_art_stage VALUES('rca_new')",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_art_publish(db.db)==SQLITE_OK && rf_art_counts(&db,&counts));
+  assert(!counts.deferred && counts.pending==1 && rf_art_next(&db,100,&work) && !strcmp(work.event,"rca_new"));
+  assert(hit("chat2",101));
   rf_store_close(&db);
   puts("assets-test ok");
 }

@@ -13,7 +13,8 @@ int rf_assets_init(RFStore *db)
     "used INTEGER NOT NULL DEFAULT 0,size INTEGER NOT NULL DEFAULT 0,content INTEGER,UNIQUE(room,event,part));"
     "CREATE INDEX IF NOT EXISTS asset_content ON noc_assets(content) WHERE content IS NOT NULL;"
     "CREATE INDEX IF NOT EXISTS asset_owned ON noc_assets(event,part) WHERE kind=2 AND size>0;"
-    "CREATE INDEX IF NOT EXISTS asset_work ON noc_assets(due) WHERE due>=0;"
+    "CREATE INDEX IF NOT EXISTS asset_media_work ON noc_assets(part,due) WHERE part=-4 AND due>=0;"
+    "CREATE INDEX IF NOT EXISTS asset_other_work ON noc_assets(due) WHERE part<>-4 AND due>=0;"
     "CREATE INDEX IF NOT EXISTS asset_lru ON noc_assets(kind,used) WHERE size>0;"
     "CREATE TABLE IF NOT EXISTS noc_bytes(id INTEGER PRIMARY KEY,body BLOB NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_photo_sources("
@@ -175,11 +176,45 @@ int rf_asset_share(RFStore *db, const RFAsset *key)
   return ok;
 }
 
-int rf_asset_next(RFStore *db, int64_t now, RFAsset *out)
+_Static_assert(RF_ART_PART == -4 && RF_VISUAL == 0, "REC artwork storage identifiers");
+
+int rf_art_publish(sqlite3 *db)
+{
+  /* Only a complete, validated catalog retires old IDs. Retain existing
+   * rows verbatim, including retry deadlines and empty eviction markers. */
+  return sqlite3_exec(db,
+    "DELETE FROM noc_assets WHERE room='' AND part=-4 AND event NOT IN (SELECT id FROM " RF_ART_STAGE ");"
+    "INSERT OR IGNORE INTO noc_assets(room,event,part,kind) SELECT '',id,-4,0 FROM " RF_ART_STAGE,
+    NULL, NULL, NULL);
+}
+
+int rf_art_due(RFStore *db, const RFAsset *key, int64_t *due)
+{
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db, "SELECT due FROM noc_assets WHERE room=?1 AND event=?2 AND part=?3",
+    -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) && sqlite3_step(s) == SQLITE_ROW;
+  if (ok) *due = sqlite3_column_int64(s, 0);
+  sqlite3_finalize(s);
+  return ok;
+}
+
+int rf_art_counts(RFStore *db, RFArtworkCounts *counts)
 {
   sqlite3_stmt *s = NULL;
   int ok = sqlite3_prepare_v2(db->db,
-    "SELECT room,event,part,kind FROM noc_assets WHERE due>=0 AND due<=?1 ORDER BY due,id LIMIT 1",
+    "SELECT sum(size>0),sum(due=0),sum(due>0) FROM noc_assets WHERE room='' AND part=-4",
+    -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW;
+  if (ok) *counts = (RFArtworkCounts){sqlite3_column_int(s,0),sqlite3_column_int(s,1),sqlite3_column_int(s,2)};
+  sqlite3_finalize(s);
+  return ok;
+}
+
+static int asset_next(RFStore *db, int64_t now, RFAsset *out, int media)
+{
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db, media ?
+    "SELECT room,event,part,kind FROM noc_assets WHERE part=-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1" :
+    "SELECT room,event,part,kind FROM noc_assets WHERE part<>-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1",
     -1, &s, NULL) == SQLITE_OK && sqlite3_bind_int64(s, 1, now) == SQLITE_OK &&
     sqlite3_step(s) == SQLITE_ROW;
   if (ok) {
@@ -194,6 +229,12 @@ int rf_asset_next(RFStore *db, int64_t now, RFAsset *out)
   sqlite3_finalize(s);
   return ok;
 }
+
+int rf_asset_next(RFStore *db, int64_t now, RFAsset *out)
+{ return asset_next(db, now, out, 0); }
+
+int rf_art_next(RFStore *db, int64_t now, RFAsset *out)
+{ return asset_next(db, now, out, 1); }
 
 static int update(RFStore *db, const RFAsset *key, const char *sql, int64_t value)
 {

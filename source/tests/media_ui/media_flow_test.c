@@ -611,6 +611,12 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   assert(sync_health(app).level==RF_SYNC_WARN); /* provider backoff */
   app->youtube_sync.level=RF_SYNC_OK;
   assert(sync_health(app).level==RF_SYNC_OK);
+  app->media_status.artwork=(RFArtworkCounts){.cached=10,.pending=3};
+  assert(sync_health(app).level==RF_SYNC_BUSY);
+  app->media_status.artwork.deferred=1;
+  assert(sync_health(app).level==RF_SYNC_WARN);
+  app->media_status.artwork=(RFArtworkCounts){.cached=10};
+  assert(sync_health(app).level==RF_SYNC_OK);
   app->media_status.device_ready=0;
   assert(sync_health(app).level==RF_SYNC_BUSY);
   app->media_status.device_error=RF_MEDIA_IO;

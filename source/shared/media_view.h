@@ -158,7 +158,9 @@ static void media_action(App *app,RFMediaPane *v,int index,RFMediaAction action)
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
 static void media_art_request(App *app,const RFMediaKey *key)
 {
-  if (!app->media_worker || !key->id[0] || app->background || app->media_status.connection!=RF_MEDIA_CURRENT) return;
+  /* A saved grant permits local artwork even when the latest pull failed.
+   * The worker alone decides whether a miss may go to the network. */
+  if (!app->media_worker || !key->id[0] || app->background || app->media_status.access!=RF_ACCESS_CONFIRMED) return;
   size_t slot=SDL_arraysize(app->media_art);
   for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
     if (rf_media_ui_key_equal(&app->media_art[i].key,key)) {
@@ -951,7 +953,9 @@ static void media_poll(App *app,Uint32 now)
       boot("media: catalog=%s reader=%d device=%d error=%d\n",media_connection(app),
            !!app->media_store,status.device_ready,status.error);
     if (status.access==RF_ACCESS_REJECTED && old.access!=RF_ACCESS_REJECTED) media_forget_art(app);
-    if (status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) {
+    if ((status.connection==RF_MEDIA_CURRENT && old.connection!=RF_MEDIA_CURRENT) ||
+        status.artwork.deferred<old.artwork.deferred) {
+      app->dirty=1;
       for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
         if (!app->media_art[i].texture && !app->media_art[i].pending) app->media_art[i].key=(RFMediaKey){0};
       }

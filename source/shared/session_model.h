@@ -32,7 +32,7 @@ typedef struct {
 
 typedef struct {
   int unit;
-  char participant[RF_SMALL_SIZE], agent[RF_SMALL_SIZE];
+  char participant[RF_SMALL_SIZE], agent[RF_SMALL_SIZE], status[RF_SMALL_SIZE];
   char key[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   int depth;

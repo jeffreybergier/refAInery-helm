@@ -13,6 +13,7 @@
 #include "parts.h"
 #include "screen_rows.h"
 #include "session_model.h"
+#include "floor_operator.h"
 #include "destination.h"
 #include "statistics.h"
 #include "text.h"
@@ -233,6 +234,10 @@ typedef struct {
   int goal_open,goal_first,goal_focus;
   char search[RF_SMALL_SIZE];
   int steer, cancel_armed, session_detail, session_managed, can_cancel, can_wrap, request_only;
+  RFFloorAccess access;
+  RFFloorPanel panel;
+  char card_owner[128];
+  int reading_task;
   char cancel_target[RF_OPERATION_SIZE];
   RFMailQuery trash_target;
   RFPresentation presentation;
@@ -1061,6 +1066,9 @@ typedef enum {
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
   ELEM_PLAYER_RATE, ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
   ELEM_PLAYER_RATE_OPTION = 1700,
+  ELEM_F_CONFIG=1800,ELEM_F_DETAILS,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
+  ELEM_F_REFRESH,ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
+  ELEM_F_TAB=1820,ELEM_F_ROW=1840,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1111,7 +1119,7 @@ static RFRowSource row_source(const App *app)
 }
 
 static int group_view(const Pane *p)
-{ return p->session_detail && p->session_managed && !p->request_only && p->tier >= 3; }
+{ return p->session_detail && p->session_managed && !p->request_only && !p->access.tip && p->tier >= 3; }
 
 static long reading_position(App *app, const char *id)
 {
@@ -1494,8 +1502,27 @@ static RFListModel make_model(RowCtx *ctx)
 }
 
 #ifdef RF_NOC_CLIENT
+static void draft_load(App *app);
 static void tool_action(App *app, int tool)
 {
+  Pane *p=app->pane;
+  RFFloorAccess current=rf_floor_access(&app->store,p->thread);
+  if (tool==4) {
+    if (!p->steer && (!current.steer || strcmp(current.agent,p->agent_id) || strcmp(current.request,p->request_id))) return;
+    stop_text(app);
+    app->resume_editor=NULL;
+    if (!draft_flush(app)) return;
+    p->steer=!p->steer;
+    p->draft[0]=0;
+    draft_load(app);
+    refresh_visible_detail(app);
+    app->dirty=1;
+    return;
+  }
+  if ((tool==1 || tool==2) && (strcmp(current.request,p->request_id) || !(tool==1 ? current.wrap : current.cancel))) {
+    p->notice="Request changed — action not sent";
+    return;
+  }
   char path[512];
   if (!app->networked) return;
   if (rf_noc_worker_busy(app->noc)) {
@@ -1525,10 +1552,7 @@ static void tool_action(App *app, int tool)
       (void)snprintf(path, sizeof path, "/api/requests/%s/cancel", app->pane->request_id);
       kind = "cancel";
       break;
-    default:
-      app->pane->steer = !app->pane->steer;
-      app->dirty = 1;
-      return;
+    default: return;
   }
   if (!rf_noc_worker_action(app->noc, kind, path, NULL))
     app->pane->notice = "Could not queue action";
@@ -1753,7 +1777,7 @@ static int compose_ready(const App *app)
    * placeholders. The IME composition must be settled. */
   return composer_allowed(app, app->pane) && !app->pane->view_root[0] &&
     (!sessions_mode(app) || (app->pane->goal_open && !app->pane->list_menu && app->pane->roots.count)) &&
-    (!app->pane->steer || app->pane->can_cancel) &&
+    (!app->pane->steer || app->pane->access.steer) &&
     !app->pane->composing &&
     (app->pane->artwork[0] || app->pane->emoji_n ||
      app->pane->draft[strspn(app->pane->draft, " \t\r\n")] != '\0');
@@ -1985,7 +2009,7 @@ static void select_screen(App *app)
   const Pane *pane = app->pane;
 #ifdef RF_NOC_CLIENT
   RFModule module = pane->screen == HOME ? app->panes[LIST].module : pane->module;
-  rf_noc_worker_select(app->noc, module, (pane->screen == DETAIL && !pane->request_only) ||
+  rf_noc_worker_select(app->noc, module, pane->screen == DETAIL ||
     pane->workspace==REC_READER ? pane->thread : "");
 #endif
   SDL_SetWindowTitle(app->window, pane->screen == DETAIL ? pane->title :
@@ -1996,7 +2020,7 @@ static void refresh_pending(App *app)
 {
   Pane *p = app->pane;
   p->pending_n = 0;
-  if (p->view_root[0]) return; /* Replies only, no outbox. */
+  if (p->view_root[0] || p->access.tip) return; /* No live outbox inside a pinned branch. */
   size_t n = 0;
   if (rf_store_outbox(&app->store, p->module, p->thread, p->win_pending, OUTBOX_MAX, &n) != SQLITE_OK) return;
 #ifdef RF_NOC_CLIENT
@@ -2032,16 +2056,18 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
   if (tools_visible(app)) p->tier=rf_noc_tier(&app->store,p->thread);
 #endif
   if (p->session_detail) {
-    RFRequest state;
-    int active = p->request_id[0] && rf_store_request_state(&app->store, p->request_id,
-                                                            p->thread, &state) == SQLITE_OK;
-    p->can_cancel = active && rf_session_cancellable(&state);
-    p->can_wrap = active && rf_session_wrapup(&state);
-    if (!p->can_cancel) p->cancel_armed = 0;
-    if (p->request_only) p->notice = active && state.status[0] ? "Waiting for session" : "Request no longer active";
+    p->access=rf_floor_access(&app->store,p->thread);
+    p->can_cancel=p->access.cancel;
+    p->can_wrap=p->access.wrap;
+    if (!p->can_cancel) p->cancel_armed=0;
+    snprintf(p->request_id,sizeof p->request_id,"%s",p->access.request);
+    snprintf(p->agent_id,sizeof p->agent_id,"%s",p->access.agent);
+    if (p->request_only) p->notice=p->can_cancel ? "Waiting for session" : "Request no longer active";
   }
 #ifdef RF_NOC_CLIENT
-  app->pane->can_queue = app->networked && rf_noc_can_queue(&app->store, app->pane->module, app->pane->thread);
+  p->can_queue=app->networked && (p->session_detail ? (p->steer ? p->access.steer :
+    p->session_managed ? p->access.reply : p->access.prompt) : rf_noc_can_queue(&app->store,p->module,p->thread));
+  if (p->session_detail && !p->can_queue && app->text_pane==p) stop_text(app);
 #endif
   long count = 0;
   if (p->module == RF_MESS) {
@@ -2106,7 +2132,7 @@ static void refresh_visible_detail(App *app)
 {
   Pane *p = app->pane;
   RFStoreVersion version=floor_chat(p) ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
-  int tier=p->tier;
+  int tier=p->tier,tip=p->access.tip;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   int pinned = !p->down && !p->reader.text && !p->lv.fling &&
@@ -2128,8 +2154,8 @@ static void refresh_visible_detail(App *app)
   refresh_detail_at(app,version);
   document_revalidate(app);
   if (floor_chat(p)) refresh_floor_literal(p,p->chat_version);
-  if (tier!=p->tier) rf_list_reset(&p->lv);
-  if (pinned || tier!=p->tier) rf_list_scroll_to(&p->lv, &model, area_height(app), p->newest ? 0 : INT_MAX);
+  if (tier!=p->tier || tip!=p->access.tip) rf_list_reset(&p->lv);
+  if (pinned || tier!=p->tier || tip!=p->access.tip) rf_list_scroll_to(&p->lv, &model, area_height(app), p->newest ? 0 : INT_MAX);
   else if (*anchor) {
     double prior = p->lv.pos;
     if (!restore_anchor(app, anchor, prior) && *neighbor) restore_anchor(app, neighbor, prior);
@@ -2141,12 +2167,19 @@ static void refresh_visible_detail(App *app)
  * the store keeps it per (module,thread) so drafts survive navigation and
  * restarts. go() clears the buffer on every transition, so the load happens
  * here, right after the destination conversation has been selected. */
+static const char *draft_key(const Pane *p,char key[80])
+{
+  if (!p->steer) return p->thread;
+  snprintf(key,80,"steer:%.64s",p->thread);
+  return key;
+}
 static void draft_load(App *app)
 {
   Pane *p = app->pane;
   char bindings[sizeof p->emoji_tokens + 1];
   p->emoji_n = 0;
-  int rc = rf_store_compose_get(&app->store, p->module, p->thread, p->draft, floor_list(p) ? sizeof p->draft : RF_TEXT_SIZE,
+  char key[80];
+  int rc = rf_store_compose_get(&app->store, p->module, draft_key(p,key), p->draft, floor_list(p) ? sizeof p->draft : RF_TEXT_SIZE,
                                 p->artwork, sizeof p->artwork, bindings, sizeof bindings);
   if (rc != SQLITE_OK) { p->notice = "Cannot load draft"; return; }
   /* Pack and asset ids are ASCII identifiers, never whitespace. */
@@ -2175,9 +2208,10 @@ static int draft_flush(App *app)
   for (size_t i = 0; i < p->emoji_n; ++i)
     used += (size_t)snprintf(bindings + used, sizeof bindings - used, "%s %s\n",
                              p->emoji_tokens[i].pack, p->emoji_tokens[i].asset);
+  char key[80];
   int rc = p->draft[0] || p->artwork[0] ?
-    rf_store_compose_set(&app->store, p->module, p->thread, p->draft, p->artwork, bindings) :
-    rf_store_draft_clear(&app->store, p->module, p->thread);
+    rf_store_compose_set(&app->store, p->module, draft_key(p,key), p->draft, p->artwork, bindings) :
+    rf_store_draft_clear(&app->store, p->module, draft_key(p,key));
   static const char failed[] = "Draft not saved · check storage";
   if (rc != SQLITE_OK) p->notice = failed;
   else if (p->notice == failed) p->notice = NULL;
@@ -2448,6 +2482,7 @@ static const RFTheme *saved_theme(App *app)
 
 static void activate_control(App *app, int id);
 #include "participants.h"
+#include "floor_actions.h"
 #include "mail_compose.h"
 #include "surface_motion.h"
 #include "presentation_input.h"
@@ -2533,7 +2568,7 @@ static void activate_control(App *app, int id)
     return;
   }
   Pane *list = app->pane;
-  if (goal_action(app,id)) return;
+  if (goal_action(app,id) || floor_action(app,id)) return;
   if (pane_layer(list)==PRESENT_MENU && id!=ELEM_LIST_DISMISS) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(list,items);
@@ -2892,6 +2927,12 @@ static void activate_control(App *app, int id)
         return;
       }
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
+      if (floor && !p->reading_task && (!strcmp(item->card,"usage") || !strcmp(item->card,"spawn"))) {
+        snprintf(p->card_owner,sizeof p->card_owner,"%.64s:%.48s",split ? item->origin : p->thread,split ? split+1 : item->id);
+        floor_open(app,FLOOR_INFO,0);
+        if (p->panel.count) return;
+        floor_close(app);
+      }
       reader->text=rf_store_reader_body(&app->store,p->module,split ? item->origin : p->thread,
                                         p->view_root,split ? split+1 : item->id);
       if (reader->text && !*reader->text && p->module == RF_FLOOR && item->doc_state==RF_DOC_STALE) {
@@ -3410,7 +3451,8 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       return 1;
     }
 #endif
-    Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open) ? &app->panes[LIST] : leaf;
+    Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open ||
+      app->panes[LIST].panel.section) ? &app->panes[LIST] : leaf;
     if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
       app->pane=owner;
       if (event->type==SDL_KEYDOWN) {
@@ -3834,6 +3876,19 @@ static int advance(App *app, int snapshot_chat)
       report->mail_job=NULL;
     } else if (!strncmp(app->outcome_buf,"MAIL ",5)) {
       mail_complete(app,!strcmp(app->outcome_buf,"MAIL READY"));
+    } else if (!strncmp(app->outcome_buf,"FLOOR ",6)) {
+      Pane *p=report->session[0] ? app->pane : &app->panes[LIST];
+      int section=report->session[0] ? FLOOR_RESPONSES : FLOOR_CONFIG;
+      if (p->panel.section==section && p->panel.pending && (section==FLOOR_CONFIG || !strcmp(report->session,p->thread))) {
+        p->panel.pending=0;
+        p->panel.failed=!report->count;
+        if (report->count) {
+          Pane *active=app->pane;
+          app->pane=p;
+          floor_reload(app);
+          app->pane=active;
+        }
+      }
     } else if (report->session[0]) {
       Pane *p = app->pane;
       if (!strncmp(app->outcome_buf,"READ ",5)) {
@@ -3846,7 +3901,7 @@ static int advance(App *app, int snapshot_chat)
           p->stats = report->stats;
         } else {
           p->tier_pending = 0;
-          p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "Tier change failed — previous view kept";
+          p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "View change failed — previous view kept";
           /* Preparation reconciles the committed tier, including when
            * the outcome arrives after the projection has been refreshed. */
         }
@@ -3893,6 +3948,7 @@ static int advance(App *app, int snapshot_chat)
     }
     app->pane = &app->panes[app->leaf];
     if (app->pane->request_only && !app->captured && !pane_layer(app->pane)) navigation_promote_job(app);
+    if (app->pane->panel.section && !app->captured && !app->pane->panel.pending) floor_reload(app);
     /* A global worker wake does not imply a changed FLOOR projection. */
     Pane *p=app->pane;
     if (p->screen==DETAIL && (!floor_chat(p) ||

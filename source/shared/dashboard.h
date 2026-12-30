@@ -9,10 +9,11 @@ static int stats_height(const Pane *p)
   return 486 + (s->spans ? 64 + 26*s->spans : 0) + s->rows*25 +
     (p->stats_scope ? 42 + 44*p->stats.agents : 0) + (s->truncated || p->stats.truncated ? 26 : 0);
 }
+static int stats_bottom(const App *app) { return app->height-48; }
 static int stats_max(const App *app)
 {
   const Pane *p = app->pane;
-  return p->stats_ready ? (int)fmax(0, stats_top(p) + stats_height(p) - app->height) : 0;
+  return p->stats_ready ? (int)fmax(0, stats_top(p) + stats_height(p) - stats_bottom(app)) : 0;
 }
 static void duration_text(char *out, size_t cap, int64_t ms)
 {
@@ -38,7 +39,7 @@ static void stats_hit(App *app, RFControls *pass, int id, SDL_Rect box)
 {
   int top = stats_top(app->pane);
   if (box.y < top) { box.h -= top-box.y; box.y = top; }
-  if (box.y+box.h > app->height) box.h = app->height-box.y;
+  if (box.y+box.h > stats_bottom(app)) box.h = stats_bottom(app)-box.y;
   if (box.h > 0) rf_control(pass,(RFControl){.id=id,.frame=box,.style=RF_CUSTOM});
 }
 static void activity_plot(App *app, RFControls *pass, const RFSummary *s, int y)
@@ -143,7 +144,9 @@ static void dashboard(App *app, RFControls *pass)
   if (stats->combined) for (int i=0;i<2;++i)
     rf_control(pass,(RFControl){.id=i ? ELEM_COMBINED : ELEM_SINGLE,.title=i ? "All agents" : "This agent",
       .selected=i==p->stats_scope,.frame={16+i*(w-28)/2,53,(w-36)/2,34}});
-  SDL_Rect clip = {0,top,w,app->height-top};
+  floor_tab(pass,ELEM_F_TOTALS,6,stats_bottom(app)+4,w/2-6,"Usage details",0,0);
+  floor_tab(pass,ELEM_F_RESPONSES,w/2,stats_bottom(app)+4,w/2-6,"Responses",0,p->stats_scope);
+  SDL_Rect clip = {0,top,w,stats_bottom(app)-top};
   if (!body_begin(app,pass,clip)) return;
   int y = top - (int)fmin(stats_max(app),p->stats_scroll) - p->presentation.touch.shift;
   if (paint) {

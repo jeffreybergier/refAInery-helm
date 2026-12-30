@@ -218,6 +218,17 @@ const hub = {
       ] }], nextOffset: null, cursor: transcriptCursor, canReply: true,
       ...(query.has('after') && { reset: !unchanged, deltaMore: false }) } };
     }
+    if (method === 'floor.sessionOperation' && input.op === 'read') return {result:{marked:1}};
+    if (method === 'floor.sessionOperation' && input.op === 'config') return {result:{agents:[],tools:[],skills:[]}};
+    if (method === 'floor.sessionOperation' && input.op === 'responses' && input.key===session)
+      return {result:{responses:[{line:1,model:'fixture',usage:null}],nextOffset:null}};
+    if (method === 'floor.cancel' || (method === 'floor.steer' && input.kind==='wrap-up')) {
+      if (input.requestId!=='request-helm' || !input.operationId || floorOperations.has(input.operationId)) return {status:400};
+      const result={requestId:input.requestId,operationId:input.operationId,
+        ...(method==='floor.cancel' ? {cancelRequested:true} : {kind:'wrap-up',steeringAccepted:true})};
+      floorOperations.set(input.operationId,{result});
+      return {result};
+    }
     if (method === 'floor.steer') {
       if (input.message !== longCompose) return { status: 400 };
       return { result: { requestId: input.requestId, agentInstanceId: input.agentInstanceId,

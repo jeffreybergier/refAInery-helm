@@ -6,7 +6,8 @@
 #define GROUP_MEMBERS \
   "WITH members(k) AS (SELECT ?1 UNION ALL SELECT c.key FROM sessions r JOIN sessions c " \
   "ON c.is_root=0 AND c.key!=r.key AND c.m_request=r.m_request AND c.m_run=r.m_run " \
-  "WHERE r.key=?1 AND r.is_root=1 AND (r.m_request!='' OR r.m_run!=''))"
+  "WHERE r.key=?1 AND r.is_root=1 AND (r.m_request!='' OR r.m_run!='') " \
+  "AND NOT EXISTS(SELECT 1 FROM floor_view v WHERE v.id=c.key AND v.tip!=0))"
 #define GROUP_CARDS GROUP_MEMBERS \
   ", cards AS (SELECT e.rowid AS rid,e.thread,e.time,e.occurred_ms AS stamp,e.id," \
   "CASE WHEN e.thread=?1 THEN e.id ELSE e.thread||'/'||e.id END AS uid " \

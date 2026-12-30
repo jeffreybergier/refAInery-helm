@@ -23,6 +23,9 @@ static int surface_rows(App *a,int kind,int *first,int *stride)
       /* The unlaid tail is not an edge. reader_scroll extends it in slices. */
       return !p->reader.doc.serial || p->reader.doc.flow ? INT_MAX : reader_limit(&p->reader,reader_height(a));
     case PRESENT_STATS: *first=p->stats_scroll; return stats_max(a);
+    case PRESENT_FLOOR:
+      *first=p->panel.first; *stride=FLOOR_STRIDE;
+      return SDL_max(0,p->panel.total-floor_capacity(a));
     case PRESENT_GOAL: {
       GoalLayout g=goal_layout(a);
       *first=g.first; *stride=44;
@@ -68,6 +71,7 @@ static void surface_apply(App *a,RFPresentation *layer)
       t->shift=pos-p->reader.scroll;
     }
   } else if (t->kind==PRESENT_STATS) p->stats_scroll=row;
+  else if (t->kind==PRESENT_FLOOR && row!=first) { p->panel.first=row; floor_reload(a); }
   else if (t->kind==PRESENT_GOAL) p->goal_first=row;
   else if (t->kind==PRESENT_AGENTS) p->agent_first=row;
   else if (t->kind==PRESENT_PACKS && row!=first) {

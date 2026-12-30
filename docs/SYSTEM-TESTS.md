@@ -22,6 +22,7 @@ Use the sibling `refAInery-noc`, `refAInery-mess` and `refAInery-spec` checkouts
 node --test source/tests/system/{harness,floor-sample}.test.mjs
 podman compose run --rm wasm-preview system-test
 node --test source/tests/system/smoke.test.mjs
+node --test source/tests/system/floor-operator.test.mjs
 node --test source/tests/system/scroll.test.mjs
 node source/tests/system/run.mjs --list
 node source/tests/system/run.mjs                      # all cases, sequential
@@ -55,7 +56,7 @@ present, including the outgoing snapshot. Reader jump/layout checks run with
 
 ## Interactive FLOOR design review
 
-After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. Open the first running goal, switch View to Thinking, inspect a tool result, and switch participants with Agents. Under Stats compare This agent and All agents, tap a bar and a delegation span, then scroll to the token and tool breakdown. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.
+After building `wasm-preview system-test`, run `node source/tests/system/walkthrough.mjs`. Ctrl+C closes the owned tab and disposable listener. This opt-in sample replaces the small FLOOR fixture only for this preview. All content is fictional and the clock is anchored at launch. Try searching for `quota`, switching to Pi or All, or comparing creation order with the last-activity ages. Open the first running goal, switch Chat to Thinking, inspect a tool result, and switch participants with Agents. Check Selected agent progress and More → Details & filters → Live. An active goal offers Steer agent rather than Write a reply. Under Stats compare This agent and All agents, tap a bar and a delegation span, then open Usage details. The separate `floor-operator.test.mjs` cases supply branch choices and exercise the Manage confirmation and response drill-down against the disposable NOC. The queued request has no session yet and no creation timestamp, so it sorts last. This is a static list with sample transcripts, not a delivery or live-transition test: FLOOR mutations are rejected.
 
 ## What a run proves
 

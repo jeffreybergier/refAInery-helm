@@ -104,16 +104,20 @@ static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *t
 static void conversation_actions(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
-  int ids[5],n=0;
+  int ids[6],n=0;
   if (!p->request_only) ids[n++]=ELEM_ORDER;
+  ids[n++]=ELEM_F_DETAILS;
   if (app->networked) {
     if (!p->request_only) ids[n++]=ELEM_TOOL0;
     if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
-    if (!p->request_only && (p->steer || (p->can_queue && p->can_cancel && !strncmp(p->agent_id,"agent-",6)))) ids[n++]=ELEM_TOOL0+4;
+    if (!p->request_only && (p->steer || p->access.steer)) ids[n++]=ELEM_TOOL0+4;
     if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
   }
-  const char *titles[]={"Mark as read","Wrap up","Cancel goal","",p->steer ? "Return to reply" : "Steer agent"};
-  int h=44+n*46, w=(int)fmin(380,app->width-24);
+  const char *titles[]={"Mark as read","Wrap up","Cancel goal","",p->steer ? "Exit steering" : "Steer agent"};
+  int columns=app->height<110+n*46 && app->width>=420 ? 2 : 1;
+  int rows=(n+columns-1)/columns;
+  int stride=SDL_max(28,SDL_min(46,(app->height-106)/rows));
+  int h=44+rows*stride, w=(int)fmin(380*columns,app->width-24);
   int bottom=app->multi ? chip_box(app,3).y-6 : app->height-12;
   if (bottom<h+60) bottom=app->height-6;
   SDL_Rect body={app->width-w-12,bottom-h-54,w,h};
@@ -126,8 +130,9 @@ static void conversation_actions(App *app,RFControls *pass)
   }
   for (int i=0;i<n;++i) {
     int id=ids[i];
-    const char *title=id==ELEM_ORDER ? (p->newest ? "Newest first" : "Oldest first") : titles[id-ELEM_TOOL0];
-    SDL_Rect row={body.x+3,body.y+43+i*46,w-6,44};
+    const char *title=id==ELEM_ORDER ? (p->newest ? "Newest first" : "Oldest first") :
+      id==ELEM_F_DETAILS ? (p->request_only ? "Request state" : "Details & filters") : titles[id-ELEM_TOOL0];
+    SDL_Rect row={body.x+3+i/rows*(w/columns),body.y+43+i%rows*stride,w/columns-6,stride-2};
     if (pass->paint) rf_fill(app->renderer,(SDL_Rect){row.x,row.y-1,row.w,1},app->theme->edge);
     action_row(app,pass,row,id,title,id==ELEM_TOOL0+2,0);
   }

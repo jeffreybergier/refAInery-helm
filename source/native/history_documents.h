@@ -1,8 +1,8 @@
 /* Projection and continuation use the very same scope: HELM requests
- * descending cards at one tier with no other filters or explicit tip. */
+ * descending cards at one tier with the selected branch and filters. */
 // @relation(RF-SW-FLOOR-DOC-003, scope=line, role=Implementation)
 static int history_documents(const RFNoc *noc,RFModule module,const char *thread,
-                             const cJSON *item,int tier,unsigned ordinal,size_t *left,long *status)
+                             const cJSON *item,int tier,unsigned ordinal,size_t *left,long *status,const char *filters)
 {
   char room[3*RF_ID_SIZE],event[3*RF_ID_SIZE];
   const int floor=module==RF_FLOOR;
@@ -31,7 +31,7 @@ static int history_documents(const RFNoc *noc,RFModule module,const char *thread
     }
     if (floor && strcmp(str_or(part,"format"),"document")) return 0;
     char *path=floor ? sqlite3_mprintf("/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc"
-      "&line=%lld&card=%u&piece=%d",room,tier,(long long)number(item,"line"),ordinal,slot) :
+      "%s&line=%lld&card=%u&piece=%d",room,tier,filters,(long long)number(item,"line"),ordinal,slot) :
       sqlite3_mprintf("/api/mess/event?id=%s&event=%s&format=doc-v1&part=%d",room,event,slot);
     int ok=path && assemble(noc,doc,module,path,NULL,status);
     sqlite3_free(path);

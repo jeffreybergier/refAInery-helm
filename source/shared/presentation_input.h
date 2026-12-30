@@ -15,6 +15,7 @@ static int dismiss_id(const Pane *p)
     case PRESENT_AGENTS: case PRESENT_ACTIONS: return ELEM_MENU_CLOSE;
     case PRESENT_TEXT: return p->mail.token[0] ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT;
     case PRESENT_STATS: return ELEM_STATCLOSE;
+    case PRESENT_FLOOR: return ELEM_F_DONE;
     default: return ELEM_NONE;
   }
 }

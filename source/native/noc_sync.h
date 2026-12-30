@@ -35,6 +35,11 @@ int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 int rf_noc_mail_thread(const RFNoc *, RFStore *, const char *account,const char *id);
 void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);
 #include "statistics.h"
+#include "floor_operator.h"
+int rf_floor_live(const RFNoc *,RFStore *,const char *selection);
+int rf_floor_view(const RFNoc *,RFStore *,const char *session,int tip,int hide_errors,int usage);
+int rf_floor_config(const RFNoc *,RFStore *,int refresh);
+int rf_floor_responses(const RFNoc *,RFStore *,const char *session,int offset);
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
 
 typedef enum {

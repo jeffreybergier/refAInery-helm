@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include "parts.h"
+#include "floor_permissions.h"
 
 #define KEY "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 static int calls, changed, fail, removed, empty, long_page;
@@ -157,7 +158,9 @@ int rf_noc_request_kind(const RFNoc *n, const char *path, const char *kind,
     return 1;
   }
   if (!strcmp(kind, "cancel") || !strcmp(kind, "wrap-up")) {
-    assert(body && !strcmp(body, "{}"));
+    static char last[100];
+    assert(body && !strncmp(body,"{\"operationId\":\"",16) && strlen(body)>40 && strcmp(last,body));
+    snprintf(last,sizeof last,"%s",body);
     r->status = 200;
     return 1;
   }
@@ -361,8 +364,11 @@ int main(void)
       assert(!count("SELECT count(*) FROM noc_goal_settings"));
       assert(sqlite3_exec(db.db,"DELETE FROM noc_roots",NULL,NULL,NULL)==SQLITE_OK);
     }
-    if (i >= 2) assert(rf_noc_queue_floor_action(&db, i == 2 ? RF_NOC_REPLY : i == 3 ? RF_NOC_STEER : RF_NOC_PROMPT,
-                                                  KEY, "request-test", "agent-123", "message"));
+    if (i >= 2) {
+      RFNocCompose action=i==2 ? RF_NOC_REPLY : i==3 ? RF_NOC_STEER : RF_NOC_PROMPT;
+      assert(fixture_permission(&db,KEY,"request-test","agent-123",action));
+      assert(rf_noc_queue_floor_action(&db,action,KEY,"request-test","agent-123","message"));
+    }
     rf_store_close(&db);
     pid_t child = fork(); assert(child >= 0);
     if (!child) {

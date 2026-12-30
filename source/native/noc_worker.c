@@ -416,7 +416,12 @@ static int work(void *opaque)
     before = sqlite3_total_changes(db.db);
     if (!SDL_AtomicGet(&w->stop) && (module==RF_FLOOR || module==RF_MESS) && *selected &&
         (poll || module != previous_module || strcmp(selected, previous))) {
-      int result = rf_noc_poll(&noc, &db, module, selected);
+      int job=module==RF_FLOOR && !strncmp(selected,"request-",8);
+      int result = job ? RF_CURRENT : rf_noc_poll(&noc,&db,module,selected);
+      if (module==RF_FLOOR && !SDL_AtomicGet(&w->stop)) {
+        int live=rf_floor_live(&noc,&db,selected);
+        if (job && !live) result=RF_STALE;
+      }
       SDL_LockMutex(w->lock);
       int changed = module == w->module && !strcmp(selected, w->selected) &&
         record_poll(&w->sync.history,result);
@@ -474,6 +479,18 @@ static int work(void *opaque)
         /* The slot remains exclusively owned until outcome consumption. */
         int ok = rf_noc_mail(&noc, &db, &w->mail);
         snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
+      } else if (!strcmp(kind,"floor-config") || !strcmp(kind,"responses")) {
+        int catalog=!strcmp(kind,"floor-config");
+        int ok=catalog ? rf_floor_config(&noc,&db,body[0]=='1') : rf_floor_responses(&noc,&db,path,atoi(body));
+        snprintf(report->session,sizeof report->session,"%s",path);
+        report->count=ok;
+        snprintf(result,sizeof result,"%s",catalog ? "FLOOR CATALOG" : "FLOOR RESPONSES");
+      } else if (!strcmp(kind,"floor-view")) {
+        int tip,hide,usage;
+        int ok=sscanf(body,"%d:%d:%d",&tip,&hide,&usage)==3 && rf_floor_view(&noc,&db,path,tip,hide,usage);
+        snprintf(report->session,sizeof report->session,"%s",path);
+        snprintf(result,sizeof result,"%s",ok ? "TIER UPDATED" : "TIER FAILED");
+        projection_changed=ok;
       } else if (!strcmp(kind, "tier")) {
         snprintf(report->session, sizeof report->session, "%s", path);
         int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
@@ -510,6 +527,7 @@ static int work(void *opaque)
                          ? names[outcome] : "ACTION FAILED");
       } else {
         int outcome = rf_noc_action(&noc, kind, path, body[0] ? body : NULL);
+        if (outcome==RF_ACTION_ACCEPTED) SDL_AtomicSet(&w->refresh,1);
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
                          ? names[outcome] : "ACTION FAILED");

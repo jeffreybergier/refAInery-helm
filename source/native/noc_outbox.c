@@ -135,6 +135,17 @@ int rf_noc_can_queue(RFStore *db, RFModule module, const char *thread)
 }
 
 #include "rec_outbox.h"
+#include "floor_operator.h"
+
+static int floor_target(RFStore *db,const char *session,const char *kind,const char *path)
+{
+  RFFloorAccess a=rf_floor_access(db,session);
+  if (!kind) return a.reply;
+  if (!strcmp(kind,"prompt")) return a.prompt;
+  char expected[256];
+  snprintf(expected,sizeof expected,"/api/requests/%s/agents/%s/steer",a.request,a.agent);
+  return a.steer && path && !strcmp(path,expected);
+}
 
 static cJSON *goal_settings(const RFRoots *r,int submitting)
 {
@@ -204,7 +215,7 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
   if (rich && rf_artwork_json(send.artwork, sizeof send.artwork, artwork) != 0) return 0;
   if (rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *t = target(db, module, thread), *q = NULL;
-  int ok = (t || module==RF_REC || (module == RF_FLOOR && !*thread)) &&
+  int ok = (module==RF_FLOOR ? !*thread || floor_target(db,thread,kind,path) : t || module==RF_REC) &&
     (options ? rf_store_send_goal(db,&send,text) : rf_store_send(db,&send)) == SQLITE_OK &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_intents(operation,provider,account) VALUES(?1,?2,?3)",
                       -1, &q, NULL) == SQLITE_OK &&
@@ -244,12 +255,18 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
    * A standalone sticker leaves the unrelated text draft intact. */
   if (ok && draft) {
     q = NULL;
+    char instruction[80];
+    const char *draft_key=thread;
+    if (kind && !strcmp(kind,"steer")) {
+      snprintf(instruction,sizeof instruction,"steer:%.64s",thread);
+      draft_key=instruction;
+    }
     const char *consume = rich && !*text && artwork[0] == 's' ?
       "UPDATE drafts SET sticker='' WHERE module=?1 AND thread=?2 AND sticker=?3" :
       "DELETE FROM drafts WHERE module=?1 AND thread=?2 AND body=?3";
     ok = sqlite3_prepare_v2(db->db, consume, -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_int(q, 1, module) == SQLITE_OK &&
-      sqlite3_bind_text(q, 2, thread, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_text(q, 2, draft_key, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
       sqlite3_bind_text(q, 3, rich && !*text && artwork[0] == 's' ? artwork : draft,
                         -1, SQLITE_TRANSIENT) == SQLITE_OK && sqlite3_step(q) == SQLITE_DONE;
     sqlite3_finalize(q);

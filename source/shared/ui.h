@@ -86,6 +86,7 @@ typedef struct {
   SDL_Rect frame;
 } RFControls;
 
+void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text);
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message);
 void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);

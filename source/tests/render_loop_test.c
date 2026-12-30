@@ -644,10 +644,11 @@ int main(int argc, char **argv)
   app->pane = &app->panes[DETAIL];
   app->pane->screen = DETAIL;
   app->pane->module = RF_MESS;
-  SDL_Rect editor = composer_box(app), send = queue_box(app);
-  CHECK(hit(app, editor.x, editor.y) == ELEM_NONE);
-  CHECK(hit(app, send.x, send.y) == ELEM_NONE);
+  CHECK(footer_top(app)==app->height);
+  CHECK(!box_for(app,ELEM_COMPOSER,&frame) && !box_for(app,ELEM_QUEUE,&frame));
+  SDL_Rect editor,send;
   app->pane->can_queue = 1;
+  editor=composer_box(app); send=queue_box(app);
   CHECK(box_for(app, ELEM_PICKER, &frame) && frame.y == find_button.y);
   SDL_Rect read;
   CHECK(!box_for(app, ELEM_MESS_READ, &read));
@@ -696,6 +697,7 @@ int main(int argc, char **argv)
   app->pane->session_detail = 0;
   app->pane->module = RF_MESS;
   app->networked = 0;
+  editor=composer_box(app); send=queue_box(app);
   CHECK(hit(app, editor.x, editor.y) == ELEM_COMPOSER);
   CHECK(hit(app, send.x, send.y) == ELEM_NONE);
   strcpy(app->pane->draft, "test");
@@ -1012,6 +1014,7 @@ int main(int argc, char **argv)
   CHECK(app->multi && app->width == 400 && app->leaf == HOME);
   SDL_Rect sync_box;
   CHECK(!box_for(app,ELEM_SYNC,&sync_box));
+  CHECK(footer_top(app)==app->height);
   app->networked=1;
   CHECK(box_for(app,ELEM_SYNC,&sync_box));
   int sx=pane_x(app,HOME)+sync_box.x+20;
@@ -1032,8 +1035,21 @@ int main(int argc, char **argv)
   SDL_Event escape={.type=SDL_KEYDOWN};
   escape.key.keysym.sym=SDLK_ESCAPE;
   CHECK(input(app,app->window,&escape) && !app->sync_open);
+  CHECK(footer_top(app)==app->height);
+  SDL_Rect pill=toast_box(app);
+  CHECK(pill.h==52 && pill.w<=360 && pill.w<=app->width-24);
+  CHECK(pill.x==(app->width-pill.w)/2 && pill.y+pill.h/2==app->height*4/5);
   app->pane->notice="Operation complete";
-  draw(app);
+  for (int copy=0;copy<2;copy++) {
+    app->pane->copy_result=copy ? "Copied" : NULL;
+    draw(app);
+    SDL_Rect edge={pane_x(app,HOME)+pill.x+3,pill.y,1,pill.h};
+    SDL_Color strip[52];
+    CHECK(!SDL_RenderReadPixels(app->renderer,&edge,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip[0]));
+    CHECK(strip[0].r!=app->theme->ink.r && strip[51].r!=app->theme->ink.r);
+    CHECK(strip[26].r==app->theme->ink.r);
+  }
+  app->pane->copy_result=NULL;
   CHECK(app->pane->toast_until);
   advance_effects(app,app->pane->toast_until);
   CHECK(!app->pane->toast_until && app->dirty);

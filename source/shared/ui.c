@@ -331,6 +331,12 @@ void rf_text_draw(RFUIContext *ui,const char *text,int x,int y,int width,
   draw_text(ui,text,x,y,width,size,lines,bold,color,ALIGN_LEFT);
 }
 
+void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text)
+{
+  rf_round_fill(ui->renderer,frame,ui->theme->ink,frame.h/2,0);
+  draw_text(ui,text,frame.x+frame.w/2,frame.y+frame.h/2,frame.w-40,13,2,1,ui->theme->soot,ALIGN_CENTER);
+}
+
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
 {
   draw_text(ui,title,frame.x+frame.w/2,frame.y+frame.h/2,frame.w,size,1,1,ink,ALIGN_CENTER);

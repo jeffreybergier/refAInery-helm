@@ -409,10 +409,7 @@ static void bunk_prepare_observed(App *a,BunkMeta m)
   if (!m.ready && v->meta.ready) bunk_erase(a);
   int reload=!v->valid || bunk_changed(m,v->meta) || v->width!=a->width;
   v->today=rf_date_today();
-  int offline=a->sync.mess.state==RF_OFFLINE || a->sync.floor.state==RF_OFFLINE;
-  v->hint=NULL;
-  if (m.ready && (m.stale || m.failed)) v->hint=offline ? "Offline · Stale copy" : "Stale · Last synced copy";
-  else if (m.ready && offline) v->hint="Offline · Synced copy";
+  v->hint=m.ready && (m.stale || m.failed) ? "Stale copy" : NULL;
   if (reload) {
     if (m.ready && v->valid && bunk_changed(m,v->meta)) {
       p->pressed=ELEM_NONE;

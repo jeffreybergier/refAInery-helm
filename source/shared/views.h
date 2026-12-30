@@ -46,6 +46,8 @@ static void home(App *app)
 {
   int compact = app->height < 560;
   rf_label(&app->ui,"HELM",22,compact ? 6 : 18,160,1,RF_ACCENT);
+  if (!app->networked)
+    rf_label(&app->ui,"PREVIEW · SYNTHETIC · LOCAL ONLY",72,compact ? 8 : 20,app->width-132,1,RF_FOOTER);
   rf_wordmark(&app->ui,21,compact ? 26 : 42);
   /* Only the public atlas is reused; live chrome and overlays still draw. */
   int snapshot = app->factory_reveal || app_layer(app);
@@ -108,7 +110,9 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     }
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
     if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
-    rf_label(&app->ui,heading,left+dx,9,app->width-left-right,1,RF_NAV_TITLE);
+    int stale=v->module==RF_BUNK && column->bunk.hint;
+    rf_label(&app->ui,heading,left+dx,stale ? 0 : 9,app->width-left-right,1,RF_NAV_TITLE);
+    if (stale) rf_label(&app->ui,column->bunk.hint,left+dx,24,app->width-left-right,1,RF_CAPTION_ALERT);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
@@ -171,6 +175,12 @@ static const char *history_hint(const App *app)
 }
 #endif
 
+static SDL_Rect toast_box(const App *app)
+{
+  int width=SDL_min(360,app->width-24), height=52;
+  return (SDL_Rect){(app->width-width)/2,app->height*4/5-height/2,width,height};
+}
+
 static void draw_pane(App *app)
 {
 #ifdef RF_SYSTEM_TEST
@@ -216,7 +226,6 @@ static void draw_pane(App *app)
                 app->width, list_height(app));
   }
   Pane *p=app->pane;
-  const char *hint=NULL;
 #ifdef RF_NOC_CLIENT
   if (app->networked) {
     int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
@@ -225,48 +234,18 @@ static void draw_pane(App *app)
     if (p->screen==LIST && p->workspace==CHAT_LIST && !p->count && health>0)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
                24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
-    if (p->screen==DETAIL && p->module==RF_MESS && (p->view_root[0] || !composer_allowed(app,p)))
-      hint=p->view_root[0] ? "Thread · read only" : "Read only · sending unavailable in this chat";
-    if (p->workspace==MAIL_READ && !mail_writable(app,p) && p->mail.status && !p->mail.query.thread)
-      hint="Mail · read only";
-#ifdef RF_HELM_MEDIA
-    if (p->workspace==REC_MEDIA && p->media_route!=LINK_REC &&
-        p->media_route!=LINK_REC_PLAYLIST) hint=media_connection(app);
-#endif
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
-      if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
+      if (subscription_hint(p))
+        rf_label(&app->ui,p->rec.status,16,NAV_BAR_H+4,app->width-32,2,RF_NOTE_MUTED);
+      else if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
         24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
-      hint=app->sync.rec.state==RF_UNAUTHORIZED ? "REC access denied" :
-        app->sync.rec_absent ? "REC not configured" :
-        p->rec.pending ? (p->rec.podcast ? "Podcast changes pending" : "Reading state pending") :
-        app->sync.rec.state<0 ? (p->rec.podcast ? "Offline · Cached episodes" : "Offline · Cached articles") :
-        *p->rec.status ? p->rec.status : NULL;
-    }
-    if (p->module==RF_BUNK) hint=p->bunk.hint;
-    if (p->mail.draft && !p->mail.token[0]) {
-      const RFMailDraft *d=p->mail.draft;
-      sqlite3_snprintf(sizeof p->notice_buf,p->notice_buf,"%sTo: %!.36s",d->quote[0] ? "Includes quote · " : "",d->fields[MAIL_TO]);
-      hint=p->mail.field==MAIL_TO ? "To · separate addresses with commas" :
-        p->mail.field==MAIL_SUBJECT ? "Subject" : p->notice_buf;
     }
   }
 #endif
-  if (tools_visible(app) && p->tier>=1 && p->tier<=4) {
-    const char *tiers[]={"","Goal & reports","Conversation","Activity","Thinking"};
-    snprintf(p->notice_buf,sizeof p->notice_buf,"%s%s",tiers[p->tier],
-             p->steer ? " · Steering" : p->can_queue ? "" : " · Read only");
-    hint=p->notice_buf;
-  }
-  if (!app->networked && p->screen==HOME) hint="PREVIEW  /  SYNTHETIC DATA  /  LOCAL ONLY";
-  if (hint) rf_label(&app->ui,hint,17,y+3,app->width-34,1,RF_FOOTER);
   if (p->notice && strcmp(p->toast,p->notice)) {
     snprintf(p->toast,sizeof p->toast,"%s",p->notice);
     p->toast_until=SDL_GetTicks()+4000;
   } else if (!p->notice) p->toast[0]=0;
-  if (p->toast[0] && p->toast_until && !SDL_TICKS_PASSED(SDL_GetTicks(),p->toast_until)) {
-    rf_plate(app->renderer,(SDL_Rect){10,y-46,app->width-20,44},theme,RF_STATE_NORMAL);
-    rf_label(&app->ui,p->toast,18,y-41,app->width-36,2,RF_FOOTER);
-  }
   int layer=pane_layer(p);
   if (layer) {
     int dim=layer!=PRESENT_MENU && layer!=PRESENT_TEXT && layer!=PRESENT_STATS && layer!=PRESENT_PHOTO;
@@ -275,11 +254,10 @@ static void draw_pane(App *app)
     modal_controls(app,&pass);
     SDL_RenderSetViewport(app->renderer,&previous);
   } else draw_feedback(app);
-  if (p->copy_result) {
-    SDL_Rect box={app->width/2-82,app->height-95,164,35};
-    rf_plate(app->renderer,box,theme,RF_STATE_NORMAL);
-    rf_center_label(&app->ui,box,p->copy_result,15,theme->ink);
-  }
+  const char *toast=p->copy_result;
+  if (!toast && p->toast[0] && p->toast_until && !SDL_TICKS_PASSED(SDL_GetTicks(),p->toast_until))
+    toast=p->toast;
+  if (toast) rf_toast(&app->ui,toast_box(app),toast);
 }
 
 #endif

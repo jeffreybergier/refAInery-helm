@@ -127,10 +127,12 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     return;
   }
   if (tools_visible(app)) {
-    const char *labels[] = {p->tier_pending ? "View…" : "View", "Agents", "Stats", "More"};
+    static const char *const tiers[]={"View","Goal","Chat","Activity","Thinking"};
+    const char *view=p->tier_pending ? "View…" : tiers[p->tier>=1 && p->tier<=4 ? p->tier : 0];
+    const char *labels[] = {view, "Agents", "Stats", "More"};
     const int ids[] = {ELEM_TIER, ELEM_AGENTS, ELEM_TOOL0+3, ELEM_MORE};
     for (int i=0;i<4;++i)
-      rf_control(pass,(RFControl){.id=ids[i], .frame=chip_box(app,i), .title=labels[i],
+      rf_control(pass,(RFControl){.id=ids[i], .frame=chip_box(app,i), .title=labels[i], .style=i ? RF_BUTTON : RF_COMPACT,
         .disabled=(i!=3 && p->request_only) || (i==0 && p->tier_pending)});
   }
   if (p->view_root[0]) return;

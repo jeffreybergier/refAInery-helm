@@ -44,7 +44,13 @@ static void mail_controls(App *app,RFControls *pass)
     const char *tabs[]={"To","Subject","Body","Cancel"};
     for (int i=0;i<4;++i) rf_control(pass,(RFControl){.id=i==3 ? ELEM_MAIL_CANCEL : ELEM_MAIL_FIELD+i,
       .style=RF_COMPACT,.selected=i==m->field,.title=tabs[i],.frame=chip_box(app,i),.disabled=busy});
-    const char *title=m->field==MAIL_TO ? "Recipient email" : m->field==MAIL_SUBJECT ? "Subject" :
+    if (pass->paint && recipient_height(app)) {
+      char recipient[256];
+      sqlite3_snprintf(sizeof recipient,recipient,"%sTo: %!.48s",m->draft->quote[0] ? "Includes quote · " : "",
+                       m->draft->fields[MAIL_TO]);
+      rf_label(&app->ui,recipient,row.x+pass->dx,footer_top(app)+4,row.w,1,RF_CAPTION);
+    }
+    const char *title=m->field==MAIL_TO ? "Emails, comma-separated" : m->field==MAIL_SUBJECT ? "Subject" :
       m->draft->forward ? "Write message" : "Write reply";
     if (p->draft[0]) title=p->draft;
 #ifdef RF_PLATFORM_EDITOR

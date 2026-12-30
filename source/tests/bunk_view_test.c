@@ -241,7 +241,8 @@ static void exercise(int w,int h)
   prepare_rows(a); expect(a,"/bunk/contacts");
   Pane *list=a->pane;
   assert(list->count==12002 && list->bunk.n<=64);
-  assert(list->bunk.hint && strstr(list->bunk.hint,"Offline"));
+  assert(footer_top(a)==a->height);
+  assert(list->bunk.hint && !strcmp(list->bunk.hint,"Stale copy"));
   assert(!strcmp(list->bunk.rows[0].id,C));
   assert(!strcmp(list->bunk.rows[1].title,list->bunk.rows[2].title));
   assert(strcmp(list->bunk.rows[1].id,list->bunk.rows[2].id)<0);

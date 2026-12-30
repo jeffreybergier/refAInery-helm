@@ -20,7 +20,8 @@ static void floor_tail_replay(App *app, int wide, RFReading *reference)
 {
   Pane *p=app->pane;
   int area=list_height(app), x=app->width/2, y=list_top(app)+30;
-  CHECK(FLOOR_REPLAY_TRAVEL==footer_top(app)-list_top(app)-60);
+  /* Keep the recorded drag distance even when more transcript fits. */
+  CHECK(FLOOR_REPLAY_TRAVEL<=area-60);
   if (wide) {
     /* Eagerly measure the whole path as the reference, including the fling.
      * A real cold open must not need this extra work. */

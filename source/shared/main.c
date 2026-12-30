@@ -235,7 +235,6 @@ typedef struct {
   char service[RF_SMALL_SIZE];
   char request_id[RF_OPERATION_SIZE];
   char agent_id[RF_SMALL_SIZE];
-  char notice_buf[96];
   RFStatistics stats;
   int stats_open, stats_loading, stats_ready, stats_scroll, stats_scope, bucket, span;
   int tier, tier_open, tier_pending, newest;
@@ -814,18 +813,20 @@ static int packs_toolbar(const App *app)
     p->can_queue;
 }
 
-/* The MESS list has no composer, so its filters fit in the base footer. */
+/* Additional actions below a composer, search field or mail thread button. */
 static int toolbar_height(const App *app)
 {
   const RFMailView *m=&app->pane->mail;
   if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
-    return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 13;
+    return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 0;
   return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
 }
 
-/* Only contextual controls need a caption; sync never reserves a row. */
-static int caption_height(const App *app)
-{ return tools_visible(app) || app->pane->mail.draft ? 20 : 0; }
+static int recipient_height(const App *app)
+{
+  const RFMailView *m=&app->pane->mail;
+  return m->draft && !m->token[0] && m->field==MAIL_BODY ? 20 : 0;
+}
 
 static int composer_extra(const App *app)
 {
@@ -833,7 +834,7 @@ static int composer_extra(const App *app)
   if (p->goal_open || !has_composer(p) || !p->writing) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h - app->viewport_top) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
-    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - caption_height(app) - toolbar_height(app) - 48));
+    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - recipient_height(app) - toolbar_height(app) - 48));
   }
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
@@ -845,7 +846,8 @@ static int composer_extra(const App *app)
 
 static int footer_top(const App *app)
 {
-  if (app->pane->module==RF_BUNK) return app->height-BUNK_FOOTER_H;
+  const Pane *p=app->pane;
+  if (p->screen==HOME || p->module==RF_BUNK || (!app->networked && p->screen==LIST)) return app->height;
   if (app->pane->module==RF_REC && app->pane->screen==LIST) {
     int actions=app->pane->workspace==REC_READER ||
       (app->pane->workspace==REC_ITEMS && strlen(app->pane->thread)==64);
@@ -854,12 +856,18 @@ static int footer_top(const App *app)
     if (app->pane->workspace==REC_READER && app->pane->rec.podcast)
       extra=36;
 #endif
-    return app->height-(actions ? 62+extra : 24);
+    return app->height-(actions ? CTRL_H+8+extra : 0);
   }
-  int base=FOOT;
-  if (app->networked && (app->pane->screen==HOME || app->pane->workspace==MESS_MENU ||
-      (app->pane->workspace>=MAIL_ACCOUNTS && app->pane->workspace<MAIL_READ))) base=6;
-  return app->height - base - caption_height(app) - toolbar_height(app) - composer_extra(app);
+  if (app->networked) {
+    if (p->workspace==MESS_MENU ||
+        (p->workspace>=MAIL_ACCOUNTS && p->workspace<MAIL_READ) ||
+        (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
+    if (p->screen==DETAIL && (p->view_root[0] || !p->can_queue))
+      return app->height-(tools_visible(app) ? CTRL_H+8 : 0);
+    if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS)
+      return app->height-CTRL_H-8;
+  }
+  return app->height - FOOT - recipient_height(app) - toolbar_height(app) - composer_extra(app);
 }
 
 static int area_height(const App *app)
@@ -888,8 +896,12 @@ static int service_filter_on(const App *app)
     app->pane->workspace == CHAT_LIST && app->networked;
 }
 
+static int subscription_hint(const Pane *p)
+{ return p->module==RF_REC && p->workspace==REC_SOURCES && p->rec.status[0]; }
+
 static int list_top(const App *app)
 {
+  if (subscription_hint(app->pane)) return NAV_BAR_H+44;
   if (app->pane->module==RF_BUNK) return bunk_top(&app->pane->bunk,app->height);
   if (app->pane->screen == DETAIL) return detail_top(app);
   return NAV_BAR_H;
@@ -914,7 +926,7 @@ static SDL_Rect chip_box(const App *app, int i)
 static SDL_Rect search_box(const App *app)
 {
   SDL_Rect row = toolbar_box(app);
-  return (SDL_Rect){ row.x, footer_top(app) + caption_height(app) + 5, row.w, 35 };
+  return (SDL_Rect){ row.x, footer_top(app) + recipient_height(app) + 5, row.w, 35 };
 }
 static size_t total_rows(const App *app)
 {
@@ -1229,12 +1241,15 @@ refill:
     size_t start=(size_t)p->win_first, end=start+(size_t)p->win_n;
     /* A one-sided miss is a scroll frontier, not a disjoint jump. Put
      * more of the same overscan budget ahead, leaving a reversal buffer. */
+    /* Cap the shift so the taller phone transcript stays within the
+     * 16-card refill budget even when two new rows enter together. */
+    int bias=SDL_min(over/2,4);
     if (span.first>=start && span.first<end && span.end>end) {
-      older_margin+=over/2;
-      newer-=over/2;
+      older_margin+=bias;
+      newer-=bias;
     } else if (span.first<start && span.end>start && span.end<=end) {
-      newer+=over/2;
-      older_margin-=over/2;
+      newer+=bias;
+      older_margin-=bias;
     }
   }
   long want = SDL_max(0,(long)span.first-newer);

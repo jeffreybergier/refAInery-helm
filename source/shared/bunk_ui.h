@@ -58,7 +58,7 @@ static int bunk_detail(const BunkView *v)
   return v->kind==LINK_CONTACT || v->kind==LINK_OCCURRENCE;
 }
 
-enum { BUNK_FOOTER_H=24, BUNK_AGENDA_ROW_H=86 };
+enum { BUNK_AGENDA_ROW_H=86 };
 
 static int bunk_height(const BunkView *v)
 {
@@ -78,7 +78,7 @@ static int bunk_grid_header(int height)
 static int bunk_cell_height(int height,int days)
 {
   int room=height-bunk_grid_header(height)-bunk_agenda_heading_height(height)-
-    BUNK_FOOTER_H-BUNK_AGENDA_ROW_H;
+    BUNK_AGENDA_ROW_H;
   return SDL_max(16,SDL_min(48,room/SDL_max(1,days/7)));
 }
 

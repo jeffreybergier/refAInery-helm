@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "media_session.h"
+#include "media_worker.h"
 #include "../../shared/text.h"
 
 static RFMediaResult reject_fast_rate;
@@ -13,6 +14,15 @@ static RFMediaResult fixture_command(RFMediaSession *session,const RFMediaComman
   if (reject_fast_rate && command->kind==RF_MEDIA_RATE && command->rate>2.) return reject_fast_rate;
   return rf_media_session_command(session,command);
 }
+
+static _Alignas(max_align_t) int art_requests;
+static RFMediaResult fixture_artwork(RFMediaWorker *worker,const RFMediaKey *key)
+{
+  if (worker!=(RFMediaWorker *)&art_requests) return rf_media_worker_artwork(worker,key);
+  ++art_requests;
+  return RF_MEDIA_PENDING;
+}
+#define rf_media_worker_artwork fixture_artwork
 static int video_measures;
 static int measure_video_text(const char *,int,int);
 #define rf_text_measure measure_video_text
@@ -22,7 +32,32 @@ static int measure_video_text(const char *,int,int);
 #include "../../shared/main.c"
 #undef main
 #undef rf_media_session_command
+#undef rf_media_worker_artwork
 #undef rf_text_measure
+
+static void artwork_pressure(App *app)
+{
+  const int slots=(int)SDL_arraysize(app->media_art);
+  app->media_worker=(RFMediaWorker *)&art_requests;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
+  for (int frame=0;frame<4;frame++) {
+    ++app->frame;
+    for (int i=0;i<slots+3;i++) {
+      RFMediaKey key={.scope="rec"};
+      snprintf(key.id,sizeof key.id,"rca_%d",i);
+      media_art_request(app,&key);
+    }
+    /* Complete admitted work; a repeat traversal must not evict those rows. */
+    for (int i=0;i<slots;i++) app->media_art[i].pending=0;
+    assert(art_requests==slots);
+  }
+  ++app->frame;
+  media_art_request(app,&(RFMediaKey){"rec","rca_new"});
+  assert(art_requests==slots+1); /* A changed viewport can reuse an old slot. */
+  media_forget_art(app);
+  app->media_worker=NULL;
+  app->media_status=(RFMediaWorkerStatus){0};
+}
 
 static int measure_video_text(const char *text,int size,int face)
 {
@@ -1260,6 +1295,7 @@ int main(int argc,char **argv)
   assert(rf_store_open(&app->store,dbpath)==SQLITE_OK);
   assert(rf_media_disk_open(&disk,"ui-fixture")==RF_MEDIA_OK);
   assert(rf_media_store_open(&projector,&app->store,disk)==RF_MEDIA_OK);
+  artwork_pressure(app);
   fixture(projector,disk);
   capture_live_view_basis(projector);
   rf_media_store_close(projector);

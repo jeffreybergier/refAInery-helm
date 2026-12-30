@@ -829,9 +829,25 @@ static void artwork_sync(RFNocProfile *p)
   rf_store_close(&db);
 }
 
+static void thumbnail_budget(void)
+{
+  int w=512,h=512;
+  unsigned char *rgba=malloc(4*w*h);
+  assert(rgba);
+  for (int i=0;i<w*h;i++) memset(rgba+4*i,i%2 ? 200 : 100,4);
+  rf_media_thumbnail(rgba,&w,&h);
+  assert(w==256 && h==256 && (size_t)w*h*4*RF_MEDIA_ARTWORK_SLOTS<=16u*1024*1024);
+  for (int i=0;i<w*h*4;i++) assert(rgba[i]==150);
+  w=320; h=180;
+  rf_media_thumbnail(rgba,&w,&h);
+  assert(w==320 && h==180); /* Keep ordinary video thumbnails at source resolution. */
+  free(rgba);
+}
+
 int main(int argc,char **argv)
 {
   assert(argc==3);
+  thumbnail_budget();
   RFNocProfile p={0};
   assert(strlen(argv[1])<sizeof p.db && strlen(argv[2])<sizeof p.db);
   strcpy(p.db,argv[1]);

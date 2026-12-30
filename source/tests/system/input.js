@@ -30,10 +30,17 @@
     }
     if (q.has('wheel')) {
       const point = {clientX:x, clientY:y, bubbles:true, cancelable:true};
-      canvas.dispatchEvent(new MouseEvent('mousemove', point));
-      const wheel=()=>canvas.dispatchEvent(new WheelEvent('wheel', {...point, deltaY:Number(q.get('wheel'))}));
+      if (!q.has('noMotion')) canvas.dispatchEvent(new MouseEvent('mousemove', point));
+      const wheel=()=>canvas.dispatchEvent(new WheelEvent('wheel', {...point, deltaY:Number(q.get('wheel')),
+        deltaX:Number(q.get('wheelX')), shiftKey:q.has('shift')}));
       const frames=Math.min(240,Number(q.get('frames')));
-      if (!frames) wheel();
+      if (q.has('staleShift')) {
+        // A missed keyup (e.g. focus moved to the editor) must not remap this wheel.
+        const key={key:'Shift', code:'ShiftLeft', bubbles:true};
+        canvas.dispatchEvent(new KeyboardEvent('keydown',{...key,shiftKey:true}));
+        wheel();
+        setTimeout(()=>canvas.dispatchEvent(new KeyboardEvent('keyup',key)),300);
+      } else if (!frames) wheel();
       else {
         const samples=[];
         const target=document.getElementById('helm-frame');

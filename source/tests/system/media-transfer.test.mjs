@@ -5,9 +5,10 @@ import { assembled } from '../../../../refAInery-rec/tests/assembled.mjs';
 import { withBrowser, match } from './browser.mjs';
 import { solidPng } from '../../../scripts/synthetic-hub.mjs';
 
-test('Home sync fills the visual cache before browsing a playlist larger than RAM slots', {timeout:60000}, async()=>{
+function artworkFixture(count,extraCovers=0) {
   const rgb=[24,197,235], data=solidPng(rgb).toString('base64');
-  const videos=Array.from({length:24},(_,i)=>{
+  const cover=solidPng(rgb,512).toString('base64');
+  const videos=Array.from({length:count},(_,i)=>{
     const n=String(i).padStart(2,'0');
     return {type:'video',id:`ytv_${n}`,title:`Clip ${n}`,channel:null,durationMs:60000,publishedAt:null,
       artworkId:`rca_${n}`,availability:'available',file:null,view:{version:0,viewed:false,completed:false,positionMs:null}};
@@ -18,42 +19,101 @@ test('Home sync fills the visual cache before browsing a playlist larger than RA
       entryCount:videos.length,downloadedCount:0,syncState:'current'},...videos,
     ...videos.map((v,ordinal)=>({type:'entry',id:`yte_${ordinal}`,playlistId:'ytp_test',ordinal,
       videoId:v.id,availability:v.availability,title:v.title}))];
+  for (let i=0;i<extraCovers;i++) rows.splice(2+i,0,{...rows[1],id:`ytp_z${String(i).padStart(2,'0')}`,
+    title:`Other ${i}`,entryCount:0,artworkId:`rca_z${i}`});
   const requests=[], effects=[];
   let offline=false;
   const rec={async callModule(role,method,input){
-    if (method==='rec.catalog') return offline ? {status:503} : {result:{cursor:null,next:null,rows}};
+    if (method==='rec.catalog') {
+      const start=Number(input.cursor),end=start+64;
+      return offline ? {status:503} : {result:{cursor:input.cursor,next:end<rows.length ? String(end) : null,
+        rows:rows.slice(start,end)}};
+    }
     if (method==='rec.artwork') {
       requests.push(input.id);
-      return {result:{id:input.id,mime:'image/png',data}};
+      return {result:{id:input.id,mime:'image/png',data:input.id.startsWith('rca_z') ? cover : data}};
     }
     if (method==='rec.file' || method==='rec.control') effects.push(method);
     return {status:404};
   }};
+  return {rec,requests,effects,rgb,disconnect:()=>{offline=true;}};
+}
+
+test('Home sync fills the visual cache before browsing a playlist larger than RAM slots', {timeout:60000}, async()=>{
+  const {rec,requests,effects,rgb,disconnect}=artworkFixture(68);
   await withBrowser(async ({driver:d})=>{
     await d.resize(320,480);
-    await d.wait(()=>requests.length>=25,'all artwork fetched on Home');
-    assert.equal(new Set(requests).size,25);
+    await d.wait(()=>requests.length>=69,'all artwork fetched on Home');
+    assert.equal(new Set(requests).size,69);
     await d.click('Sync Status');
-    await d.label('25 cached');
+    await d.label('69 cached');
     await d.click('Sync Now');
     await d.click('Done');
     for (const title of ['REC','YouTube','Cached list']) await d.click(title);
     const painted=()=>d.wait(async()=>await d.count(rgb)>300,'cached thumbnails painted');
     await d.label('Clip 00');
     await painted();
-    for (let i=0;i<6;i++) { await d.raw({x:100,y:180,wheel:100,frames:6}); await painted(); }
-    await d.label('Clip 23');
-    await d.raw({x:100,y:180,wheel:-100,frames:48});
+    for (let i=0;i<6;i++) { await d.raw({x:100,y:180,wheel:300,frames:7}); await painted(); }
+    await d.label('Clip 67');
+    await d.raw({x:100,y:180,wheel:-300,frames:48});
     await d.label('Clip 00');
     await painted();
-    offline=true;
+    disconnect();
     await d.reload();
     await d.resize(320,480);
     for (const title of ['REC','YouTube','Cached list']) await d.click(title);
     await d.label('Clip 00');
     await painted();
-    assert.equal(requests.length,25);
+    assert.equal(requests.length,69);
     assert.deepEqual(effects,[]);
+  },{rec});
+});
+
+test('playlist covers and video thumbnails stay painted together across redraws', {timeout:45000}, async()=>{
+  const {rec,rgb}=artworkFixture(16,11);
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(800,720);
+    for (const title of ['REC','YouTube','Cached list']) await d.click(title);
+    const s=await d.label('Clip 00');
+    const [covers,clips]=s.panes.slice(-2);
+    // Count only full rows. The two panes together need more than 16 textures.
+    const full=(p,h)=>Math.floor(p.height/h);
+    const expected=Math.min(12,full(covers,60))*40**2+full(clips,86)*54**2;
+    const painted=async()=>await d.count(rgb)>=expected*s.ratio**2*0.99;
+    await d.wait(painted,'all visible playlist and video images together',6000);
+    for (let i=0;i<4;i++) {
+      await d.raw({x:clips.x+100,y:clips.top+50,wheel:-100});
+      assert.ok(await painted(),'stationary rows lost artwork');
+    }
+  },{rec});
+});
+
+test('desktop wheel uses its own shift and dominant axis over the hovered pane', {timeout:45000}, async()=>{
+  const {rec}=artworkFixture(16,11);
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(800,600);
+    for (const title of ['REC','YouTube','Cached list']) await d.click(title);
+    const leaf=s=>s.panes.find(p=>p.screen===s.leaf);
+    const p=leaf(await d.label('Clip 00'));
+    const point={x:p.x+80,y:p.top+50};
+    for (const gesture of [{wheel:300},{wheel:-100,staleShift:1},{wheel:300,wheelX:100}]) {
+      const before=leaf(await d.state());
+      await d.raw({...point,...gesture});
+      const after=leaf(await d.wait(s=>leaf(s).pos!==before.pos || leaf(s).x!==before.x,'wheel movement'));
+      assert.equal(after.x,p.x,'vertical gesture panned the pane strip');
+      assert.equal(after.pos,before.pos+gesture.wheel*0.48);
+    }
+    // Wheel coordinates, not the previous motion or the active leaf, own the event.
+    const list=leaf(await d.state());
+    await d.raw({x:80,y:150,wheel:100,noMotion:1});
+    const parent=await d.wait(s=>s.panes.at(-2).pos>0,'cover pane scrolled');
+    assert.equal(leaf(parent).pos,list.pos);
+    for (const gesture of [{wheel:-100,shift:1},{wheel:0,wheelX:100}]) {
+      const before=leaf(await d.state());
+      await d.raw({...point,...gesture});
+      const after=leaf(await d.wait(s=>leaf(s).x!==before.x,'intentional horizontal pan'));
+      assert.equal(after.pos,before.pos);
+    }
   },{rec});
 });
 

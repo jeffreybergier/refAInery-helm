@@ -291,8 +291,11 @@ test('wide code blocks and table pan independently; vertical drag still scrolls 
     await tap(d,/ONE-END$/,{double:true,expected:write(first)});
     await tap(d,'Reach me',{double:true,expected:write(copy[3].text)});
     await d.drag(...point(visible(c,'Reach me')),0,-158);
-    await d.wait(s=>find(s,'Prose paragraph 0')?.y<find(c,'Prose paragraph 0').y,
-      'vertical drag over table scrolls prose');
+    // A fast flick can carry paragraph zero entirely above the visible body.
+    await d.wait(s=>{
+      const first=find(s,/^Prose paragraph /);
+      return first && (first.text!=='Prose paragraph 0' || first.y<find(c,'Prose paragraph 0').y);
+    },'vertical drag over table scrolls prose');
     assert.deepEqual(await d.documentCalls(),[...write(first),...write(copy[3].text)]);
     await d.resize(960);
     await d.wheel(-40000);

@@ -330,10 +330,9 @@ typedef struct {
   struct {
     RFMediaKey key;
     SDL_Texture *texture;
-    unsigned stamp;
+    unsigned last_frame;
     int pending;
   } media_art[RF_MEDIA_ARTWORK_SLOTS];
-  unsigned media_art_clock;
 #endif
   struct RFListLoader *loader;
   unsigned next_generation;
@@ -3604,10 +3603,16 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       }
       break;
     case SDL_MOUSEWHEEL:
-      if (app->multi && (SDL_GetModState() & KMOD_SHIFT))
+#ifdef __EMSCRIPTEN__
+      app->mouse_x=event->wheel.mouseX;
+      app->mouse_y=event->wheel.mouseY;
+#else
+      if (app->multi && (SDL_GetModState() & KMOD_SHIFT)) {
         wheel_at(app, app->mouse_x, event->wheel.x ? event->wheel.x : event->wheel.y, 0);
-      else
-        wheel_at(app, app->mouse_x, event->wheel.x, event->wheel.y);
+        break;
+      }
+#endif
+      wheel_at(app, app->mouse_x, event->wheel.x, event->wheel.y);
       break;
 #ifndef RF_PLATFORM_EDITOR
     case SDL_TEXTINPUT:
@@ -4259,6 +4264,7 @@ void rf_ios_keyboard(void *context, double fraction, double editor)
 #endif
 
 #if defined(__EMSCRIPTEN__)
+#include "../web/wheel.h"
 static App *browser_app;
 #ifdef RF_HELM_MEDIA
 static EM_BOOL browser_visibility(int type,const EmscriptenVisibilityChangeEvent *event,void *data)
@@ -4332,6 +4338,7 @@ static void browser_frame(void *data)
   /* No pthread join on the browser main thread. The page owns the base NOC
    * runtime; keep the event loop live while the media lane drains JS work. */
   if (drew < 0) {
+    web_wheel_install(NULL);
 #ifdef RF_HELM_MEDIA
     (void)emscripten_set_visibilitychange_callback(NULL,EM_FALSE,NULL);
     media_stop(app);
@@ -4637,6 +4644,7 @@ start_session: ;
 #if defined(__EMSCRIPTEN__)
   if (!snapshot) {
     browser_app = app;
+    web_wheel_install(app);
     rf_web_observe_viewport();
 #ifdef RF_NOC_CLIENT
     app->navigation.read=rf_web_location;

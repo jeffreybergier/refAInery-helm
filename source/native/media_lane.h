@@ -34,4 +34,6 @@ RFMediaResult rf_media_device_admit(RFMediaLane *, RFMediaIntent *);
 RFMediaResult rf_media_device_control(RFMediaLane *, const RFMediaRequest *);
 RFMediaResult rf_media_device_step(RFMediaLane *, RFMediaRecord *, int *needs_catalog);
 int rf_media_device_active(const RFMediaRecord *);
+/* In-place on a validated, tightly packed RGBA decode, at most 512x512. */
+void rf_media_thumbnail(unsigned char *rgba,int *width,int *height);
 #endif

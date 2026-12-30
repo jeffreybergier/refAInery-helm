@@ -20,6 +20,25 @@ static int artwork_decode(const unsigned char *bytes,size_t n,ArtSlot *art)
   return 0;
 }
 
+/* Leave normal 320x180 thumbnails intact. For larger covers one box-filter
+ * pass suffices; write behind the read cursor without a second allocation. */
+void rf_media_thumbnail(unsigned char *rgba,int *width,int *height)
+{
+  int w=*width,h=*height;
+  if (w*h<=RF_MEDIA_ARTWORK_PIXELS) return;
+  unsigned char *out=rgba;
+  for (int y=0;y<h;y+=2) {
+    const unsigned char *a=rgba+y*w*4,*b=y+1<h ? a+w*4 : a;
+    for (int x=0;x<w;x+=2) {
+      int right=x+1<w ? x+1 : x;
+      for (int c=0;c<4;c++)
+        *out++=(unsigned char)((a[4*x+c]+a[4*right+c]+b[4*x+c]+b[4*right+c]+2)/4);
+    }
+  }
+  *width=(w+1)/2;
+  *height=(h+1)/2;
+}
+
 static RFMediaResult artwork_download(Engine *e,ArtSlot *art,const RFAsset *key,int listed)
 {
   char path[160];

@@ -849,6 +849,7 @@ static int thread_main(void *context)
     if (art) {
       /* The loading slot is owned by this thread until publication. */
       art->result=ready ? artwork(e,art,0) : init;
+      if (art->result==RF_MEDIA_OK && art->rgba) rf_media_thumbnail(art->rgba,&art->width,&art->height);
       SDL_LockMutex(w->mutex);
       art->state=ART_READY;
       SDL_UnlockMutex(w->mutex);

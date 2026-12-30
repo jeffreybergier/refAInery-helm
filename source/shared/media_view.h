@@ -161,14 +161,19 @@ static void media_art_request(App *app,const RFMediaKey *key)
   /* A saved grant permits local artwork even when the latest pull failed.
    * The worker alone decides whether a miss may go to the network. */
   if (!app->media_worker || !key->id[0] || app->background || app->media_status.access!=RF_ACCESS_CONFIRMED) return;
+  /* Every visible pane prepares against the same frame. Never evict a
+   * request already seen on this pass, even if all slots are in demand:
+   * each completion would otherwise trigger the next round of misses. */
   size_t slot=SDL_arraysize(app->media_art);
+  unsigned oldest=0;
   for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
     if (rf_media_ui_key_equal(&app->media_art[i].key,key)) {
-      app->media_art[i].stamp=++app->media_art_clock;
+      app->media_art[i].last_frame=app->frame;
       return;
     }
-    if (!app->media_art[i].pending && (slot==SDL_arraysize(app->media_art) ||
-        app->media_art[i].stamp<app->media_art[slot].stamp)) slot=i;
+    if (app->media_art[i].pending) continue;
+    unsigned age=app->media_art[i].key.id[0] ? app->frame-app->media_art[i].last_frame : UINT_MAX;
+    if (age>oldest) { oldest=age; slot=i; }
   }
   if (slot==SDL_arraysize(app->media_art)) return;
   if (rf_media_worker_artwork(app->media_worker,key)!=RF_MEDIA_PENDING) return;
@@ -178,7 +183,7 @@ static void media_art_request(App *app,const RFMediaKey *key)
 #endif
   app->media_art[slot].texture=NULL;
   app->media_art[slot].pending=1;
-  app->media_art[slot].stamp=++app->media_art_clock;
+  app->media_art[slot].last_frame=app->frame;
   app->media_art[slot].key=*key;
 }
 
@@ -196,7 +201,7 @@ static void media_art_take(App *app)
       app->media_art[slot].pending=0;
       app->dirty=1; /* An admission slot just opened for other visible rows. */
       if (result==RF_MEDIA_OK && app->media_status.access==RF_ACCESS_CONFIRMED &&
-          pixels && w>0 && w<=512 && h>0 && h<=512) {
+          pixels && w>0 && w<=512 && h>0 && h<=512 && w*h<=RF_MEDIA_ARTWORK_PIXELS) {
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
         rf_media_platform_artwork((unsigned)slot,&key,pixels,w,h);
 #endif

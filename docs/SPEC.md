@@ -76,6 +76,8 @@ occurrences outside the new window, and only when that publication succeeds.
 Contact field copying and local calendar preferences do not send anything to
 the provider. BUNK is not a thread, composer or outbox target.
 
+On compact displays, push Contacts, Calendar and their details on the shared navigation stack. Start the slide when the destination is ready to draw. Back slides the parent into place at its saved scroll position without retaining an outgoing private snapshot. Exiting BUNK to Home still clears private content immediately.
+
 Preferences belong to the local profile. Known denial hides the readers'
 private data and invalidates the replica; retry can restore the same profile's
 preferences but a different profile must not inherit them. A transient

@@ -366,7 +366,7 @@ typedef struct {
   Uint32 touch_time;
   unsigned frame;
   int dirty, background;
-  int fade, animate_feedback;
+  int fade, animate_feedback, slide_pending;
   Uint32 fade_started, enter_started, motion_sampled;
   char outcome_buf[96];
 #ifdef RF_NOC_CLIENT
@@ -1000,8 +1000,6 @@ static SDL_Rect card_box(const App *app, int i)
   int bottom = i ? end : mid - 3;
   return (SDL_Rect){ 14, y, app->width - 28, bottom - y };
 }
-static SDL_Rect stats_close_box(const App *app)
-{ return (SDL_Rect){app->width-80,6,72,44}; }
 enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 enum { ELEM_NEW_GOAL=90, ELEM_GOAL_CANCEL, ELEM_GOAL_PREV, ELEM_GOAL_NEXT, ELEM_GOAL_DONE,
        ELEM_ROOT, ELEM_PRIORITY, ELEM_BOUND, ELEM_ROOT_OPTION=100, ELEM_LEVEL=150 };
@@ -2352,8 +2350,10 @@ static int go(App *app, int next)
     app->panel_gap = push ? RF_PANEL_GAP : 0;
   }
   app->room_transition = next == HOME || origin->screen == HOME;
-  /* A discarded private pane must never survive in an outgoing snapshot. */
-  app->slide = app->multi || private_pop ? 0 : rf_motion_slide_phases(app->room_transition);
+  /* A BUNK pop restores the parent without retaining the discarded pane.
+   * Returning to Home still reveals public artwork immediately. */
+  app->slide = app->multi || (private_pop && next==HOME) ? 0 : rf_motion_slide_phases(app->room_transition);
+  app->slide_pending=app->slide && module==RF_BUNK && !app->room_transition;
   /* Show the same public artwork on the first full Home frame, with or
    * without an outgoing animation. The ambient clock keeps running. */
   app->factory_reveal = next==HOME && !app->multi;
@@ -3618,6 +3618,12 @@ static void advance_effects(App *app, Uint32 now)
     }
   }
   if (app->entering) {
+    /* Start at the first frame after synchronous destination preparation,
+     * not before the contacts/calendar query on a slower device. */
+    if (app->slide_pending) {
+      if (app->slide) app->enter_started=now;
+      app->slide_pending=0;
+    }
     unsigned limit = rf_motion_enter_limit();
     unsigned age = rf_motion_phase(now - app->enter_started, limit);
     if (app->enter_t != age) app->dirty = 1;

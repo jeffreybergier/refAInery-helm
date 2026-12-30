@@ -240,6 +240,16 @@ static void exercise(int w,int h)
   pointer(a,0,32,NAV_BAR_H+22,0); pointer(a,2,32,NAV_BAR_H+22,0);
   prepare_rows(a); expect(a,"/bunk/contacts");
   Pane *list=a->pane;
+  if (!a->multi) {
+    assert(a->leaf==WORKSPACE_DEPTH && a->dir==1 && a->ghost.view.depth==LIST);
+    /* A slow initial contacts query cannot consume the push animation. */
+    Uint32 ready=a->enter_started+500;
+    advance_effects(a,ready);
+    assert(a->slide==RF_SLIDE_PHASES);
+    advance_effects(a,ready+80);
+    assert(a->slide>0 && a->slide<RF_SLIDE_PHASES);
+    draw(a);
+  }
   assert(list->count==12002 && list->bunk.n<=64);
   assert(footer_top(a)==a->height);
   assert(list->bunk.hint && !strcmp(list->bunk.hint,"Stale copy"));
@@ -305,7 +315,17 @@ static void exercise(int w,int h)
   char *value=SDL_GetClipboardText();
   assert(value && !strcmp(value,"京都府\n二丁目")); SDL_free(value);
   tap(a,ELEM_BACK); assert(a->pane==list && list->lv.pos==pos);
-  assert(!a->slide && !a->ghost.view.lv && a->ghost.thread[0]==0);
+  assert(!a->ghost.view.lv && a->ghost.thread[0]==0);
+  if (!a->multi) {
+    assert(a->slide && a->dir==-1);
+    advance_effects(a,a->enter_started+10);
+    draw(a);
+    advance_effects(a,a->enter_started+80);
+    assert(a->slide>0 && a->slide<RF_SLIDE_PHASES);
+    draw(a);
+    advance_effects(a,a->enter_started+300);
+    assert(!a->slide && list->lv.pos==pos);
+  }
   tap(a,ELEM_BACK); tap(a,ELEM_ROWS+1);
   assert(!rf_date_compare(a->pane->bunk.day,rf_date_today()));
   bunk_select(a,(RFCivil){2028,1,31}); prepare_rows(a);

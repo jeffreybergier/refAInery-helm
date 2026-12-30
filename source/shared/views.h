@@ -85,7 +85,6 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
 {
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
-    rf_fill(app->renderer, (SDL_Rect){dx, NAV_BAR_H-1, app->width, 1}, theme->edge);
     int left = app->multi ? 20 : back_box().w + 4;
     const Pane *column=&app->panes[v->depth];
     const char *heading = module_name(v->module);
@@ -111,7 +110,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
     if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
     int stale=v->module==RF_BUNK && column->bunk.hint;
-    rf_label(&app->ui,heading,left+dx,stale ? 0 : 9,app->width-left-right,1,RF_NAV_TITLE);
+    nav_heading(app,(SDL_Rect){dx,0,app->width,NAV_BAR_H},heading,left,right,stale);
     if (stale) rf_label(&app->ui,column->bunk.hint,left+dx,24,app->width-left-right,1,RF_CAPTION_ALERT);
   }
   RFControls pass = paint_pass(app, dx);
@@ -127,6 +126,12 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     return;
   }
   screen_controls(app, &pass, v->screen, v->module, live);
+#ifdef RF_NOC_CLIENT
+  /* On push the parent is still on the stack. Slide its calendar or
+   * contacts toolbar with the rows, without copying any private data. */
+  if (!live && v->module==RF_BUNK && v->depth<app->leaf)
+    bunk_controls(app,&pass,&app->panes[v->depth],v->top,v->height);
+#endif
   if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
   if (v->empty_message) {
     rf_empty_state(&app->ui,(SDL_Rect){dx,v->top-(int)v->lv->pos,app->width,v->height},v->empty_icon,v->empty_message);
@@ -217,7 +222,9 @@ static void draw_pane(App *app)
     /* Push/pop: both screens move with a gentle ease. */
     double p = 1.0 - (double)app->slide / RF_SLIDE_PHASES;
     int off = (int)(rf_motion_slide(p) * app->width);
-    draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
+    /* On a private pop the discarded pane is already gone. Slide only
+     * the restored parent, never an image of the private detail. */
+    if (app->ghost.view.lv) draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
     View live = live_view(app);
     draw_screen(app, &live, app->dir * (app->width - off), row_phase, -1.0, 1);
   } else {

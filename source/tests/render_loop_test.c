@@ -194,22 +194,25 @@ static void check_sliding_layer(App *app)
 
 static void check_done(App *app)
 {
-  SDL_Rect box=stats_close_box(app);
-  CHECK(box.w==72 && box.h==44);
-  SDL_Color pixels[2][44][72];
   app->pane->reader.text=sqlite3_mprintf("preview");
+  RFControls query={.find_id=ELEM_CLOSE_TEXT};
+  CHECK(modal_controls(app,&query) && query.result==ELEM_CLOSE_TEXT);
+  SDL_Rect box=query.frame;
+  CHECK(box.w==72 && box.h==44 && box.y==0);
+  SDL_Color pixels[2][44][72];
   for (int hover=0;hover<2;++hover) {
     rf_ui_begin(&app->ui,app->renderer,app->theme,22+hover,8);
     RFControls pass={.paint=&app->ui,.hover=hover ? ELEM_CLOSE_TEXT : 0};
     CHECK(modal_controls(app,&pass));
     CHECK(!SDL_RenderReadPixels(app->renderer,&box,SDL_PIXELFORMAT_RGBA32,pixels[hover],sizeof pixels[0][0]));
   }
+  CHECK(!memcmp(&pixels[0][NAV_BAR_H-1][36],&app->theme->edge,3));
   /* The inset hover surface has clipped corners and leaves the text centered. */
   CHECK(!memcmp(&pixels[0][5][4],&pixels[1][5][4],sizeof(SDL_Color)));
   CHECK(memcmp(&pixels[0][5][36],&pixels[1][5][36],sizeof(SDL_Color)));
   CHECK(memcmp(&pixels[0][22][4],&pixels[1][22][4],sizeof(SDL_Color)));
   int left=72,right=-1,top=44,bottom=-1;
-  for (int y=0;y<44;++y) for (int x=0;x<72;++x) {
+  for (int y=0;y<NAV_BAR_H-1;++y) for (int x=0;x<72;++x) {
     if (pixels[0][y][x].r<100) continue;
     if (x<left) left=x;
     if (x>right) right=x;
@@ -712,7 +715,7 @@ int main(int argc, char **argv)
   app->pane->stats_open = 1;
   CHECK(hit(app, send.x, send.y) == ELEM_NONE);
   CHECK(!box_for(app, ELEM_QUEUE, &frame));
-  SDL_Rect close = stats_close_box(app);
+  SDL_Rect close = {app->width-80,0,72,NAV_BAR_H};
   CHECK(hit(app, close.x, close.y) == ELEM_STATCLOSE);
   CHECK(box_for(app, ELEM_STATCLOSE, &frame) && SDL_RectEquals(&frame, &close));
   app->pane->stats_open = 0;
@@ -782,7 +785,8 @@ int main(int argc, char **argv)
   SDL_free(copied);
   // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-008, scope=range_end)
   CHECK(dismiss_id(app->pane)==ELEM_CLOSE_TEXT);
-  CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame) && frame.y<24 && frame.x>app->width/2);
+  CHECK(box_for(app,ELEM_CLOSE_TEXT,&frame) && frame.y==0 && frame.h==NAV_BAR_H && frame.x>app->width/2);
+  CHECK(READER_TOP==NAV_BAR_H+6);
   double behind=app->pane->lv.pos;
   wheel_at(app,100,0,-1);
   CHECK(app->pane->reader.scroll==44 && app->pane->lv.pos==behind);
@@ -1042,10 +1046,18 @@ int main(int argc, char **argv)
   route_pointer(app,2,sx,32,1);
   CHECK(app->sync_open);
   advance_effects(app,SDL_GetTicks());
+  RFControls pinned_done={.find_id=ELEM_SYNC_CLOSE},pulled_done={.find_id=ELEM_SYNC_CLOSE};
+  RFControls resting_action={.find_id=ELEM_SYNC_NOW},pulled_action={.find_id=ELEM_SYNC_NOW};
+  sync_dialog(app,&pinned_done);
+  sync_dialog(app,&resting_action);
   route_pointer(app,0,400,300,0);
   route_pointer(app,1,400,350,0);
   route_pointer(app,2,400,350,0);
   CHECK(app->overlay.touch.view.pos<0 && app->overlay.touch.view.fling);
+  sync_dialog(app,&pulled_done);
+  sync_dialog(app,&pulled_action);
+  CHECK(SDL_RectEquals(&pinned_done.frame,&pulled_done.frame) && pinned_done.frame.h==NAV_BAR_H);
+  CHECK(pulled_action.frame.y>resting_action.frame.y);
   Uint32 released=SDL_GetTicks();
   for (int i=1;i<=120;i++) advance_effects(app,released+16*i);
   CHECK(!app->overlay.touch.view.fling && app->overlay.touch.view.pos==0 && app->sync_open);

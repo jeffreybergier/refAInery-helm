@@ -44,19 +44,6 @@ static int menu_choose(RFMenu *m,int index)
   return item->id;
 }
 
-/* Apply the same visible band to hit tests and drawing, including partially
- * exposed leading/trailing rows during a drag. */
-static int body_begin(App *app,RFControls *pass,SDL_Rect body)
-{
-  if (pass->paint) SDL_RenderSetClipRect(app->renderer,&body);
-  return pass->paint || pass->find_id || (pass->y>=body.y && pass->y<body.y+body.h);
-}
-
-static void body_end(App *app,RFControls *pass)
-{
-  if (pass->paint) SDL_RenderSetClipRect(app->renderer,NULL);
-}
-
 static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
 {
   if (menu->count<=0) return;

@@ -108,7 +108,7 @@ static int bench_photo_open(App *app,int size)
 {
   const Pane *p=app->pane;
   const BenchPhoto *photo=bench_photos+size;
-  SDL_Rect image=chat_fit((SDL_Rect){0,56,app->width,app->height-62},photo->w,photo->h);
+  SDL_Rect image=chat_fit((SDL_Rect){0,NAV_BAR_H,app->width,app->height-NAV_BAR_H-6},photo->w,photo->h);
   /* Observe the visible part of the shared modal without reading back GPU pixels. */
   return pane_layer(p)==PRESENT_PHOTO && !p->reader.text && !strcmp(p->photo,BENCH_PHOTO_EVENT) &&
     bench_photo_slot(app,photo)>=0 && image.y+p->presentation.offset<app->height;

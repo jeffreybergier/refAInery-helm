@@ -59,7 +59,7 @@ static void check_photo(App *a,int row,const char *room,int w,int h,Uint32 color
   assert(bench_photo_point(a,&target));
   int first=a->pane->win_first, count=a->pane->win_n;
   double pos=a->pane->lv.pos;
-  SDL_Rect fit=chat_fit((SDL_Rect){0,56,a->width,a->height-62},w,h);
+  SDL_Rect fit=chat_fit((SDL_Rect){0,NAV_BAR_H,a->width,a->height-NAV_BAR_H-6},w,h);
   int x=fit.x+fit.w/4,y=fit.y+fit.h/4;
   unsigned sql=0;
   assert(sqlite3_trace_v2(a->store.db,SQLITE_TRACE_STMT,count_photo_sql,&sql)==SQLITE_OK);
@@ -78,7 +78,7 @@ static void check_photo(App *a,int row,const char *room,int w,int h,Uint32 color
     assert(!layer->moving && !layer->offset && opened(a));
     assert(pixel(a,x,y)==color);
 
-    SDL_Rect done,header=stats_close_box(a);
+    SDL_Rect done,header={a->width-80,0,72,NAV_BAR_H};
     assert(box_for(a,ELEM_PHOTO_DONE,&done) && SDL_RectEquals(&done,&header));
     tap_point(a,done,ELEM_PHOTO_DONE);
     assert(layer->moving && layer->dismiss==ELEM_PHOTO_DONE && a->pane->photo[0]);

@@ -3,7 +3,7 @@
 #include <SDL2_gfxPrimitives.h>
 
 /* The same logical coordinates drive rendering, tapping, and scroll extent. */
-static int stats_top(const Pane *p) { return p->stats_ready && p->stats.combined ? 96 : 58; }
+static int stats_top(const Pane *p) { return NAV_BAR_H+(p->stats_ready && p->stats.combined ? 48 : 6); }
 static int stats_height(const Pane *p)
 {
   const RFSummary *s = &p->stats.scope[p->stats_scope];
@@ -139,11 +139,9 @@ static void dashboard(App *app, RFControls *pass)
   const RFSummary *s = &stats->scope[p->stats_scope];
   int w = app->width, top = stats_top(p), paint = !!pass->paint;
   char text[192];
-  if (paint) {
-    rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},t->soot);
-    rf_label(&app->ui,"SESSION STATISTICS",18,19,w-165,1,w < 365 ? RF_ACCENT : RF_PANEL_TITLE);
-  }
-  rf_header_action(pass,ELEM_STATCLOSE,stats_close_box(app),"Done",0);
+  SDL_Rect frame={0,0,w,app->height};
+  if (paint) rf_fill(app->renderer,frame,t->soot);
+  modal_header(app,pass,frame,"Session Statistics",ELEM_STATCLOSE,0,0);
   if (!p->stats_ready) {
     if (paint) rf_label(&app->ui,p->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",20,85,w-40,2,RF_DETAIL);
     return;
@@ -152,7 +150,7 @@ static void dashboard(App *app, RFControls *pass)
     rf_control(pass,(RFControl){.id=i ? ELEM_COMBINED : ELEM_SINGLE,.title=i ? "All agents" : "This agent",
       .selected=i==p->stats_scope,.frame={16+i*(w-28)/2,53,(w-36)/2,34}});
   SDL_Rect clip = {0,top,w,app->height-top};
-  if (paint) SDL_RenderSetClipRect(app->renderer,&clip);
+  if (!body_begin(app,pass,clip)) return;
   int y = top - (int)fmin(stats_max(app),p->stats_scroll) - p->presentation.touch.shift;
   if (paint) {
     rf_fill(app->renderer,(SDL_Rect){16,y+2,w-32,76},t->plate);

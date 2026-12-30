@@ -118,7 +118,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   }
   if (screen == LIST) {
 #ifdef RF_NOC_CLIENT
-    if (module==RF_BUNK) { bunk_controls(app,pass); return; }
+    if (module==RF_BUNK) { bunk_controls(app,pass,p,list_top(app),list_height(app)); return; }
     if (module==RF_REC) { rec_controls(app,pass); return; }
 #endif
     if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
@@ -271,15 +271,15 @@ static int modal_controls(App *app, RFControls *pass)
     confirmation(app,pass);
   } else if (p->photo[0]) {
     SDL_Rect frame={0,0,app->width,app->height};
-    if (pass->paint) {
-      rf_fill(app->renderer,frame,app->theme->soot);
-      frame.y=56; frame.h-=62;
+    if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);
+    else rf_control(pass,(RFControl){.id=ELEM_PHOTO_DONE,.frame=frame,.style=RF_CUSTOM});
+    if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0) && pass->paint) {
+      int shift=p->presentation.touch.shift;
+      frame.y=NAV_BAR_H-shift; frame.h-=NAV_BAR_H+6;
       int loaded=chat_image(app,p->thread,p->photo,-1,frame);
-      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2,260,1,RF_NOTE);
-    } else {
-      rf_control(pass,(RFControl){.id=ELEM_PHOTO_DONE,.frame=frame,.style=RF_CUSTOM});
+      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2-shift,260,1,RF_NOTE);
+      body_end(app,pass);
     }
-    rf_header_action(pass,ELEM_PHOTO_DONE,stats_close_box(app),"Done",0);
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(p,items);
@@ -289,23 +289,21 @@ static int modal_controls(App *app, RFControls *pass)
     int review=!!p->mail.token[0],busy=review && p->mail.pending;
     int w=app->width,h=reader_height(app);
     int exposed=layer_exposed_height(app,&p->presentation);
-    if (pass->paint) {
-      if (!exposed) return 1;
-      const char *title=p->reply_open ? "Quote" :
-        *p->reader.selection && p->reader.state==RF_DOC_STALE && app->networked ? "Offline copy" :
-        !review ? "Message" : p->mail.draft->forward ? "Review forward" : "Review reply";
-      rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
-      reader_draw(app,&p->reader,w,h,exposed);
-      rf_fill(app->renderer,(SDL_Rect){0,0,w,56},app->theme->plate);
-      rf_center_label(&app->ui,(SDL_Rect){80,0,w-160,56},title,18,app->theme->ink);
-      if (review && h<exposed) {
-        rf_fill(app->renderer,(SDL_Rect){0,h,w,64},app->theme->plate);
-        rf_label(&app->ui,p->notice ? p->notice : "Done returns to your draft",16,h+22,w-126,1,RF_DETAIL);
-      }
+    if (pass->paint && !exposed) return 1;
+    const char *title=p->reply_open ? "Quote" :
+      *p->reader.selection && p->reader.state==RF_DOC_STALE && app->networked ? "Offline copy" :
+      !review ? "Message" : p->mail.draft && p->mail.draft->forward ? "Review forward" : "Review reply";
+    if (pass->paint) rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
+    if (modal_body_begin(app,pass,(SDL_Rect){0,0,w,h},title,review ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT,
+                         busy,p->reader.quote[0] ? ELEM_QUOTE : 0)) {
+      if (pass->paint) reader_draw(app,&p->reader,w,h,exposed);
+      body_end(app,pass);
+    }
+    if (pass->paint && review && h<exposed) {
+      rf_fill(app->renderer,(SDL_Rect){0,h,w,64},app->theme->plate);
+      rf_label(&app->ui,p->notice ? p->notice : "Done returns to your draft",16,h+22,w-126,1,RF_DETAIL);
     }
     if (review && (!pass->paint || h<exposed)) rf_header_action(pass,ELEM_MAIL_CONFIRM,(SDL_Rect){w-104,h+10,96,44},"Queue",busy || !mail_writable(app,p));
-    if (p->reader.quote[0]) rf_header_action(pass,ELEM_QUOTE,(SDL_Rect){8,6,76,44},"Quote",0);
-    rf_header_action(pass,review ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT,stats_close_box(app),"Done",busy);
   } else if (p->stats_open) {
     dashboard(app,pass);
   } else if (p->agents_open || p->more_open) {

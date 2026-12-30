@@ -172,7 +172,7 @@ static void sync_dialog(App *app, RFControls *pass)
   else if (app->sync_level==RF_SYNC_STOP) action="Retry Now";
 #endif
   /* Keep full tap targets. Compress section gaps before text on short screens. */
-  int fixed=48+44*buttons, gaps=1+2*buttons;
+  int fixed=NAV_BAR_H+4+44*buttons, gaps=1+2*buttons;
   int gap=(int)fmin(12,fmax(0,(app->height-fixed-17*lines)/gaps));
   int step=lines ? (int)fmin(28,fmax(15,(app->height-fixed-gap*gaps)/lines)) : 0;
   int h=fixed+step*lines+gap*gaps;
@@ -180,13 +180,15 @@ static void sync_dialog(App *app, RFControls *pass)
   int shift=app->overlay.touch.shift;
   if (!app->overlay.touch.down && !app->overlay.touch.view.fling)
     shift=SDL_max(0,SDL_min(app->sync_overflow,shift));
-  int top=SDL_max(0,(app->height-h)/(app->multi ? 2 : 1))-shift;
+  int top=SDL_max(0,(app->height-h)/(app->multi ? 2 : 1));
   int left=(app->viewport_w-w)/2, x=left+14, width=w-28;
+  SDL_Rect frame={left,top,w,SDL_min(app->height,h)};
+  if (pass->paint) surface(app,frame,6,!app->multi);
+  if (!modal_body_begin(app,pass,frame,"Sync Status",ELEM_SYNC_CLOSE,0,0)) return;
+  int content=top-shift;
   if (pass->paint) {
-    surface(app,(SDL_Rect){left,top,w,h},6,!app->multi);
-    rf_label(&app->ui,"Sync Status",x,top+12,width-76,1,RF_NAV_TITLE);
 #ifdef RF_NOC_CLIENT
-    int y=top+48+(step-18)/2;
+    int y=content+NAV_BAR_H+4+(step-18)/2;
     sync_mark(app,health.level,x+10,y+9);
     rf_label(&app->ui,health.summary,x+27,y,width-27,1,RF_CAPTION);
     y+=step+gap;
@@ -231,8 +233,7 @@ static void sync_dialog(App *app, RFControls *pass)
 #endif
 #endif
   }
-  rf_header_action(pass,ELEM_SYNC_CLOSE,(SDL_Rect){left+w-80,top+4,72,44},"Done",0);
-  int bottom=top+h-gap;
+  int bottom=content+h-gap;
 #ifdef RF_HELM_MEDIA
   if (youtube) {
     int y=bottom-44;
@@ -265,4 +266,5 @@ static void sync_dialog(App *app, RFControls *pass)
 #endif
   rf_control(pass,(RFControl){.id=ELEM_SYNC_NOW,.title=action,.disabled=disabled,
     .frame={x,bottom-44,width,44}});
+  body_end(app,pass);
 }

@@ -22,6 +22,7 @@ Build order: foundation, menus and alerts, action sheet, sheets and full-screen 
 ### presentation
 
 - Use After Hours and Cleanroom theme tokens. Use 16 logical units of standard padding, at least 44 for interactive row height, 4 for menu/alert/action group radii, 6 for upper sheet corners, square full screens. Shared header: **Done at upper right** whenever a Close action exists. Center header action text by rendered ink within the full hit target. On hover, show a 4-point rounded rectangle inset symmetrically around the label. Keep the full hit area and change the label color on press. Back at upper left for nested navigation; otherwise allow a secondary action there. Cancel is for abandoning an operation, not closing a reader.
+- Sync Status, message readers, Mail review, statistics and photos use the main stack's 44-point navigation bar, title style and one-point bottom rule. Keep Done and optional Quote pinned. Scroll and clip the body below the rule; never move the Sync Status shell with its content.
 - Animate every style up from below its presentation area to its final position, including anchored menus and centered alerts. Target 340 ms eased arrival, reverse down on dismissal. Fade dimming separately. Clip to the correct bounds and stop scheduling animation frames at rest. No stale input during transitions.
 - Keep content presentations, including alerts and immersive media, inside the originating pane. Center alerts in that pane and restrict dimming and hit testing to it. Only Sync Status spans the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
 - Draw and hit-test from the same layout. Top layer owns touch, mouse, wheel, keyboard and text input within scope. Outside dismissal consumes the gesture; never activate or scroll through a covered surface. Escape dismisses the top layer safely. Restore valid underlying draft, focus and scroll position. Closing an alert cannot trigger its underlying action.
@@ -38,8 +39,9 @@ All panes and presentations, including Home, short lists, menus and Sync Status,
 | FLOOR and MESS expanded messages, Quote reader, Mail review | Document body, including while layout extends | Done, Quote, Queue, underlying conversation or draft |
 | Statistics | Dashboard content | Header and scope controls |
 | Agents, LINE catalog and assets, goal selectors, popup choices | Rows move by pixels, including partially visible rows | Grabber, header, footer, catalog position on Back |
-| Sync Status | Whole dialog, including access to overflow on short displays | Underlying panes; dragging across Retry or Done never taps it |
-| Home, actions, quote summary, alerts, photo, video and player | Elastic displacement even without overflow | No activation on drag; player scrubber still seeks |
+| Sync Status | Status rows and actions, including overflow on short displays | Shell, title, separator and Done; dragging across Retry never taps it |
+| Photo | Image inside clipped viewer | Header and Done |
+| Home, actions, quote summary, alerts, video and player | Elastic displacement even without overflow | No activation on drag; player scrubber still seeks |
 
 On a compact phone and in a multi-pane layout, pull both ways on fitting content, flick three times in one direction mid-list, reverse, catch a coast, then tap again. Verify that the first tap stops motion and only the second activates. Repeat across a pane boundary, dismiss, and check the underlying position. Horizontal document and pane drags remain separate from vertical kinetics.
 

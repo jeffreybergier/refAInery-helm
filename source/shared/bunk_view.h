@@ -97,9 +97,8 @@ static void bunk_grid(App *a,RFControls *pass,BunkView *v)
   rf_text_draw(&a->ui,label,x+16,y+(compact ? 0 : 4),w-32,compact ? 12 : 14,1,1,t->ink);
 }
 
-static void bunk_controls(App *a,RFControls *pass)
+static void bunk_controls(App *a,RFControls *pass,Pane *p,int top,int height)
 {
-  Pane *p=a->pane;
   BunkView *v=&p->bunk;
   int w=a->width,y=NAV_BAR_H;
   if (v->kind==LINK_BUNK) return;
@@ -123,7 +122,7 @@ static void bunk_controls(App *a,RFControls *pass)
     } else if (v->kind==LINK_DAY) bunk_grid(a,pass,v);
   }
   if (pass->paint && v->message) {
-    SDL_Rect area={pass->dx+10,list_top(a),w-20,list_height(a)};
+    SDL_Rect area={pass->dx+10,top,w-20,height};
     rf_center_label(&a->ui,area,v->message,15,a->theme->dim);
   }
 }

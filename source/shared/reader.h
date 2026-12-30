@@ -36,7 +36,7 @@ static void reader_close(RFReader *r)
 }
 
 static size_t text_run(const char *s,size_t len,int limit,int *width);
-enum { READER_TOP=62, READER_SCROLL_SLICE=8, READER_JUMP_ROWS=512, READER_JUMP_MS=3 };
+enum { READER_TOP=NAV_BAR_H+6, READER_SCROLL_SLICE=8, READER_JUMP_ROWS=512, READER_JUMP_MS=3 };
 
 static int reader_extend(RFMarkdown *doc,int base,int bottom,int pending)
 {

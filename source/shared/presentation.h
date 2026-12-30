@@ -86,6 +86,44 @@ static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
   rf_round_fill(app->renderer,b,app->theme->plate,radius,square_bottom);
 }
 
+/* One navigation bar geometry for stack screens and modal readers. */
+static void nav_heading(App *app,SDL_Rect bar,const char *title,int left,int right,int stale)
+{
+  rf_label(&app->ui,title,bar.x+left,bar.y+(stale ? 0 : 9),bar.w-left-right,1,RF_NAV_TITLE);
+  rf_fill(app->renderer,(SDL_Rect){bar.x,bar.y+NAV_BAR_H-1,bar.w,1},app->theme->edge);
+}
+
+/* Partially visible rows use the same band for hit testing and drawing. */
+static int body_begin(App *app,RFControls *pass,SDL_Rect body)
+{
+  if (body.h<=0) return 0;
+  if (pass->paint) SDL_RenderSetClipRect(app->renderer,&body);
+  return pass->paint || pass->find_id || (pass->y>=body.y && pass->y<body.y+body.h);
+}
+
+static void modal_header(App *app,RFControls *pass,SDL_Rect frame,const char *title,
+                         int done,int busy,int quote)
+{
+  if (pass->paint) nav_heading(app,frame,title,quote ? 84 : 16,84,0);
+  rf_header_action(pass,done,(SDL_Rect){frame.x+frame.w-80,frame.y,72,NAV_BAR_H},"Done",busy);
+  if (quote) rf_header_action(pass,quote,(SDL_Rect){frame.x+8,frame.y,72,NAV_BAR_H},"Quote",0);
+}
+
+/* Keep the header outside the clipped, independently scrolling body. */
+static int modal_body_begin(App *app,RFControls *pass,SDL_Rect frame,const char *title,
+                            int done,int busy,int quote)
+{
+  modal_header(app,pass,frame,title,done,busy,quote);
+  frame.y+=NAV_BAR_H;
+  frame.h-=NAV_BAR_H;
+  return body_begin(app,pass,frame);
+}
+
+static void body_end(App *app,RFControls *pass)
+{
+  if (pass->paint) SDL_RenderSetClipRect(app->renderer,NULL);
+}
+
 static int layer_exposed_height(const App *app,const RFPresentation *layer)
 {
   return SDL_max(0,app->height-layer->offset);
@@ -109,7 +147,7 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
    * own offset inside pinned headers and footers instead. */
   switch (layer->touch.kind) {
     case PRESENT_TEXT: case PRESENT_STATS: case PRESENT_GOAL: case PRESENT_MENU:
-    case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: break;
+    case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: case PRESENT_PHOTO: break;
     default: shifted.y-=layer->touch.shift; break;
   }
   shifted.h=SDL_max(1,layer_exposed_height(app,layer));

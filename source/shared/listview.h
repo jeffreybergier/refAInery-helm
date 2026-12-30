@@ -17,9 +17,6 @@ typedef struct {
                    int row, int y, int width, int dx);
 } RFListModel;
 
-/* Settle offset in pixels for the staggered build-in animation at frame t. */
-int rf_list_drop(int t);
-
 /* Scroll state and indicator for one list view. */
 typedef struct {
   double pos, velocity;
@@ -59,13 +56,11 @@ int rf_list_physics(RFListView *view, const RFListModel *model, int area,
 /* Hold the indicator while `active`, fade it out when idle. Returns 1 when
  * the alpha changed. */
 int rf_list_bar_tick(RFListView *view, int active, unsigned now);
-/* Clip and draw the prepared visible rows with the
- * staggered build-in / sink-out animations. `anim` counts frames since the
- * view started entering; `exitp` is 0..1 while the view slides out; -1
- * disables each. */
+/* Rows stay fixed within the pane. Only Back uses the sink-out effect
+ * (`exitp` is 0..1 on the outgoing screen, -1 otherwise). */
 void rf_list_draw(const RFListView *view, const RFListModel *model,
                   SDL_Renderer *renderer, const RFTheme *theme, int top,
-                  int width, int area, int dx, int anim, double exitp);
+                  int width, int area, int dx, double exitp);
 /* Indicator geometry, empty when idle. */
 SDL_Rect rf_list_bar(const RFListView *view,const RFListModel *model,int top,int width,int area);
 /* Display row under y inside the content band, or -1. */

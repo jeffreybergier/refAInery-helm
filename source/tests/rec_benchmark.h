@@ -201,19 +201,20 @@ static const BenchStep journey_tail[] = {
   {"bunk-sections-done", BENCH_TAP, BUNK_DONE, bench_contacts, 0, 0},
   {"bunk-contact", BENCH_SLIDE, ELEM_ROWS, bench_contact, 0, 0},
   {"bunk-contact-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_contact, 0, 0},
-  /* BUNK pops intentionally discard the outgoing private surface, without a slide. */
-  {"bunk-back-to-contacts", BENCH_TAP, ELEM_BACK, bench_contacts, 0, 0},
+  /* BUNK discards private content immediately but slides the restored
+   * parent into view. Only the final return to Home has no slide. */
+  {"bunk-back-to-contacts", BENCH_SLIDE, ELEM_BACK, bench_contacts, 0, 0},
   {"bunk-contacts-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_contacts, 0, 0},
-  {"bunk-contacts-back", BENCH_TAP, ELEM_BACK, bench_bunk_menu, 0, 0},
+  {"bunk-contacts-back", BENCH_SLIDE, ELEM_BACK, bench_bunk_menu, 0, 0},
   {"bunk-calendar", BENCH_SLIDE, ELEM_ROWS+1, bench_calendar, 0, 0},
   {"bunk-calendar-sources", BENCH_TAP, BUNK_CALENDARS, bench_calendars, 0, 0},
   {"bunk-sources-done", BENCH_TAP, BUNK_DONE, bench_calendar, 0, 0},
   {"bunk-month-picker", BENCH_TAP, BUNK_MONTH, bench_months, 0, 0},
   {"bunk-month-picker-done", BENCH_TAP, BUNK_DONE, bench_calendar, 0, 0},
   {"bunk-occurrence", BENCH_SLIDE, ELEM_ROWS, bench_occurrence, 0, 0},
-  {"bunk-back-to-calendar", BENCH_TAP, ELEM_BACK, bench_calendar, 0, 0},
+  {"bunk-back-to-calendar", BENCH_SLIDE, ELEM_BACK, bench_calendar, 0, 0},
   {"bunk-agenda-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_calendar, 0, 0},
-  {"bunk-calendar-back", BENCH_TAP, ELEM_BACK, bench_bunk_menu, 0, 0},
+  {"bunk-calendar-back", BENCH_SLIDE, ELEM_BACK, bench_bunk_menu, 0, 0},
   {"bunk-home", BENCH_TAP, ELEM_BACK, bench_home, 0, 0},
   {"rec-extras", BENCH_ROOM, ELEM_REC, bench_rec_menu, 0, 0},
   {"news-feeds", BENCH_SLIDE, ELEM_ROWS, bench_news_feeds, 0, 0},
@@ -338,7 +339,10 @@ static int bench_seed(App *app, const char *path)
 }
 
 static int bench_phases(const BenchStep *s)
-{ return s->kind==BENCH_ROOM || s->kind==BENCH_SLIDE ? rf_motion_slide_phases(s->kind==BENCH_ROOM) : 0; }
+{
+  if (s->kind!=BENCH_ROOM && s->kind!=BENCH_SLIDE) return 0;
+  return s->target==ELEM_BACK ? rf_motion_slide_phases(s->kind==BENCH_ROOM) : RF_PUSH_PHASES;
+}
 
 static void bench_flush(App *app)
 {
@@ -577,10 +581,9 @@ static int bench_onscreen(App *app, const BenchStep *s)
   const Pane *p=app->pane;
   int global=app_layer(app);
   if (global ? global!=s->layer : pane_layer(p)!=s->layer) return 0;
-  /* The first half of a room open only paints the diorama, and the exact
-   * midpoint is fully veiled. A room exit paints no live Home until it ends. */
-  if (app->slide && app->room_transition) return app->dir>0 && 2*app->enter_t>RF_ROOM_PHASES;
   if (!app->slide) return 1;
+  if (app->dir>0) return app->panel_gap<app->width;
+  if (app->room_transition) return 0; /* Home is live only after the zoom. */
   /* A slide can start drawing its live rows while they are still offscreen. */
   double t=1.0-(double)app->slide/RF_SLIDE_PHASES;
   return (int)(rf_motion_slide(t)*app->width)>0;

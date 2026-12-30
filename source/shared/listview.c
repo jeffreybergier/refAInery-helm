@@ -8,14 +8,6 @@
 #define BAR_W 3
 #define BAR_MIN 28
 
-int rf_list_drop(int phase)
-{
-  if (phase <= 0) return RF_ROW_DROP;
-  if (phase >= RF_ROW_PHASES) return 0;
-  double progress = rf_motion_row_entry((double)phase / RF_ROW_PHASES);
-  return (int)((1. - progress) * RF_ROW_DROP);
-}
-
 static double rubber(double pos, double max)
 {
   if (pos > max) return max + rf_motion_rubber(pos - max);
@@ -212,7 +204,7 @@ int rf_list_bar_tick(RFListView *view, int active, unsigned now)
 
 void rf_list_draw(const RFListView *view, const RFListModel *model,
                   SDL_Renderer *renderer, const RFTheme *theme, int top,
-                  int width, int area, int dx, int anim, double exitp)
+                  int width, int area, int dx, double exitp)
 {
   long total = model->count(model->ctx);
   if (total <= 0) return;
@@ -222,9 +214,7 @@ void rf_list_draw(const RFListView *view, const RFListModel *model,
   RFRange range = rf_list_range(view, area, rh, (size_t)total);
   for (long i = (long)range.first; i < (long)range.end; ++i) {
     int y = top + rf_list_y(view, i, rh) - (int)view->pos;
-    if (anim >= 0) {
-      y += rf_list_drop(anim - (int)i * RF_ROW_STAGGER);
-    } else if (exitp >= 0.0) {
+    if (exitp >= 0.0) {
       y += rf_motion_row_exit(exitp, i);
     }
     model->draw_row(model->ctx, renderer, theme, (int)i, y, width, dx);

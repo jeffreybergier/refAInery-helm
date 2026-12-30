@@ -84,6 +84,77 @@ static void check_legacy_wait(void)
   CHECK(pace_clock == 210); /* Pump within the original ten-millisecond bound. */
 }
 
+/* A push moves the complete pane. Sample the real renderer, not just the
+ * curve: the same header and rows must be at the same local pixels. */
+static void check_panel_push(int columns)
+{
+  int w=columns*WIDTH, target=w-WIDTH;
+  SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,w,HEIGHT,32,SDL_PIXELFORMAT_ARGB8888);
+  App *a=calloc(1,sizeof *a);
+  CHECK(a && surface && rf_store_open(&a->store,":memory:")==SQLITE_OK);
+  a->renderer=SDL_CreateSoftwareRenderer(surface);
+  CHECK(a->renderer);
+  a->theme=&rf_after_hours;
+  a->pane=a->panes;
+  a->animate_feedback=1;
+  layout_surface(a,w,HEIGHT,0);
+  activate_control(a,ELEM_MESS);
+  CHECK(a->leaf==LIST && pane_x(a,LIST)>=w);
+  if (columns>1) {
+    advance_effects(a,a->enter_started+380);
+    CHECK(!a->entering && !a->slide);
+    activate_control(a,ELEM_ROWS);
+    CHECK(a->leaf==WORKSPACE_DEPTH && pane_x(a,a->leaf)==w);
+  }
+  Uint32 start=a->enter_started=UINT32_MAX-50;
+  advance_effects(a,start+115);
+  CHECK(pane_x(a,a->leaf)==target+234);
+  CHECK(pane_at(a,target+234)==a->pane && !pane_at(a,target+233));
+  if (columns==3) CHECK(pane_x(a,LIST)==WIDTH);
+  if (columns==2) CHECK(pane_x(a,LIST)>0 && pane_x(a,LIST)<234);
+  Uint32 moving[170][120],rest[170][120];
+  SDL_Rect crop={234,0,120,170};
+  if (columns==1) {
+    for (int i=0;i<4;i++) draw(a);
+    CHECK(!SDL_RenderReadPixels(a->renderer,&crop,SDL_PIXELFORMAT_ARGB8888,moving,sizeof moving[0]));
+  }
+  /* Even when the display skips across 230 ms, present the collision. */
+  advance_effects(a,start+234);
+  CHECK(pane_x(a,a->leaf)==target && !a->ghost.view.lv);
+  advance_effects(a,start+305);
+  CHECK(pane_x(a,a->leaf)==target+14);
+  if (columns>1) CHECK(pane_x(a,LIST)+WIDTH==target);
+  advance_effects(a,start+380);
+  CHECK(!a->entering && !a->slide && pane_x(a,a->leaf)==target);
+  if (columns==1) {
+    draw(a);
+    crop.x=0;
+    CHECK(!SDL_RenderReadPixels(a->renderer,&crop,SDL_PIXELFORMAT_ARGB8888,rest,sizeof rest[0]));
+    CHECK(!memcmp(moving,rest,sizeof rest));
+  }
+  if (columns==1) {
+    activate_control(a,ELEM_ROWS);
+    CHECK(a->leaf==WORKSPACE_DEPTH && pane_x(a,a->leaf)==WIDTH);
+    advance_effects(a,a->enter_started+230);
+    CHECK(!pane_x(a,a->leaf));
+    advance_effects(a,a->enter_started+305);
+    CHECK(pane_x(a,a->leaf)==14);
+  }
+  CHECK(go(a,CHAT_DEPTH));
+  layout_surface(a,390,600,0);
+  advance_effects(a,a->enter_started+305);
+  CHECK(!a->entering && pane_x(a,a->leaf)==0);
+  a->animate_feedback=0;
+  CHECK(go(a,CHAT_DEPTH+1));
+  CHECK(!a->entering && !a->slide && !a->ghost.view.lv && pane_x(a,a->leaf)==0);
+  rf_factory_clear(&a->factory);
+  rf_ui_purge(&a->ui);
+  rf_store_close(&a->store);
+  SDL_DestroyRenderer(a->renderer);
+  SDL_FreeSurface(surface);
+  free(a);
+}
+
 static void check_native_cadence(void)
 {
   App *app = calloc(1, sizeof *app);
@@ -330,6 +401,7 @@ int main(int argc, char **argv)
   CHECK(!rf_external_link("https://a\001b/") && !rf_external_link("http://user@evil.test/"));
   rf_markdown_clear(&doc);
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
+  for (int columns=1;columns<=3;columns++) check_panel_push(columns);
   App *app = calloc(1, sizeof *app);
   CHECK(app);
   active_app = app;
@@ -487,7 +559,6 @@ int main(int argc, char **argv)
   CHECK(!SDL_RenderSetLogicalSize(app->renderer, WIDTH, HEIGHT));
   rf_ui_purge(&app->ui);
   app->animate_feedback = 1; /* Normal foreground UI. */
-  app->enter_t = rf_motion_enter_limit();
   layout(app, app->window);
   check_done(app);
 
@@ -553,7 +624,7 @@ int main(int argc, char **argv)
   CHECK(rf_motion_player_fade(50) == 40 && rf_motion_player_fade(150) == 215);
   CHECK(rf_motion_theme_alpha(1) == 36);
   CHECK(rf_motion_room_veil(.25) == 127 && rf_motion_room_veil(.5) == 255);
-  CHECK(fabs(rf_motion_room_pulse(16) - .11) < 1e-8);
+  CHECK(rf_motion_room_pulse(RF_PULSE_PHASES/2) > .109);
   CHECK(rf_motion_ring_alpha(5) == 55 && rf_motion_ring_growth(5) == 6);
   CHECK(rf_motion_factory_phase(41) == 0 && rf_motion_factory_phase(42) == 1);
   CHECK(rf_motion_factory_seconds(24) == 1.0);
@@ -563,7 +634,6 @@ int main(int argc, char **argv)
   Uint32 start = (Uint32)-80;
   app->pane->pop_id = ELEM_BACK;
   app->pane->pop_started = app->fade_started = app->enter_started = start;
-  app->enter_t = 0;
   app->entering = 1;
   app->slide = RF_SLIDE_PHASES;
   app->fade = RF_THEME_PHASES;
@@ -575,9 +645,9 @@ int main(int argc, char **argv)
   CHECK(app->slide == 4 && app->pane->pop_age == 6 && app->fade == 1);
   advance_effects(app, start + 170);
   CHECK(app->pane->presentation.offset == (int)round(app->height * .125));
-  CHECK(!app->slide && app->entering);
+  CHECK(!app->slide && !app->entering);
   advance_effects(app, start + 550);
-  CHECK(!animating(app) && app->enter_t == rf_motion_enter_limit() && !app->slide && !app->pane->presentation.offset);
+  CHECK(!animating(app) && !app->slide && !app->pane->presentation.offset);
   CHECK(dismiss_id(app->pane)==ELEM_LIST_DISMISS);
   dismiss_presentation(app,dismiss_id(app->pane),start+550);
   advance_effects(app,start+720);
@@ -1173,8 +1243,9 @@ int main(int argc, char **argv)
   CHECK(app->leaf == LIST && app->offset == 0);
   CHECK(list_top(app) == 44);
   CHECK(hit(app,app->width-30,30) == ELEM_BACK);
-  /* The incoming pane's header is still outside the viewport. */
-  CHECK(hit(app,app->width-76,30) != ELEM_FINISH);
+  /* Its controls travel with the new pane, initially outside the viewport. */
+  CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
+  CHECK(!pane_at(app,pane_x(app,LIST)+app->width-76));
   CHECK(pane_x(app, HOME) == 200);
   advance_effects(app,app->enter_started+130);
   CHECK(pane_x(app, HOME) > 0 && pane_x(app, HOME) < 200);

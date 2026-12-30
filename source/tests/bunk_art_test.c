@@ -68,31 +68,30 @@ static void check_room_zoom(App *app, RFModule module)
   CHECK(home_pixels);
   memcpy(home_pixels,f->surface->pixels,bytes);
 
+  app->animate_feedback = 1;
   for (int back=0; back<2; ++back) {
-    app->leaf = LIST;
-    app->pane = &app->panes[LIST];
-    app->pane->screen = LIST;
-    app->pane->module = module;
-    if (back) CHECK(go(app,HOME));
+    CHECK(go(app,back ? HOME : LIST));
+    if (!back) app->pane->module = module;
     Uint32 start = 840;
     app->enter_started = app->factory_start = start;
-    app->entering = app->room_transition = app->factory_moving = 1;
-    app->dir = back ? -1 : 1;
-    app->slide = RF_ROOM_PHASES;
+    unsigned phases = back ? RF_ROOM_PHASES : RF_PUSH_PHASES;
     int last_width = 0;
-    for (unsigned phase=0; phase<=RF_ROOM_PHASES; ++phase) {
+    for (unsigned phase=0; phase<=phases; ++phase) {
       Uint32 now = start + (phase*1000 + RF_MOTION_HZ - 1)/RF_MOTION_HZ;
       advance_effects(app,now);
-      CHECK(app->enter_t == phase && app->slide == RF_ROOM_PHASES-(int)phase);
+      CHECK(app->slide == (int)(phases-phase));
       zoom_room = -1;
       draw(app);
-      int room_visible = back ? phase > RF_ROOM_PHASES/2 && phase < RF_ROOM_PHASES
-                              : phase < RF_ROOM_PHASES/2;
-      if (phase<RF_ROOM_PHASES || !back)
-        CHECK(zoom_room == (room_visible ? module_room(module) : -1));
+      if (!back) {
+        CHECK((zoom_room>=0)==(now-start<RF_PUSH_TRAVEL_MS));
+        CHECK(!memcmp(home_pixels,f->surface->pixels,bytes));
+        continue;
+      }
+      int room_visible = phase > RF_ROOM_PHASES/2 && phase < RF_ROOM_PHASES;
+      if (phase<RF_ROOM_PHASES) CHECK(zoom_room == (room_visible ? module_room(module) : -1));
       if (room_visible) {
         CHECK(zoom_frame.w > 0);
-        if (last_width) CHECK(back ? zoom_frame.w < last_width : zoom_frame.w > last_width);
+        if (last_width) CHECK(zoom_frame.w < last_width);
         last_width = zoom_frame.w;
       }
       CHECK(!memcmp(home_pixels,f->surface->pixels,bytes));

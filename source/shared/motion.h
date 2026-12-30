@@ -15,16 +15,11 @@ static inline unsigned rf_motion_phase(uint32_t elapsed_ms, unsigned limit)
   return elapsed_ms >= end_ms ? limit : elapsed_ms * RF_MOTION_HZ / 1000;
 }
 
-/* Curves take normalized progress in [0,1]. Only back-out overshoots. */
+/* Curves take normalized progress in [0,1]. */
 static inline double rf_ease_in_quad(double t) { return t*t; }
 static inline double rf_ease_in_cubic(double t) { return t*t*t; }
 static inline double rf_ease_out_cubic(double t) { return 1. - rf_ease_in_cubic(1. - t); }
 static inline double rf_ease_in_out(double t) { return t*t*(3. - 2.*t); }
-static inline double rf_ease_out_back(double t, double overshoot)
-{
-  double q = t - 1.;
-  return 1. + (1. + overshoot)*q*q*q + overshoot*q*q;
-}
 
 /* 1. Scrolling and deceleration. Exponential coast and critically damped
  * return are integrated in listview.c, in seconds and pixels/second. */
@@ -79,9 +74,9 @@ enum {
   RF_PRESENT_MS = 340, RF_DISMISS_MS = 340, RF_RESIZE_MS = 340,
   RF_BACKDROP_ALPHA = 136,
   RF_SLIDE_PHASES = RF_PHASES(167), RF_ROOM_PHASES = RF_PHASES(333),
-  RF_STRIP_PHASES = RF_PHASES(300), RF_PANEL_GAP = 56,
-  RF_ROW_PHASES = RF_PHASES(167), RF_ROW_STAGGER = RF_PHASES(17),
-  RF_ROW_WINDOW = RF_PHASES(533), RF_ROW_DROP = 10, RF_ROW_SINK = 8
+  RF_STRIP_PHASES = RF_PHASES(300), RF_ROW_SINK = 8,
+  RF_PUSH_TRAVEL_MS = 230, RF_PUSH_RETURN_MS = 150, RF_PUSH_REBOUND = 14,
+  RF_PUSH_MS = RF_PUSH_TRAVEL_MS + RF_PUSH_RETURN_MS, RF_PUSH_PHASES = RF_PHASES(RF_PUSH_MS)
 };
 static inline double rf_motion_modal_offset(double t, int dismiss)
 {
@@ -92,13 +87,25 @@ static inline int rf_motion_slide_phases(int room) { return room ? RF_ROOM_PHASE
 static inline double rf_motion_slide(double t) { return rf_ease_in_out(t); }
 static inline double rf_motion_strip(double t) { return rf_ease_in_out(t); }
 
-/* Room entry zooms linearly to the midpoint; exit plays it backwards. */
+/* Gravity: the strip leads the incoming pane, braking at contact. Only
+ * the new pane rebounds. Round absolute positions before taking the gap
+ * so the two edges stay flush at contact, even on odd-width displays. */
+static inline void rf_motion_push(unsigned ms, int distance, int from, int *shift, int *gap)
+{
+  double t = fmin(1., (double)ms / RF_PUSH_TRAVEL_MS);
+  double p = t*t*(1.8 - .8*t);
+  double lead = p + p*p*p*(1. - p);
+  double u = fmin(1., fmax(0., ((double)ms - RF_PUSH_TRAVEL_MS) / RF_PUSH_RETURN_MS));
+  *shift = (int)round(from * (1. - lead));
+  *gap = (int)round(distance * (1. - p) + RF_PUSH_REBOUND * 4.*u*(1. - u)) - *shift;
+}
+
+/* Returning to Home zooms back out of the room. */
 #define RF_ROOM_ZOOM_GAIN 1.7
 static inline int rf_motion_room_veil(double t)
 {
   return (int)(255 * (1. - fabs(2.*t - 1.)));
 }
-static inline double rf_motion_row_entry(double t) { return rf_ease_out_back(t, .7); }
 static inline int rf_motion_row_exit(double t, long row)
 {
   double p = fmin(1., fmax(0., t * 1.5 - row * .04));
@@ -128,7 +135,7 @@ static inline double rf_motion_factory_seconds(uint32_t phase) { return (double)
  * and one half-sine pulse on the selected desktop room. */
 enum {
   RF_RING_PHASES = RF_PHASES(167), RF_RING_ALPHA = 110, RF_RING_GROW = 10,
-  RF_ROOM_HOVER_GROW = 8, RF_PULSE_PHASES = RF_PHASES(533)
+  RF_ROOM_HOVER_GROW = 8, RF_PULSE_PHASES = RF_PUSH_PHASES
 };
 static inline int rf_motion_ring_growth(int age)
 {
@@ -143,14 +150,4 @@ static inline double rf_motion_room_pulse(unsigned age)
   return age >= RF_PULSE_PHASES ? 0. : .11 * sin(3.14159265 * age / RF_PULSE_PHASES);
 }
 
-/* One navigation clock drives the strip, room, and staggered rows. */
-static inline unsigned rf_motion_enter_limit(void)
-{
-  unsigned limit = RF_ROW_WINDOW;
-  if (limit < RF_SLIDE_PHASES) limit = RF_SLIDE_PHASES;
-  if (limit < RF_ROOM_PHASES) limit = RF_ROOM_PHASES;
-  if (limit < RF_STRIP_PHASES) limit = RF_STRIP_PHASES;
-  if (limit < RF_PULSE_PHASES) limit = RF_PULSE_PHASES;
-  return limit;
-}
 #endif

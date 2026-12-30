@@ -86,7 +86,7 @@ static void bunk_erase(App *a)
     p->copy_token=0;
   }
   bunk_purge_text(a);
-  a->slide=0;
+  cancel_navigation_motion(a);
   a->dirty=1;
 }
 

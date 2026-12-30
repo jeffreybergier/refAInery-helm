@@ -3,6 +3,8 @@
 static int global_header(const App *app)
 {
   if (!app->multi) return 1;
+  /* Keep the controls attached to the arriving pane through the rebound. */
+  if (app->entering && app->dir>0) return app->pane==&app->panes[app->leaf];
   for (int i=app->leaf;i>=HOME;--i) {
     int right=pane_x(app,i)+app->width;
     if (right<=app->viewport_w && right>=146) return app->pane==&app->panes[i];

@@ -25,7 +25,7 @@ static void room_view(App *app, int i, double zoom, int snapshot)
    * selected diorama forward and back, rather than covering the strip. */
   if (app->multi && app->room_transition && app->entering &&
       i == module_room(app->panes[LIST].module))
-    w += (int)(w * rf_motion_room_pulse(app->enter_t));
+    w += (int)(w * rf_motion_room_pulse(rf_motion_phase(app->enter_ms,RF_PULSE_PHASES)));
   w = (int)(w*(1+RF_ROOM_ZOOM_GAIN*zoom));
   int h = w*23/36;
   x += (int)((app->width/2-x)*zoom);
@@ -50,7 +50,7 @@ static void home(App *app)
     rf_label(&app->ui,"PREVIEW · SYNTHETIC · LOCAL ONLY",72,compact ? 8 : 20,app->width-132,1,RF_FOOTER);
   rf_wordmark(&app->ui,21,compact ? 26 : 42);
   /* Only the public atlas is reused; live chrome and overlays still draw. */
-  int snapshot = app->factory_reveal || app_layer(app);
+  int snapshot = app->factory_reveal || app_layer(app) || (app->slide && app->dir > 0);
   for (int i=0;i<room_count(app);i++) room_view(app,i,0,snapshot);
   app->factory_reveal=0;
 }
@@ -77,11 +77,8 @@ static void draw_feedback(App *app)
   }
 }
 
-/* One screen view at horizontal offset dx. `anim` frames since entering
- * (staggered build-in), `exitp` slide-out progress, `live` draws the
- * interactive chrome (back tint, finish badge, composer state). */
-static void draw_screen(App *app, const View *v, int dx, int anim,
-                        double exitp, int live)
+/* Back offsets individual screens. Push translates the entire viewport. */
+static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
 {
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
@@ -142,7 +139,7 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
     RFListModel model = make_model(&rc);
     RFListView shown;
     rf_list_draw(live ? list_presented(app,&shown) : v->lv, &model, app->renderer, theme, v->top,
-                 app->width, v->height, dx, anim, exitp);
+                 app->width, v->height, dx, exitp);
   }
 }
 
@@ -204,32 +201,27 @@ static void draw_pane(App *app)
   rf_fill(app->renderer, bounds, theme->soot);
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
-  int row_phase = app->entering && app->enter_t < RF_ROW_WINDOW ? (int)app->enter_t : -1;
-  if (app->slide > 0 && app->room_transition) {
-    View live = live_view(app);
-    int push = app->dir > 0;
-    const View *list = push ? &live : &app->ghost.view;
-    double t = (double)app->enter_t / RF_ROOM_PHASES;
-    double z = push ? t : 1-t;
+  if (app->slide > 0 && app->dir < 0 && app->room_transition) {
+    const View *list = &app->ghost.view;
+    double z = (double)app->slide / RF_ROOM_PHASES;
     if (z < .5) room_view(app,module_room(list->module),2*z,1);
-    else draw_screen(app,list,0,push ? row_phase : -1,-1, push);
+    else draw_screen(app,list,0,-1,0);
     SDL_Color veil = theme->soot;
     veil.a = (Uint8)rf_motion_room_veil(z);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
     rf_fill(app->renderer,bounds,veil);
     SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_NONE);
-  } else if (app->slide > 0) {
-    /* Push/pop: both screens move with a gentle ease. */
+  } else if (app->slide > 0 && app->dir < 0) {
     double p = 1.0 - (double)app->slide / RF_SLIDE_PHASES;
     int off = (int)(rf_motion_slide(p) * app->width);
     /* On a private pop the discarded pane is already gone. Slide only
      * the restored parent, never an image of the private detail. */
-    if (app->ghost.view.lv) draw_screen(app, &app->ghost.view, -app->dir * off, -1, p, 0);
+    if (app->ghost.view.lv) draw_screen(app, &app->ghost.view, off, p, 0);
     View live = live_view(app);
-    draw_screen(app, &live, app->dir * (app->width - off), row_phase, -1.0, 1);
+    draw_screen(app, &live, off - app->width, -1, 1);
   } else {
     View live = live_view(app);
-    draw_screen(app, &live, 0, live.depth == app->leaf ? row_phase : -1, -1.0, 1);
+    draw_screen(app, &live, 0, -1, 1);
   }
   if (app->pane->screen != HOME) {
     RowCtx rc = { .app = app };

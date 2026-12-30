@@ -379,8 +379,8 @@ typedef struct {
 #endif
   Ghost ghost;
   int slide, dir, entering;
-  int strip_from, strip_shift, panel_gap;
-  unsigned enter_t;
+  int strip_from, strip_shift, panel_gap, push_distance;
+  unsigned enter_ms;
   RFUIContext ui;
   /* Bounded artwork cache; decoded RGBA arrives from the NOC worker. */
   SDL_Texture *media_tex[MEDIA_CACHE];
@@ -410,9 +410,21 @@ static void boot(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static int depth_of(const App *app,const Pane *p) { return (int)(p-app->panes); }
 
+static void ghost_clear(Ghost *g)
+{
+  g->view = (View){ 0 }; /* Storage is reused; the next capture overwrites its slice. */
+}
+
+static void cancel_navigation_motion(App *app)
+{
+  app->slide = app->slide_pending = app->entering = 0;
+  app->strip_from = app->strip_shift = app->panel_gap = 0;
+  ghost_clear(&app->ghost);
+}
+
 static int pane_x(const App *app, int depth)
 {
-  if (!app->multi) return 0;
+  if (!app->multi) return app->slide && depth == app->leaf ? app->panel_gap : 0;
   int center = app->leaf == HOME ? (app->viewport_w - app->width)/2 : 0;
   return center + app->strip_shift + depth * app->width - app->offset +
     (depth == app->leaf ? app->panel_gap : 0);
@@ -421,7 +433,7 @@ static int pane_x(const App *app, int depth)
 static Pane *pane_at(App *app, int x)
 {
   if (x < 0 || x >= app->viewport_w) return NULL;
-  if (!app->multi) return &app->panes[app->leaf];
+  if (!app->multi) return x >= pane_x(app,app->leaf) ? &app->panes[app->leaf] : NULL;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     int left = pane_x(app, i);
     if (x >= left && x < left + app->width) return &app->panes[i];
@@ -441,6 +453,8 @@ static void pan_to(App *app, int offset)
   if (offset < 0) offset = 0;
   if (offset > max) offset = max;
   if (offset != app->offset) {
+    /* Direct strip navigation takes over from an in-flight transition. */
+    if (app->multi) cancel_navigation_motion(app);
     app->offset = offset;
     app->dirty = 1;
   }
@@ -1863,6 +1877,20 @@ static void draw_panes(App *app)
       rf_fill(app->renderer, (SDL_Rect){ thumb_x, app->height - 4, thumb_w, 4 }, app->theme->edge);
     }
     app->pane = &app->panes[app->leaf];
+  } else if (app->slide && app->dir > 0 && app->panel_gap) {
+    /* Move the entire compact pane, including fixed headers, footers and
+     * overlays. The outgoing snapshot disappears at first contact. */
+    SDL_Rect surface;
+    SDL_RenderGetViewport(app->renderer,&surface);
+    SDL_Rect bounds={app->panel_gap-app->width,app->viewport_top,app->width,app->height};
+    if (app->ghost.view.lv) {
+      (void)SDL_RenderSetViewport(app->renderer,&bounds);
+      draw_screen(app,&app->ghost.view,0,-1,0);
+    }
+    bounds.x=app->panel_gap;
+    (void)SDL_RenderSetViewport(app->renderer,&bounds);
+    draw_pane(app);
+    (void)SDL_RenderSetViewport(app->renderer,&surface);
   } else {
     draw_pane(app);
   }
@@ -2285,11 +2313,6 @@ static void open_thread(App *app)
   app->dirty = 1;
 }
 
-static void ghost_clear(Ghost *g)
-{
-  g->view = (View){ 0 }; /* Storage is reused; the next capture overwrites its slice. */
-}
-
 /* A compact transition owns a bounded snapshot, never a live row pointer. */
 static void freeze_outgoing(App *app)
 {
@@ -2309,6 +2332,21 @@ static void freeze_outgoing(App *app)
   g->lv.velocity = 0;
   g->lv.fling = 0;
   g->lv.bar = 0;
+}
+
+static void advance_push(App *app, unsigned ms)
+{
+  /* Show contact once even when refreshes straddle it. Never extend the
+   * animation after a stall, or move the outgoing screen on the rebound. */
+  if (!app->multi)
+    app->slide = ms >= RF_PUSH_MS ? 0 : RF_PUSH_PHASES - (int)rf_motion_phase(ms,RF_PUSH_PHASES);
+  if (ms >= RF_PUSH_MS) ms = RF_PUSH_MS;
+  else if (app->enter_ms < RF_PUSH_TRAVEL_MS && ms >= RF_PUSH_TRAVEL_MS) ms = RF_PUSH_TRAVEL_MS;
+  app->enter_ms = ms;
+  rf_motion_push(ms,app->push_distance,app->strip_from,&app->strip_shift,&app->panel_gap);
+  if (ms >= RF_PUSH_TRAVEL_MS) ghost_clear(&app->ghost);
+  app->entering = ms < RF_PUSH_MS;
+  app->dirty = 1;
 }
 
 /* A push from an ancestor replaces its descendants; a pop keeps the parent. */
@@ -2360,10 +2398,9 @@ static int go(App *app, int next)
   podcast_cancel_load(app);
 #endif
   int private_pop=module==RF_BUNK && !push;
-  if (private_pop) {
-    ghost_clear(&app->ghost);
-    memset(app->ghost.thread,0,sizeof app->ghost.thread);
-  } else if (!app->multi) freeze_outgoing(app);
+  cancel_navigation_motion(app);
+  if (private_pop) memset(app->ghost.thread,0,sizeof app->ghost.thread);
+  else if (!app->multi && app->animate_feedback) freeze_outgoing(app);
   app->resume_editor=NULL;
   stop_text(app);
   origin->hover = origin->pressed = ELEM_NONE;
@@ -2387,23 +2424,26 @@ static int go(App *app, int next)
   }
   reveal_leaf(app);
   app->dir = push ? 1 : -1;
-  app->strip_shift = app->panel_gap = app->strip_from = 0;
-  if (app->multi && app->animate_feedback) {
-    app->strip_from = app->strip_shift = from - pane_x(app,HOME);
-    app->panel_gap = push ? RF_PANEL_GAP : 0;
-  }
+  app->enter_ms = 0;
   app->room_transition = next == HOME || origin->screen == HOME;
-  /* A BUNK pop restores the parent without retaining the discarded pane.
-   * Returning to Home still reveals public artwork immediately. */
-  app->slide = app->multi || (private_pop && next==HOME) ? 0 : rf_motion_slide_phases(app->room_transition);
-  app->slide_pending=app->slide && module==RF_BUNK && !app->room_transition;
+  if (app->animate_feedback && !(private_pop && next == HOME)) {
+    if (app->multi) app->strip_from = app->strip_shift = from - pane_x(app,HOME);
+    if (push) {
+      int travel = app->viewport_w - (app->multi ? next*app->width - app->offset : 0);
+      app->push_distance = SDL_max(travel,app->strip_from);
+      advance_push(app,0);
+    } else {
+      /* A private Back restores the parent without keeping its child. */
+      if (!app->multi) app->slide = rf_motion_slide_phases(app->room_transition);
+      app->entering = app->slide || app->strip_shift;
+    }
+  }
+  app->slide_pending=app->entering && module==RF_BUNK && !app->room_transition;
   /* Show the same public artwork on the first full Home frame, with or
    * without an outgoing animation. The ambient clock keeps running. */
   app->factory_reveal = next==HOME && !app->multi;
   if (app->room_transition) wake_factory(app);
-  app->enter_t = 0;
   app->enter_started = SDL_GetTicks();
-  app->entering = 1;
   app->dirty = 1;
   return 1;
 }
@@ -3384,9 +3424,7 @@ static void layout_surface(App *app, int w, int h, int top)
    * push the factory offscreen when three usable columns fit. */
   app->width = multi ? width / (width >= 3 * MIN_PANE ? 3 : 2) : width;
   if (multi && app->width > MAX_PANE) app->width = MAX_PANE;
-  app->slide = 0;
-  app->strip_from = app->strip_shift = app->panel_gap = 0;
-  ghost_clear(&app->ghost);
+  cancel_navigation_motion(app);
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     app->pane = &app->panes[i];
     RowCtx rc = { .app = app };
@@ -3429,8 +3467,8 @@ static void layout(App *app, SDL_Window *window)
 static void first_home(App *app)
 {
   wake_factory(app);
-  app->enter_started=app->pane->tick_last=SDL_GetTicks();
-  app->entering=app->dirty=1;
+  app->pane->tick_last=SDL_GetTicks();
+  app->dirty=1;
 }
 
 #ifdef RF_NOC_CLIENT
@@ -3677,24 +3715,22 @@ static void advance_effects(App *app, Uint32 now)
     /* Start at the first frame after synchronous destination preparation,
      * not before the contacts/calendar query on a slower device. */
     if (app->slide_pending) {
-      if (app->slide) app->enter_started=now;
+      app->enter_started=now;
       app->slide_pending=0;
     }
-    unsigned limit = rf_motion_enter_limit();
-    unsigned age = rf_motion_phase(now - app->enter_started, limit);
-    if (app->enter_t != age) app->dirty = 1;
-    app->enter_t = age;
-    if (app->multi) {
-      double left = 1.0 - rf_motion_strip(fmin(1.0, (double)age / RF_STRIP_PHASES));
-      app->strip_shift = (int)round(left*app->strip_from);
-      if (app->panel_gap) app->panel_gap = (int)round(RF_PANEL_GAP * left);
+    unsigned elapsed = now - app->enter_started;
+    if (app->dir > 0) advance_push(app,elapsed);
+    else {
+      unsigned limit = app->multi ? RF_STRIP_PHASES : rf_motion_slide_phases(app->room_transition);
+      unsigned age = rf_motion_phase(elapsed,limit);
+      if (app->multi) {
+        double left = 1. - rf_motion_strip((double)age / limit);
+        app->strip_shift = (int)round(left*app->strip_from);
+      } else if (app->slide) app->slide = (int)(limit - age);
+      app->entering = age < limit;
+      if (!app->entering) ghost_clear(&app->ghost);
+      app->dirty = 1;
     }
-    if (app->slide) {
-      unsigned duration = rf_motion_slide_phases(app->room_transition);
-      app->slide = age < duration ? (int)(duration - age) : 0;
-      if (!app->slide) ghost_clear(&app->ghost);
-    }
-    if (age == limit) app->entering = 0;
   }
   if (app->fade) {
     int fade = RF_THEME_PHASES - (int)rf_motion_phase(now - app->fade_started, RF_THEME_PHASES);

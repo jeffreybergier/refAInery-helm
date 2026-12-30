@@ -320,8 +320,7 @@ typedef struct {
   unsigned media_flags;
   size_t media_index, media_count;
   int media_closing, media_mounted, media_foreground;
-  uint64_t media_link_generation, media_ticket, youtube_ticket, video_ticket;
-  const char *youtube_notice;
+  uint64_t media_link_generation, media_ticket, video_ticket;
   MediaSyncInfo youtube_sync;
   Uint32 media_next_poll, media_last_pump, media_wake_event;
   int media_player_pending;
@@ -350,6 +349,8 @@ typedef struct {
   int networked;
   RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
+  unsigned sync_details;
+  SDL_Rect sync_frame;
 #ifdef RF_IOS_ACCOUNT
   int edit_account;
 #endif
@@ -1054,16 +1055,17 @@ typedef enum {
   ELEM_QUOTE_TEXT, ELEM_MAIL_THREAD, ELEM_MAIL_PREV, ELEM_MAIL_NEXT,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
-  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
+  ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL, ELEM_REC_UNREAD,
   ELEM_POD_PLAY, ELEM_POD_DOWNLOAD,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
   ELEM_PLAYER_RATE, ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
+  ELEM_SYNC_CONTENT=1680, ELEM_SYNC_DOWNLOADS, ELEM_SYNC_OUTBOX, ELEM_SYNC_PROVIDER,
   ELEM_PLAYER_RATE_OPTION = 1700,
   ELEM_F_CONFIG=1800,ELEM_F_DETAILS,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
-  ELEM_F_REFRESH,ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
+  ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -2572,10 +2574,10 @@ static void activate_control(App *app, int id)
   if (id == ELEM_SYNC) {
     suspend_editor(app);
 #ifdef RF_HELM_MEDIA
-    app->youtube_notice=NULL;
     app->youtube_sync.state=NULL;
 #endif
     app->sync_open=app->dirty=1;
+    app->sync_details=0;
     app->sync_pressed=0;
     return;
   }
@@ -2748,11 +2750,9 @@ static void activate_control(App *app, int id)
           mail_request(app,MAIL_LIST,"");
         } else mail_request(app,MAIL_ACCOUNTS,"");
       } else if (m->status || i >= m->count) {
+        if (m->status || !m->next[0] || i!=m->count) return;
         if (app->leaf > depth && !go(app,depth)) return;
-#ifdef RF_NOC_CLIENT
-        if (m->status || !m->next[0] || i!=m->count) rf_noc_mail_refresh(app->noc);
-#endif
-        mail_request(app,w,!m->status && i == m->count ? m->next : "");
+        mail_request(app,w,m->next);
       } else {
         if (!go(app,depth+1)) return;
         RFMailView *child=&app->pane->mail;
@@ -3259,18 +3259,11 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
       if (pass.result && pass.result==app->sync_pressed) {
         if (pass.result==ELEM_SYNC_CLOSE) dismiss_presentation(app,pass.result,SDL_GetTicks());
 #ifdef RF_NOC_CLIENT
-        else if (pass.result==ELEM_SYNC_NOW) {
-          rf_noc_refresh(app->noc);
-#ifdef RF_HELM_MEDIA
-          rf_media_worker_refresh(app->media_worker);
-#endif
-        }
-#ifdef RF_HELM_MEDIA
-        else if (pass.result==ELEM_SYNC_YOUTUBE) media_refresh_youtube(app);
+        else if (pass.result>=ELEM_SYNC_CONTENT && pass.result<=ELEM_SYNC_PROVIDER)
+          sync_toggle(app,pass.result,pass.frame);
 #endif
 #ifdef RF_IOS_ACCOUNT
         else if (pass.result==ELEM_ACCOUNT) app->edit_account=1;
-#endif
 #endif
       }
       app->sync_pressed=0;

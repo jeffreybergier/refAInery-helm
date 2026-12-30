@@ -62,10 +62,9 @@ static inline int rf_media_ui_request(RFMediaRequest *out,RFMediaAccess access,R
     const RFMediaRow *row,RFMediaAction action)
 {
   if ((unsigned)action>=RF_MEDIA_SEND_OBSERVATION || !rf_media_accepts(access,action)) return 0;
-  if (action!=RF_MEDIA_REFRESH && action!=RF_MEDIA_HISTORY_CLEAR &&
+  if (action!=RF_MEDIA_HISTORY_CLEAR &&
       (!row || !(row->actions & RF_MEDIA_ACTION_BIT(action)) || !row->key.id[0])) return 0;
   *out=(RFMediaRequest){.action=action};
-  if (action==RF_MEDIA_REFRESH) return table==RF_MEDIA_PLAYLISTS;
   if (action==RF_MEDIA_HISTORY_CLEAR || action==RF_MEDIA_HISTORY_REMOVE) {
     if (table!=RF_MEDIA_HISTORY || !row || !row->basis[0]) return 0;
     strcpy(out->basis,row->basis);

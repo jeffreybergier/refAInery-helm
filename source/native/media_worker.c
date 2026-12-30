@@ -56,7 +56,7 @@ struct RFMediaWorker {
   SDL_Thread *thread;
   SDL_mutex *mutex;
   SDL_cond *wake;
-  SDL_atomic_t stopping, foreground, done, pending_interrupts, refresh;
+  SDL_atomic_t stopping, foreground, done, pending_interrupts;
   RFNocProfile profile;
   char ns[RF_MEDIA_ID_CAP];
   RFMediaWorkerStatus status;
@@ -208,6 +208,9 @@ static RFMediaResult load_record(void *context,const RFMediaIntent *i)
     n=n*10+digit;
   }
   if (n<=lane->order) return RF_MEDIA_CORRUPT;
+  /* Retire old commands before they can block the queue or reach NOC. */
+  if (i->request.action==RF_MEDIA_RETIRED_REFRESH)
+    return rf_media_store_intent_remove(lane->store,i->id);
   RFMediaRecord *node=malloc(sizeof *node);
   if (!node) return RF_MEDIA_NOMEM;
   *node=(RFMediaRecord){.value=*i};
@@ -438,8 +441,6 @@ static RFMediaResult authorize_row(Engine *e,RFMediaIntent *i)
   const char *prefix;
   unsigned allowed=0;
   switch (r->action) {
-    case RF_MEDIA_REFRESH:
-      return r->key.id[0] || r->key.scope[0] ? RF_MEDIA_INVALID : RF_MEDIA_OK;
     case RF_MEDIA_HISTORY_CLEAR: {
       uint64_t version;
       if (r->key.id[0] || r->key.scope[0]) return RF_MEDIA_INVALID;
@@ -658,7 +659,7 @@ static void idle(Engine *e,uint32_t ms)
 static void remote_step(Engine *e,int skip_idle)
 {
   uint32_t now=SDL_GetTicks();
-  if (SDL_AtomicSet(&e->owner->refresh,0) || due(now,e->catalog_at) || e->need_catalog) {
+  if (due(now,e->catalog_at) || e->need_catalog) {
     RFMediaResult r=catalog(e,0);
     e->catalog_at=SDL_GetTicks()+(r==RF_MEDIA_OK && !next_device(e) ? 12000u : 1200u);
     e->work_at=SDL_GetTicks();
@@ -1047,13 +1048,6 @@ RFMediaResult rf_media_worker_link_result(RFMediaWorker *w,uint64_t generation)
   return r;
 }
 // @relation(RF-SW-MEDIA-HELM-006, scope=range_end)
-
-void rf_media_worker_refresh(RFMediaWorker *w)
-{
-  if (!w) return;
-  SDL_AtomicSet(&w->refresh,1);
-  SDL_CondSignal(w->wake);
-}
 
 void rf_media_worker_foreground(RFMediaWorker *w,int foreground)
 {

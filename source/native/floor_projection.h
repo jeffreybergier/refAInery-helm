@@ -161,20 +161,20 @@ int rf_floor_live(const RFNoc *noc,RFStore *db,const char *selection)
   return finish(db,ok && floor_end(&rows));
 }
 
-int rf_floor_config(const RFNoc *noc,RFStore *db,int refresh)
+int rf_floor_config(const RFNoc *noc,RFStore *db)
 {
-  cJSON *status=json_get(noc,"/api/status"), *config=json_get(noc,refresh ? "/api/config?refresh=1" : "/api/config");
+  cJSON *status=json_get(noc,"/api/status"), *config=json_get(noc,"/api/config");
   const cJSON *pi=get(config,"pi"),*item;
   int ok=(status || config) && rf_store_begin(db)==SQLITE_OK;
   if (ok) {
     FloorRows rows={db,"",FLOOR_CONFIG,0,0};
     floor_line(&rows,"Coordinator",status ? "Enabled: %s · Busy: %s · Halted: %s" : "Unavailable",
       floor_yes(status,"enabled"),floor_yes(status,"busy"),floor_yes(status,"halted"));
-    if (!config) floor_line(&rows,"Catalog unavailable","Try Refresh");
+    if (!config) floor_line(&rows,"Catalog unavailable","Check server status");
     else {
       floor_line(&rows,"Pi / default agent","%s · %s",str_or(pi,"version"),str_or(config,"rootAgent"));
       floor_line(&rows,"Tool catalog","%s · %s",str_or(config,"toolCatalogVersion"),str_or(get(pi,"catalog"),"probedAt"));
-      if (!cJSON_IsArray(get(config,"tools"))) floor_line(&rows,"Tool probe unavailable","Refresh to try again");
+      if (!cJSON_IsArray(get(config,"tools"))) floor_line(&rows,"Tool probe unavailable","Check server status");
     }
     cJSON_ArrayForEach(item,get(config,"agents")) {
       floor_line(&rows,str_or(item,"name"),"%s · %s · %s",str_or(item,"id"),cJSON_IsTrue(get(item,"root")) ? "Root" : "Worker",str_or(item,"model"));

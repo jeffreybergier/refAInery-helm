@@ -36,17 +36,19 @@ test('one global sync header reports partial failure, offline and recovery', {ti
     checkHeader(list);
     await d.click('Sync Status');
     await d.label('Mail sync paused');
-    await d.label(/^Outbox:/);
+    const slots=s=>s.controls.filter(c=>['Done','Outbox','Offline content','Downloads','YouTube'].includes(c.text))
+      .map(({text,x,y,w,h})=>({text,x,y,w,h}));
+    const online=slots(await d.label('Outbox'));
+    assert.equal(online.length,5);
     await f.offline();
-    await d.label(/^Offline ·/);
+    assert.deepEqual(slots(await d.label(/^Offline ·/)),online);
     await f.online();
-    await d.click('Retry Now');
-    await d.label('Mail sync paused');
+    assert.deepEqual(slots(await d.label('Mail sync paused')),online);
     await d.click('Done');
     await d.click('Fixture LINE');
     checkHeader(await d.wait(s=>s.leaf===3 && !s.moving,'settled conversation'));
     await d.click('Sync Status');
-    await d.label('History');
+    await d.label('Open chat');
     await d.press('Escape');
     await d.wait(s=>s.title==='Fixture LINE' && !s.labels.some(l=>l.text==='Sync Status'),'restored detail');
     await d.click('Close detail');
@@ -66,17 +68,15 @@ test('Sync Status distinguishes a failed catalog from working feeds and provider
   }};
   await withBrowser(async ({driver:d})=>{
     await d.click('Sync Status');
-    await d.label('REC feeds');
-    await d.label('Catalog');
-    await d.label('Device');
+    await d.label('News & Podcasts');
     await d.label(/^REC unavailable/);
+    await d.click('YouTube');
+    await d.label('REC (cached)');
     state='backoff';
-    await d.click('Sync Now');
     await d.label('Provider backoff');
     await d.label('Check YouTube sync');
     state='current';
-    await d.click('Sync Now');
-    await d.label('Confirmed');
+    await d.wait(s=>s.labels.some(l=>l.text==='Confirmed'),'scheduled catalog recovery',20000);
     await d.label('Up to date');
   },{rec,mailSync:{enabled:true}});
 });
@@ -123,15 +123,10 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     await d.wait(()=>f.events.some(e=>e.batch),'background body batch');
     await d.click('Sync Status');
     await d.label('Up to date');
-    let release;
-    mailSync.gate=new Promise(resolve=>{ release=resolve; });
-    try {
-      await d.click('Sync Now');
-      await d.label('Refreshing…');
-      assert.ok((await d.state()).controls.some(c=>c.text==='Refreshing…' && c.disabled));
-    } finally { release(); }
-    await d.label('Up to date');
-    await d.label('Sync Now');
+    await d.click('Offline content');
+    const detail=await d.label('Mail bodies');
+    assert.ok(!detail.controls.some(c=>/refresh|sync now|retry now/i.test(c.text)));
+    await d.click('Offline content');
     await d.click('Done');
     await new Promise(resolve=>setTimeout(resolve,1200));
     mailSync.enabled=false;
@@ -194,7 +189,7 @@ test('shared cells align titles, separate mail metadata and distinguish actions'
   await withBrowser(async ({driver:d})=>{
     await d.resize(320);
     await d.click('MESS');
-    for (const title of ['Mailboxes','Test & Mail','Inbox','Test letter','Read letter','Older messages','Refresh']) {
+    for (const title of ['Mailboxes','Test & Mail','Inbox','Test letter','Read letter','Older messages']) {
       const s=await d.label(title);
       const row=s.labels.find(l=>l.screen===s.leaf && l.text===title);
       assert.equal(row.x,64,title);
@@ -207,7 +202,8 @@ test('shared cells align titles, separate mail metadata and distinguish actions'
         assert.ok(sender && sender.x===row.x && sender.size===14 && sender.y>row.y);
         assert.ok(date && date.x>row.x && date.size<=13);
       }
-      if (title==='Inbox' || title==='Refresh') {
+      assert.ok(!s.labels.some(l=>l.text==='Refresh'));
+      if (title==='Inbox' || title==='Older messages') {
         const pixels=await d.count([191,188,204],{x:290,y:row.y,w:26,h:26});
         assert.equal(pixels>0,title==='Inbox',title);
       }

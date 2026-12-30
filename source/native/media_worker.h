@@ -43,7 +43,6 @@ RFMediaResult rf_media_worker_observe(RFMediaWorker *, const RFMediaObservation 
 RFMediaResult rf_media_worker_local_failure(RFMediaWorker *, const RFMediaCopy *, RFMediaResult);
 void rf_media_worker_link(RFMediaWorker *, uint64_t generation, const RFRoute *);
 RFMediaResult rf_media_worker_link_result(RFMediaWorker *, uint64_t generation);
-void rf_media_worker_refresh(RFMediaWorker *);
 void rf_media_worker_foreground(RFMediaWorker *, int foreground);
 RFMediaWorkerStatus rf_media_worker_status(RFMediaWorker *);
 RFMediaResult rf_media_worker_take(RFMediaWorker *, RFMediaOutcome *);

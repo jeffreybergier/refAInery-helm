@@ -37,11 +37,11 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
   if (p->workspace==MESS_MENU) {
     count=mess_menu_cell(m,row,child,&cell);
   } else if (m->status || row>=m->count) {
-    int older=!m->status && m->next[0] && row==m->count;
-    cell.icon=older ? RF_ICON_DOWN : RF_ICON_SYNC;
-    cell.title=m->status ? m->status : older ? "Older messages" : "Refresh";
+    if (m->status) cell.image=CELL_NONE;
+    else cell.icon=RF_ICON_DOWN;
+    cell.title=m->status ? m->status : "Older messages";
     cell.accessory=CELL_PLAIN;
-    cell.disabled=m->loading;
+    cell.disabled=m->status || m->loading;
   } else {
     const RFMailRow *item=&m->rows[row];
     const RFMailQuery *next=child ? &child->mail.query : NULL;
@@ -100,19 +100,19 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
     m->loading = rf_noc_worker_mail(app->noc,&m->query);
     if (m->loading) app->mail_pending=p;
     m->cached_only=cached && !m->loading;
-    if (!cached) m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Busy — tap to retry";
+    if (!cached) m->status = m->loading ? "Loading mail…" : kind==MAIL_READ ? "Busy — reopen message" : "Mail busy";
   }
 #endif
   app->dirty = 1;
 }
 
 #ifdef RF_NOC_CLIENT
-/* Include the optional continuation and the final Refresh row. */
+/* Only a real continuation is actionable. Status rows are informational. */
 static void mail_list_size(Pane *p)
 {
   RFMailView *m=&p->mail;
-  if (!m->status && !m->count && !m->next[0]) m->status="Empty — refresh";
-  p->count=m->status ? 1 : m->count+!!m->next[0]+1;
+  if (!m->status && !m->count && !m->next[0]) m->status="Empty";
+  p->count=m->status ? 1 : m->count+!!m->next[0];
 }
 
 static int mailbox_compare(const void *left,const void *right)
@@ -195,7 +195,7 @@ static int mail_project(App *app,Pane *p,int legacy)
     }
     if (p->workspace==MAIL_FOLDERS && m->count>1)
       qsort(m->rows,(size_t)m->count,sizeof *m->rows,mailbox_compare);
-    m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable — retry" : NULL;
+    m->status = !ok || rc != SQLITE_DONE ? "Mail unavailable" : NULL;
     mail_list_size(p);
   }
   sqlite3_finalize(s);
@@ -229,7 +229,7 @@ static void mail_complete(App *app,int legacy)
   if (m->query.kind==MAIL_READ) {
     m->follow_cache=0;
     mail_unavailable(p);
-  } else m->status="Mail unavailable — retry";
+  } else m->status="Mail unavailable";
   app->dirty=1;
 }
 

@@ -68,7 +68,7 @@ static int floor_action(App *app,int id)
   if (!panel->section && (id<ELEM_F_CONFIG || id>ELEM_F_RESPONSES)) return 0;
   app->dirty=1;
   if (id==ELEM_F_DONE) floor_close(app);
-  else if (id==ELEM_F_CONFIG || id==ELEM_F_REFRESH) floor_open(app,FLOOR_CONFIG,id==ELEM_F_REFRESH);
+  else if (id==ELEM_F_CONFIG) floor_open(app,FLOOR_CONFIG,0);
   else if (id==ELEM_F_READ || id==ELEM_F_KEEP) panel->confirm=id==ELEM_F_READ;
   else if (id==ELEM_F_CONFIRM && panel->confirm) {
 #ifdef RF_NOC_CLIENT

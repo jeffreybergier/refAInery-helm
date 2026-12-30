@@ -35,18 +35,18 @@ static const char *sync_summary(const RFSyncStatus *s)
   if (s->rec.state<0) return "REC sync paused";
   if (s->bunk_eligible && !s->bunk_disabled && s->bunk.state<0) return "BUNK sync paused";
   if (s->counts_missing) return "Outbox status unavailable";
-  if (s->failed || s->unknown) return "Check outgoing operations";
+  if (s->failed || s->unknown) return "Check the outbox";
   if (s->floor.state==RF_CONNECTING || s->mess.state==RF_CONNECTING) return "Connecting to NOC…";
-  if (s->selected && s->history.state==RF_CONNECTING) return "Refreshing history…";
+  if (s->selected && s->history.state==RF_CONNECTING) return "Loading history…";
   if (s->mail.state==RF_CONNECTING) return "Checking mail…";
   if (!s->rec_absent && s->rec.state==RF_CONNECTING) return "Syncing REC…";
   if (s->bunk_eligible && !s->bunk_disabled && s->bunk.state==RF_CONNECTING) return "Syncing BUNK…";
-  if (s->refreshing) return "Refreshing…";
-  if (s->queued) return "Outgoing operations queued";
-  if (s->rec_hydrating) return "Syncing REC articles…";
-  if (s->backfilling && s->hydrating) return "Syncing history and mail…";
-  if (s->backfilling) return "Syncing history…";
-  if (s->hydrating) return "Syncing mail…";
+  if (s->refreshing) return "Checking for changes…";
+  if (s->queued) return "Outbox items queued";
+  if (s->rec_hydrating) return "Saving articles…";
+  if (s->backfilling && s->hydrating) return "Saving history and mail…";
+  if (s->backfilling) return "Saving history…";
+  if (s->hydrating) return "Saving mail…";
   return "Up to date";
 }
 
@@ -67,16 +67,14 @@ static void sync_include(SyncHealth *h,RFSyncLevel level,const char *summary)
 }
 #endif
 
-/* Use the same snapshot for the header and the dialog. The provider state
- * describes REC's last YouTube poll, not this client's catalog download. */
+/* The header and sheet have one severity. A successful catalog pull says
+ * nothing about when REC last reached the provider. */
 static SyncHealth sync_health(App *app)
 {
   SyncHealth h={.level=rf_sync_level(&app->sync),.summary=sync_summary(&app->sync)};
 #ifdef RF_HELM_MEDIA
   h.media=app->media_worker || app->media_store || (app->networked && !app->sync.rec_absent);
   RFMediaWorkerStatus *m=&app->media_status;
-  /* A 404 from both optional endpoints means no REC module. A working
-   * feed endpoint must never mask a missing media endpoint (or vice versa). */
   if (app->sync.rec_absent && m->catalog_ready && m->error==RF_MEDIA_MISSING &&
       !m->catalog_success && !m->queued && !m->failed && !m->device_error) h.media=0;
   if (!h.media) return h;
@@ -105,168 +103,220 @@ static SyncHealth sync_health(App *app)
   }
   if (!app->youtube_sync.state) app->youtube_sync=media_sync_info(app);
   if (h.catalog==RF_SYNC_OK) sync_include(&h,app->youtube_sync.level,
-    app->youtube_sync.level==RF_SYNC_BUSY ? "Refreshing YouTube…" : "Check YouTube sync");
+    app->youtube_sync.level==RF_SYNC_BUSY ? "REC is checking YouTube…" : "Check YouTube sync");
 #endif
   return h;
 }
 
-static void sync_detail(App *app,const char *name,const char *value,RFSyncLevel level,int x,int y,int width)
+/* Only deliberate disclosure changes the scroll range. The shell fits the
+ * collapsed report. All live strings have a single, fixed-height slot. */
+enum { SYNC_INTRO=60, SYNC_GROUP=30, SYNC_ROW=27, SYNC_LINK=44 };
+static unsigned sync_bit(int id) { return 1u<<(id-ELEM_SYNC_CONTENT); }
+static int sync_extra(int id)
 {
-  sync_mark(app,level,x+10,y+9);
-  rf_label(&app->ui,name,x+27,y,80,1,RF_CAPTION);
-  rf_right_label(&app->ui,(SDL_Rect){x+107,y,width-107,18},value,12,app->theme->ink);
+  switch (id) {
+    case ELEM_SYNC_DOWNLOADS: return 7*SYNC_ROW;
+    case ELEM_SYNC_PROVIDER: return 5*SYNC_ROW;
+    default: return 3*SYNC_ROW;
+  }
 }
 
-static void sync_row(App *app, const char *name, RFSyncRow row, int x, int y, int width)
+static void sync_toggle(App *app,int id,SDL_Rect row)
 {
-  char age[48];
-  long seconds=(long)difftime(time(NULL),(time_t)row.success);
-  if (!row.success) snprintf(age,sizeof age,"No sync yet");
-  else if (seconds<5) snprintf(age,sizeof age,"Just now");
-  else snprintf(age,sizeof age,"%ld%s ago",seconds<60 ? seconds : seconds<3600 ? seconds/60 :
-                seconds<86400 ? seconds/3600 : seconds/86400,
-                seconds<60 ? "s" : seconds<3600 ? "m" : seconds<86400 ? "h" : "d");
+  app->sync_details^=sync_bit(id);
+  RFTouch *t=&app->overlay.touch;
+  int extra=sync_extra(id);
+  if (app->sync_details&sync_bit(id)) {
+    int bottom=app->sync_frame.y+app->sync_frame.h;
+    int reveal=SDL_min(row.y-app->sync_frame.y-NAV_BAR_H,row.y+row.h+extra-bottom);
+    t->shift+=SDL_max(0,reveal);
+  } else t->shift=SDL_min(t->shift,SDL_max(0,app->sync_overflow-extra));
+  t->view.pos=t->shift;
+}
+
+typedef struct { App *app; RFControls *pass; int x,y,w; } SyncReport;
+
+static void sync_group(SyncReport *r,const char *title)
+{
+  if (r->pass->paint) {
+    rf_fill(r->app->renderer,(SDL_Rect){r->x,r->y,r->w,1},r->app->theme->edge);
+    rf_label(&r->app->ui,title,r->x,r->y+7,r->w,1,RF_SIGNAL);
+  }
+  r->y+=SYNC_GROUP;
+}
+
+/* Leave the same trailing gutter on every check, with or without a disclosure. */
+static void sync_columns(SyncReport *r,int height,const char *name,const char *state,int warning,int64_t success)
+{
+  RFUIContext *ui=&r->app->ui;
+  int label=r->w-164,mid=r->y+height/2;
+  rf_label(ui,name,r->x,mid-10,label,1,RF_NOTE);
+  rf_label(ui,state,r->x+label,mid-9,success<0 ? 138 : 80,1,warning ? RF_ACCENT : RF_DETAIL);
+  if (success>=0) {
+    char stamp[32]="—";
+    fmt_age(stamp,sizeof stamp,success);
+    rf_right_label(ui,(SDL_Rect){r->x+r->w-84,r->y,60,height},stamp,13,ui->theme->dim);
+  }
+}
+
+static void sync_check(SyncReport *r,const char *name,RFSyncRow row,const char *inactive)
+{
   const char *state=row.state==RF_UNAUTHORIZED ? "Denied" : row.state==RF_OFFLINE ? "Offline" :
     row.state==RF_STALE ? "Stale" : row.state==RF_CONNECTING ? "Checking" : "Current";
-  sync_mark(app,row.state<=RF_OFFLINE ? RF_SYNC_STOP : row.state<0 ? RF_SYNC_WARN :
-            row.state==RF_CONNECTING ? RF_SYNC_BUSY : RF_SYNC_OK,x+10,y+9);
-  int column=(width-27)/3;
-  rf_label(&app->ui,name,x+27,y,column,1,RF_CAPTION);
-  rf_label(&app->ui,state,x+27+column,y,column,1,RF_CAPTION);
-  rf_right_label(&app->ui,(SDL_Rect){x+width-column,y,column,18},age,12,app->theme->dim);
+  if (r->pass->paint) sync_columns(r,SYNC_ROW,name,inactive ? inactive : state,
+                                   !inactive && row.state<0,inactive ? -1 : row.success);
+  r->y+=SYNC_ROW;
+}
+
+/* Shared hit and paint geometry. A disclosure is never a network action. */
+static int sync_link(SyncReport *r,int id,const char *name,const char *value,int warning)
+{
+  int open=!!(r->app->sync_details&sync_bit(id));
+  SDL_Rect row={r->x,r->y,r->w,SYNC_LINK};
+  RFState state=rf_control(r->pass,(RFControl){.id=id,.frame=row,.title=name,.style=RF_CUSTOM});
+  if (r->pass->paint) {
+    RFUIContext *ui=&r->app->ui;
+    if (state==RF_STATE_PRESSED) rf_fill(r->app->renderer,row,ui->theme->edge);
+#ifdef RF_HELM_MEDIA
+    if (id==ELEM_SYNC_PROVIDER) sync_columns(r,SYNC_LINK,name,value,warning,r->app->media_status.catalog_success);
+    else
+#endif
+    {
+      rf_label(ui,name,r->x,r->y+11,124,1,RF_NOTE);
+      rf_right_label(ui,(SDL_Rect){r->x+124,r->y,r->w-150,SYNC_LINK},value,13,
+                     warning ? ui->theme->brass : ui->theme->dim);
+    }
+    rf_icon(ui,open ? RF_ICON_DOWN : RF_ICON_NEXT,r->x+r->w-10,r->y+22,ui->theme->brass);
+  }
+  r->y+=SYNC_LINK;
+  return open;
+}
+
+static void sync_value(SyncReport *r,const char *name,const char *value)
+{
+  if (r->pass->paint) {
+    int label=*name ? 106 : 0;
+    if (label) rf_label(&r->app->ui,name,r->x+8,r->y+4,label-8,1,RF_CAPTION);
+    rf_right_label(&r->app->ui,(SDL_Rect){r->x+label,r->y,r->w-label,SYNC_ROW},
+                   value && *value ? value : "—",12,r->app->theme->ink);
+  }
+  r->y+=SYNC_ROW;
+}
+
+static void sync_count(SyncReport *r,const char *name,int n,int unavailable)
+{
+  char text[24];
+  snprintf(text,sizeof text,"%d",n);
+  sync_value(r,name,unavailable ? "Unavailable" : text);
+}
+
+static void sync_report(SyncReport *r)
+{
+  App *app=r->app;
+  const RFSyncStatus *s=&app->sync;
+  SyncHealth h=sync_health(app);
+  if (r->pass->paint) {
+    sync_mark(app,h.level,r->x+11,r->y+17);
+    rf_label(&app->ui,h.summary,r->x+30,r->y+6,r->w-30,1,RF_DETAIL_TITLE);
+    rf_label(&app->ui,"Automatic sync · Last success on this device",r->x,r->y+33,r->w,1,RF_CAPTION);
+  }
+  r->y+=SYNC_INTRO;
+  int goal=app->pane->module==RF_FLOOR;
+  sync_group(r,"FLOOR");
+  sync_check(r,"Goals",s->floor,NULL);
+  if (s->selected && goal) sync_check(r,"Open transcript",s->history,NULL);
+  sync_group(r,"MESS");
+  sync_check(r,"Conversations",s->mess,NULL);
+  if (s->selected && !goal) sync_check(r,"Open chat",s->history,NULL);
+  sync_check(r,"Mail",s->mail,NULL);
+  if (s->bunk_eligible) {
+    sync_group(r,"BUNK");
+    sync_check(r,"Calendar",s->bunk,s->bunk_disabled ? "Disabled" : NULL);
+  }
+  sync_group(r,"REC");
+  sync_check(r,"News & Podcasts",s->rec,s->rec_absent ? "Not configured" : NULL);
+#ifdef RF_HELM_MEDIA
+  const RFMediaWorkerStatus *m=&app->media_status;
+  const MediaSyncInfo *info=&app->youtube_sync;
+  const char *status=!h.media ? "Not set up" : h.catalog==RF_SYNC_WARN ? "Unavailable" :
+    h.catalog==RF_SYNC_BUSY ? "Checking" : info->level==RF_SYNC_WARN ? "REC issue" :
+    info->level==RF_SYNC_BUSY ? "Updating" : "Current";
+  if (sync_link(r,ELEM_SYNC_PROVIDER,"YouTube",status,h.catalog==RF_SYNC_WARN || (h.media && info->level==RF_SYNC_WARN))) {
+    int cached=h.catalog!=RF_SYNC_OK;
+    sync_value(r,"Catalog",h.media ? h.catalog_text : "Not configured");
+    sync_value(r,cached ? "REC (cached)" : "On REC",h.media ? info->state : NULL);
+    sync_value(r,"Last success",h.media ? info->last : NULL);
+    sync_value(r,"Next eligible",h.media ? info->next : NULL);
+    sync_value(r,"Last error",h.media && info->reason ? info->reason : "—");
+  }
+#endif
+  sync_group(r,"ON THIS DEVICE");
+  const char *activity=s->backfilling || s->hydrating || s->rec_hydrating ? "Saving…" : "Idle";
+  if (sync_link(r,ELEM_SYNC_CONTENT,"Offline content",s->stopped ? "Stopped" : activity,0)) {
+    sync_value(r,"History",s->backfilling ? "Saving" : "Idle");
+    sync_value(r,"Mail bodies",s->hydrating ? "Saving" : "Idle");
+    sync_value(r,"Articles",s->rec_absent ? "Not configured" : s->rec_hydrating ? "Saving" : "Idle");
+  }
+#ifdef RF_HELM_MEDIA
+  const RFArtworkCounts *a=&m->artwork;
+  int warning=h.device==RF_SYNC_WARN || h.artwork==RF_SYNC_WARN;
+  const char *work=!h.media ? "Not configured" : warning ? "Needs attention" :
+    h.device==RF_SYNC_BUSY ? "Working…" : h.artwork==RF_SYNC_BUSY ? "Saving artwork" : m->paused ? "Paused" : "Idle";
+  if (sync_link(r,ELEM_SYNC_DOWNLOADS,"Downloads",work,warning)) {
+    int missing=!h.media || m->access!=RF_ACCESS_CONFIRMED || m->artwork_error;
+    sync_value(r,"Device index",h.media ? h.device_text : "Not configured");
+    sync_count(r,"Queued",m->queued,!m->device_ready);
+    sync_count(r,"Paused",m->paused,!m->device_ready);
+    sync_count(r,"Failed",m->failed,!m->device_ready);
+    sync_count(r,"Art cached",a->cached,missing);
+    sync_count(r,"Art pending",a->pending,missing);
+    sync_count(r,"Art retrying",a->deferred,missing);
+  }
+#endif
+  int missing=s->counts_missing || s->stopped;
+  const char *outbox=missing ? "Unavailable" : s->failed || s->unknown ? "Needs attention" : s->queued ? "Queued" : "Empty";
+  if (sync_link(r,ELEM_SYNC_OUTBOX,"Outbox",outbox,missing || s->failed || s->unknown)) {
+    sync_count(r,"Queued",s->queued,missing);
+    sync_count(r,"Uncertain",s->unknown,missing);
+    sync_count(r,"Failed",s->failed,missing);
+  }
 }
 #endif
 
 static void sync_dialog(App *app, RFControls *pass)
 {
   int w=app->multi ? (int)fmin(388,app->viewport_w-12) : app->viewport_w;
-  int lines=0, buttons=1;
-  int disabled=0;
-  const char *action="Sync Now";
+  int h=NAV_BAR_H+8,extra=0;
 #ifdef RF_NOC_CLIENT
-  const RFSyncStatus *s=&app->sync;
-  /* Summary, FLOOR, MESS, Mail, optional services, outbox. */
-  SyncHealth health=sync_health(app);
-  lines=6+!!s->selected+!!s->bunk_eligible+!!s->backfilling;
+  int bunk=!!app->sync.bunk_eligible;
+  h+=SYNC_INTRO+(4+bunk)*SYNC_GROUP+(4+bunk+!!app->sync.selected)*SYNC_ROW+2*SYNC_LINK;
 #ifdef RF_HELM_MEDIA
-  int youtube=health.media;
-  MediaSyncInfo *info=&app->youtube_sync;
-  char work[100];
-  const RFMediaWorkerStatus *m=&app->media_status;
-  snprintf(work,sizeof work,"Media: %d pending · %d paused · %d failed",m->queued,m->paused,m->failed);
-  const struct { const char *label, *value; } details[]={
-    {health.catalog==RF_SYNC_OK ? "YouTube" : "YT (cached)",info->state}, {NULL,info->reason}, {"Last success",info->last},
-    {"Next eligible",info->next}, {NULL,app->youtube_notice}
-  };
-  int jobs=m->queued || m->paused || m->failed;
-  const RFArtworkCounts *a=&m->artwork;
-  int show_art=m->access==RF_ACCESS_CONFIRMED && (m->artwork_error || a->cached || a->pending || a->deferred);
-  if (youtube) {
-    lines+=2+jobs+show_art;
-    for (size_t i=0;i<SDL_arraysize(details);i++)
-      if (details[i].value && *details[i].value) lines++;
-    buttons++;
-  }
+  h+=2*SYNC_LINK;
 #endif
-  disabled=s->stopped || s->refreshing;
-  if (s->stopped) action="Stopped";
-  else if (s->refreshing) action="Refreshing…";
-  else if (app->sync_level==RF_SYNC_STOP) action="Retry Now";
+  for (int id=ELEM_SYNC_CONTENT;id<=ELEM_SYNC_PROVIDER;id++)
+    if (app->sync_details&sync_bit(id)) extra+=sync_extra(id);
+#else
+  h+=120;
 #endif
-  /* Keep full tap targets. Compress section gaps before text on short screens. */
-  int fixed=NAV_BAR_H+4+44*buttons, gaps=1+2*buttons;
-  int gap=(int)fmin(12,fmax(0,(app->height-fixed-17*lines)/gaps));
-  int step=lines ? (int)fmin(28,fmax(15,(app->height-fixed-gap*gaps)/lines)) : 0;
-  int h=fixed+step*lines+gap*gaps;
-  app->sync_overflow=SDL_max(0,h-app->height);
-  int shift=app->overlay.touch.shift;
-  if (!app->overlay.touch.down && !app->overlay.touch.view.fling)
-    shift=SDL_max(0,SDL_min(app->sync_overflow,shift));
+#ifdef RF_IOS_ACCOUNT
+  h+=44;
+#endif
+  app->sync_overflow=SDL_max(0,h-app->height)+extra;
   int top=SDL_max(0,(app->height-h)/(app->multi ? 2 : 1));
-  int left=(app->viewport_w-w)/2, x=left+14, width=w-28;
+  int left=(app->viewport_w-w)/2;
   SDL_Rect frame={left,top,w,SDL_min(app->height,h)};
   if (pass->paint) surface(app,frame,6,!app->multi);
   if (!modal_body_begin(app,pass,frame,"Sync Status",ELEM_SYNC_CLOSE,0,0)) return;
-  int content=top-shift;
-  if (pass->paint) {
 #ifdef RF_NOC_CLIENT
-    int y=content+NAV_BAR_H+4+(step-18)/2;
-    sync_mark(app,health.level,x+10,y+9);
-    rf_label(&app->ui,health.summary,x+27,y,width-27,1,RF_CAPTION);
-    y+=step+gap;
-    rf_fill(app->renderer,(SDL_Rect){x,y-gap/2-(step-18)/2,width,1},app->theme->edge);
-    sync_row(app,"FLOOR",s->floor,x,y,width); y+=step;
-    sync_row(app,"MESS",s->mess,x,y,width); y+=step;
-    RFSyncRow mail=s->mail, feeds=s->rec;
-    if (s->hydrating && mail.state==RF_CURRENT) mail.state=RF_CONNECTING;
-    if (s->rec_hydrating && feeds.state==RF_CURRENT) feeds.state=RF_CONNECTING;
-    sync_row(app,"Mail",mail,x,y,width); y+=step;
-    if (s->rec_absent) rf_label(&app->ui,"REC feeds: not configured",x+27,y,width-27,1,RF_CAPTION);
-    else sync_row(app,"REC feeds",feeds,x,y,width);
-    y+=step;
-    if (s->bunk_eligible) {
-      if (s->bunk_disabled) rf_label(&app->ui,"BUNK: disabled",x+27,y,width-27,1,RF_CAPTION);
-      else sync_row(app,"BUNK",s->bunk,x,y,width);
-      y+=step;
-    }
-    if (s->selected) { sync_row(app,"History",s->history,x,y,width); y+=step; }
-    if (s->backfilling) { sync_detail(app,"Backfill","Syncing history…",RF_SYNC_BUSY,x,y,width); y+=step; }
-    char counts[112];
-    snprintf(counts,sizeof counts,"Outbox: %d queued · %d uncertain · %d failed",s->queued,s->unknown,s->failed);
-    rf_label(&app->ui,s->counts_missing || s->stopped ? "Outbox unavailable" : counts,x,y,width,1,RF_CAPTION);
-#ifdef RF_HELM_MEDIA
-    if (youtube) {
-      y+=step;
-      if (health.catalog==RF_SYNC_OK) sync_row(app,"Catalog",(RFSyncRow){RF_CURRENT,m->catalog_success},x,y,width);
-      else sync_detail(app,"Catalog",health.catalog_text,health.catalog,x,y,width);
-      y+=step;
-      sync_detail(app,"Device",health.device_text,health.device,x,y,width);
-      if (jobs) { y+=step; rf_label(&app->ui,work,x,y,width,1,RF_CAPTION); }
-      if (show_art) {
-        char progress[80];
-        if (m->artwork_error) snprintf(progress,sizeof progress,"Unavailable");
-        else if (a->deferred) snprintf(progress,sizeof progress,"%d/%d · %d retrying",a->cached,
-          a->cached+a->pending+a->deferred,a->deferred);
-        else if (a->pending) snprintf(progress,sizeof progress,"Caching %d / %d",a->cached,a->cached+a->pending);
-        else snprintf(progress,sizeof progress,"%d cached",a->cached);
-        sync_detail(app,"Artwork",progress,health.artwork,x,y+step,width);
-      }
-    }
-#endif
-#endif
-  }
-  int bottom=content+h-gap;
-#ifdef RF_HELM_MEDIA
-  if (youtube) {
-    int y=bottom-44;
-    rf_control(pass,(RFControl){.id=ELEM_SYNC_YOUTUBE,.frame={x,y,width,44},
-      .title=app->youtube_ticket ? "Queuing refresh…" : "Refresh YouTube on REC",
-      .disabled=!app->media_worker || app->media_closing || app->media_ticket ||
-        !rf_media_accepts(app->media_status.access,RF_MEDIA_REFRESH)});
-    y-=gap;
-    for (int i=(int)SDL_arraysize(details)-1;i>=0;i--) {
-      const char *label=details[i].label, *value=details[i].value;
-      if (!value || !*value) continue;
-      y-=step;
-      if (!pass->paint) continue;
-      if (!i) sync_detail(app,label,value,health.catalog==RF_SYNC_OK ? info->level : health.catalog,
-                          x,y+(step-18)/2,width);
-      else if (label) {
-        rf_label(&app->ui,label,x,y+(step-18)/2,104,1,RF_CAPTION);
-        rf_right_label(&app->ui,(SDL_Rect){x+104,y,width-104,step},value,12,app->theme->ink);
-      } else rf_label(&app->ui,value,x,y+(step-18)/2,width,1,RF_CAPTION);
-    }
-    bottom=y-gap;
-  }
-#endif
+  app->sync_frame=frame;
+  int shift=app->overlay.touch.shift;
+  if (!app->overlay.touch.down && !app->overlay.touch.view.fling)
+    shift=SDL_max(0,SDL_min(app->sync_overflow,shift));
+  SyncReport report={app,pass,left+14,top+NAV_BAR_H-shift,w-28};
+  sync_report(&report);
 #ifdef RF_IOS_ACCOUNT
-  int half=(width-8)/2;
-  rf_control(pass,(RFControl){.id=ELEM_ACCOUNT,.title="Account",
-    .frame={x,bottom-44,half,44}});
-  x+=half+8;
-  width-=half+8;
+  rf_control(pass,(RFControl){.id=ELEM_ACCOUNT,.title="Account",.frame={report.x,report.y,report.w,44}});
 #endif
-  rf_control(pass,(RFControl){.id=ELEM_SYNC_NOW,.title=action,.disabled=disabled,
-    .frame={x,bottom-44,width,44}});
+#endif
   body_end(app,pass);
 }

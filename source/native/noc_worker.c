@@ -482,7 +482,7 @@ static int work(void *opaque)
         snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
       } else if (!strcmp(kind,"floor-config") || !strcmp(kind,"responses")) {
         int catalog=!strcmp(kind,"floor-config");
-        int ok=catalog ? rf_floor_config(&noc,&db,body[0]=='1') : rf_floor_responses(&noc,&db,path,atoi(body));
+        int ok=catalog ? rf_floor_config(&noc,&db) : rf_floor_responses(&noc,&db,path,atoi(body));
         snprintf(report->session,sizeof report->session,"%s",path);
         report->count=ok;
         snprintf(result,sizeof result,"%s",catalog ? "FLOOR CATALOG" : "FLOOR RESPONSES");

@@ -198,6 +198,7 @@ static int migrate(RFStore *store)
     { "unread", "INTEGER NOT NULL DEFAULT 0" },
     { "receipt_event", "TEXT NOT NULL DEFAULT ''" },
     { "synced_event", "TEXT NOT NULL DEFAULT ''" },
+    { "pack_scope", "TEXT NOT NULL DEFAULT ''" },
   };
   static const char *const entry_cols[][2] = {
     { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
@@ -222,6 +223,7 @@ static int migrate(RFStore *store)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
     rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
+  if (rc == SQLITE_OK) rc = add_column(store, "noc_packs", "status", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "drafts", "sticker", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "drafts", "bindings", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "outbox", "echo", "TEXT");
@@ -1167,24 +1169,51 @@ int rf_store_reaction_count(RFStore *store, RFModule module, const char *thread,
 
 /* ---- LINE pack catalog staging + bounded reads (see store.h) ---- */
 
+int rf_pack_scope_valid(const char *scope)
+{
+  return scope && strlen(scope)==69 && !strncmp(scope,"line-",5) && strspn(scope+5,"0123456789abcdef")==64;
+}
+
+int rf_store_pack_scope_set(RFStore *store, const char *room, const char *scope)
+{
+  if (*scope && !rf_pack_scope_valid(scope)) return SQLITE_RANGE;
+  sqlite3_stmt *stmt = NULL;
+  int rc = sqlite3_prepare_v2(store->db,
+    "UPDATE threads SET pack_scope=?2 WHERE module=1 AND id=?1 AND pack_scope<>?2", -1, &stmt, NULL);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, scope);
+  return write_and_finish(stmt, rc);
+}
+
+void rf_store_pack_scope(RFStore *store, const char *room, char *scope)
+{
+  sqlite3_stmt *s = NULL;
+  scope[0] = 0;
+  if (sqlite3_prepare_v2(store->db, "SELECT pack_scope FROM threads WHERE module=1 AND id=?1",-1,&s,NULL)==SQLITE_OK &&
+      BIND_TEXT(s,1,room)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW)
+    (void)copy_opt_column(s,0,scope,RF_ID_SIZE);
+  sqlite3_finalize(s);
+}
+
 int rf_store_pack(RFStore *store, const char *room, const RFPack *pack)
 {
   if (!valid(room, RF_ID_SIZE) || !*room || !pack ||
       !valid(pack->id, sizeof pack->id) || !*pack->id ||
       !valid(pack->kind, sizeof pack->kind) || !pack->kind[0] ||
-      !valid(pack->name, sizeof pack->name))
+      !valid(pack->name, sizeof pack->name) || !valid(pack->status, sizeof pack->status))
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "INSERT INTO noc_packs(room,pack,kind,name,imported) VALUES(?1,?2,?3,?4,?5) "
+    "INSERT INTO noc_packs(room,pack,kind,name,imported,status) VALUES(?1,?2,?3,?4,?5,?6) "
     "ON CONFLICT(room,pack) DO UPDATE SET kind=excluded.kind,name=excluded.name,"
-    "imported=excluded.imported WHERE kind!=excluded.kind OR name!=excluded.name "
-    "OR imported!=excluded.imported", -1, &stmt, NULL);
+    "imported=excluded.imported,status=excluded.status WHERE kind!=excluded.kind OR name!=excluded.name "
+    "OR imported!=excluded.imported OR status!=excluded.status", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, pack->id);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 3, pack->kind);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 4, pack->name);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, pack->imported);
+  if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 6, pack->status);
   return write_and_finish(stmt, rc);
 }
 
@@ -1219,7 +1248,7 @@ int rf_store_packs_at(RFStore *store, const char *room, long offset,
       !valid(room, RF_ID_SIZE) || !*room) return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "SELECT pack,kind,name,imported FROM noc_packs WHERE room=?1 "
+    "SELECT pack,kind,name,imported,status FROM noc_packs WHERE room=?1 "
     "ORDER BY name,pack LIMIT ?2 OFFSET ?3", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, (int)limit);
@@ -1230,6 +1259,7 @@ int rf_store_packs_at(RFStore *store, const char *room, long offset,
     rc = copy_column(stmt, 0, row->id, sizeof row->id);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 1, row->kind, sizeof row->kind);
     if (rc == SQLITE_OK) rc = copy_column(stmt, 2, row->name, sizeof row->name);
+    if (rc == SQLITE_OK) rc = copy_column(stmt, 4, row->status, sizeof row->status);
     if (rc == SQLITE_OK) { row->imported = sqlite3_column_int(stmt, 3); ++*count; }
   }
   return finish(stmt, rc);

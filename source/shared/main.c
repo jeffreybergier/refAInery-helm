@@ -212,6 +212,7 @@ typedef struct {
    * are resolved into text + artwork offsets at queue time, mirroring the NOC
    * web composer. A selected sticker takes precedence (it is sent alone). */
   int picker_view, picker_read_pending;
+  char pack_scope[RF_ID_SIZE];
   char picker_pack[RF_PACK_ID_SIZE];
   char picker_kind[RF_SMALL_SIZE];
   RFPack picker_packs[RF_PAGE_MAX];
@@ -334,7 +335,7 @@ typedef struct {
 #endif
   struct RFListLoader *loader;
   unsigned next_generation;
-  unsigned noc_revision, photo_revision;
+  unsigned noc_revision, photo_revision, pack_revision;
   int photo_check;
   struct {
     int (*read)(char *,int);
@@ -690,6 +691,11 @@ static int body_part(const RFPart *p, void *ctx)
   return 0;
 }
 
+static const char *pack_target(const Pane *pane, const char *room)
+{
+  return pane->pack_scope[0] && !strcmp(pane->thread, room) ? pane->pack_scope : room;
+}
+
 #ifdef RF_NOC_CLIENT
 typedef struct { App *app; const RFEntry *item; int index; } PfCtx;
 
@@ -725,6 +731,7 @@ static void media_note_failure(App *app, const char *key, int64_t photo_source)
 
 static int pack_texture(App *app, const char *room, const char *pack, const char *asset, int fetch)
 {
+  room = pack_target(app->pane, room);
   char event[RF_PACK_MEDIA_EVENT_SIZE], key[MEDIA_KEY_SIZE];
   if (rf_pack_media_event_of(event, sizeof event, pack, asset) ||
       rf_media_key_of(key, sizeof key, room, event, 0)) return -1;
@@ -1597,21 +1604,21 @@ static void picker_refresh(App *app)
 {
   if (!app->pane->picker_view) return;
   size_t n = 0;
-  /* Always refresh the catalog so the selected pack's imported flag stays
-   * current after a gated import re-fetches it worker-side. */
+  rf_store_pack_scope(&app->store,app->pane->thread,app->pane->pack_scope);
+  const char *target=pack_target(app->pane,app->pane->thread);
   app->pane->picker_pack_total = 0;
-  (void)rf_store_pack_count(&app->store, app->pane->thread, &app->pane->picker_pack_total);
+  (void)rf_store_pack_count(&app->store, target, &app->pane->picker_pack_total);
   if (app->pane->pack_first>=app->pane->picker_pack_total) app->pane->pack_first=0;
-  (void)rf_store_packs_at(&app->store, app->pane->thread, app->pane->pack_first, app->pane->picker_packs,
+  (void)rf_store_packs_at(&app->store, target, app->pane->pack_first, app->pane->picker_packs,
                           RF_PAGE_MAX, &n);
   app->pane->picker_packs_n = n;
   if (app->pane->picker_view == 2 && app->pane->picker_pack[0]) {
     size_t an = 0;
     app->pane->picker_asset_total = 0;
-    (void)rf_store_pack_asset_count(&app->store, app->pane->thread, app->pane->picker_pack,
+    (void)rf_store_pack_asset_count(&app->store, target, app->pane->picker_pack,
                                     &app->pane->picker_asset_total);
     if (app->pane->asset_first>=app->pane->picker_asset_total) app->pane->asset_first=0;
-    (void)rf_store_pack_assets_at(&app->store, app->pane->thread, app->pane->picker_pack, app->pane->asset_first,
+    (void)rf_store_pack_assets_at(&app->store, target, app->pane->picker_pack, app->pane->asset_first,
                                   app->pane->picker_assets, RF_PAGE_MAX, &an);
     app->pane->picker_assets_n = an;
   }
@@ -1635,14 +1642,22 @@ static void picker_fetch(App *app, const char *kind, const char *room,
   if (!app->networked || !app->noc) return;
   /* The catalog may be visible from SQLite while its refresh still owns the
    * worker. Defer only the current view's read, never an import or send. */
-  int read=!strcmp(kind,"packs") || !strcmp(kind,"pack-assets");
+  int catalog=!strcmp(kind,"packs"), manifest=!strcmp(kind,"pack-assets");
+  int read=catalog || manifest;
+  /* The account catalog is maintained by the background lane. A committed
+   * manifest is usable offline; don't turn a valid cache hit into an error. */
+  if (app->pane->pack_scope[0] && (catalog || (manifest && app->pane->picker_asset_total))) {
+    app->pane->picker_read_pending=0;
+    return;
+  }
   if (rf_noc_worker_busy(app->noc)) {
     if (read) app->pane->picker_read_pending=app->pane->picker_view;
     else app->pane->notice="Action in flight";
     return;
   }
   if (read) app->pane->picker_read_pending=0;
-  if (!rf_noc_worker_action(app->noc, kind, room, pack))
+  if (!read && app->pane->pack_scope[0]) return;
+  if (!rf_noc_worker_action(app->noc, kind, pack_target(app->pane,room), pack))
     app->pane->notice = "Could not queue action";
 #else
   (void)app; (void)kind; (void)room; (void)pack;
@@ -1671,7 +1686,8 @@ static void picker_close(App *app)
 
 static void picker_select_pack(App *app, size_t index)
 {
-  if (app->pane->picker_view != 1 || index >= app->pane->picker_packs_n) return;
+  if (app->pane->picker_view != 1 || index >= app->pane->picker_packs_n ||
+      (app->pane->pack_scope[0] && !app->pane->picker_packs[index].imported)) return;
   (void)snprintf(app->pane->picker_pack, sizeof app->pane->picker_pack, "%s",
                  app->pane->picker_packs[index].id);
   (void)snprintf(app->pane->picker_kind, sizeof app->pane->picker_kind, "%s",
@@ -2084,6 +2100,7 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 #endif
   long count = 0;
   if (p->module == RF_MESS) {
+    rf_store_pack_scope(&app->store,p->thread,p->pack_scope);
     char target[RF_ID_SIZE] = "";
     if (packs_toolbar(app) && rf_store_mess_target(&app->store,p->thread,target) != SQLITE_OK)
       target[0] = 0;
@@ -3967,7 +3984,8 @@ static int advance(App *app, int snapshot_chat)
     app->photo_revision = photo_revision;
     photo_refresh(app);
   }
-  if (!scrolling && revision != app->noc_revision) {
+  int projection_changed = revision != app->noc_revision;
+  if (!scrolling && projection_changed) {
     app->noc_revision = revision;
     app->dirty = 1;
     for (int i=LIST; i<=app->leaf; ++i) {
@@ -3983,9 +4001,14 @@ static int advance(App *app, int snapshot_chat)
     if (p->screen==DETAIL && (!floor_chat(p) ||
         !rf_store_same_version(p->chat_version,rf_store_floor_version(&app->store))))
       refresh_visible_detail(app);
-    /* Pack catalog/asset staging and the import re-fetch all bump the
-     * revision; refresh the open picker from committed state here. */
-    if (app->pane->picker_view) picker_refresh(app);
+  }
+  unsigned pack_revision = rf_noc_worker_pack_revision(app->noc);
+  if (!scrolling && (projection_changed || pack_revision != app->pack_revision)) {
+    app->pack_revision = pack_revision;
+    if (app->pane->picker_view) {
+      picker_refresh(app);
+      app->dirty = 1;
+    }
   }
 #ifdef RF_HELM_MEDIA
   media_update(app);

@@ -402,7 +402,27 @@ static int reconcile_rooms(RFStore *db, RoomSet *rooms)
       by_id(db, "DELETE FROM threads WHERE module=1 AND id=?1", id);
   }
   release_rooms(&gone);
-  return ok;
+  return ok && sql(db,
+    "DELETE FROM noc_assets WHERE room GLOB 'line-*' AND room NOT IN (SELECT pack_scope FROM threads WHERE module=1);"
+    "DELETE FROM noc_packs WHERE room GLOB 'line-*' AND room NOT IN (SELECT pack_scope FROM threads WHERE module=1);"
+    "DELETE FROM noc_pack_assets WHERE room GLOB 'line-*' AND room NOT IN (SELECT pack_scope FROM threads WHERE module=1);");
+}
+
+// @relation(RF-SW-HELM-013, scope=line, role=Implementation)
+static int stage_pack_scope(RFStore *db, const char *room, const cJSON *row)
+{
+  const char *scope = str_or(row, "packScope");
+  if (*scope && !rf_pack_scope_valid(scope)) return 0;
+  if (*scope) {
+    char old[RF_ID_SIZE];
+    rf_store_pack_scope(db, room, old);
+    if (!*old && (!by_id(db,"DELETE FROM noc_assets WHERE room=?1 AND substr(event,1,5)='pack:'",room) ||
+        !by_id(db,"DELETE FROM noc_assets WHERE room=?1 AND kind IN (3,4)",room) ||
+        !by_id(db,"DELETE FROM noc_packs WHERE room=?1",room) ||
+        !by_id(db,"DELETE FROM noc_pack_assets WHERE room=?1",room))) return 0;
+  }
+  return rf_store_pack_scope_set(db, room, scope)==SQLITE_OK &&
+    (!cJSON_IsTrue(get(row, "sendArtwork")) || rf_asset_schedule(db, *scope ? scope : room, "", -2, RF_CATALOG));
 }
 
 // @relation(RF-SW-HELM-008, scope=line, role=Implementation)
@@ -434,8 +454,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
                               number(row, "historyRevision") : number(row, "timestamp")) ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
                          cJSON_IsTrue(get(row, "sendText")) && str(row, "provider") && str(row, "account")) ||
-            (cJSON_IsTrue(get(row, "sendArtwork")) &&
-             !rf_asset_schedule(db, id, "", -2, RF_CATALOG)) ||
+            !stage_pack_scope(db, id, row) ||
             rf_store_thread_meta(db, RF_MESS, id,
                                  !strcmp(str_or(row, "service"), "sms") ? "sms" : str_or(row, "provider"),
                                  str_or(row, "kind"),
@@ -1092,7 +1111,8 @@ static int save_packs(RFStore *db, const char *room, const cJSON *document)
   const cJSON *rows = get(document, "packs");
   if (!cJSON_IsArray(rows)) return 0;
   if (rf_store_begin(db) != SQLITE_OK) return 0;
-  int ok = rf_store_packs_clear(db, room) == SQLITE_OK;
+  int ok = (rf_pack_scope_valid(room) && cJSON_IsFalse(get(document, "available"))) ||
+    rf_store_packs_clear(db, room) == SQLITE_OK;
   const cJSON *item;
   cJSON_ArrayForEach(item, rows) {
     const char *id = str(item, "id"), *kind = str(item, "kind"),
@@ -1105,6 +1125,7 @@ static int save_packs(RFStore *db, const char *room, const cJSON *document)
     (void)snprintf(pack.kind, sizeof pack.kind, "%s", kind);
     (void)snprintf(pack.name, sizeof pack.name, "%s", name);
     pack.imported = cJSON_IsTrue(get(item, "imported"));
+    (void)snprintf(pack.status, sizeof pack.status, "%s", str_or(item,"status"));
     if (rf_store_pack(db, room, &pack) != SQLITE_OK ||
         (pack.imported && !rf_asset_schedule(db, room, id, -3, RF_PACK))) { ok = 0; break; }
   }

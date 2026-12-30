@@ -105,13 +105,11 @@ refill work without treating host wall times as phone budgets.
 
 ```sh
 HELM_BENCH_EXTRAS=1 make -j4 bench-rec                 # host, build/rec-bench-extras.log
-# On the machine that runs the kuromame runner, stage the pinned SDL archive locally:
-install -Dm644 /path/to/SDL2-2.0.3.tar.gz build/ios-bench-extras/SDL2-2.0.3.tar.gz
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh 3   # build/install, 3 launches
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh --reuse 3
 ```
 
-Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh, complete current trace after launch, even with `--reuse`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
+Use the existing kuromame setup above with the [same Altivec SDL image and SDK as the normal iOS build](../README.md#build-and-check). No previous preview or SDL source archive is needed. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh, complete current trace after launch, even with `--reuse`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
 
 The 126-action v8 journey keeps all 116 v6 actions (including the original 91 v4 actions, the normal REC warm/cold path, and both injected delay controls). It covers:
 
@@ -143,14 +141,13 @@ Build offline from this worktree using the `ios-preview` Compose service, the al
 
 ```sh
 python3 -B scripts/prepare_bench_players.py
-install -Dm644 /path/to/SDL2-2.0.3.tar.gz build/ios-bench-extras-player/SDL2-2.0.3.tar.gz
-export COMPOSE_PROJECT_NAME=refainery-helm
-export ALTIVEC_IMAGE=ghcr.io/jeffreybergier/altivec-intelligence@sha256:22033c360ff94b6cee232a010514399c52414338c8324cd52fe0525bf8233383
-podman image exists "$ALTIVEC_IMAGE" && podman volume exists refainery-helm_altivec-sdk-modern &&
+export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-refainery-helm}
+export ALTIVEC_IMAGE=${ALTIVEC_IMAGE:-localhost/altivec-intelligence:sdl2-preview}
+podman image exists "$ALTIVEC_IMAGE" && podman volume exists "${COMPOSE_PROJECT_NAME}_altivec-sdk-modern" &&
   HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh 3
 ```
 
-The builder verifies the SDL 2.0.3 archive and signs the armv7 + arm64 benchmark IPA. If you choose to run it on the designated phone, use `HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh --reuse 3`. This installs/relaunches **only HELMbench**; the runner needs SSH for deployment and trace retrieval, not media or app traffic. Native decoding/compositing, sandbox lease behavior and 1.25× acknowledgement need on-phone confirmation. A missing fixture, unavailable decoder or rejected control fails the trace; nothing falls back to remote media. Omit `HELM_BENCH_PLAYERS` for the v8 extras suite.
+The builder checks both slices of the Altivec SDL and gfx archives and signs the armv7 + arm64 benchmark IPA. If you choose to run it on the designated phone, use `HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh --reuse 3`. This installs/relaunches **only HELMbench**; the runner needs SSH for deployment and trace retrieval, not media or app traffic. Native decoding/compositing, sandbox lease behavior and 1.25× acknowledgement need on-phone confirmation. A missing fixture, unavailable decoder or rejected control fails the trace; nothing falls back to remote media. Omit `HELM_BENCH_PLAYERS` for the v8 extras suite.
 
 ## Reading a trace
 

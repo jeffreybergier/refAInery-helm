@@ -75,7 +75,7 @@ static void test_all_alpha_levels(Uint32 format)
 
 static void test_legacy_formats(void)
 {
-  /* The first alpha format selected by SDL 2.0.3's surface path. */
+  /* Also cover the legacy surface upload format. */
   const SDL_RendererInfo gles1 = {.num_texture_formats = 1,
     .texture_formats = {SDL_PIXELFORMAT_ABGR8888}};
   const SDL_RendererInfo gles2 = {.num_texture_formats = 4,

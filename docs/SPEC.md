@@ -124,6 +124,20 @@ On both targets, open the same synthetic NOC fixture, navigate MESS/FLOOR, brows
 
 Verify the layout and navigation with `make -j4 test analyze` and the isolated Chromium WASM preview (`podman compose run --rm wasm-preview`). No server protocol or storage changes are required.
 
+## Apple SDL package contract
+
+- Build the iOS client, benchmarks and guest probes from Altivec's prebuilt
+  SDL 2.32.10 and SDL2_gfx 1.0.4 phone SDK. No SDL download, source patch,
+  archive creation or dependency on a previous preview build. Package both
+  notices and keep the armv7 5.0 / arm64 7.0 floors and installed identities.
+- HELM owns native editing, remote transport events, the deferred background
+  launch and transparent video composition. AVFoundation video is optional;
+  reject unsupported playback without adding QuickTime. Browser and host
+  builds continue to use their own targets' SDL implementations.
+- Verify the normal IPA, media adapter, guest probes, benchmarks, host and
+  WASM builds. On disposable iOS 6, check launch, the actual application class,
+  input, background/resume and a standalone fixture without deployed credentials.
+
 ## Shared SDL presentations
 
 See [presentation styles and interaction contract](SPEC-presentations.md). A pane may present an anchored choice menu, a conversation action sheet, a secondary sheet, or a full-pane reader or dashboard. Confirmations and photos also belong to their originating pane. Only Sync Status is application-wide. Presentations rise from the bottom; Done belongs at the upper right. Cancel and Keep Running abandon operations. Ordinary navigation, search and transient notices remain independent. Chat inspection scrolls continuously, and LINE catalog and asset windows scroll independently of the conversation.

@@ -19,7 +19,8 @@ podman compose run --rm --entrypoint python3 ios-preview -B scripts/build_bunk_i
 ```
 
 Only use outputs from a successful build. The script runs the preview builder
-in a private work directory, reusing its checked SDL archive if available.
+in a private work directory with the [Altivec SDL image](../README.md#build-and-check).
+The probe links the same prebuilt SDL library without needing a prior preview.
 It substitutes two test translation units (frame observer and clipboard
 readback), selects the file fixture rather than account code and packages
 `test.refainery.bunk.ios6` with its own URL scheme. It leaves the normal

@@ -828,7 +828,7 @@ waiting:
   serial_ = serial;
   deadline_ = CACurrentMediaTime() + 10;
   if (podcast_ && player_ && pending_ == Pausing) {
-    /* AVPlayer's rate read can block while Pause settles. SDL 2.0.3 pumps
+    /* AVPlayer's rate read can block while Pause settles. SDL pumps
      * zero-delay selectors while draining events, so arm the probe only
      * after the UI has had a chance to present the release feedback. */
     [self cancelProbe];

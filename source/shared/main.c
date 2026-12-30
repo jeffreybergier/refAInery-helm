@@ -7,7 +7,6 @@
 #include <sys/types.h>
 #endif
 #include "bench.h"
-#include "frame_pace.h"
 #include "listview.h"
 #include "motion.h"
 #include "parts.h"
@@ -538,7 +537,7 @@ static void start_text(App *app, SDL_Rect box)
 #ifdef RF_PLATFORM_EDITOR
   (void)box;
 #ifdef __IPHONEOS__
-  /* UIKit owns the keyboard. Avoid SDL 2.0.3's automatic pan and hidden field. */
+  /* UIKit owns the keyboard, including editor layout and selection. */
   SDL_Rect zero = {0};
   SDL_SetTextInputRect(&zero);
 #endif
@@ -3569,8 +3568,9 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
         app->touch_time=event->tfinger.timestamp;
+        /* SDL already normalizes touches to the renderer's viewport. */
         route_pointer(app, 0, (int)(event->tfinger.x * app->viewport_w),
-                      (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
+                      (int)(event->tfinger.y * (app->viewport_h - app->viewport_top)), 0);
       }
       break;
     case SDL_FINGERMOTION:
@@ -3579,7 +3579,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         app->touch_time=event->tfinger.timestamp;
         route_pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
                       (int)(event->tfinger.x * app->viewport_w),
-                      (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
+                      (int)(event->tfinger.y * (app->viewport_h - app->viewport_top)), 0);
         if (event->type == SDL_FINGERUP) { app->finger_active = 0; app->touch_time=0; }
       }
       break;
@@ -4511,6 +4511,12 @@ int main(int argc, char **argv)
     }
   }
 #endif
+#ifdef __IPHONEOS__
+  SDL_version version;
+  SDL_GetVersion(&version);
+  boot("boot: SDL %u.%u.%u application=%s\n", version.major, version.minor,
+       version.patch, rf_ios_wait_for_foreground());
+#endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
     SDL_Log("SDL init: %s", SDL_GetError());
     return 1;
@@ -4563,6 +4569,7 @@ start_session: ;
   if (mode) path = local_path;
 #endif
 #if defined(__IPHONEOS__)
+  rf_ios_prepare_view(window);
   if (!strcmp(path, ":memory:")) {
     pref = SDL_GetPrefPath("refAInery", "FoundryPreview");
     if (!pref) goto cleanup;
@@ -4769,11 +4776,7 @@ start_session: ;
     /* SDL owns the platform event pump, including UIKit lifecycle events. */
     SDL_Event event;
     if (!wait) continue;
-#if SDL_COMPILEDVERSION == SDL_VERSIONNUM(2, 0, 3)
-    int woke = wait > 0 ? rf_legacy_wait(&event, now, (Uint32)wait) : SDL_WaitEvent(&event);
-#else
     int woke = SDL_WaitEventTimeout(&event, wait);
-#endif
     if (woke && !input(app, window, &event)) break;
   }
 cleanup:

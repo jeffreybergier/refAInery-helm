@@ -2,7 +2,7 @@
 """Host sample assertions and isolated adapter cross-check (compose ios-preview).
 
 Requires the generated test-only media_adapter.h include directory and the
-SDL headers/archives from the standard ios-preview service. Never installs
+SDL headers/archives from the Altivec image. Never installs
 or executes the ARM fixture binaries.
 """
 from pathlib import Path
@@ -18,6 +18,7 @@ OUT = ROOT / 'build/tests/iOS/adapter'
 PREVIEW = ROOT / 'build/ios-preview'
 SDK = '/osxcross/modern/SDK/iPhoneOS8.4.sdk'
 TOOLS = '/osxcross/modern/bin'
+SDL = Path('/altivec/libs/sdl2/build-phone')
 
 
 def run(*args):
@@ -30,7 +31,7 @@ def symbols(path, *flags):
 
 
 # @relation(RF-SWT-MEDIA-HELM-000, scope=range_start, role=Test)
-def check_workflow_ownership(arch):
+def check_workflow_ownership(arch, minimum):
     """Inspect real preview objects and the linked release-shaped slice."""
     objects = PREVIEW / f'objects-{arch}'
     linked = symbols(PREVIEW / f'refAInery-{arch}', '-g')
@@ -40,6 +41,14 @@ def check_workflow_ownership(arch):
                    '_rf_media_session_podcast_start', '_rf_podcast_request', '_rf_podcast_wifi',
                    '_OBJC_CLASS_$_RFMediaApplication', fork):
         assert symbol in linked, (arch, symbol)
+    assert {'_SDL_UIKitRunApp', '_SDL_GetTicks64', '_arcRGBA'} <= linked, arch
+    loads = subprocess.check_output([TOOLS + '/otool', '-l', PREVIEW / f'refAInery-{arch}'], text=True)
+    commands = loads.split('Load command ')
+    floors = [cmd.split('version ')[1].split()[0] for cmd in commands if 'LC_VERSION_MIN_IPHONEOS' in cmd]
+    assert floors == [minimum], (arch, floors)
+    av = [cmd for cmd in commands if '/AVFoundation.framework/' in cmd]
+    assert len(av) == 1 and 'LC_LOAD_WEAK_DYLIB' in av[0], arch
+    assert 'QuickTime.framework' not in loads
     shared_ui = symbols(objects / 'source_shared_main.c.o', '-u')
     shared_session = symbols(objects / 'source_shared_media_session.c.o', '-u')
     adapter = symbols(objects / 'source_iOS_media_adapter.m.o', '-u')
@@ -69,7 +78,17 @@ def main():
         raise SystemExit(f'Missing private test ABI in {abi}')
     app = PREVIEW / 'Payload/refAInery.app'
     with (app / 'Info.plist').open('rb') as manifest:
-        assert {'audio', 'voip'} == set(plistlib.load(manifest)['UIBackgroundModes'])
+        info = plistlib.load(manifest)
+        assert {'audio', 'voip'} == set(info['UIBackgroundModes'])
+        assert info['NSPrincipalClass'] == 'RFMediaApplication'
+        assert info['MinimumOSVersion'] == '5.0'
+        assert info['CFBundleIdentifier'] == 'test.refainery.foundry'
+        assert info['CFBundleURLTypes'][0]['CFBundleURLSchemes'] == ['refainery-foundry-preview']
+    entitlements = plistlib.loads((PREVIEW / 'refAInery.entitlements').read_bytes())
+    assert entitlements['application-identifier'] == info['CFBundleIdentifier']
+    assert entitlements['keychain-access-groups'] == [info['CFBundleIdentifier']]
+    for name in ('SDL2-LICENSE.txt', 'SDL2_gfx-LICENSE.txt'):
+        assert (app / name).read_bytes() == (SDL / 'lib' / name).read_bytes()
     assert (app / 'RDLPPlayer.bundle').is_dir() and (app / 'LICENSE-Retro-DLP.txt').is_file()
     OUT.mkdir(parents=True, exist_ok=True)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror',
@@ -87,12 +106,12 @@ def main():
                   'AVFoundation', 'MediaPlayer', 'OpenGLES', 'AudioToolbox',
                   'CoreAudio', 'CoreFoundation', 'SystemConfiguration')
     for arch, minimum in [('armv7', '5.0'), ('arm64', '7.0')]:
-        check_workflow_ownership(arch)
+        check_workflow_ownership(arch, minimum)
         compiler = ['clang', '-target', f'{arch}-apple-ios{minimum}', '-isysroot', SDK, '-B' + TOOLS]
         flags = ['-std=c11', '-Wall', '-Wextra', '-Wpedantic', '-Werror',
                  '-Wunguarded-availability', '-fno-objc-arc', '-I', abi, '-I', IOS,
                  '-I', ROOT / 'source/shared',
-                 '-isystem', PREVIEW / 'SDL2-2.0.3/include']
+                 '-isystem', SDL / 'include/SDL2']
         objects = []
         for source in sources:
             obj = OUT / f'{source.stem}-{arch}.o'
@@ -102,7 +121,7 @@ def main():
             objects.append(obj)
         preview_objects = PREVIEW / f'objects-{arch}'
         run(*compiler, *objects, preview_objects / 'source_iOS_window.m.o',
-            preview_objects / 'source_shared_theme.c.o', PREVIEW / f'libSDL2-{arch}.a',
+            preview_objects / 'source_shared_theme.c.o', SDL / 'lib/libSDL2_gfx.a', SDL / 'lib/libSDL2.a',
             *(arg for framework in frameworks for arg in ('-framework', framework)),
             '-o', OUT / f'media-adapter-test-{arch}')
         print(f'PASS: adapter/test compile, analyze and link for {arch} (no iOS runtime)', flush=True)

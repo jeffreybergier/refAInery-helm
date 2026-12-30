@@ -3,6 +3,11 @@
 
 #include "theme.h"
 
+/* Main thread, before SDL video or Keychain access. Returns a borrowed
+ * process-lifetime class name for the boot diagnostic. */
+const char *rf_ios_wait_for_foreground(void);
+/* Main thread, once per new SDL renderer, before presenting native editors. */
+void rf_ios_prepare_view(SDL_Window *window);
 /* Main thread only. Pass NULL before destroying the SDL renderer. */
 void rf_ios_window_theme(SDL_Window *window, const RFTheme *theme);
 /* Main thread only. Returns nonzero when the SDL layout needs a refit. */

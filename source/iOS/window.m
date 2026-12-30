@@ -1,6 +1,23 @@
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #include "window.h"
 #include <SDL_syswm.h>
+
+const char *rf_ios_wait_for_foreground(void)
+{
+  /* A VoIP wake can start SDL_main while locked. Service UIKit, but don't
+   * start GL or request unlocked credentials until the first foreground. */
+  UIApplication *app = [UIApplication sharedApplication];
+  if ([app applicationState] == UIApplicationStateBackground) {
+    do {
+      NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+      [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate distantFuture]];
+      [pool drain];
+    } while ([app applicationState] != UIApplicationStateActive);
+  }
+  return object_getClassName(app);
+}
 
 static UIWindow *native_window(SDL_Window *window)
 {
@@ -8,6 +25,19 @@ static UIWindow *native_window(SDL_Window *window)
   SDL_VERSION(&info.version);
   if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT) return nil;
   return info.info.uikit.window;
+}
+
+void rf_ios_prepare_view(SDL_Window *window)
+{
+  /* HELM's native fields own keyboard geometry. SDL's observer otherwise
+   * repositions its view and starts text input for someone else's editor. */
+  UIViewController *controller = [native_window(window) rootViewController];
+  if (!controller) return;
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  [center removeObserver:controller name:UIKeyboardWillShowNotification object:nil];
+  [center removeObserver:controller name:UIKeyboardDidShowNotification object:nil];
+  [center removeObserver:controller name:UIKeyboardWillHideNotification object:nil];
+  [center removeObserver:controller name:UIKeyboardDidHideNotification object:nil];
 }
 
 /* Typed dispatch after the runtime selector checks below. The ARMv7
@@ -134,7 +164,7 @@ UIView *rf_ios_host_view(SDL_Window *window)
   return [root view];
 }
 
-/* SDL 2.0.3 reports backing pixels, UIKit lays out the same view in points. */
+/* Measure UIKit's actual content bounds in points, not the Retina drawable. */
 int rf_ios_view_points(SDL_Window *window, int *width, int *height)
 {
   UIView *host = rf_ios_host_view(window);

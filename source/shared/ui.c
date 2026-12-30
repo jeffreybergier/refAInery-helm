@@ -150,9 +150,8 @@ RFState rf_control(RFControls *pass, RFControl c)
   SDL_Rect box = c.frame;
   RFUIContext *ui = pass->paint;
   if (!ui) {
-    /* The iOS preview pins SDL 2.0.3, before SDL_PointInRect. */
-    int inside = pass->x >= box.x && pass->x < box.x + box.w &&
-                 pass->y >= box.y && pass->y < box.y + box.h;
+    SDL_Point point = { pass->x, pass->y };
+    int inside = SDL_PointInRect(&point, &box);
     if (!c.disabled && (pass->find_id ? c.id == pass->find_id : inside)) {
       pass->result = c.id;
       pass->frame = box;

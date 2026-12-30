@@ -4,30 +4,6 @@
 #include <SDL.h>
 #include <unistd.h>
 
-/* Deterministic clock and queue for the SDL 2.0.3 wait, even on modern SDL. */
-static Uint32 pace_clock, pace_event_at;
-static int pace_event;
-static Uint32 pace_ticks(void) { return pace_clock; }
-static void pace_delay(Uint32 ms)
-{
-  if (!ms || ms > 10) abort();
-  pace_clock += ms;
-}
-static int pace_poll(SDL_Event *event)
-{
-  if (!pace_event || !SDL_TICKS_PASSED(pace_clock, pace_event_at)) return 0;
-  event->type = pace_event;
-  pace_event = 0;
-  return 1;
-}
-#define SDL_GetTicks pace_ticks
-#define SDL_Delay pace_delay
-#define SDL_PollEvent pace_poll
-#include "frame_pace.h"
-#undef SDL_PollEvent
-#undef SDL_Delay
-#undef SDL_GetTicks
-
 static unsigned presents, draws_at_last_present;
 static void count_present(SDL_Renderer *renderer);
 static int opened,deny_copy;
@@ -66,23 +42,6 @@ static void count_present(SDL_Renderer *renderer)
 #define CHECK(expr) do { if (!(expr)) { \
   fprintf(stderr, "render loop:%d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
-
-static void check_legacy_wait(void)
-{
-  SDL_Event event;
-  pace_clock = 101;
-  CHECK(!rf_legacy_wait(&event, 101, 1) && pace_clock == 102);
-  pace_clock = UINT32_MAX - 4;
-  CHECK(!rf_legacy_wait(&event, pace_clock, 17) && pace_clock == 12);
-  /* Account for time spent choosing another deadline before entering SDL. */
-  pace_clock = 104;
-  CHECK(!rf_legacy_wait(&event, 101, 2) && pace_clock == 104);
-  pace_clock = 200;
-  pace_event_at = 203;
-  pace_event = SDL_APP_WILLENTERBACKGROUND;
-  CHECK(rf_legacy_wait(&event, 200, 17) && event.type == SDL_APP_WILLENTERBACKGROUND);
-  CHECK(pace_clock == 210); /* Pump within the original ten-millisecond bound. */
-}
 
 /* A push moves the complete pane. Sample the real renderer, not just the
  * curve: the same header and rows must be at the same local pixels. */
@@ -374,7 +333,6 @@ int main(int argc, char **argv)
     check_floor_load(profile);
   }
   if (profile || (argc==2 && !strcmp(argv[1],"--floor-only"))) return 0;
-  check_legacy_wait();
   check_native_cadence();
   check_tap_deadline();
   check_routes();
@@ -1620,29 +1578,30 @@ int main(int argc, char **argv)
   CHECK(content.y==20 && content.h==548 && app->height==548);
   SDL_Event finger={.type=SDL_FINGERDOWN};
   finger.tfinger.x=77.f/640;
-  finger.tfinger.y=1050.f/1136;
+  /* SDL normalizes to the viewport, excluding the 40 backing pixels of bar. */
+  finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
   CHECK(app->pane->y_down==505 && app->pane->pressed==ELEM_NEW_GOAL);
   finger.type=SDL_FINGERUP;
-  finger.tfinger.y=1090.f/1136;
+  finger.tfinger.y=1050.f/1096;
   input(app,app->window,&finger);
   CHECK(!app->pane->goal_open);
   finger.type=SDL_FINGERDOWN;
   input(app,app->window,&finger);
   CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_SCOPE);
   finger.type=SDL_FINGERUP;
-  finger.tfinger.y=1050.f/1136;
+  finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
   CHECK(!app->pane->list_menu);
   app->keyboard_fraction=216.0/568;
   layout_surface(app,320,568,20);
   CHECK(app->height==332);
   finger.type=SDL_FINGERDOWN;
-  finger.tfinger.y=440.f/1136;
+  finger.tfinger.y=400.f/1096;
   input(app,app->window,&finger);
   CHECK(app->pane->y_down==200);
   finger.type=SDL_FINGERMOTION;
-  finger.tfinger.y=400.f/1136;
+  finger.tfinger.y=360.f/1096;
   input(app,app->window,&finger);
   CHECK(app->pane->y_last==180);
   finger.type=SDL_FINGERUP;

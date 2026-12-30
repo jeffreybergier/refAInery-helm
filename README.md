@@ -35,9 +35,9 @@ git submodule update --init --recursive
 - `stb` supplies `stb_image.h` for media decoding and `stb_truetype.h` for icon rasterization on all targets. The shared renderer uses Font Awesome 7 Free Solid and Regular outlines (Fonticons, Inc.; see `source/shared/LICENSE-Font-Awesome.txt`), extracted with `stbtt_GetCodepointShape`. `source/shared/*_paths.h` stores paths only. `icons.h` assigns logical sizes. Unchecked boxes use Regular Square, critical sync uses Solid Octagon and both warnings share Triangle Exclamation. Masks are baked at drawable density (up to 4×), cached per renderer and tinted for each theme. Rounded surfaces reuse quadrants of Circle. No installed fonts, downloads or Objective-C runtime are needed for icons.
 - The four original room illustrations share a 2×–4× atlas sized for the largest live card at the current display density, with a fallback for smaller texture limits. A zoom that outgrows the atlas can reuse one higher-resolution rendering of the selected room at its frozen animation phase.
 - `cJSON` v1.7.19 supplies WASM's JSON implementation. Linux and iOS use the system and AltivecCore libraries respectively.
-- `SDL2_gfx` v1.0.4 is pinned and linked for the shared FLOOR charts. Its primitives and rotozoom sources compile with the iOS SDL 2.0.3 headers; v1.1.0 requires newer SDL APIs.
+- `SDL2_gfx` v1.0.4 supplies the shared FLOOR charts. Host and WASM use the submodule; iOS uses the matching Altivec archive.
 
-The patched iOS SDL release and WASM SQLite amalgamation remain checksum-verified build inputs under `build/`.
+The WASM SQLite amalgamation is a checksum-verified build input under `build/`. iOS does not download or compile SDL.
 
 On Linux with Clang and the SDL2, SQLite, PangoCairo, libcurl and cJSON development headers, plus FFmpeg with libx264 for synthetic media fixtures:
 
@@ -63,6 +63,8 @@ On iOS, automatic and requested downloads can use **any network, including cellu
 
 Connected iOS sessions request a finite background task and register for legacy 600-second VoIP keep-alives in addition to normal background audio. This is best effort, not continuous execution: the OS may deny a task, suspend HELM or omit wakes. On expiry HELM ends the task and waits for another wake. A cold background launch waits for activation before accessing the account or starting graphics. To check without audio, lock the device and look for `HELM background:` registration, task, expiry and wake messages in the system log.
 
+The iOS preview, benchmarks and guest builds require Altivec's prebuilt SDL 2.32.10 and SDL2_gfx 1.0.4 phone SDK (`/altivec/libs/sdl2/build-phone`). Altivec v2.0.14 does **not** include it. Until a release does, `ios-preview` defaults to `localhost/altivec-intelligence:sdl2-preview`. Use a local AltivecIntelligence checkout with the SDL and audio/gfx changes (tested at `c2e0978`) to build that image with `ALTIVEC_IMAGE=localhost/altivec-intelligence:sdl2-preview podman compose build altivec` following Altivec's SDK setup, or set `ALTIVEC_IMAGE` to an equivalent image. There is no fallback to a private SDL build.
+
 For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
@@ -71,7 +73,7 @@ podman compose --profile tools run --rm -e ALTIVEC_SDK_ARCHIVE_DIR=/root/.altive
 podman compose run --rm ios-preview
 ```
 
-The output is `build/ios-preview/refAInery.ipa`: a fat ARMv7 (iOS 5.0) + ARM64 (iOS 7.0) binary built with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. The pinned SDL2 source gets narrow compatibility patches for the iOS build; joystick/accelerometer and Core Audio aren't built in this preview. This is not a reusable Altivec SDL2 package yet.
+The output is `build/ios-preview/refAInery.ipa`: a fat ARMv7 (iOS 5.0) + ARM64 (iOS 7.0) binary built with the iOS 8.4 SDK and AltivecCore SQLite. Install only on the approved disposable iOS test VM and launch from the icon or `uiopen refainery-foundry-preview://`. HELM ships the SDL and gfx notices in the app. The boot log identifies the linked SDL version and application class (`RFMediaApplication` for media builds). Video uses AVFoundation only; if unavailable, playback is unsupported and non-video workflows remain accessible.
 
 ```sh
 podman compose run --rm wasm-preview
@@ -145,4 +147,4 @@ The Compose iOS build also produces standalone fat ARMv7+ARM64 `noc-probe` and `
 - Mobile IME and full-body reader acceptance on both targets. Timeline rows remain bounded excerpts; previously truncated cache entries need a new fetch to recover missing text.
 - Actual iOS 5.0 execution, and frame-time/memory measurements on authorized physical hardware while receiving realistic live updates. No frame-rate claim follows from running under QEMU.
 
-The compiler and Clang analyzer gate the client translation units. The iOS SDL compatibility build also treats compiler warnings as errors; this does not mean the entire third-party SDL or SQLite codebase has passed static analysis.
+The compiler and Clang analyzer gate the client translation units, not the prebuilt SDL or SQLite implementations.

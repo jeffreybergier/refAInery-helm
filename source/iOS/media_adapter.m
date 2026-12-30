@@ -54,7 +54,15 @@ RFMediaResult rf_ios_media_mount(SDL_Window *window, SDL_Renderer *renderer,
 {
   if (!window) return rf_ios_media_mount_view(nil, renderer, profile, files);
   UIView *host = rf_ios_host_view(window);
-  return host && renderer ? rf_ios_media_mount_view(host, renderer, profile, files) : RF_MEDIA_INVALID;
+  if (!host || !renderer) return RF_MEDIA_INVALID;
+  RFMediaResult result = rf_ios_media_mount_view(host, renderer, profile, files);
+  if (result == RF_MEDIA_OK) {
+    /* HELM requests RGBA. Let the AVPlayerLayer below the SDL drawable
+     * show through the transparent player cutout, not the controls. */
+    [host setOpaque:NO];
+    [[host layer] setOpaque:NO];
+  }
+  return result;
 }
 
 @class RFIOSMediaBridge;
@@ -415,7 +423,7 @@ static void deactivate_audio(void *context)
 
 struct RFMediaPlayer { RFIOSMediaBridge *bridge; };
 
-/* SDL starts this UIApplication subclass on iOS. Legacy transport must
+/* The media IPA selects this UIApplication subclass. Legacy transport must
  * not depend on a player view retaining first responder while a native
  * editor has focus or UIKit takes the window off-screen. Normal input and
  * modern MPRemoteCommandCenter events keep their existing routes. */
@@ -523,6 +531,12 @@ RFMediaResult rf_media_player_load(RFMediaPlayer *player, uint64_t loadID,
   if (!player || !loadID || start < 0 || !valid_copy(copy)) return RF_MEDIA_INVALID;
   RFIOSMediaBridge *bridge = player->bridge;
   if (loadID == [bridge->load loadID]) return RF_MEDIA_INVALID;
+  /* Reject an unavailable decoder before acquiring a lease or displacing
+   * the current item. There is no legacy QuickTime fallback. */
+  if (!NSClassFromString(@"AVAudioSession") ||
+      (strcmp(copy->item.scope, "podcast") &&
+       (!NSClassFromString(@"AVPlayer") || !NSClassFromString(@"AVPlayerLayer"))))
+    return RF_MEDIA_UNSUPPORTED;
   /* Keep the normal foreground decoder selection (and its format and
    * rate capabilities). The reserved legacy decoder is a lifecycle fallback. */
   BOOL prepared = (!bridge->active || !bridge->foreground) &&

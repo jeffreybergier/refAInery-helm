@@ -5,7 +5,7 @@
 
 static inline Uint32 rf_text_upload_format(const SDL_RendererInfo *info)
 {
-  /* SDL 2.0.3's GLES1/2 use ABGR8888 (RGBA bytes on iOS); software
+  /* SDL's GLES1/2 support ABGR8888 (RGBA bytes on iOS); software
    * prefers ARGB8888. Match the old surface upload's native format. */
   for (Uint32 i = 0; i < info->num_texture_formats; ++i) {
     Uint32 format = info->texture_formats[i];

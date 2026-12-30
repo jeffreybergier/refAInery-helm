@@ -100,7 +100,8 @@ static void cache_boot_draw(App *app)
 static int cache_boot_input(App *app,const SDL_Event *event)
 {
   RFControls hit={.x=-1,.y=-1};
-  int press=0, release=0, enter=0;
+  Uint32 pointer=0;
+  int press=0, enter=0;
   switch (event->type) {
     case SDL_QUIT: case SDL_APP_TERMINATING: case SDL_APP_LOWMEMORY: case SDL_APP_DIDENTERFOREGROUND:
       return 0;
@@ -114,14 +115,14 @@ static int cache_boot_input(App *app,const SDL_Event *event)
       if (event->button.which==SDL_TOUCH_MOUSEID || event->button.button!=SDL_BUTTON_LEFT) return 1;
       hit.x=event->button.x;
       hit.y=event->button.y;
-      press=event->type==SDL_MOUSEBUTTONDOWN;
-      release=!press;
+      pointer=SDL_MOUSEBUTTONDOWN;
+      press=event->type==pointer;
       break;
     case SDL_FINGERDOWN: case SDL_FINGERUP:
       hit.x=(int)(event->tfinger.x*app->viewport_w);
       hit.y=(int)(event->tfinger.y*app->viewport_h)-app->viewport_top;
-      press=event->type==SDL_FINGERDOWN;
-      release=!press;
+      pointer=SDL_FINGERDOWN;
+      press=event->type==pointer;
       break;
     case SDL_KEYDOWN:
       enter=!event->key.repeat && (event->key.keysym.sym==SDLK_RETURN || event->key.keysym.sym==SDLK_KP_ENTER);
@@ -130,12 +131,22 @@ static int cache_boot_input(App *app,const SDL_Event *event)
   }
   if (app->cache_boot==CACHE_BLOCKED && !app->background) {
     cache_retry_control(app,&hit);
-    if (press) app->cache_pressed=hit.result;
-    if (enter || (release && hit.result && app->cache_pressed)) {
+    /* A different finger (or a mouse release) cannot complete the tap. */
+    int released=pointer && !press && app->cache_pressed==pointer &&
+      (pointer!=SDL_FINGERDOWN || (event->tfinger.touchId==app->cache_touch &&
+                                   event->tfinger.fingerId==app->cache_finger));
+    if (press && hit.result && !app->cache_pressed) {
+      app->cache_pressed=pointer;
+      if (pointer==SDL_FINGERDOWN) {
+        app->cache_touch=event->tfinger.touchId;
+        app->cache_finger=event->tfinger.fingerId;
+      }
+    }
+    if (enter || (released && hit.result)) {
       app->cache_boot=CACHE_PRESENT;
       app->dirty=1;
     }
-    if (release || enter) app->cache_pressed=0;
+    if (released || enter) app->cache_pressed=0;
   }
   return 1;
 }

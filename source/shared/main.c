@@ -273,8 +273,10 @@ typedef struct {
   RFStore store;
 #ifdef RF_NOC_CLIENT
   RFCacheBoot cache_boot;
-  int cache_rc, cache_pressed;
-  Uint32 cache_due;
+  int cache_rc;
+  Uint32 cache_due, cache_pressed;
+  SDL_TouchID cache_touch;
+  SDL_FingerID cache_finger;
   RFNocWorker *noc;
   Uint32 rec_poll;
 #ifdef RF_HELM_MEDIA

@@ -183,3 +183,87 @@ Ordinary scroll p95 was 17.5–20.8 ms, with a worst gap of 32.5 ms. Injecting 1
 2. Add named actions to `journey` in `source/tests/rec_benchmark.h`. A room or slide taps a real control ID (including `ELEM_ROWS + index` or `ELEM_BACK`); non-slide taps declare the expected layer, and drags specify the finger direction. Validate the visible content, not just the route. Use actual painted geometry when there is no rectangular control ID. Keep unique labels for repeats. If the current journey changes, update the corresponding count, milestones or tail in `scripts/rec_benchmark.py` and its tests; keep historical analysis separate. Do not call destination setup directly or remove the positive controls.
 3. Run `make bench-rec` before using the phone. The runner has an 8,192-frame buffer, a 10 s deadline per action, and a 220 s total sweep limit. Split long sweeps rather than raising bounds indefinitely. Coordinate exclusive access. The original `make bench` remains the separate MESS/idle test.
 4. Rebuild and run at least three phone launches per revision. Compare matching fixtures and actions: medians, worst gaps, skipped phases and outliers. Separate warm opens and exclude `control-` rows (`control_ms != 0`). Keep raw evidence under `build/`, not in Git. Report untested paths separately; synthetic offline timing does not prove performance during sync.
+
+## December 29–30, 2026 UTC: native release results
+
+Matched standard v2 journeys (113 actions, three process launches per side):
+`ae7916e` → exact release `56df6b0797dbd69fb44ce6e64652bedd6c2e1425`.
+Kuromame only: iPhone5,2, iOS 8.4.1, OpenGL ES 2, 320×548 logical viewport,
+SDL VSync flag off. One release launch lost foreground at `sync-status` and
+was excluded; a fresh process on the byte-identical IPA replaced it.
+
+| Standard v2 action | Baseline first / ready / settle (ms) | Release first / ready / settle (ms) |
+| --- | ---: | ---: |
+| FLOOR goal transcript | 119.0 / 137.2 / 183.4 | 24.6 / 30.5 / 180.7 |
+| FLOOR standalone Pi transcript | 25.9 / 29.7 / 176.3 | 14.7 / 22.9 / 171.8 |
+| FLOOR Markdown, cold | 4.0 / 597.0 / 697.4 | 4.2 / 393.4 / 683.4 |
+| FLOOR Markdown, warm | 4.0 / 532.5 / 683.0 | 4.1 / 348.7 / 681.8 |
+| Podcasts, cold | 285.4 / 299.0 / 299.0 | 24.0 / 33.3 / 177.9 |
+| Podcasts → Up Next | 244.7 / 244.7 / 244.7 | 20.7 / 31.9 / 182.6 |
+| Podcasts, warm | 264.3 / 266.8 / 266.8 | 10.7 / 23.0 / 171.5 |
+| YouTube catalog | 33.9 / 56.8 / 177.7 | 18.0 / 29.8 / 175.1 |
+| YouTube playlist | 33.3 / 53.8 / 186.5 | 19.5 / 31.6 / 174.2 |
+| MESS chat | 110.9 / 135.4 / 184.5 | 29.3 / 32.9 / 183.8 |
+| MESS message reader | 3.7 / 364.0 / 684.8 | 3.7 / 357.5 / 668.9 |
+
+These are launch medians. First present can be feedback. Slide ready can
+still be clipped: release Up Next was ready at 31.9 ms but unclipped at
+182.6 ms (baseline 244.7 ms for both). The older room probe could precede
+visible list content. Markdown also changed: baseline readiness required
+full row layout, while release checks parsed structure and some painted
+text, not a full viewport or the end of expensive drawing. Treat the ready
+and settle values as trace milestones, not like-for-like reader speedups.
+The 320 ms single/double-tap window is intentional: cold quiet gaps of
+156–157 ms ended near 329 ms. Separate draw-heavy 46–53 ms cold gaps ended
+at first ready in standard and could land just after it in deep. Warm
+Markdown and MESS still had through-ready waits up to 149 and 158 ms.
+
+**Standard cadence improved, but missed the one-beat p95 target.** Medians
+of per-launch inter-present p95/p99 improved from 27.37/41.61 to 18.62/19.78
+ms (worst max 96.28 → 35.75 ms). That series includes all slides and drags
+but only post-ready tap gaps. With pre-ready inter-presents included, the
+release medians were 18.66/20.03 ms and the worst gap 158.27 ms; neither
+series includes input-to-first waits or pauses between actions. Scroll-only
+p95/p99 went from 26.99/28.53 to 18.58/19.62 ms. All three release launches
+missed p95 ≤16.67 ms and met p99 ≤33.33 ms for scroll; those are percentile
+budgets, not a 60 Hz guarantee. Estimated missed beats went from
+358/347/356 to 3/3/6; interior slide phases went from 448/454/449 of 666 to
+666/666 in every launch. The ~35 ms BUNK agenda startup gap includes the
+wait to cross the >5 logical-pixel gesture slop, not a 35 ms draw. Both
+controls fired on every release launch: the 100 ms stall gave a 114–120 ms
+scroll gap; the 220 ms Back took 224–225 ms to move and showed 0/9 phases.
+These are scripted-input SDL present timings, not physical scanout,
+hardware dropped frames, or touch-to-photon.
+
+**Deep v3 (53 actions) is a separate comparison against already-optimized
+`8a0c4b6`.** Cadence p95/p99 regressed from 18.20/23.29 to 19.38/23.97 ms;
+estimated missed beats rose from 21/26/21 to 36/38/29. All 17 legs completed
+per launch with zero missing-content presents in 12,603 probed release
+frames (baseline 0/12,474); this does not count gaps between presents.
+Standard and v9 do not have that per-frame missing-content probe.
+
+**Extras-player v9 (154 actions) is supplemental, not part of standard.**
+Against `11674e0`, cadence p95/p99 moved from 18.45/20.65 to 18.76/22.88 ms.
+The ~52 ms first Podcast shows scroll gap is consistent with two scheduled
+moves below slop, then capture on the third. Photo and local-player checks
+passed, including YouTube chrome/scale/audio-only and reopening the same
+playing podcast at 1.25× from Now Playing. Release first/ready/settle were
+12.4/414.1/414.1 ms for YouTube Play and 5.7/656.6/656.6 ms for Podcast Play;
+through-ready gaps reached 99 and 156 ms. Theme changes also had post-ready
+gaps up to 39 ms. None of these is evidence of a playback speedup.
+
+See the [supplemental coverage limits](#optional-supplemental-screens),
+[connected cache upgrade](rec-upgrade.md), [optional catalog migration and
+contention](media-open-migration.md#limits), and [writer-lock
+measurements](rec-write-performance.md#integrated-write-profile-linux-2026-12-29-utc).
+These offline fixtures do not measure connected sync, live writes/replay,
+real downloads/transfers, or display pixels. The ignored local evidence
+archive is `build/kuromame/20261230-release/` (raw traces, report, TSVs and
+hashes). Revalidate the three release sets offline from the repo root:
+
+```sh
+for variant in standard deep extras-player; do
+  python3 -B scripts/rec_benchmark.py --expect-current --expect-variant "$variant" \
+    build/kuromame/20261230-release/"$variant"/run-*.log || exit
+done
+```

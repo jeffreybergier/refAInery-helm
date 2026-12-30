@@ -164,10 +164,23 @@ static void bunk_cushion(double x, double y, double z, double w, double d,
     face(a,b,c,e,mix(cloth,0xffffff,.12));
 }
 
+/* Offset the highlight across the tube, not along its length. */
+static void bunk_tube(Point a, Point b, double w, Color metal) {
+    rod(a,b,w+1.6,0x263c54);
+    rod(a,b,w,metal);
+    if (fabs(a.y-b.y) > fabs(a.x-b.x)) {
+        a.x -= w*.21;
+        b.x -= w*.21;
+    } else {
+        a.y -= w*.22;
+        b.y -= w*.22;
+    }
+    rod(a,b,w*.34,mix(metal,0xffffff,.82));
+}
+
 static void bunk_room(void) {
-    Color wood = cleanroom ? 0xa78468 : 0xb77857;
-    Color end = mix(wood,p.deep,.36), edge = mix(wood,0xffefd2,.30);
-    Color ticking = cleanroom ? 0xe3dfd7 : 0xe9cbb0;
+    Color enamel = 0xc1d1d5, steel = 0x95b4c9;
+    Color ticking = 0xdde6e9;
     Color linen = cleanroom ? 0xfff9ec : 0xffedd5;
     Color quilt[] = {cleanroom ? 0x4f79ac : 0x575d9b, cleanroom ? 0x357f7c : 0x3b9388};
 
@@ -185,15 +198,19 @@ static void bunk_room(void) {
     for (int i=0; i<5; ++i)
         oval(project(136,53,.5),91-3*i,18-2*i,p.deep,.12);
 
-    // Rear uprights and the back of the top guard, behind both mattresses.
-    for (int x=57; x<=202; x+=145)
-        box(x,24,0,6,6,105,end);
-    box(60,25,90,145,4,5,end);
-    box(60,24,101,145,6,4,wood);
+    // Rear frame and recessed pulls on the under-berth lockers.
+    for (int x=60; x<=205; x+=145)
+        bunk_tube(project(x,26,0),project(x,26,106),5,enamel);
+    bunk_tube(project(60,26,105),project(205,26,105),4,enamel);
+    box(58,26,1,149,47,14,enamel);
+    for (int x=61; x<200; x+=48) {
+        box(x,73,2,46,2,12,0x7593ab);
+        box(x+15,75,8,16,1,3,p.deep);
+    }
     for (int i=0; i<2; ++i) {
         int z=13+57*i;
-        box(57,25,z,151,48,8,wood);
-        box(59,72,z+5,147,2,2,edge);
+        box(57,25,z,151,48,8,enamel);
+        box(58,73,z+6,148,2,2,0xe2f6ff);
         bunk_cushion(62,28,z+8,141,43,8,2,ticking);
         bunk_cushion(65,31,z+16,30,35,9,3,linen);
         bunk_cushion(97,28,z+14,106,46,6,2,quilt[i]);
@@ -205,25 +222,26 @@ static void bunk_room(void) {
             rod(project(x,74,z+18),project(x,74,z+14),.9,seam);
         }
     }
-    // Front uprights, open top guard and a ladder leaning out onto the deck.
-    for (int x=57; x<=202; x+=145) {
-        box(x,68,0,6,7,105,wood);
-        box(x,68,103,6,7,2,edge);
-        box(x,68,0,6,7,4,end);
+    // Vented end panel, tubular uprights and upper guard.
+    box(201,24,1,7,50,102,enamel);
+    for (int z=37; z<100; z+=55)
+        for (int j=0; j<3; ++j)
+            rod(project(209,37,z-j*5),project(209,63,z-j*5),2.7,0x3e5970);
+    for (int x=60; x<=205; x+=145) {
+        bunk_tube(project(x,26,106),project(x,73,106),5,enamel);
+        bunk_tube(project(x,73,106),project(x,73,1),7,enamel);
+        box(x-5,68,0,10,10,4,0x43566c);
     }
-    box(57,28,92,6,41,5,wood);
-    box(202,28,92,6,41,5,wood);
-    box(106,69,78,4,5,22,wood);
-    box(153,69,78,4,5,22,wood);
-    box(105,68,97,54,7,5,edge);
-    for (int x=172; x<=196; x+=24) {
-        rod(project(x,92,1),project(x,72,100),6.5,end);
-        rod(project(x-1,92,2),project(x-1,72,99),2.8,edge);
-    }
-    for (int i=0; i<5; ++i) {
-        int z=12+16*i;
-        double y=92-.2*z;
-        box(172,y-2,z,24,5,5,edge);
+    for (int x=66; x<=154; x+=44)
+        bunk_tube(project(x,76,78),project(x,76,105),3,enamel);
+    bunk_tube(project(60,76,105),project(154,76,105),4,enamel);
+    box(62,76,76,93,2,16,0x35638a);
+
+    for (int x=169; x<=196; x+=27)
+        bunk_tube(project(x,90,2),project(x,74,101),4.5,steel);
+    for (int z=12; z<88; z+=16) {
+        double y=90-.16*z;
+        bunk_tube(project(169,y,z),project(196,y,z),3.5,steel);
     }
 }
 // @relation(RF-SW-BUNK-ART, scope=range_end)

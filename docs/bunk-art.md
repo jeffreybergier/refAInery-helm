@@ -2,8 +2,10 @@
 
 BUNK uses the fourth room in HELM's shared procedural SDL atlas. Its furniture
 uses the same projection, light-facing surfaces, and floor as MESS, FLOOR,
-and REC. The bunk has two contrasting quilts and pale pillows, an open upper
-rail, and a ladder that leans onto the deck. Cleanroom mirrors the projection
+and REC. The shipboard bunk has an enameled steel frame, a vented end panel,
+under-berth lockers, and a tubular ladder. A blue guard sits below the open
+upper rail. Both berths have pale pillows and contrasting quilts.
+Cleanroom mirrors the projection
 and uses cooler upholstery and a lighter wall; neither theme loads an image.
 
 ## Offline render check and comparison captures
@@ -25,7 +27,7 @@ done
 
 The fixture uses the real Home draw path at the default **360 × 640** and at
 **320 × 320**, the logical short-edge floor. These render the tile at
-**205 × 130** and **90 × 57** respectively with the four-card layout. The
+**196 × 125** and **86 × 54** respectively with the four-card layout. The
 fixture takes a settled, 1× software frame in each theme with no hover,
 navigation, or wall-clock animation. The check rejects an empty or REC
 fallback fourth tile and looks for both separated quilt colors after the

@@ -5,6 +5,15 @@
 #include "noc_platform.h"
 #include "destination.h"
 typedef struct RFMediaWorker RFMediaWorker;
+typedef enum { RF_STORAGE_REFRESH, RF_STORAGE_NEWS, RF_STORAGE_AUDIO, RF_STORAGE_VIDEO,
+  RF_STORAGE_REC_NEWS, RF_STORAGE_REC_AUDIO, RF_STORAGE_REC_VIDEO, RF_STORAGE_COUNT } RFStorageCategory;
+typedef struct {
+  uint64_t bytes[RF_STORAGE_COUNT];
+  char basis[RF_STORAGE_COUNT][65];
+  int pending,local,remote;
+  RFMediaResult result;
+} RFStorageReport;
+RFMediaResult rf_media_worker_storage(RFMediaWorker *,RFStorageCategory,const RFStorageReport *confirmed);
 typedef enum { RF_MEDIA_CONNECTING, RF_MEDIA_CURRENT, RF_MEDIA_STALE_REMOTE,
                RF_MEDIA_REC_UNAVAILABLE } RFMediaConnection;
 typedef struct {
@@ -14,6 +23,7 @@ typedef struct {
   int catalog_ready; /* projection schema and cached access have both been loaded */
   int device_ready; /* worker has revalidated the local index this foreground */
   RFMediaUsage usage;
+  RFStorageReport storage;
   RFMediaResult error, device_error;
   int64_t catalog_success;
   int queued, failed, paused;

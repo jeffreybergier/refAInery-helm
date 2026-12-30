@@ -8,7 +8,7 @@
  * controls and session observations; preparing rows is a committed read. */
 enum { MEDIA_PAGE=12, MEDIA_LINES=36, VIDEO_WINDOW=40, MEDIA_SYNC_ROW=MEDIA_PAGE+1,
   MEDIA_REC_JOB_ROW, MEDIA_DEVICE_JOB_ROW };
-typedef enum { MV_INFO, MV_ROUTE, MV_TABLE, MV_ROW, MV_FIRST, MV_MORE, MV_ACTION,
+typedef enum { MV_INFO, MV_ROUTE, MV_PURGE, MV_ROW, MV_FIRST, MV_MORE, MV_ACTION,
   MV_PLAY, MV_RESUME, MV_QUEUE, MV_JOB } RFMediaLineKind;
 typedef struct {
   RFMediaLineKind kind;
@@ -29,6 +29,9 @@ typedef struct RFMediaPane {
     };
   };
   RFMediaLine lines[MEDIA_LINES];
+  int badges[3],removing;
+  RFStorageReport shown,confirmed;
+  Uint32 storage_at;
   size_t count;
   const char *empty_message;
   int n, valid, object, armed, empty_playlist;
@@ -37,6 +40,7 @@ typedef struct RFMediaPane {
 } RFMediaPane;
 
 static void player_present(App *app);
+static RFMediaSessionView player_view(App *app);
 static int go(App *,int);
 static void select_screen(App *);
 static void rec_invalidate(App *);
@@ -79,15 +83,11 @@ static const char *media_catalog_message(const App *app)
 }
 
 // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
-static const struct { RFDestination route; const char *title; } media_menu[]={
-  {LINK_REC_NEWS,"News"}, {LINK_REC_PODCASTS,"Podcasts"}, {LINK_REC_YOUTUBE,"YouTube"},
-  {LINK_REC_DOWNLOADS,"Downloads"}, {LINK_REC_HISTORY,"History"}, {LINK_REC_NOW,"Now Playing"}
+static const struct { RFDestination route; const char *title; RFIcon icon; } media_menu[]={
+  {LINK_REC_NEWS,"News",RF_ICON_NEWS}, {LINK_REC_PODCASTS,"Podcasts",RF_ICON_PODCAST},
+  {LINK_REC_YOUTUBE,"YouTube",RF_ICON_YOUTUBE}, {LINK_REC_DOWNLOADS,"Storage",RF_ICON_DRIVE}
 };
 // @relation(RF-SW-HELM-POD-001, scope=range_end)
-static const struct { RFMediaTable table; const char *title; } media_downloads[]={
-  {RF_MEDIA_REC_JOBS,"REC jobs"}, {RF_MEDIA_DEVICE_JOBS,"This Device jobs"},
-  {RF_MEDIA_REC_COPIES,"On REC"}, {RF_MEDIA_DEVICE_COPIES,"On This Device"}
-};
 static const char *const media_actions[]={
   [RF_MEDIA_ACQUIRE]="Download on REC",
   [RF_MEDIA_ACQUIRE_PLAYLIST]="Download confirmed playlist on REC", [RF_MEDIA_DEVICE_DOWNLOAD]="Download to This Device",
@@ -576,6 +576,8 @@ static void media_show_item(App *app,RFMediaPane *v)
 static void media_play(App *,RFMediaPane *,RFMediaLine,const RFMediaKey *);
 #include "playlist_view.h"
 
+#include "rec_storage_view.h"
+
 static void media_prepare(App *app)
 {
   Pane *p=app->pane;
@@ -586,19 +588,31 @@ static void media_prepare(App *app)
   }
   if (!v) { p->count=0; p->notice="Media view unavailable"; return; }
   if (p->media_route==LINK_REC_PLAYLIST) { video_prepare(app,p,v); return; }
+  if (p->media_route==LINK_REC && !p->down && (!p->rec.valid || p->rec.revision!=app->sync.rec_revision)) {
+    RFStore *db=&app->store;
+    if (sqlite3_exec(db->db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK) {
+      p->rec.valid=rec_snapshot_read(db,&p->rec.snapshot);
+      v->badges[0]=rec_count(db,"unread");
+      v->badges[1]=rec_collection_count(db,"up-next",1);
+      if (rf_store_commit(db)!=SQLITE_OK) { rf_store_rollback(db); p->rec.valid=0; }
+      p->rec.revision=app->sync.rec_revision;
+    }
+  }
+  if (p->media_route==LINK_REC_DOWNLOADS && v->table==RF_MEDIA_ITEMS && app->media_worker &&
+      app->media_status.catalog_ready && !app->media_status.storage.pending && !p->rec.confirm &&
+      (!v->storage_at || SDL_TICKS_PASSED(SDL_GetTicks(),v->storage_at))) {
+    if (rf_media_worker_storage(app->media_worker,RF_STORAGE_REFRESH,NULL)==RF_MEDIA_PENDING)
+      v->storage_at=SDL_GetTicks()+15000u;
+  }
   if ((!v->valid || v->revision!=app->media_status.revision) && !p->down) {
     v->valid=1; v->revision=app->media_status.revision;
     v->n=0;
     v->empty_playlist=0;
     if (p->media_route==LINK_REC) {
+      v->badges[2]=media_local_ready(app) ? rf_media_store_playable_count(app->media_store) : 0;
       for (size_t i=0;i<SDL_arraysize(media_menu);i++) media_line(v,MV_ROUTE,media_menu[i].route,-1,media_menu[i].title,NULL);
     } else if (p->media_route==LINK_REC_DOWNLOADS && v->table==RF_MEDIA_ITEMS) {
-      char usage[160];
-      snprintf(usage,sizeof usage,"%" PRIu64 " B saved · %" PRIu64 " B partial",
-        app->media_status.usage.committed,app->media_status.usage.partial);
-      media_info(v,"This Device storage",app->media_worker ? usage : "Usage unavailable");
-      for (size_t i=0;i<SDL_arraysize(media_downloads);i++)
-        media_line(v,MV_TABLE,media_downloads[i].table,-1,media_downloads[i].title,NULL);
+      storage_rows(app,v);
     } else {
       if (app->media_store && (app->media_status.access==RF_ACCESS_REJECTED ||
           (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT)))
@@ -636,11 +650,32 @@ static void media_draw(App *app,Pane *p,int row,int x,int y,int width,RFState st
   const RFMediaLine *line=&v->lines[row];
   SDL_Rect box={x,y,width,RF_CELL_HEIGHT};
   RFCell cell={.style=line->sub[0] ? RF_CELL_SUBTITLE : RF_CELL_STANDARD,.title=line->title,.subtitle=line->sub,
-    .accessory=line->kind!=MV_INFO ? CELL_DISCLOSE : 0};
+    .accessory=line->kind==MV_ROUTE || line->kind==MV_ROW || line->kind==MV_JOB || line->kind==MV_PURGE ? CELL_DISCLOSE : 0};
+  char badge[32];
+  if (p->media_route==LINK_REC && (size_t)row<SDL_arraysize(media_menu)) {
+    cell.image=CELL_SYMBOL;
+    cell.icon=media_menu[row].icon;
+    cell.emphasized=1;
+    cell.divider=line->value==LINK_REC_DOWNLOADS;
+    const Pane *child=cell_destination(app,p);
+    cell.selected=child && child->media_route==(RFDestination)line->value;
+    if ((size_t)row<SDL_arraysize(v->badges) && v->badges[row]>0) {
+      snprintf(badge,sizeof badge,"%d",v->badges[row]);
+      cell.value=badge;
+    }
+  } else if (p->media_route==LINK_REC_DOWNLOADS && v->table==RF_MEDIA_ITEMS && row<8) {
+    cell.style=RF_CELL_STANDARD;
+    cell.value=line->sub;
+    cell.subtitle=NULL;
+    if (row%4) { cell.image=CELL_SYMBOL; cell.icon=media_menu[row%4-1].icon; }
+    else { cell.emphasized=1; cell.divider=row>0; }
+  }
   if (line->source>=0 && (line->kind==MV_INFO || line->kind==MV_ROW)) {
     const RFMediaRow *r=&v->rows[line->source];
     cell.image=CELL_SYMBOL;
-    cell.icon=RF_ICON_FOLDER;
+    cell.icon=v->table!=RF_MEDIA_PLAYLISTS ? RF_ICON_FOLDER :
+      r->playlist_kind==RF_MEDIA_PLAYLIST_WATCH_LATER ? RF_ICON_CLOCK :
+      r->playlist_kind==RF_MEDIA_PLAYLIST_LIKED ? RF_ICON_LIKE : RF_ICON_LIST;
     const Pane *child=cell_destination(app,p);
     if (child && child->media) {
       const RFMediaPane *selected=child->media;
@@ -796,7 +831,11 @@ static void media_activate(App *app,int id)
       (void)media_open(app,(RFDestination)line.value,row ? &row->entry.label.item : NULL,
         line.value==LINK_REC_YOUTUBE ? RF_MEDIA_PLAYLISTS : line.value==LINK_REC_HISTORY ? RF_MEDIA_HISTORY : RF_MEDIA_ITEMS,NULL,NULL);
       break;
-    case MV_TABLE: (void)media_open(app,LINK_REC_DOWNLOADS,NULL,(RFMediaTable)line.value,NULL,NULL); break;
+    case MV_PURGE:
+      v->confirmed=v->shown;
+      p->rec.confirm=line.value;
+      app->dirty=1;
+      break;
     case MV_JOB:
       if (row) (void)media_open(app,LINK_REC_DOWNLOADS,&row->key,(RFMediaTable)line.value,NULL,NULL);
       break;
@@ -976,7 +1015,7 @@ static void media_poll(App *app,Uint32 now)
       } else if (app->youtube_ticket==outcome.ticket) {
         app->youtube_ticket=0;
         app->youtube_notice=outcome.result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(outcome.result);
-      } else media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Downloads or REC status for progress" : media_error(outcome.result));
+      } else media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Sync Status for progress" : media_error(outcome.result));
       media_invalidate(app);
     }
     if (!app->background) media_art_take(app);

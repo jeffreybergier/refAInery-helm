@@ -19,13 +19,20 @@ static int rec_can_mark(const App *a,const Pane *p,int bulk)
   if (p->rec.podcast && (a->sync.rec_absent || podcast_rejected(a))) return 0;
 #endif
   return a->networked && a->sync.rec.state!=RF_UNAUTHORIZED &&
-    (bulk ? p->workspace==REC_ITEMS && rf_rec_id(p->thread) && *p->rec.snapshot.cursor && p->count :
+    (bulk ? p->workspace==REC_ITEMS && *p->rec.snapshot.cursor && p->count && !a->sync.rec_absent :
       p->workspace==REC_READER && (p->rec.podcast ? p->rec.present : p->rec.loaded));
 }
 static void rec_mark(App *app,Pane *p,int seen,int bulk)
 {
   if (!rec_can_mark(app,p,bulk)) return;
-  if (!rf_rec_queue(&app->store,p->thread,seen,bulk ? p->rec.snapshot.cursor : NULL)) {
+  const char *scope=p->thread;
+  if (bulk && !rf_rec_id(scope)) {
+    if (!strcmp(scope,"in-progress")) scope="podcast-progress";
+    else if (!strcmp(scope,"all") || !strcmp(scope,"up-next") || !strcmp(scope,"unread"))
+      scope=p->rec.podcast ? "podcast-all" : "news-all";
+    else return;
+  }
+  if (!rf_rec_queue(&app->store,scope,seen,bulk ? p->rec.snapshot.cursor : NULL)) {
     p->notice=bulk ? "List changed · Check it and retry" : p->rec.podcast ?
       "Could not queue played state" : "Could not queue reading state";
     rec_invalidate(app); return;
@@ -158,7 +165,7 @@ static void rec_refresh_collection(App *app)
     int pos=rec_collection_position(&app->store,p->thread,v->rows[slot].id,v->podcast);
     if (pos>=0) p->lv.pos+=(pos-first)*(double)RF_CELL_HEIGHT;
   }
-  p->count=rec_collection_count(&app->store,p->thread,v->podcast);
+  p->count=rec_list_summary(&app->store,p->thread,v->podcast,&v->unread_count);
   /* A publication can remove even the anchor and put the requested
    * position past the new end. Settle to the new extent before filling. */
   double max=fmax(0.,(double)p->count*RF_CELL_HEIGHT-list_height(app));
@@ -183,7 +190,7 @@ static void rec_prepare(App *app)
   RFRecView *v=&p->rec;
   int reader=p->workspace==REC_READER;
   unsigned revision=app->sync.rec_revision+(reader ? app->sync.rec_body_revision : 0);
-  int moving=!reader && p->workspace!=REC_POD_SETTINGS && rec_page_motion(app);
+  int moving=!reader && rec_page_motion(app);
   if (!moving && (!v->valid || (!p->down && (v->revision!=revision ||
       (reader && v->loaded && v->document.width!=app->width))))) {
     v->valid=1; v->revision=revision;
@@ -191,13 +198,6 @@ static void rec_prepare(App *app)
       rec_snapshot_read(&app->store,&v->snapshot);
       rec_reader(app,p);
     }
-#ifdef RF_HELM_MEDIA
-    else if (p->workspace==REC_POD_SETTINGS) {
-      rec_snapshot_read(&app->store,&v->snapshot);
-      rec_podcast_settings(&app->store,&v->settings);
-      p->count=POD_SETTINGS_ROWS;
-    }
-#endif
     else rec_refresh_collection(app);
     app->dirty=1;
   }
@@ -212,7 +212,7 @@ static void rec_prepare(App *app)
     for (int i=rf_md_first(d,(int)visible.first-header-6);i<d->count && d->runs[i].row<(int)visible.end-header;i++)
       if (d->runs[i].image)
         d->runs[i].texture=1+rec_cached_picture(app,p,d->runs[i].url,1);
-  } else if (p->workspace!=REC_POD_SETTINGS) {
+  } else {
     int prefetched=prefetch_page(app,visible,v->podcast ? 2 : 1);
     if (!moving && v->motion_check && prefetched>=0) {
       /* A commit after the last moving handoff may have produced no wake.
@@ -245,7 +245,8 @@ static int rec_view_matches(const Pane *p,const RFRecSnapshot *current)
 {
   const RFRecView *v=&p->rec;
   const RFRecSnapshot *old=&v->snapshot;
-  if (p->workspace==REC_POD_SETTINGS) return old->valid && old->settings==current->settings;
+  if (p->workspace==REC_MEDIA) return rec_same_catalog(old,current) && old->news==current->news &&
+    old->podcast_active==current->podcast_active;
   if (p->workspace==REC_READER)
     return rec_same_catalog(old,current) && (v->podcast ?
       old->podcast==current->podcast && old->files==current->files : old->news==current->news);
@@ -262,7 +263,7 @@ static void rec_poll_ui(App *a)
   unsigned visible=0;
   for (int i=LIST;i<=a->leaf;++i) {
     const Pane *p=&a->panes[i];
-    if (p->module!=RF_REC || p->workspace==REC_MEDIA || !p->rec.valid) continue;
+    if (p->module!=RF_REC || !p->rec.valid) continue;
     if (!a->multi && i!=a->leaf) continue;
     if (a->multi && (pane_x(a,i)+a->width<=0 || pane_x(a,i)>=a->viewport_w)) continue;
     if (p->down || p->lv.fling || p->lv.bar) return;
@@ -287,7 +288,6 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
 {
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_draw(a,p,row,x,y,width,state); return; }
-  if (p->workspace==REC_POD_SETTINGS) { podcast_settings_draw(a,&p->rec.settings,row,x,y,width,state); return; }
 #endif
   RFRecView *v=&p->rec;
   if (p->workspace!=REC_READER) {
@@ -300,21 +300,18 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
     char count[32];
     if (p->workspace==REC_SOURCES) {
       static const RFIcon icons[]={
-        [REC_ALL]=RF_ICON_NEWS, [REC_UNREAD]=RF_ICON_DOT, [REC_HISTORY]=RF_ICON_CLOCK,
-        [REC_FOLDER]=RF_ICON_FOLDER, [REC_FEED]=RF_ICON_RSS, [REC_UP_NEXT]=RF_ICON_NEXT,
-        [REC_PROGRESS]=RF_ICON_CLOCK, [REC_DOWNLOADED]=RF_ICON_DOWNLOAD, [REC_PLAYED]=RF_ICON_CHECK,
-        [REC_SETTINGS]=RF_ICON_GEAR
+        [REC_ALL]=RF_ICON_LIST, [REC_UNREAD]=RF_ICON_DOT,
+        [REC_UP_NEXT]=RF_ICON_STEP, [REC_PROGRESS]=RF_ICON_CLOCK
       };
       snprintf(count,sizeof count,"%d",r->unread);
-      cell.value=r->role==REC_SETTINGS ? NULL : count;
+      cell.value=r->role!=REC_ALL && r->unread ? count : NULL;
       cell.style=*r->sub ? RF_CELL_SUBTITLE : RF_CELL_STANDARD;
       cell.subtitle_tone=CELL_ALERT;
-      cell.image=CELL_SYMBOL;
-      cell.icon=icons[r->role];
-      if (v->podcast && r->role==REC_FEED) cell.icon=RF_ICON_PODCAST;
-      if (v->podcast && r->role==REC_ALL) cell.icon=RF_ICON_LIST;
+      if (r->role!=REC_FOLDER && r->role!=REC_FEED) {
+        cell.image=CELL_SYMBOL;
+        cell.icon=icons[r->role];
+      }
       cell.emphasized=r->role!=REC_FEED;
-      cell.muted_icon=!cell.emphasized;
       cell.divider=r->divider;
     } else {
       cell.image=CELL_MARKER;
@@ -401,7 +398,7 @@ static void rec_controls(App *a,RFControls *pass)
 {
   Pane *p=a->pane;
   int reader=p->workspace==REC_READER;
-  int bulk=p->workspace==REC_ITEMS && rf_rec_id(p->thread);
+  int bulk=p->workspace==REC_ITEMS;
   SDL_Rect box=toolbar_box(a);
   if (!reader && !bulk) return;
   if (reader) {
@@ -417,11 +414,19 @@ static void rec_controls(App *a,RFControls *pass)
       .icon_label="Original",.trailing_icon=RF_ICON_NORTH_EAST});
     box.x+=box.w+8;
   }
-  const char *state=p->rec.podcast ?
-    (bulk ? "Mark All Played" : p->rec.seen ? "Mark Unplayed" : "Mark Played") :
-    (bulk ? "Mark all read" : p->rec.seen ? "Mark unread" : "Mark read");
-  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,
-    .frame=box,.disabled=!rec_can_mark(a,p,bulk)});
+  int enabled=rec_can_mark(a,p,bulk);
+  if (bulk) {
+    box.w=(box.w-8)/2;
+    rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=p->rec.podcast ? "Mark All Played" : "Mark All Read",
+      .frame=box,.disabled=!enabled || !p->rec.unread_count});
+    box.x+=box.w+8;
+    rf_control(pass,(RFControl){.id=ELEM_REC_UNREAD,.title=p->rec.podcast ? "Mark All Unplayed" : "Mark All Unread",
+      .frame=box,.disabled=!enabled || p->count<=p->rec.unread_count});
+    return;
+  }
+  const char *state=p->rec.podcast ? (p->rec.seen ? "Mark Unplayed" : "Mark Played") :
+    (p->rec.seen ? "Mark unread" : "Mark read");
+  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,.frame=box,.disabled=!enabled});
 }
 static int rec_open(App *a,const char *id,const char *name,int article,int from_list)
 {
@@ -430,7 +435,6 @@ static int rec_open(App *a,const char *id,const char *name,int article,int from_
   if (strlen(id)>64 || !go(a,depth_of(a,a->pane)+1)) return 0;
   Pane *p=a->pane;
   p->workspace=article ? REC_READER : REC_ITEMS;
-  if (podcast && !article && !strcmp(id,"settings")) p->workspace=REC_POD_SETTINGS;
   p->rec.podcast=podcast;
   p->rec.automatic=article && from_list && !podcast;
   if (article && from_list && podcast)
@@ -491,12 +495,32 @@ static int rec_authorize_document(App *a,Pane *p)
   return 0;
 }
 
+#ifdef RF_HELM_MEDIA
+static void rec_confirm_action(App *a,int id)
+{
+  Pane *p=a->pane;
+  int choice=p->rec.confirm;
+  p->rec.confirm=0;
+  a->dirty=1;
+  if (id!=ELEM_VIDEO_CONFIRM) return;
+  if (p->workspace==REC_MEDIA) { storage_confirm(a,p,choice); return; }
+  RFRecSnapshot current;
+  const RFRecSnapshot *shown=&p->rec.confirmed;
+  if (!rec_can_mark(a,p,1) || !rec_snapshot_read(&a->store,&current) ||
+      !rec_same_catalog(shown,&current) || shown->news!=current.news || shown->podcast!=current.podcast) {
+    p->notice="List changed · Check it and retry";
+    rec_invalidate(a);
+    return;
+  }
+  rec_mark(a,p,choice==ELEM_REC_READ,1);
+}
+#endif
+
 static void rec_activate(App *a,int id)
 {
   Pane *p=a->pane;
 #ifdef RF_HELM_MEDIA
   if (p->workspace==REC_MEDIA) { media_activate(a,id); return; }
-  if (p->workspace==REC_POD_SETTINGS) { podcast_settings_action(a,p,id-ELEM_ROWS); return; }
 #endif
   if (a->networked && rec_page_motion(a)) return;
 #ifdef RF_HELM_MEDIA
@@ -506,9 +530,22 @@ static void rec_activate(App *a,int id)
   }
 #endif
   RFRecView *v=&p->rec;
-  if (id==ELEM_REC_READ) {
+  if (id==ELEM_REC_READ || id==ELEM_REC_UNREAD) {
     int bulk=p->workspace==REC_ITEMS;
-    if (rec_can_mark(a,p,bulk) && rec_authorize_view(a,p)) rec_mark(a,p,bulk || !v->seen,bulk);
+    if (!rec_can_mark(a,p,bulk) || !rec_authorize_view(a,p)) return;
+    if (!bulk) rec_mark(a,p,!v->seen,0);
+    else {
+      int seen=id==ELEM_REC_READ;
+      v->affected=seen ? v->unread_count : p->count-v->unread_count;
+      if (v->affected<=0) return;
+#ifdef RF_HELM_MEDIA
+      v->confirmed=v->snapshot;
+      v->confirm=id;
+      a->dirty=1;
+#else
+      rec_mark(a,p,seen,1);
+#endif
+    }
     return;
   }
   const char *url=id==ELEM_REC_ORIGINAL && rec_authorize_view(a,p) ? v->url : NULL;

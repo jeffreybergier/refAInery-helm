@@ -895,6 +895,14 @@ RFMediaResult rf_media_store_item_job(RFMediaStore *s,RFMediaTable table,const R
  * breaker favors the covering video index over the older seek index, which
  * has to visit the payload table to check item_id for every occurrence. */
 #define VIDEO_COVERING_ORDER "seek,item_id"
+/* One row per validated local item. Playlist membership is neither required
+ * nor counted; an item may occur more than once across multiple lists. */
+int rf_media_store_playable_count(RFMediaStore *s)
+{
+  int count=0;
+  return s && read_int(s,"SELECT count(*) FROM " ROWS " WHERE kind=6 AND playable=1",&count)==SQLITE_OK ? count : 0;
+}
+
 RFMediaResult rf_media_store_video_count(RFMediaStore *s,const RFMediaKey *playlist,int *total)
 {
   if (!s || !valid_key(playlist,1) || !total) return RF_MEDIA_INVALID;

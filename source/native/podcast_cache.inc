@@ -17,7 +17,7 @@ typedef struct {
   int changed, schema, indexed, verify;
   uint32_t meter_at,sweep_at,verify_at;
   int64_t available;
-  int wifi,allow_other;
+  int wifi;
 } PodCache;
 
 static RFMediaResult pod_erase(RFMediaDisk *disk,const PodFile *f)
@@ -70,7 +70,7 @@ static int pod_can_transfer(const PodCache *cache,const PodFile *f,const PodEpis
   if (!pod_live(cache,f,p,now)) return 0;
   if (f->mode==POD_PLAY) return pod_pinned(&cache->pin,f);
   if (f->mode==POD_DOWNLOAD) return pod_retained(p,now);
-  return p->eligible && (cache->wifi==1 || cache->allow_other);
+  return p->eligible;
 }
 
 static void pod_reset(PodFile *f)
@@ -136,12 +136,6 @@ static int pod_refresh(PodCache *cache,RFMediaLane *lane,PodFile *f)
   PodEpisode p={0}; PodPin pin={0};
   if (lane->cancelled(lane->context) || pod_episode(db,f->id,&p)!=1 || !pod_pin_read(db,&pin)) return 0;
   cache->pin=pin;
-  if (f->mode==POD_AUTO) {
-    sqlite3_stmt *s=pod_query(db,"SELECT allow_other FROM podcast_settings WHERE singleton=1",NULL);
-    if (s && sqlite3_step(s)==SQLITE_ROW) cache->allow_other=sqlite3_column_int(s,0);
-    sqlite3_finalize(s);
-    cache->wifi=rf_podcast_wifi();
-  }
   int64_t now=pod_now();
   if (!pod_can_transfer(cache,f,&p,now)) return 0;
   if (f->mode==POD_PLAY && !pod_retained(&p,now)) f->temporary=1;
@@ -310,7 +304,7 @@ static int pod_next(PodCache *cache,RFStore *db,int64_t now,PodFile *f,PodEpisod
     " ((f.mode=2 AND f.id=?1) OR (f.mode=1 AND h.active=1 AND (" POD_ELIGIBLE " OR p.expires>?2)))"
     " ORDER BY f.mode DESC,f.id LIMIT 1",cache->pin.id);
   if (!pod_candidate(s,2,now,id)) {
-    if ((cache->wifi!=1 && !cache->allow_other) || cache->available<POD_RESERVE) return 0;
+    if (cache->available<POD_RESERVE) return 0;
     s=pod_query(db,"SELECT p.id" POD_META "LEFT JOIN podcast_files f ON f.id=p.id "
       "WHERE p.stage=0 AND p.eligible=1 AND i.read=0 AND h.active=1 AND length(p.ref)=64 AND"
       " (f.id IS NULL OR (f.ref=p.ref AND f.mode=0 AND f.state IN ('pending','failed') AND f.retry>=0 AND (f.retry<=?1 OR f.retry>?1+60000)))"
@@ -346,7 +340,8 @@ static int pod_stream(PodCache *cache,RFMediaLane *lane,PodFile *f,uint64_t tota
 static void pod_step(PodCache *cache,RFMediaLane *lane,PodFile *f,int64_t now,int *rejected)
 {
   RFStore *db=&lane->db;
-  int use_play=f->mode==POD_PLAY;
+  int use_play=f->mode==POD_PLAY || (f->mode==POD_DOWNLOAD && *cache->session.token &&
+    !strcmp(f->id,cache->session.id) && !strcmp(f->ref,cache->session.ref));
   if (pod_has_copy(f) && (strcmp(cache->checked_id,f->id) || strcmp(cache->checked_version,f->version) ||
       cache->checked_at!=f->received) && !pod_stat(cache,lane,f,now)) return;
   if (pod_complete(f)) return;
@@ -356,13 +351,19 @@ static void pod_step(PodCache *cache,RFMediaLane *lane,PodFile *f,int64_t now,in
   if (lane->cancelled(lane->context)) return;
   PodChunk *chunk=malloc(sizeof *chunk);
   if (!chunk) { pod_mark(cache,db,f,RF_MEDIA_NOMEM,now); return; }
-  if (use_play && !*cache->session.token) {
-    uuid(cache->session.token);
-    strcpy(cache->session.id,f->id); strcpy(cache->session.ref,f->ref);
+  RFMediaResult r=RF_MEDIA_MISSING;
+  if (!use_play) r=pod_chunk(lane,f->id,f->ref,f->version,f->received,NULL,chunk,rejected);
+  /* GET cannot refill a purged server cache. Only an explicit Download or
+   * Play may start a pinned transfer; automatic acquisition stays GET-only. */
+  if (use_play || (r==RF_MEDIA_MISSING && f->mode==POD_DOWNLOAD && !*cache->session.token && pod_refresh(cache,lane,f))) {
+    if (!*cache->session.token) {
+      uuid(cache->session.token);
+      strcpy(cache->session.id,f->id); strcpy(cache->session.ref,f->ref);
+    }
+    r=pod_chunk(lane,f->id,f->ref,f->version,f->received,&cache->session,chunk,rejected);
   }
-  RFMediaResult r=pod_chunk(lane,f->id,f->ref,f->version,f->received,use_play ? &cache->session : NULL,chunk,rejected);
-  /* A reply is not authority to publish. Re-read the staged-out committed
-   * view, device network policy and originating pin before touching bytes. */
+  /* A reply is not authority to publish. Recheck eligibility and any
+   * originating playback pin before touching bytes. */
   now=pod_now();
   if (!pod_refresh(cache,lane,f)) goto done;
   if (r==RF_MEDIA_OK && f->bytes && (f->bytes!=chunk->total || strcmp(f->mime,chunk->mime))) r=RF_MEDIA_STALE;
@@ -438,17 +439,13 @@ static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network
     pod_meter(cache,lane);
     cache->meter_at=ticks+1000u;
   }
-  sqlite3_stmt *s=pod_query(db,"SELECT allow_other FROM podcast_settings WHERE singleton=1",NULL);
-  if (!s || sqlite3_step(s)!=SQLITE_ROW) { sqlite3_finalize(s); return cache->changed; }
-  cache->allow_other=sqlite3_column_int(s,0);
-  sqlite3_finalize(s);
   /* REC audio can be configured independently of video. With no catalog
    * snapshot the authenticated podcast endpoint still decides admission. */
   if (lane->access==RF_ACCESS_REJECTED) cache->session=(PodSession){0};
   else if (foreground && network_turn) {
     PodFile f={0}; PodEpisode p={0};
     int have=pod_next(cache,db,now,&f,&p);
-    if (*cache->session.token && (!have || f.mode!=POD_PLAY || strcmp(f.id,cache->session.id) ||
+    if (*cache->session.token && (!have || f.mode==POD_AUTO || strcmp(f.id,cache->session.id) ||
         strcmp(f.ref,cache->session.ref))) {
       /* Preserve a pin while that episode waits for REC/backoff. Release once
        * complete, cancelled or obsolete; REC also expires abandoned sessions. */

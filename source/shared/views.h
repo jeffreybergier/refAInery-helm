@@ -89,8 +89,8 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
     if (v->module==RF_BUNK) heading=bunk_heading(&column->bunk);
 #endif
     if (v->module==RF_REC) {
-      if (column->workspace==REC_SOURCES && column->rec.podcast) heading="Podcasts";
-      else if (column->workspace!=REC_SOURCES) heading=column->workspace==REC_READER ?
+      if (column->workspace==REC_SOURCES) heading=column->rec.podcast ? "Podcasts" : "News";
+      else heading=column->workspace==REC_READER ?
         (column->rec.podcast ? "Episode notes" : "Article") : column->title;
     }
     if (v->screen == LIST && v->module == RF_MESS) {

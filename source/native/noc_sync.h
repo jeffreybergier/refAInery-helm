@@ -23,7 +23,7 @@ int rf_rec_step(const RFNoc *noc, RFStore *db, int catalog, const char *selected
 int rf_rec_queue(RFStore *db, const char *id, int read, const char *scope_cursor);
 /* Internal to the REC sync/outbox. The caller owns the write transaction. */
 int rf_rec_retire(RFStore *db);
-int rf_rec_mark_scope(RFStore *db,const char *scope,const char *op);
+int rf_rec_mark_scope(RFStore *db,const char *scope,const char *op,int seen);
 int rf_rec_reject_read(RFStore *db,const char *op);
 int rf_rec_podcast_order(RFStore *db);
 int rf_rec_cursor_valid(const char *cursor,int continuation);

@@ -10,8 +10,9 @@ static int rec_overlay(RFStore *db,const RFSend *send)
 {
   if (send->text[1]) {
     char saved[RF_CURSOR_SIZE];
-    return rf_store_cursor_get(db,RF_REC,saved)==SQLITE_OK && !strcmp(saved,send->text) &&
-      rf_rec_mark_scope(db,send->thread,send->operation);
+    int unread=send->text[0]=='!'; /* Legacy bare cursors are always mark-read. */
+    return rf_store_cursor_get(db,RF_REC,saved)==SQLITE_OK && !strcmp(saved,send->text+unread) &&
+      rf_rec_mark_scope(db,send->thread,send->operation,!unread);
   }
   const char *query="INSERT INTO rec_pending SELECT id,?1,?2,NULL FROM rec_visible WHERE id=?3";
   sqlite3_stmt *s=NULL;

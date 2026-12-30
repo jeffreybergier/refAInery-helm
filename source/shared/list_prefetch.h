@@ -17,7 +17,7 @@ struct RFListLoader {
   RFStore store;
   enum { PAGE_IDLE, PAGE_REQUESTED, PAGE_READY } state;
   int stop,first,n,articles,limit;
-  int rebuild,count;
+  int rebuild,count,unread_count;
   const char *status;
   unsigned generation;
   char scope[RF_ID_SIZE];
@@ -40,7 +40,7 @@ static int load_rec_page(RFListLoader *l)
     if (l->rebuild) {
       /* Rank and count may both have changed. The old seek anchor is not
        * valid; fill one offset window from this same committed version. */
-      l->count=rec_collection_count(db,l->scope,podcast);
+      l->count=rec_list_summary(db,l->scope,podcast,&l->unread_count);
       if (l->count>=0 && sqlite3_errcode(db->db)==SQLITE_OK) {
         l->first=SDL_min(l->first,SDL_max(0,l->count-WIN_ROWS));
         l->limit=SDL_min(WIN_ROWS,l->count-l->first);
@@ -155,6 +155,7 @@ static int take_rec_rebuild(App *a,const RFListLoader *l)
   p->lv.pos=pos;
   p->count=l->count;
   p->generation=++a->next_generation;
+  if (l->rebuild) p->rec.unread_count=l->unread_count;
   p->rec.snapshot=l->snapshot;
   p->rec.pending=rec_snapshot_pending(&l->snapshot,l->articles==2);
   p->rec.first=l->first;

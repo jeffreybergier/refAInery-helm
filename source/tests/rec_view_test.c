@@ -67,9 +67,9 @@ static int count_edge(App *a,int row,int divider)
   rec_draw(a,a->pane,row,0,0,360,RF_STATE_NORMAL);
   Uint32 pixels[60][360];
   assert(!SDL_RenderReadPixels(a->renderer,&rect,SDL_PIXELFORMAT_ARGB8888,pixels,sizeof pixels[0]));
-  /* Ordinary separators start at the title; only the section divider spans the icon slot. */
+  /* Plain subscription titles and their separators start at the left inset. */
   assert(pixels[0][90]!=pixels[0][0]);
-  assert((pixels[0][34]!=pixels[0][0])==divider);
+  assert((pixels[0][34]!=pixels[0][0])==(row>=2));
   assert((pixels[1][90]!=pixels[0][0])==divider);
   for (int x=320;x>=256;--x) for (int y=12;y<48;++y)
     if (pixels[y][x]!=pixels[0][0]) return x;
@@ -84,29 +84,28 @@ static void check_collections(App *a)
     "(0,'inactive','Archived',0,0,0),(0,'b','ALPHA',1,0,0)",NULL,NULL,NULL)==SQLITE_OK);
   rec_invalidate(a); prepare_rows(a);
   RFRecView *v=&a->pane->rec;
-  assert(a->pane->count==10 && v->n==10);
-  const char *ids[]={"all","unread","history","parent",CHILD,"a","b","f",SRC,"z"};
-  for (int i=0;i<10;i++) assert(!strcmp(v->rows[i].id,ids[i]));
-  assert(!*v->rows[5].sub && !*v->rows[3].sub);
-  assert(!strcmp(v->rows[7].sub,"Feed unavailable"));
+  assert(a->pane->count==9 && v->n==9);
+  const char *ids[]={"unread","all","parent",CHILD,"a","b","f",SRC,"z"};
+  for (int i=0;i<9;i++) assert(!strcmp(v->rows[i].id,ids[i]));
+  assert(!*v->rows[4].sub && !*v->rows[2].sub);
+  assert(!strcmp(v->rows[6].sub,"Feed unavailable"));
   rf_ui_begin(&a->ui,a->renderer,a->theme,1,100);
-  int edge=count_edge(a,4,0); /* 5001 unread */
-  assert(edge>300 && a->ui.icons[RF_ICON_FOLDER]);
-  for (int i=0;i<3;++i) assert(count_edge(a,i,0)==edge);
-  assert(a->ui.icons[RF_ICON_NEWS] && a->ui.icons[RF_ICON_DOT] && a->ui.icons[RF_ICON_CLOCK]);
-  rec_window(&a->store,v,"",5,RF_PAGE_MAX);
-  assert(count_edge(a,5,1)==edge); /* 0 unread */
-  assert(count_edge(a,6,0)==edge);
-  rec_window(&a->store,v,"",8,RF_PAGE_MAX);
-  assert(count_edge(a,8,0)==edge && a->ui.icons[RF_ICON_RSS]);
+  int edge=count_edge(a,3,0); /* 5001 unread */
+  assert(edge>300 && count_edge(a,0,0)==edge && count_edge(a,2,1)==edge);
+  assert(count_edge(a,1,0)==-1); /* All has no badge. */
+  assert(a->ui.icons[RF_ICON_LIST] && a->ui.icons[RF_ICON_DOT]);
+  rec_window(&a->store,v,"",4,RF_PAGE_MAX);
+  assert(count_edge(a,4,1)==-1 && count_edge(a,5,0)==-1); /* Hide zeroes. */
+  rec_window(&a->store,v,"",7,RF_PAGE_MAX);
+  assert(count_edge(a,7,0)==edge);
   /* The same roles in a podcast collection must not inherit news artwork. */
   v->podcast=1;
   RFRecRole saved=v->rows[0].role;
-  const RFRecRole roles[]={REC_FEED,REC_ALL,REC_DOWNLOADED,REC_SETTINGS};
-  const RFIcon expected[]={RF_ICON_PODCAST,RF_ICON_LIST,RF_ICON_DOWNLOAD,RF_ICON_GEAR};
+  const RFRecRole roles[]={REC_UP_NEXT,REC_ALL,REC_PROGRESS};
+  const RFIcon expected[]={RF_ICON_STEP,RF_ICON_LIST,RF_ICON_CLOCK};
   for (size_t i=0;i<SDL_arraysize(roles);++i) {
     v->rows[0].role=roles[i];
-    rec_draw(a,a->pane,8,0,0,360,RF_STATE_NORMAL);
+    rec_draw(a,a->pane,7,0,0,360,RF_STATE_NORMAL);
     assert(a->ui.icons[expected[i]]);
   }
   v->rows[0].role=saved;
@@ -263,8 +262,8 @@ static void check_rec_open_work(RFStore *db)
 {
   RFRecRow rows[RF_PAGE_MAX];
   const struct {const char *scope; int podcast,count,unread;} cases[]={
-    {"",1,12,5002}, {"up-next",1,5002,1}, {"unplayed",1,5002,1},
-    {"",0,10,5001}, {"unread",0,5001,1}, {SRC,1,5001,1}, {SRC,0,5001,1}
+    {"",1,7,5002}, {"up-next",1,5002,1}, {"unplayed",1,5002,1},
+    {"",0,9,5001}, {"unread",0,5001,1}, {SRC,1,5001,1}, {SRC,0,5001,1}
   };
   int work[SDL_arraysize(cases)]={0};
   for (size_t i=0;i<SDL_arraysize(cases);++i) {
@@ -337,9 +336,9 @@ static void check_podcasts(App *a)
     "('" EP2 "','old','v','audio/mpeg',100,100,'ready','');",NULL,NULL,NULL));
   assert(rec_collection_count(&a->store,"downloaded",1)==1); /* Obsolete representations are not playable. */
   RFRecRow rows[3];
-  assert(rec_collection_fetch(&a->store,rows,3,"",7,(RFRecSeek){0},1)==3);
-  assert(rows[0].role==REC_SETTINGS && !strcmp(rows[2].title,"Shows / Nested") && rows[2].unread==5002);
-  assert(rec_collection_fetch(&a->store,rows,3,"",10,(RFRecSeek){0},1)==2);
+  assert(rec_collection_fetch(&a->store,rows,3,"",2,(RFRecSeek){0},1)==3);
+  assert(rows[0].role==REC_ALL && !strcmp(rows[0].title,"All") && rows[1].divider && !strcmp(rows[2].title,"Shows / Nested") && rows[2].unread==5002);
+  assert(rec_collection_fetch(&a->store,rows,3,"",5,(RFRecSeek){0},1)==2);
   assert(rows[0].divider && rows[0].role==REC_FEED && !rows[1].divider);
   char path[256];
   assert(rf_media_request_path(path,sizeof path,ITEM,"podart:" AUDIO,-1));
@@ -419,18 +418,26 @@ static void check_podcasts(App *a)
   assert(rec_collection_count(&a->store,"unplayed",1)==5001);
   assert(go(a,HOME)); select_screen(a);
   assert(rf_route_parse("/rec/podcasts/settings",&route));
-  assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
-  assert(a->pane->rec.settings.ready && a->pane->rec.settings.wifi==-1 && a->pane->rec.settings.usage==123);
-  assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/podcasts/settings"));
-  activate_control(a,ELEM_ROWS+POD_SETTINGS_OTHER);
-  prepare_rows(a);
-  assert(a->pane->rec.settings.allow_other==1);
+  assert(navigation_start(a,&route)==1);
+  assert(navigation_url(a->pane,url) && !strcmp(url,"/rec/podcasts"));
   assert(go(a,HOME)); select_screen(a);
   assert(rf_route_parse("/rec/podcasts/feeds/" POD_CHILD,&route));
   assert(navigation_start(a,&route)==0 && navigation_continue(a,&route)==1);
   assert(a->pane->count==5002 && a->pane->rec.podcast);
   activate_control(a,ELEM_REC_READ);
+  assert(a->pane->rec.confirm==ELEM_REC_READ && a->pane->rec.affected==5001);
+  activate_control(a,ELEM_VIDEO_CONFIRM);
   assert(rec_collection_count(&a->store,"unplayed",1)==0);
+  prepare_rows(a);
+  activate_control(a,ELEM_REC_UNREAD);
+  assert(a->pane->rec.confirm==ELEM_REC_UNREAD && a->pane->rec.affected==5002);
+  activate_control(a,ELEM_VIDEO_DISMISS);
+  assert(rec_collection_count(&a->store,"up-next",1)==0);
+  activate_control(a,ELEM_REC_UNREAD); activate_control(a,ELEM_VIDEO_CONFIRM);
+  assert(rec_collection_count(&a->store,"up-next",1)==5002);
+  activate_control(a,ELEM_BACK); activate_control(a,ELEM_BACK); prepare_rows(a);
+  assert(a->pane->media_route==LINK_REC && a->pane->media->badges[1]==5002);
+  assert(a->pane->media->badges[0]==5001); /* Episode-only source stays out of News. */
   assert(go(a,HOME)); select_screen(a);
   assert(rf_route_parse("/rec/items/" EP2,&route));
   a->sync.rec.state=RF_CURRENT;
@@ -853,10 +860,12 @@ int main(int argc,char **argv)
   rf_factory_clear(&a->factory);
   activate_control(a,ELEM_REC);
 #ifdef RF_HELM_MEDIA
+  prepare_rows(a);
+  assert(a->pane->media->badges[0]==1 && !a->pane->media->badges[1]);
   assert(media_open(a,LINK_REC_NEWS,NULL,RF_MEDIA_ITEMS,NULL,NULL));
 #endif
   prepare_rows(a);
-  assert(a->pane->module==RF_REC && a->pane->count==4);
+  assert(a->pane->module==RF_REC && a->pane->count==3);
   SDL_Rect bar=toolbar_box(a);
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_NONE);
   activate_control(a,ELEM_ROWS+1); prepare_rows(a);
@@ -909,11 +918,11 @@ int main(int argc,char **argv)
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000) "
     "INSERT INTO rec_items SELECT 0,printf('%064x',i),'" SRC "',100,'Story','','','','full','ref',0 FROM n",NULL,NULL,NULL)==SQLITE_OK);
   rec_invalidate(a); prepare_rows(a);
-  assert(a->pane->count==6 && a->pane->rec.rows[0].unread==5001);
-  assert(!strcmp(a->pane->rec.rows[3].title,"日本") && !strcmp(a->pane->rec.rows[4].title,"日本 / News"));
-  assert(a->pane->rec.rows[4].unread==5001);
+  assert(a->pane->count==5 && a->pane->rec.rows[0].unread==5001);
+  assert(!strcmp(a->pane->rec.rows[2].title,"日本") && !strcmp(a->pane->rec.rows[3].title,"日本 / News"));
+  assert(a->pane->rec.rows[3].unread==5001);
   assert(rf_store_cursor_set(&a->store,RF_REC,"00000000-0000-0000-0000-000000000001:9")==SQLITE_OK);
-  activate_control(a,ELEM_ROWS+4);
+  activate_control(a,ELEM_ROWS+3);
   assert(hit(a,bar.x+10,bar.y+10)==ELEM_REC_READ);
   a->pane->lv.pos=4000*60; prepare_rows(a);
   assert(a->pane->count==5001 && a->pane->rec.n<=RF_PAGE_MAX);

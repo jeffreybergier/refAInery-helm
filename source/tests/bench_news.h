@@ -1,4 +1,4 @@
-/* NEWS and podcast preference projections, distinct from the old Up Next fixture. */
+/* News projections, distinct from the Up Next fixture. */
 #define BENCH_NEWS_FEED "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define BENCH_NEWS_TITLE "Synthetic news 096: Survey notebook"
 #define BENCH_NEWS_HEAD "Seismic survey notebook"
@@ -25,9 +25,7 @@ static int bench_news_seed(RFStore *store)
     "INSERT OR REPLACE INTO rec_bodies SELECT 'bench-news-body',md,length(md) FROM body;"
     "INSERT OR REPLACE INTO documents SELECT 3,id,ref,'',-1,'rf-md-1',ref,1,'',bytes,NULL,'[]','','' "
     "FROM rec_items JOIN rec_bodies USING(ref) WHERE stage=0 AND source='" BENCH_NEWS_FEED "';"
-    /* Readable local settings, with no podcast worker, network, or cached audio. */
-    "CREATE TABLE IF NOT EXISTS podcast_settings(singleton INTEGER PRIMARY KEY,allow_other,wifi,usage,available,persisted,error);"
-    "INSERT OR REPLACE INTO podcast_settings VALUES(1,0,-1,0,67108864,-1,'');COMMIT;",BENCH_FEEDS,BENCH_NEWS);
+    "COMMIT;",BENCH_FEEDS,BENCH_NEWS);
   int ok=sql && bench_sql(store,sql);
   sqlite3_free(sql);
   return ok;
@@ -37,9 +35,9 @@ static int bench_news_feeds(App *app)
 {
   const Pane *p=app->pane;
   const RFRecView *v=&p->rec;
-  return bench_rec_route(p,REC_SOURCES,LINK_REC_NEWS) && !v->podcast && p->count==BENCH_FEEDS+3 &&
-    v->first==0 && v->n>3 && !strcmp(v->rows[3].id,BENCH_NEWS_FEED) &&
-    !strcmp(v->rows[3].title,"Field Station Dispatches");
+  return bench_rec_route(p,REC_SOURCES,LINK_REC_NEWS) && !v->podcast && p->count==BENCH_FEEDS+2 &&
+    v->first==0 && v->n>2 && !strcmp(v->rows[2].id,BENCH_NEWS_FEED) &&
+    !strcmp(v->rows[2].title,"Field Station Dispatches");
 }
 
 static int bench_news_articles(App *app)
@@ -60,15 +58,3 @@ static int bench_article(App *app)
     v->doc_state==RF_DOC_READY && !strcmp(p->title,BENCH_NEWS_TITLE) &&
     bench_document_content(app,&v->document,BENCH_NEWS_HEAD,BENCH_NEWS_TAIL);
 }
-
-static int bench_podcast_pref(App *app,int allow_other)
-{
-  const Pane *p=app->pane;
-  const RFPodSettings *s=&p->rec.settings;
-  return p->module==RF_REC && p->workspace==REC_POD_SETTINGS && p->rec.podcast &&
-    p->count==POD_SETTINGS_ROWS && s->ready && s->allow_other==allow_other &&
-    s->wifi==-1 && s->usage==0 && s->available==67108864 && !s->error[0];
-}
-
-static int bench_podcast_settings(App *app) { return bench_podcast_pref(app,0); }
-static int bench_podcast_other(App *app) { return bench_podcast_pref(app,1); }

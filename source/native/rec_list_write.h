@@ -51,26 +51,31 @@ static int rec_seen_finish(RFStore *db)
     "DELETE FROM rec_list_batch WHERE kind='seen';");
 }
 
-int rf_rec_mark_scope(RFStore *db,const char *scope,const char *op)
+int rf_rec_mark_scope(RFStore *db,const char *scope,const char *op,int seen)
 {
   /* A feed has the same items in either collection. Folder IDs are
    * collection-qualified; walk each collection independently. Keep every
    * member's intent, even those currently seen (future deltas can unsee).
    * Automatic rowids append unless SQLite has hit the maximum rowid. */
-  char *targets=sqlite3_mprintf("SELECT p.id,1 FROM rec_pending p WHERE p.op=%Q AND "
+  char *targets=sqlite3_mprintf("SELECT p.id,p.desired FROM rec_pending p WHERE p.op=%Q AND "
     "((SELECT max(rowid) FROM rec_pending)<9223372036854775807 OR p.rowid="
     "(SELECT rowid FROM rec_pending WHERE id=p.id ORDER BY rowid DESC LIMIT 1))",op);
   char *update=targets ? sqlite3_mprintf(
-    "UPDATE rec_list_keys SET seen=1 WHERE seen IS NOT 1 AND id IN (SELECT id FROM (%s))",targets) : NULL;
-  int inserted=update && rec_seen_begin(db) && mail_sql(db,
+    "UPDATE rec_list_keys SET seen=%d WHERE seen IS NOT %d AND id IN (SELECT id FROM (%s))",seen,seen,targets) : NULL;
+  int news=!strcmp(scope,"news-all"),progress=!strcmp(scope,"podcast-progress");
+  int shows=progress || !strcmp(scope,"podcast-all");
+  int inserted=update && rec_seen_begin(db) && (news || shows ? mail_sql(db,
+    "INSERT INTO rec_pending SELECT id,%Q,%d,NULL FROM rec_list_keys WHERE source IN "
+    "(SELECT id FROM %s WHERE stage=0 AND active=1) %s ORDER BY id",op,seen,
+    news ? "rec_sources" : "rec_shows",progress ? "AND progress=1" : "") : mail_sql(db,
     "WITH RECURSIVE news(id) AS (SELECT %Q UNION SELECT f.id FROM rec_folders f JOIN news n ON f.parent=n.id WHERE f.stage=0),"
     "pod(id) AS (SELECT %Q UNION SELECT f.id FROM rec_show_folders f JOIN pod p ON f.parent=p.id WHERE f.stage=0),"
     "sources(id) AS (SELECT id FROM rec_sources WHERE stage=0 AND active=1 AND (id=%Q OR id IN "
     "(SELECT source FROM rec_folders WHERE stage=0 AND id IN news)) UNION "
     "SELECT id FROM rec_shows WHERE stage=0 AND active=1 AND (id=%Q OR id IN "
     "(SELECT source FROM rec_show_folders WHERE stage=0 AND id IN pod))) "
-    "INSERT INTO rec_pending SELECT id,%Q,1,NULL FROM rec_items WHERE stage=0 AND source IN sources ORDER BY id",
-    scope,scope,scope,scope,op);
+    "INSERT INTO rec_pending SELECT id,%Q,%d,NULL FROM rec_items WHERE stage=0 AND source IN sources ORDER BY id",
+    scope,scope,scope,scope,op,seen));
   int n=inserted ? sqlite3_changes(db->db) : 0;
   int ok=n>0 && rec_seen_totals(db,targets) && rec_seen_update(db,update,n) && rec_seen_finish(db);
   sqlite3_free(update);

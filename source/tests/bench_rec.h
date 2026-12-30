@@ -156,50 +156,10 @@ static int bench_video_dialog(App *app)
     cancel.y+cancel.h+p->presentation.offset<=app->height;
 }
 
-static int bench_history(App *app)
+static int bench_storage(App *app)
 {
   const Pane *p=app->pane;
   const RFMediaPane *v=p->media;
-  RFRange rows=bench_visible_rows(app);
-  if (!bench_rec_route(p,REC_MEDIA,LINK_REC_HISTORY) || !v || v->object || v->count!=MEDIA_PAGE ||
-      !v->next.key.id[0] || rows.first>=(size_t)v->n) return 0;
-  const RFMediaLine *line=&v->lines[rows.first];
-  return line->kind==MV_ROW && !strncmp(line->title,"Synthetic video ",16) &&
-    strstr(line->sub,rows.first ? "Viewed" : "Completed")!=NULL;
-}
-
-static int bench_history_detail(App *app)
-{
-  const Pane *p=app->pane;
-  const RFMediaPane *v=p->media;
-  return bench_rec_route(p,REC_MEDIA,LINK_REC_HISTORY) && v && v->object && v->n>=3 &&
-    !strcmp(v->key.id,"yth_bench_000") && !strcmp(v->lines[0].title,BENCH_VIDEO_TITLE) &&
-    v->rows[0].completed;
-}
-
-static int bench_downloads(App *app)
-{
-  const Pane *p=app->pane;
-  const RFMediaPane *v=p->media;
-  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && p->count==5 &&
-    !strcmp(v->lines[0].title,"This Device storage") && !strcmp(v->lines[1].title,"REC jobs") &&
-    !strcmp(v->lines[2].title,"This Device jobs");
-}
-
-static int bench_jobs(App *app)
-{
-  const Pane *p=app->pane;
-  const RFMediaPane *v=p->media;
-  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==RF_MEDIA_REC_JOBS &&
-    !v->object && v->count==1 && v->n==1 && !strcmp(v->lines[0].title,BENCH_JOB_TITLE) &&
-    v->rows[0].state==RF_MEDIA_JOB_FAILED;
-}
-
-static int bench_job_detail(App *app)
-{
-  const Pane *p=app->pane;
-  const RFMediaPane *v=p->media;
-  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==RF_MEDIA_REC_JOBS &&
-    v->object && v->n>=2 && !strcmp(v->key.id,BENCH_JOB) && !strcmp(v->lines[0].title,BENCH_JOB_TITLE) &&
-    !strcmp(v->lines[1].title,"No space on REC");
+  return bench_rec_route(p,REC_MEDIA,LINK_REC_DOWNLOADS) && v && p->count==9 &&
+    !strcmp(v->lines[0].title,"THIS DEVICE") && !strcmp(v->lines[4].title,"REC SERVER");
 }

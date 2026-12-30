@@ -329,7 +329,7 @@ function articlePeer(doc,{projection={}, media, stale=false}={}) {
 for (const [module,path,handled] of [
   ['Mail',['MESS','Mail','Test & Mail','Inbox','Test letter'],e=>e.kind==='mess.mail' && e.action==='read' &&
     e.q.account==='Test & Mail' && e.q.mailbox==='in+box' && e.q.id==='a/b'],
-  ['REC',['REC','News','All articles','Shared article'],e=>e.kind==='rec.bodies'],
+  ['REC',['REC','News','All','Shared article'],e=>e.kind==='rec.bodies'],
   ['FLOOR',['FLOOR','Fixture FLOOR'],e=>e.kind==='floor.sessionOperation' && e.op==='detail' && e.tier==='2']
 ]) test(`${module} reads and copies the canonical reference through NOC`, {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
@@ -383,7 +383,7 @@ for (const mode of ['authorized REC','stale REC ref','REC token in Mail','REC to
           } else {
             await d.click('REC');
             await d.click('News');
-            await d.click('All articles');
+            await d.click('All');
             await d.click(projection.title);
           }
           await d.label('Tea');

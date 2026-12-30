@@ -422,8 +422,23 @@ static void navigate_and_play(App *app)
 {
   activate_control(app,ELEM_REC);
   address(app,"/rec");
+  prepare_rows(app);
+  assert(!strcmp(app->pane->title,"REC") && app->pane->media->n==4);
+  const char *root[]={"News","Podcasts","YouTube","Storage"};
+  for (int i=0;i<4;++i) assert(!strcmp(app->pane->media->lines[i].title,root[i]));
+  assert(rf_media_store_playable_count(app->media_store)==1); /* Two occurrences, one copy. */
+  assert(app->pane->media->badges[2]==1);
   choose(app,MV_ROUTE,LINK_REC_DOWNLOADS);
-  choose(app,MV_TABLE,RF_MEDIA_DEVICE_JOBS);
+  prepare_rows(app);
+  assert(shows(app,"THIS DEVICE") && shows(app,"REC SERVER") && !shows(app,"REC jobs"));
+  app->media_status.storage=(RFStorageReport){.local=1,.bytes={[RF_STORAGE_NEWS]=123,[RF_STORAGE_VIDEO]=4096}};
+  media_invalidate(app); prepare_rows(app);
+  assert(app->pane->media->lines[1].kind==MV_INFO && app->pane->media->lines[3].kind==MV_PURGE);
+  choose(app,MV_PURGE,RF_STORAGE_VIDEO);
+  assert(app->pane->rec.confirm==RF_STORAGE_VIDEO);
+  activate_control(app,ELEM_VIDEO_DISMISS);
+  assert(!app->pane->rec.confirm);
+  assert(media_open(app,LINK_REC_DOWNLOADS,NULL,RF_MEDIA_DEVICE_JOBS,NULL,NULL));
   app->media_status.access=RF_ACCESS_REJECTED;
   choose(app,MV_ROW,0);
   assert(shows(app,"Remove unusable file from This Device"));
@@ -434,9 +449,7 @@ static void navigate_and_play(App *app)
   choose(app,MV_ROUTE,LINK_REC_NEWS);
   address(app,"/rec/news");
   activate_control(app,ELEM_BACK);
-  choose(app,MV_ROUTE,LINK_REC_HISTORY);
-  assert(shows(app,"Clear REC history"));
-  activate_control(app,ELEM_BACK);
+  assert(!shows(app,"History") && !shows(app,"Now Playing"));
   choose(app,MV_ROUTE,LINK_REC_YOUTUBE);
   assert(shows(app,"Mixed playlist"));
   assert(shows(app,"2 playable"));
@@ -686,17 +699,7 @@ static void open_player_fixture(App *app,const RFMediaRow *row,const char *occur
     choose(app,MV_QUEUE,0);
   } else {
     activate_control(app,ELEM_REC);
-    choose(app,MV_ROUTE,LINK_REC_DOWNLOADS);
-    choose(app,MV_TABLE,RF_MEDIA_DEVICE_COPIES);
-    prepare_rows(app);
-    RFMediaPane *v=app->pane->media;
-    int i=0;
-    for (;i<v->n;i++) {
-      RFMediaLine *line=&v->lines[i];
-      if (line->kind==MV_ROW && rf_media_ui_key_equal(&v->rows[line->source].key,&row->key)) break;
-    }
-    assert(i<v->n);
-    activate_control(app,ELEM_ROWS+i);
+    assert(media_open(app,LINK_REC_VIDEO,&row->key,RF_MEDIA_ITEMS,NULL,NULL));
     choose(app,MV_PLAY,0);
   }
   address(app,"/rec/now-playing");
@@ -826,7 +829,7 @@ static void reusable_player(App *app,RFMediaDisk *disk,const char *audio,const c
   assert(rf_media_store_queue(app->media_store,&playlist.key,&queue,&count)==RF_MEDIA_EMPTY);
   assert(!queue && !count);
   for (size_t i=0;i<SDL_arraysize(copies);i++) check_player_fixture(app,&copies[i],NULL,RF_MEDIA_OK);
-  puts("PASS: playlist and Downloads share playback and exact local-copy admission");
+  puts("PASS: playlist and video details share playback and exact local-copy admission");
 }
 // @relation(RF-SWT-MEDIA-HELM-015, scope=range_end)
 

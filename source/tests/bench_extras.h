@@ -263,11 +263,7 @@ static int extra_podcast_list(App *app,const char *scope,const char *title,int c
 }
 
 static int extra_progress(App *a)   { return extra_podcast_list(a,"in-progress","In Progress",1,3,1,250000,1704153600100LL); }
-static int extra_unplayed(App *a)   { return extra_podcast_list(a,"unplayed","Unplayed",BENCH_EPISODES-1,6144,1,0,0); }
-static int extra_downloaded(App *a) { return extra_podcast_list(a,"downloaded","Downloaded on this device",0,0,0,0,0); }
-static int extra_pod_history(App *a){ return extra_podcast_list(a,"history","History",2,2,0,0,1704153600200LL); }
-static int extra_played(App *a)     { return extra_podcast_list(a,"played","Played",1,2,0,0,1704153600200LL); }
-static int extra_all(App *a)        { return extra_podcast_list(a,"all","All episodes",BENCH_EPISODES,6144,1,0,0); }
+static int extra_all(App *a)        { return extra_podcast_list(a,"all","All",BENCH_EPISODES,6144,1,0,0); }
 
 #define EXTRA_SHOW_ROW ((int)SDL_arraysize(rec_podcast_menu))
 #define EXTRA_SHOW_ID "0000000000000000000000000000000000000000000000000000000000000001"
@@ -281,55 +277,6 @@ static int extra_show_visible(App *app)
 
 static int extra_show(App *a)
 { return extra_podcast_list(a,EXTRA_SHOW_ID,"Station 01",96,6144,1,0,0); }
-
-static int extra_history_notes(App *app)
-{
-  const Pane *p=app->pane;
-  const RFMarkdown *doc=&p->rec.document;
-  const char *head=p->rec.loaded ? rf_md_copy(doc,0) : NULL;
-  return p->module==RF_REC && p->workspace==REC_READER && p->rec.podcast && p->rec.seen &&
-    !strcmp(p->title,"Synthetic episode 0002: Test broadcast") && doc->frame==app->frame &&
-    head && !strcmp(head,BENCH_NOTES);
-}
-
-static int extra_device_job(App *app,int detail)
-{
-  const RFMediaPane *v=app->pane->media;
-  RFRange rows=bench_visible_rows(app);
-  int min_rows=detail ? 5 : 1;
-  return bench_rec_route(app->pane,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==RF_MEDIA_DEVICE_JOBS &&
-    v->object==detail && !rows.first && rows.end>=(size_t)min_rows && v->n>=min_rows &&
-    (detail ? !strcmp(v->key.id,BENCH_DEVICE_JOB) : v->count==1) &&
-    !strcmp(v->rows[0].key.id,BENCH_DEVICE_JOB) && !strcmp(v->rows[0].entry.label.item.id,BENCH_VIDEO) &&
-    !strcmp(v->lines[0].title,BENCH_VIDEO_TITLE) && strstr(v->lines[0].sub,"Failed before transfer") &&
-    (!detail || (!strcmp(v->lines[1].title,"No longer available") &&
-      !strcmp(v->lines[3].title,"This Device transfer") && v->lines[4].kind==MV_ROUTE &&
-      v->lines[4].value==LINK_REC_VIDEO && !strcmp(v->lines[4].title,"Open video")));
-}
-
-static int extra_device_list(App *a) { return extra_device_job(a,0); }
-static int extra_device_detail(App *a) { return extra_device_job(a,1); }
-
-static int extra_video(App *app)
-{
-  const RFMediaPane *v=app->pane->media;
-  RFRange rows=bench_visible_rows(app);
-  return bench_rec_route(app->pane,REC_MEDIA,LINK_REC_VIDEO) && v && v->object &&
-    !strcmp(v->key.id,BENCH_VIDEO) && !strcmp(v->rows[0].entry.label.item.id,BENCH_VIDEO) &&
-    !rows.first && rows.end>=2 && v->n>=2 && !strcmp(v->lines[0].title,BENCH_VIDEO_TITLE) &&
-    strstr(v->lines[0].sub,"Synthetic field station");
-}
-
-static int extra_no_copies(App *app,RFMediaTable table,const char *text)
-{
-  const RFMediaPane *v=app->pane->media;
-  return bench_rec_route(app->pane,REC_MEDIA,LINK_REC_DOWNLOADS) && v && v->table==table &&
-    !v->object && !v->count && v->n==1 && v->lines[0].kind==MV_INFO &&
-    !strcmp(v->lines[0].title,text) && bench_visible_rows(app).end==1;
-}
-
-static int extra_on_rec(App *a) { return extra_no_copies(a,RF_MEDIA_REC_COPIES,"No cached results"); }
-static int extra_on_device(App *a) { return extra_no_copies(a,RF_MEDIA_DEVICE_COPIES,"Nothing here"); }
 
 static int extra_mail(App *app,int member)
 {
@@ -392,9 +339,8 @@ static int extra_month_selected(App *a)
 static int extra_news_menu(App *app)
 {
   const RFRecView *v=&app->pane->rec;
-  return bench_news_feeds(app) && v->rows[0].role==REC_ALL && v->rows[1].role==REC_UNREAD &&
-    v->rows[2].role==REC_HISTORY && !strcmp(v->rows[0].id,"all") && !strcmp(v->rows[1].id,"unread") &&
-    !strcmp(v->rows[2].id,"history") && extra_control(app,ELEM_ROWS+2);
+  return bench_news_feeds(app) && v->rows[0].role==REC_UNREAD && v->rows[1].role==REC_ALL &&
+    v->rows[2].divider && extra_control(app,ELEM_ROWS+2);
 }
 
 static int extra_news(App *app,const char *scope,const char *title,int count)
@@ -404,23 +350,21 @@ static int extra_news(App *app,const char *scope,const char *title,int count)
   RFRange rows=bench_visible_rows(app);
   if (p->module!=RF_REC || p->workspace!=REC_ITEMS || v->podcast || strcmp(p->thread,scope) ||
       strcmp(p->title,title) || p->count!=count || rows.first || !bench_window_contains(rows,v->first,v->n)) return 0;
-  int history=!strcmp(scope,"history"), unread=!strcmp(scope,"unread");
+  int unread=!strcmp(scope,"unread");
   for (size_t i=0;i<rows.end;i++) {
-    int n=history ? 100 : unread ? 95-2*(int)i : BENCH_NEWS-(int)i;
+    int n=unread ? 95-2*(int)i : BENCH_NEWS-(int)i;
     char id[65], expected[RF_TITLE_SIZE];
     snprintf(id,sizeof id,"%064x",21000+n);
-    if (history) strcpy(expected,EXTRA_ARCHIVE_TITLE);
-    else snprintf(expected,sizeof expected,"Synthetic news %03d: Survey notebook",n);
+    snprintf(expected,sizeof expected,"Synthetic news %03d: Survey notebook",n);
     const RFRecRow *r=&v->rows[i];
     if (strcmp(r->id,id) || strcmp(r->title,expected) || r->unread!=(n==95 || n==93) ||
-        !strstr(r->sub,history ? "Archived Dispatches" : "Field Station Dispatches")) return 0;
+        !strstr(r->sub,"Field Station Dispatches")) return 0;
   }
   return extra_control(app,ELEM_BACK);
 }
 
-static int extra_news_all(App *a) { return extra_news(a,"all","All articles",BENCH_NEWS); }
+static int extra_news_all(App *a) { return extra_news(a,"all","All",BENCH_NEWS); }
 static int extra_news_unread(App *a) { return extra_news(a,"unread","Unread",2); }
-static int extra_news_history(App *a) { return extra_news(a,"history","History",1); }
 
 static int extra_cleanroom(App *a)
 { return bench_home(a) && a->theme==&rf_cleanroom && a->ui.theme==a->theme && extra_control(a,ELEM_FINISH); }
@@ -479,47 +423,23 @@ static const BenchStep journey_extras[] = {
   TAP("extras-bunk-home",ELEM_BACK,bench_home,0),
   ROOM("extras-rec",ELEM_REC,bench_rec_menu),
   SLIDE("extras-news",ELEM_ROWS,extra_news_menu),
-  SLIDE("news-all",ELEM_ROWS,extra_news_all),
+  SLIDE("news-all",ELEM_ROWS+1,extra_news_all),
   SLIDE("news-all-back",ELEM_BACK,extra_news_menu),
-  SLIDE("news-unread",ELEM_ROWS+1,extra_news_unread),
+  SLIDE("news-unread",ELEM_ROWS,extra_news_unread),
   SLIDE("news-unread-back",ELEM_BACK,extra_news_menu),
-  SLIDE("news-history",ELEM_ROWS+2,extra_news_history),
-  SLIDE("news-history-back",ELEM_BACK,extra_news_menu),
   SLIDE("extras-news-back",ELEM_BACK,bench_rec_menu),
   SLIDE("extras-podcasts",ELEM_ROWS+1,bench_podcasts),
   SLIDE("podcast-in-progress",ELEM_ROWS+1,extra_progress),
   SLIDE("progress-back",ELEM_BACK,bench_podcasts),
-  SLIDE("podcast-unplayed",ELEM_ROWS+2,extra_unplayed),
-  SLIDE("unplayed-back",ELEM_BACK,bench_podcasts),
-  SLIDE("podcast-downloaded-empty",ELEM_ROWS+3,extra_downloaded),
-  SLIDE("downloaded-back",ELEM_BACK,bench_podcasts),
-  SLIDE("podcast-history",ELEM_ROWS+4,extra_pod_history),
-  SLIDE("podcast-history-notes",ELEM_ROWS,extra_history_notes),
-  SLIDE("notes-back-to-history",ELEM_BACK,extra_pod_history),
-  SLIDE("podcast-history-back",ELEM_BACK,bench_podcasts),
-  SLIDE("podcast-played",ELEM_ROWS+5,extra_played),
-  SLIDE("played-back",ELEM_BACK,bench_podcasts),
-  SLIDE("podcast-all-episodes",ELEM_ROWS+6,extra_all),
+  SLIDE("podcast-all-episodes",ELEM_ROWS+2,extra_all),
   SLIDE("all-episodes-back",ELEM_BACK,bench_podcasts),
   {"podcast-scroll-to-shows",BENCH_DRAG,BENCH_NUDGE_UP,extra_show_visible,0,0},
   SLIDE("podcast-show",ELEM_ROWS+EXTRA_SHOW_ROW,extra_show),
   SLIDE("show-back",ELEM_BACK,extra_show_visible),
   SLIDE("extras-podcast-back-to-rec",ELEM_BACK,bench_rec_menu),
-  SLIDE("extras-youtube-downloads",ELEM_ROWS+3,bench_downloads),
-  SLIDE("extras-youtube-rec-jobs",ELEM_ROWS+1,bench_jobs),
-  SLIDE("rec-jobs-back",ELEM_BACK,bench_downloads),
-  SLIDE("youtube-device-jobs",ELEM_ROWS+2,extra_device_list),
-  SLIDE("youtube-device-job-detail",ELEM_ROWS,extra_device_detail),
-  SLIDE("youtube-device-job-video",ELEM_ROWS+4,extra_video),
-  SLIDE("device-video-back-to-job",ELEM_BACK,extra_device_detail),
-  SLIDE("device-job-back",ELEM_BACK,extra_device_list),
-  SLIDE("device-jobs-back",ELEM_BACK,bench_downloads),
-  SLIDE("youtube-on-rec-empty",ELEM_ROWS+3,extra_on_rec),
-  SLIDE("on-rec-back",ELEM_BACK,bench_downloads),
-  SLIDE("youtube-on-device-empty",ELEM_ROWS+4,extra_on_device),
-  SLIDE("on-device-back",ELEM_BACK,bench_downloads),
-  SLIDE("extras-downloads-back-to-rec",ELEM_BACK,bench_rec_menu),
-  ROOM("extras-rec-home-from-downloads",ELEM_BACK,bench_home),
+  SLIDE("extras-storage",ELEM_ROWS+3,bench_storage),
+  SLIDE("extras-storage-back-to-rec",ELEM_BACK,bench_rec_menu),
+  ROOM("extras-rec-home-from-storage",ELEM_BACK,bench_home),
   ROOM("extras-mess",ELEM_MESS,bench_mess_menu),
   SLIDE("photo-chats",ELEM_ROWS,bench_mess_list),
   SLIDE("photo-small-chat",ELEM_ROWS+BENCH_PHOTO_SMALL_ROW,bench_photo_small_chat),

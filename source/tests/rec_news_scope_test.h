@@ -94,15 +94,15 @@ static void check_news_scope_scaling(void)
     "(printf('%064x',2550),'newer',0,NULL),(printf('%064x',2541),'newer',1,NULL);COMMIT;");
 
   RFRecRow menu[RF_PAGE_MAX];
-  assert(rec_count(&db,"")==9 && rec_fetch(&db,menu,RF_PAGE_MAX,"",0,(RFRecSeek){0})==9);
-  assert(menu[0].role==REC_ALL && menu[1].role==REC_UNREAD && menu[2].role==REC_HISTORY);
+  assert(rec_count(&db,"")==8 && rec_fetch(&db,menu,RF_PAGE_MAX,"",0,(RFRecSeek){0})==8);
+  assert(menu[0].role==REC_UNREAD && menu[1].role==REC_ALL && !strcmp(menu[1].title,"All"));
   assert(menu[0].unread==news_oracle_count(&db,"'wire','shared','parent'",1));
-  assert(menu[1].unread==menu[0].unread && menu[2].unread==news_oracle_count(&db,"'old','old2'",1));
-  assert(menu[3].role==REC_FOLDER && !strcmp(menu[3].id,"parent"));
-  assert(menu[4].role==REC_FOLDER && !strcmp(menu[4].title,"Parent / Child"));
-  assert(menu[5].role==REC_FEED && menu[5].divider && !strcmp(menu[5].id,"parent"));
-  assert(!strcmp(menu[6].id,"wire") && !menu[6].divider);
-  assert(menu[8].role==REC_FEED && !strcmp(menu[8].title,"Unread") && !strcmp(menu[8].sub,"Feed unavailable"));
+  assert(!menu[1].unread && menu[2].divider);
+  assert(menu[2].role==REC_FOLDER && !strcmp(menu[2].id,"parent"));
+  assert(menu[3].role==REC_FOLDER && !strcmp(menu[3].title,"Parent / Child"));
+  assert(menu[4].role==REC_FEED && menu[4].divider && !strcmp(menu[4].id,"parent"));
+  assert(!strcmp(menu[5].id,"wire") && !menu[5].divider);
+  assert(menu[7].role==REC_FEED && !strcmp(menu[7].title,"Unread") && !strcmp(menu[7].sub,"Feed unavailable"));
 
   static const struct {const char *scope,*members; int unread;} cases[]={
     {"all","'wire','shared','parent'",0}, {"unread","'wire','shared','parent'",1},

@@ -123,7 +123,8 @@ for (const seconds of [480,481]) test(`paused video: ${seconds}s toolbar, speed 
   }};
   await withBrowser(async ({driver:d}) => {
     await d.resize(320);
-    for (const target of ['REC','Downloads','On REC','Blue fixture','Download to This Device']) await d.click(target);
+    await d.follow('#/rec/media/rec/ytv_blue');
+    await d.click('Download to This Device');
     const before = await d.label('Play from start');
     assert.ok(!match(before,'Now Playing','controls'));
     await d.click('Play from start');
@@ -179,10 +180,7 @@ test('connected HELM transfers the retained REC fixture only after explicit down
   };
   await withBrowser(async ({ driver: d }) => {
     await d.resize(320);
-    await d.click('REC');
-    await d.click('Downloads');
-    await d.click('On REC');
-    await d.click('Fixture');
+    await d.follow('#/rec/media/rec/ytv_'+'a'.repeat(64));
     const action = 'Download to This Device';
     const before = await d.label(action);
     assert.ok(!match(before, 'Play from start'));

@@ -5,8 +5,7 @@
  * before draw; only the selected article can own a full document. */
 static void fmt_age(char *out,size_t size,int64_t t);
 /* Menu roles are explicit: a publisher may also be called History or Unread. */
-typedef enum { REC_ALL, REC_UNREAD, REC_HISTORY, REC_FOLDER, REC_FEED,
-               REC_UP_NEXT, REC_PROGRESS, REC_DOWNLOADED, REC_PLAYED, REC_SETTINGS } RFRecRole;
+typedef enum { REC_UNREAD, REC_ALL, REC_FOLDER=3, REC_FEED, REC_UP_NEXT, REC_PROGRESS } RFRecRole;
 typedef enum { POD_NO_AUDIO, POD_NOT_SAVED, POD_PENDING, POD_READY, POD_CHECKING, POD_FAILED, POD_STREAM } RFPodFile;
 typedef struct {
   int64_t duration,position,listened;
@@ -29,7 +28,8 @@ typedef struct {
 typedef struct {
   RFRecRow rows[RF_PAGE_MAX];
   RFPodEpisode episode;
-  RFPodSettings settings;
+  int unread_count,confirm,affected;
+  RFRecSnapshot confirmed;
   char file_error[128];
   RFMarkdown document;
   RFDocState doc_state;
@@ -108,7 +108,7 @@ static int rec_is_folder(RFStore *db,const char *scope,int podcast)
 }
 static int rec_count(RFStore *db,const char *scope)
 {
-  if (!*scope) return 3+rec_scalar(db,"SELECT (SELECT count(*) FROM rec_sources WHERE stage=0 AND active=1)"
+  if (!*scope) return 2+rec_scalar(db,"SELECT (SELECT count(*) FROM rec_sources WHERE stage=0 AND active=1)"
     "+(SELECT count(DISTINCT id) FROM rec_folders WHERE stage=0)",scope);
   RFNewsScope kind=rec_news_scope(scope);
   char sql[640];
@@ -151,14 +151,12 @@ static int rec_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int 
     "paths(id,path,depth) AS (SELECT id,title,1 FROM folders WHERE parent='' UNION ALL "
     "SELECT f.id,p.path||' / '||f.title,p.depth+1 FROM paths p JOIN folders f ON f.parent=p.id WHERE p.depth<12),"
     "totals AS (SELECT source,sum(n) n FROM rec_list_totals WHERE seen=0 GROUP BY source),"
-    "menu(id,title,role,unread,failed) AS (SELECT 'all','All articles',0,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
-    "UNION ALL SELECT 'unread','Unread',1,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
-    "UNION ALL SELECT 'history','History',2,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=0 "
-      "AND id IN (SELECT id FROM rec_news_known WHERE stage=0) "
+    "menu(id,title,role,unread,failed) AS (SELECT 'unread','Unread',0,sum(n),0 FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1 "
+    "UNION ALL SELECT 'all','All',1,0,0 "
     "UNION ALL SELECT id,path,3,sum(n),0 FROM rec_folders JOIN paths USING(id) LEFT JOIN totals USING(source) WHERE stage=0 GROUP BY id "
     "UNION ALL SELECT id,title,4,n,failed FROM rec_sources LEFT JOIN totals ON source=id WHERE stage=0 AND active=1) "
     /* Compute the first feed before LIMIT/OFFSET, not from a previous cached row. */
-    "SELECT *,role=4 AND lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id)<>4 "
+    "SELECT *,role>=3 AND lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id)<>role "
     "FROM menu ORDER BY role,title COLLATE NOCASE,id LIMIT ?2 OFFSET ?3");
   int n=0,rc=SQLITE_DONE;
   sqlite3_stmt *s=rec_query(db,sql,scope);

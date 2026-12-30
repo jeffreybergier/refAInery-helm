@@ -5,9 +5,7 @@
 // @relation(RF-SW-HELM-POD-001, scope=range_start, role=Implementation)
 static const struct { const char *id,*title; RFRecRole role; } rec_podcast_menu[]={
   {"up-next","Up Next",REC_UP_NEXT}, {"in-progress","In Progress",REC_PROGRESS},
-  {"unplayed","Unplayed",REC_UNREAD}, {"downloaded","Downloaded on this device",REC_DOWNLOADED},
-  {"history","History",REC_HISTORY}, {"played","Played",REC_PLAYED}, {"all","All episodes",REC_ALL},
-  {"settings","Podcast settings",REC_SETTINGS}
+  {"all","All",REC_ALL}
 };
 
 static inline const char *rec_podcast_title(const char *scope)
@@ -25,7 +23,7 @@ static inline const char *rec_podcast_title(const char *scope)
 static const char *rec_podcast_filter(RFStore *db,const char *scope)
 {
   if (!strcmp(scope,"up-next") || !strcmp(scope,"unplayed")) return "h.active=1 AND i.seen=0";
-  if (!strcmp(scope,"in-progress")) return "i.progress=1";
+  if (!strcmp(scope,"in-progress")) return "h.active=1 AND i.progress=1 AND i.seen=0";
   if (!strcmp(scope,"downloaded")) return "f.state='ready'";
   /* Keep removed shows accessible even if they were never listened to.
    * A read flag alone is not listening history: it belongs in Played. */
@@ -86,6 +84,27 @@ static inline int rec_collection_count(RFStore *db,const char *scope,int podcast
   return rec_scalar(db,sql,scope);
 }
 
+/* Compute both toolbar counts in one pass over the same versioned buckets. */
+static inline int rec_list_summary(RFStore *db,const char *scope,int podcast,int *unread)
+{
+  *unread=0;
+  if (!*scope || !strcmp(scope,"history") || (podcast && !strcmp(scope,"downloaded")))
+    return rec_collection_count(db,scope,podcast);
+  if ((!podcast && !strcmp(scope,"unread")) || (podcast && (rec_active_unplayed(scope) || !strcmp(scope,"in-progress"))))
+    return *unread=rec_collection_count(db,scope,podcast);
+  char sql[1024];
+  if (podcast) sqlite3_snprintf(sizeof sql,sql,
+    "SELECT sum(i.n),sum(i.n*(i.seen=0)) FROM rec_list_totals i" REC_POD_SOURCES "WHERE %s",rec_podcast_filter(db,scope));
+  else sqlite3_snprintf(sizeof sql,sql,
+    "SELECT sum(i.n),sum(i.n*(i.seen=0)) FROM (%s) s CROSS JOIN rec_list_totals i ON i.source=s.id",
+    rec_news_sources(rec_news_scope(scope)));
+  sqlite3_stmt *s=rec_query(db,sql,scope);
+  int count=0;
+  if (s && sqlite3_step(s)==SQLITE_ROW) { count=sqlite3_column_int(s,0); *unread=sqlite3_column_int(s,1); }
+  sqlite3_finalize(s);
+  return count;
+}
+
 /* One total order per scope. Only history ranks actual listening above
  * publication date. Up Next reverses the primary key for oldest first;
  * ID breaks equal dates consistently in paging, anchoring and playback. */
@@ -138,8 +157,7 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
   int unread[SDL_arraysize(rec_podcast_menu)]={0};
   if (first<(int)SDL_arraysize(rec_podcast_menu)-1) {
     /* Menu badges are unread subsets, not the counts of the destination lists. */
-    sqlite3_stmt *s=rec_query(db,"SELECT sum(n*(h.active=1)),sum(n*i.progress),sum(n*(h.active=1)),"
-      "0,sum(n*(h.active=0 OR i.listened=1)),0,sum(n*(h.active=1)) "
+    sqlite3_stmt *s=rec_query(db,"SELECT sum(n*h.active),sum(n*h.active*i.progress) "
       "FROM rec_list_totals i" REC_POD_SOURCES "WHERE i.seen=0","");
     if (!s) return -1;
     if (sqlite3_step(s)==SQLITE_ROW) for (int i=0;i<(int)SDL_arraysize(rec_podcast_menu)-1;++i)
@@ -150,7 +168,6 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
     int i=first+n;
     RFRecRow *r=&rows[n];
     *r=(RFRecRow){.role=rec_podcast_menu[i].role,.unread=unread[i]};
-    if (r->role==REC_DOWNLOADED) r->unread=rec_downloaded_count(db,1);
     strcpy(r->id,rec_podcast_menu[i].id);
     strcpy(r->title,rec_podcast_menu[i].title);
   }
@@ -166,7 +183,7 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
         "WHERE f.stage=0 GROUP BY f.id UNION ALL "
       "SELECT h.id,h.title,1,n,s.failed FROM rec_shows h LEFT JOIN totals ON source=h.id "
         "LEFT JOIN rec_sources s ON s.stage=0 AND s.id=h.id WHERE h.stage=0 AND h.active=1) "
-    "SELECT *,role=1 AND (lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id) IS NOT 1) "
+    "SELECT *,lag(role) OVER (ORDER BY role,title COLLATE NOCASE,id) IS NOT role "
     "FROM menu ORDER BY role,title COLLATE NOCASE,id LIMIT ?1 OFFSET ?2","");
   if (!s) return -1;
   sqlite3_bind_int(s,1,limit-n);
@@ -245,7 +262,7 @@ static void rec_podcast_selected(RFStore *db,RFRecView *v,const char *id)
 // @relation(RF-SW-HELM-POD-001, scope=range_end)
 
 // @relation(RF-SW-HELM-POD-002, scope=range_start, role=Implementation)
-static void rec_podcast_settings(RFStore *db,RFPodSettings *p)
+static inline void rec_podcast_settings(RFStore *db,RFPodSettings *p)
 {
   *p=(RFPodSettings){.wifi=-1,.available=-1};
   /* An existing settings row is usable even if an older cache never

@@ -2,6 +2,7 @@
 #include "media_wire.h"
 #include "media_storage.h"
 #include "media_lane.h"
+#include "bunk_auth.inc"
 #include <SDL.h>
 #include <assert.h>
 #include <stdlib.h>
@@ -63,7 +64,7 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *json,RFResponse *
   SDL_AtomicAdd(&catalog_requests,1);
   if (!SDL_AtomicGet(&online)) return 0;
   assert(!strcmp(path,"/api/rec/catalog"));
-  if (SDL_AtomicGet(&revoked)) { r->status=401; return 1; }
+  if (SDL_AtomicGet(&revoked)) { r->status=401; observe_status(r->status); return 1; }
   const char *body=SDL_AtomicGet(&reject_acquisition) ? absent_snapshot : SDL_AtomicGet(&acquiring) ? pending_snapshot : snapshot;
   char failed[sizeof pending_snapshot+32];
   if (SDL_AtomicGet(&acquiring)==2) {
@@ -885,8 +886,18 @@ int main(int argc,char **argv)
   assert(rf_media_store_open(&store,&db,NULL)==RF_MEDIA_OK);
   assert(rf_media_store_get(store,RF_MEDIA_DEVICE_COPIES,&video,&row)==RF_MEDIA_OK);
   assert(row.device_playable && rf_media_wire_copy_equal(&row.entry.copy,&copy));
-  post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_REMOVE,.key=video,.copy=copy});
+  /* A video-only cache needs neither a podcast schema nor a network connection. */
+  assert(rf_media_store_playable_count(store)==1);
+  assert(rf_media_worker_storage(w,RF_STORAGE_REFRESH,NULL)==RF_MEDIA_PENDING);
+  for (int i=0;i<400 && rf_media_worker_status(w).storage.pending;++i) SDL_Delay(10);
+  RFStorageReport saved=rf_media_worker_status(w).storage;
+  assert(saved.local && !saved.remote && saved.bytes[RF_STORAGE_VIDEO]==3);
+  RFStorageReport stale=saved;
+  stale.basis[RF_STORAGE_VIDEO][0]='!';
+  assert(rf_media_worker_storage(w,RF_STORAGE_VIDEO,&stale)==RF_MEDIA_STALE);
+  assert(rf_media_worker_storage(w,RF_STORAGE_VIDEO,&saved)==RF_MEDIA_PENDING);
   copy_state(w,0);
+  assert(!rf_media_store_playable_count(store));
   assert(rf_media_store_get(store,RF_MEDIA_DEVICE_COPIES,&video,&row)==RF_MEDIA_MISSING);
   assert(SDL_AtomicGet(&pulls)==1);
   rf_media_store_close(store); rf_store_close(&db);

@@ -73,6 +73,7 @@ static int chunk(RFResponse *r,int offset,const char *ref,const char *version)
 int rf_noc_request(const RFNoc *n,const char *p,const char *j,RFResponse *r)
 {
   (void)n; assert(!j);
+  if (!strcmp(p,"/api/rec/storage")) return reply(r,200,"{\"news\":9,\"podcasts\":10,\"youtube\":12,\"audioBasis\":\"" ID "\",\"videoBasis\":\"" REF "\"}");
   assert(!strcmp(p,"/api/rec/catalog")); /* podcast does not need YouTube */
   SDL_AtomicAdd(&catalog_calls,1);
   return reply(r,404,"{}");
@@ -229,11 +230,27 @@ int main(int argc,char **argv)
   const RFSend intent={.module=RF_REC,.operation="read-offline",.thread=ID,.text="pending intent"};
   assert(rf_store_send(&db,&intent)==SQLITE_OK);
   wait_for(&db,"SELECT available FROM podcast_settings",512*1024*1024);
-  assert(SDL_AtomicGet(&gets)==0 && scalar(&db,"SELECT wifi FROM podcast_settings")==-1);
+  /* Automatic downloads must also work on unknown/cellular networks. */
+  wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='ready'",1);
+  assert(SDL_AtomicGet(&gets)>0 && scalar(&db,"SELECT wifi FROM podcast_settings")==-1);
   assert(rf_podcast_setting(&db,"persist",1));
   wait_for(&db,"SELECT persisted FROM podcast_settings",0);
-  assert(rf_podcast_setting(&db,"allow_other",1));
+  assert(rf_media_worker_storage(w,RF_STORAGE_REFRESH,NULL)==RF_MEDIA_PENDING);
+  for (int i=0;i<400 && rf_media_worker_status(w).storage.pending;++i) SDL_Delay(10);
+  RFStorageReport report=rf_media_worker_status(w).storage;
+  assert(!report.pending && report.bytes[RF_STORAGE_AUDIO]==5 && report.bytes[RF_STORAGE_REC_VIDEO]==12);
+  assert(rf_media_worker_storage(w,RF_STORAGE_NEWS,&report)==RF_MEDIA_INVALID);
+  assert(rf_media_worker_storage(w,RF_STORAGE_AUDIO,&report)==RF_MEDIA_PENDING);
+  wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='purged'",1);
+  SDL_Delay(250);
+  assert(!scalar(&db,"SELECT received FROM podcast_files"));
+  /* Both locations were purged. Only a fresh explicit request may wake REC. */
+  SDL_AtomicSet(&audio_status,404);
+  assert(rf_podcast_request(&db,ID,0));
   wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='ready'",1);
+  SDL_AtomicSet(&audio_status,0);
+  for (int i=0;i<400 && !SDL_AtomicGet(&releases);++i) SDL_Delay(10);
+  assert(SDL_AtomicGet(&posts)==1 && SDL_AtomicGet(&releases)==1);
   RFMediaCopy copy={0};
   assert(rf_podcast_copy(&db,ID,&copy)==1);
   assert(!strcmp(copy.item.scope,"podcast") && !strcmp(copy.item.id,ID) &&
@@ -282,7 +299,7 @@ int main(int argc,char **argv)
   wait_for(&db,"SELECT count(*) FROM podcast_files",0);
   assert(rf_podcast_copy(&db,ID,&copy)==0);
   assert(scalar(&db,"SELECT count(*) FROM outbox WHERE operation='read-offline' AND state=0 AND body='pending intent'")==1);
-  assert(SDL_AtomicGet(&gets)==1 && SDL_AtomicGet(&consent)==1);
+  assert(SDL_AtomicGet(&gets)==2 && SDL_AtomicGet(&consent)==1);
 
   /* A fresh explicit play at the known deadline can reacquire; that new pin
    * must not resurrect a stale on-disk file or strand the request. */
@@ -301,7 +318,7 @@ int main(int argc,char **argv)
   wait_for(&db,"SELECT usage FROM podcast_settings",0);
   rf_podcast_pin(&db,"");
   wait_for(&db,"SELECT count(*) FROM podcast_files",0);
-  assert(SDL_AtomicGet(&posts)==1 && SDL_AtomicGet(&releases)==1);
+  assert(SDL_AtomicGet(&posts)==2 && SDL_AtomicGet(&releases)==2);
 
   /* Reports failure instead of reserving more than the memory adapter cap. */
   SDL_AtomicSet(&large,1);
@@ -379,10 +396,9 @@ int main(int argc,char **argv)
   assert(rf_podcast_copy(&db,ID,&copy)==0);
   stop_worker(w);
 
-  /* Explicit Play can acquire an expired episode even when the video catalog
-   * is unavailable and automatic downloads are disabled. */
+  /* Explicit Play can acquire an expired episode even without a video catalog. */
   SDL_AtomicSet(&big,0);
-  sql(&db,"UPDATE rec_shows SET active=1; UPDATE podcast_settings SET allow_other=0;");
+  sql(&db,"UPDATE rec_shows SET active=1; UPDATE rec_podcasts SET eligible=0,expires=1700086800000;");
   int old_posts=SDL_AtomicGet(&posts);
   old_gets=SDL_AtomicGet(&gets);
   assert(rf_media_worker_open(&w,&p,NS)==RF_MEDIA_OK);
@@ -391,7 +407,7 @@ int main(int argc,char **argv)
   assert(rf_podcast_copy(&db,ID,&copy)==1);
   assert(SDL_AtomicGet(&gets)==old_gets && SDL_AtomicGet(&posts)==old_posts+1);
   rf_podcast_pin(&db,"");
-  sql(&db,"UPDATE rec_podcasts SET eligible=0; UPDATE rec_items SET read=1;");
+  sql(&db,"UPDATE rec_podcasts SET eligible=0,expires=0; UPDATE rec_items SET read=1;");
   wait_for(&db,"SELECT count(*) FROM podcast_files",0);
   assert(rf_podcast_request(&db,ID,1));
   wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='temporary' AND temporary=1",1);
@@ -401,8 +417,8 @@ int main(int argc,char **argv)
 
   /* Revocation on the independent audio endpoint must suspend transfers even
    * when the catalog cannot supply a successful snapshot. */
-  sql(&db,"UPDATE rec_podcasts SET eligible=1; UPDATE rec_items SET read=0;");
   SDL_AtomicSet(&audio_status,401);
+  sql(&db,"UPDATE rec_podcasts SET eligible=1; UPDATE rec_items SET read=0;");
   assert(rf_podcast_request(&db,ID,0));
   wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='failed' AND error='Podcast access denied'",1);
   wait_for(&db,"SELECT count(*) FROM prefs WHERE key='media-auth-v1' AND value='none'",1);

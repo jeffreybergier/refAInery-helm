@@ -109,6 +109,10 @@ static void news(void)
   assert(rf_rec_step(&n,&db,0,ITEM)==0 && scalar(&db,"SELECT count(*) FROM rec_bodies")==1);
   assert(!rf_rec_queue(&db,SRC,1,EPOCH "2"));
   assert(rf_rec_queue(&db,SRC,1,EPOCH "4") && scalar(&db,"SELECT seen FROM rec_visible")==1);
+  assert(rf_rec_queue(&db,SRC,0,EPOCH "4") && !scalar(&db,"SELECT seen FROM rec_visible"));
+  assert(!scalar(&db,"SELECT seen FROM rec_list_keys"));
+  assert(rf_rec_queue(&db,"news-all",1,EPOCH "4") && scalar(&db,"SELECT seen FROM rec_list_keys"));
+  assert(!rf_rec_queue(&db,"podcast-all",0,EPOCH "4"));
   assert(rf_rec_queue(&db,ITEM,0,NULL) && scalar(&db,"SELECT seen FROM rec_visible")==0);
   rf_store_close(&db);
 }

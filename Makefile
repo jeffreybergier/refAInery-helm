@@ -154,6 +154,7 @@ build/media-wire-test build/media-catalog-test: source/native/media_wire.c $(HEA
 build/media-wire-test: $(MEDIA_TEST)/media_worker_test.c
 build/media-catalog-test: $(MEDIA_TEST)/media_catalog_test.c source/native/media_catalog.c
 
+build/media-lane-test: CPPFLAGS += $(MEDIA_FLAGS)
 build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
   source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \

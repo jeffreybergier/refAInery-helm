@@ -278,11 +278,16 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
 
 int rf_rec_queue(RFStore *db,const char *id,int read,const char *scope_cursor)
 {
-  if (!rec_key(id)) return 0;
+  if (!rec_key(id) && (!scope_cursor || !id || (strcmp(id,"news-all") && strcmp(id,"podcast-all") &&
+      strcmp(id,"podcast-progress")))) return 0;
   /* rec_overlay compares the displayed scope revision inside queue's write
    * transaction. Never silently widen a tap to include a just-arrived row. */
-  if (scope_cursor && (!read || !rf_rec_cursor_valid(scope_cursor,0))) return 0;
-  return queue(db,RF_REC,id,scope_cursor ? scope_cursor : read ? "1" : "0",NULL,NULL,NULL,NULL,NULL,NULL);
+  char bulk[RF_CURSOR_SIZE+1];
+  if (scope_cursor) {
+    if (!rf_rec_cursor_valid(scope_cursor,0) || strlen(scope_cursor)>=RF_CURSOR_SIZE) return 0;
+    snprintf(bulk,sizeof bulk,"%s%s",read ? "" : "!",scope_cursor);
+  }
+  return queue(db,RF_REC,id,scope_cursor ? bulk : read ? "1" : "0",NULL,NULL,NULL,NULL,NULL,NULL);
 }
 
 // @relation(RF-SW-REC-POD-004, scope=line, role=Implementation)
@@ -379,8 +384,8 @@ static char *payload(sqlite3_stmt *q, RFModule module, int prompt)
   if (ok && module == RF_REC) {
     int bulk=text[1]!=0;
     ok=cJSON_AddStringToObject(value,bulk ? "scope" : "id",id) &&
-       cJSON_AddBoolToObject(value,"read",bulk || *text=='1') &&
-       (!bulk || cJSON_AddStringToObject(value,"cursor",text));
+       cJSON_AddBoolToObject(value,"read",bulk ? *text!='!' : *text=='1') &&
+       (!bulk || cJSON_AddStringToObject(value,"cursor",text+(*text=='!')));
   }
   if (ok && module == RF_FLOOR)
     ok = cJSON_AddStringToObject(value, prompt ? "prompt" : *id ? "message" : "goal", text) != NULL;

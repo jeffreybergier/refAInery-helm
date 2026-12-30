@@ -28,7 +28,6 @@ static int navigation_url(const Pane *p,char *url)
 #endif
     if (p->rec.podcast) {
       r.kind=p->workspace==REC_SOURCES ? LINK_REC_PODCASTS :
-        p->workspace==REC_POD_SETTINGS ? LINK_REC_POD_SETTINGS :
         p->workspace==REC_ITEMS ? LINK_REC_POD_SCOPE : LINK_REC_EPISODE;
       strcpy(r.id[0],p->thread);
       return rf_route_format(&r,url);
@@ -226,6 +225,7 @@ static int navigation_start(App *app,const RFRoute *r)
     activate_control(app,ELEM_REC);
     if (app->leaf!=LIST) return -1;
 #ifdef RF_HELM_MEDIA
+    if (r->kind==LINK_REC_HISTORY) return 1; /* Retired menu, keep old addresses safe. */
     if (rf_route_media(r->kind)) {
       if ((r->kind==LINK_REC_PLAYLIST || r->kind==LINK_REC_OCCURRENCE) &&
           !media_open(app,LINK_REC_YOUTUBE,NULL,RF_MEDIA_PLAYLISTS,NULL,NULL)) return -1;
@@ -238,7 +238,7 @@ static int navigation_start(App *app,const RFRoute *r)
     }
     if (r->kind!=LINK_REC && !media_open(app,rf_route_podcast(r->kind) ? LINK_REC_PODCASTS : LINK_REC_NEWS,
         NULL,RF_MEDIA_ITEMS,NULL,NULL)) return -1;
-    if (r->kind==LINK_REC_NEWS || r->kind==LINK_REC_PODCASTS) return 1;
+    if (r->kind==LINK_REC_NEWS || r->kind==LINK_REC_PODCASTS || r->kind==LINK_REC_POD_SETTINGS) return 1;
 #else
     if (r->kind==LINK_REC_NEWS) return 1;
     if (rf_route_media(r->kind) || rf_route_podcast(r->kind)) return -1;
@@ -262,10 +262,12 @@ static int navigation_start(App *app,const RFRoute *r)
 static int navigation_rec(App *app,const RFRoute *r)
 {
   int podcast=rf_route_podcast(r->kind), reader=r->kind==LINK_ARTICLE || r->kind==LINK_REC_EPISODE;
-  const char *id=r->kind==LINK_REC_POD_SETTINGS ? "settings" : r->id[0];
+  const char *id=r->id[0];
+  if (podcast && !strcmp(id,"unplayed")) id="up-next";
   if (app->sync.rec.state==RF_UNAUTHORIZED) return -1;
-  const char *title=podcast ? rec_podcast_title(id) : !strcmp(id,"all") ? "All articles" :
-    !strcmp(id,"unread") ? "Unread" : !strcmp(id,"history") ? "History" : NULL;
+  const char *title=podcast ? rec_podcast_title(id) : !strcmp(id,"all") ? "All" :
+    !strcmp(id,"unread") ? "Unread" : NULL;
+  if (!reader && !title && (!strcmp(id,"history") || (podcast && rf_podcast_builtin(id)))) return 1;
   if (!reader && title) return rec_open(app,id,title,0,0) ? 1 : -1;
   if (!rf_rec_id(id)) return -1;
 
@@ -289,7 +291,8 @@ static int navigation_rec(App *app,const RFRoute *r)
   sqlite3_finalize(s);
   if (!found) return !app->sync.rec_absent && app->sync.rec.state==RF_CONNECTING ? 0 : -1;
   if (!reader) return rec_open(app,id,name,0,0) ? 1 : -1;
-  if (!rec_open(app,active ? "all" : "history",active ? (podcast ? "All episodes" : "All articles") : "History",0,0)) return -1;
+  if (!active) return rec_open(app,id,podcast ? "Episode notes" : "Article",1,0) ? 1 : -1;
+  if (!rec_open(app,"all","All",0,0)) return -1;
   Pane *list=app->pane;
   int row=rec_collection_position(&app->store,list->thread,id,podcast);
   list->lv.pos=RF_CELL_HEIGHT*(double)SDL_max(0,row);

@@ -141,6 +141,7 @@ RFMediaResult rf_media_store_page(RFMediaStore *, const RFMediaQuery *,
 /* Recent work for a canonical item, independent of playlist membership.
  * active_only selects compatible REC work (including paused acquisition). */
 RFMediaResult rf_media_store_item_job(RFMediaStore *,RFMediaTable,const RFMediaKey *,int active_only,RFMediaRow *);
+int rf_media_store_playable_count(RFMediaStore *);
 RFMediaResult rf_media_store_video_count(RFMediaStore *,const RFMediaKey *,int *total);
 /* Skip relative to the inclusive anchor, or the beginning for random access. */
 RFMediaResult rf_media_store_video_window(RFMediaStore *,const RFMediaKey *,const RFMediaCursor *anchor,

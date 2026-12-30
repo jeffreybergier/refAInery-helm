@@ -142,18 +142,15 @@ static int bench_video_done(App *app)
   return bench_player_video(app,v) && v.state==RF_MEDIA_SESSION_PAUSED && !app->media_surface.visible;
 }
 
-static int bench_saved_episode(App *app)
-{ return extra_podcast_list(app,"downloaded","Downloaded on this device",1,1,1,0,0); }
-
 static int bench_player_notes(App *app)
 {
-  return bench_notes(app) && !strcmp(app->pane->rec.playlist,"downloaded") &&
+  return bench_notes(app) && !strcmp(app->pane->rec.playlist,"up-next") &&
     app->pane->rec.episode.file==POD_READY && !podcast_online(app) && extra_control(app,ELEM_POD_PLAY);
 }
 
 static int bench_player_podcast(App *app,RFMediaSessionView v)
 {
-  return v.entry && v.podcast && v.count==1 && !v.index &&
+  return v.entry && v.podcast && v.count==BENCH_EPISODES-BENCH_POD_PLAYED && !v.index &&
     !strcmp(v.entry->label.item.id,BENCH_PLAYER_EPISODE) &&
     !strcmp(v.entry->label.title,"Synthetic episode 0001: Test broadcast") &&
     !strcmp(v.entry->copy.mime,"audio/mp4") && v.entry->copy.bytes==sizeof bench_fixture_podcast &&
@@ -188,17 +185,13 @@ static int bench_podcast_done(App *app)
   return bench_player_notes(app) && bench_player_podcast(app,v) && v.state==RF_MEDIA_PLAYING && v.rate==1.25;
 }
 
-enum { BENCH_NOW_ROW=5 };
 static int64_t bench_before_reopen;
 
 static int bench_now_playing_row(App *app)
 {
   RFMediaSessionView v=player_view(app);
   if (!bench_rec_menu(app) || !bench_player_podcast(app,v) || v.state!=RF_MEDIA_PLAYING || v.rate!=1.25 ||
-      v.position_ms<=0 || !extra_control(app,ELEM_ROWS+BENCH_NOW_ROW)) return 0;
-  const RFMediaPane *menu=app->pane->media;
-  if (menu->n<=BENCH_NOW_ROW || menu->lines[BENCH_NOW_ROW].kind!=MV_ROUTE ||
-      menu->lines[BENCH_NOW_ROW].value!=LINK_REC_NOW || strcmp(menu->lines[BENCH_NOW_ROW].title,"Now Playing")) return 0;
+      v.position_ms<=0 || !extra_control(app,ELEM_MEDIA_NOW)) return 0;
   bench_before_reopen=v.position_ms;
   return 1;
 }
@@ -227,7 +220,7 @@ static const BenchStep journey_players[] = {
   PLAYER_SLIDE("player-back-to-youtube",ELEM_BACK,bench_youtube),
   PLAYER_SLIDE("player-back-to-rec",ELEM_BACK,bench_rec_menu),
   PLAYER_SLIDE("player-podcasts",ELEM_ROWS+1,bench_podcasts),
-  PLAYER_SLIDE("player-downloaded",ELEM_ROWS+3,bench_saved_episode),
+  PLAYER_SLIDE("player-up-next",ELEM_ROWS,bench_episodes),
   PLAYER_SLIDE("player-notes",ELEM_ROWS,bench_player_notes),
   PLAYER_TAP("player-podcast-open",ELEM_POD_PLAY,bench_podcast_playing),
   PLAYER_TAP("player-podcast-pause",ELEM_PLAYER_TOGGLE,bench_podcast_paused),
@@ -235,10 +228,10 @@ static const BenchStep journey_players[] = {
   PLAYER_TAP("player-podcast-rate",BENCH_RATE_125,bench_podcast_rate_set),
   PLAYER_TAP("player-podcast-resume",ELEM_PLAYER_TOGGLE,bench_podcast_resumed),
   {"player-podcast-done",BENCH_TAP,ELEM_PLAYER_DONE,bench_podcast_done,0,0},
-  PLAYER_SLIDE("player-back-to-downloaded",ELEM_BACK,bench_saved_episode),
+  PLAYER_SLIDE("player-back-to-up-next",ELEM_BACK,bench_episodes),
   PLAYER_SLIDE("player-back-to-podcasts",ELEM_BACK,bench_podcasts),
   PLAYER_SLIDE("player-rec-now-playing",ELEM_BACK,bench_now_playing_row),
-  PLAYER_TAP("player-now-playing",ELEM_ROWS+BENCH_NOW_ROW,bench_now_playing_open),
+  PLAYER_TAP("player-now-playing",ELEM_MEDIA_NOW,bench_now_playing_open),
   {"player-now-playing-done",BENCH_TAP,ELEM_PLAYER_DONE,bench_now_playing_row,0,0},
 };
 #undef PLAYER_TAP

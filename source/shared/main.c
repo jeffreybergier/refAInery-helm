@@ -878,7 +878,7 @@ static int footer_top(const App *app)
   if (p->screen==HOME || p->module==RF_BUNK || (!app->networked && p->screen==LIST)) return app->height;
   if (app->pane->module==RF_REC && app->pane->screen==LIST) {
     int actions=app->pane->workspace==REC_READER ||
-      (app->pane->workspace==REC_ITEMS && strlen(app->pane->thread)==64);
+      app->pane->workspace==REC_ITEMS;
     int extra=0;
 #ifdef RF_HELM_MEDIA
     if (app->pane->workspace==REC_READER && app->pane->rec.podcast)
@@ -1074,7 +1074,7 @@ typedef enum {
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_SYNC_NOW, ELEM_SYNC_YOUTUBE, ELEM_ACCOUNT,
   ELEM_BUCKET = 1100, ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
-  ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL,
+  ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL, ELEM_REC_UNREAD,
   ELEM_POD_PLAY, ELEM_POD_DOWNLOAD,
   ELEM_MEDIA_NOW, ELEM_MEDIA_SEEK, ELEM_PLAYER_AUDIO, ELEM_PLAYER_SCALE, ELEM_PLAYER_DONE,
   ELEM_PLAYER_PREV, ELEM_PLAYER_NEXT, ELEM_PLAYER_TOGGLE, ELEM_PLAYER_VIDEO,
@@ -2570,6 +2570,7 @@ static void activate_control(App *app, int id)
   }
   if (id==ELEM_GRAB) { sheet_resize(app,0); return; }
 #ifdef RF_HELM_MEDIA
+  if (app->pane->rec.confirm) { rec_confirm_action(app,id); return; }
   if (app->pane->video_dialog) { video_dialog_action(app,id); return; }
   if (id==ELEM_PLAYER_DONE) { player_done(app); return; }
   if (id==ELEM_MEDIA_NOW) {
@@ -2720,6 +2721,7 @@ static void activate_control(App *app, int id)
 #ifdef RF_HELM_MEDIA
         app->pane->workspace = REC_MEDIA;
         app->pane->media_route = LINK_REC;
+        strcpy(app->pane->title,"REC");
 #else
         app->pane->workspace = REC_SOURCES;
 #endif

@@ -60,6 +60,7 @@ struct RFMediaWorker {
   RFNocProfile profile;
   char ns[RF_MEDIA_ID_CAP];
   RFMediaWorkerStatus status;
+  RFStorageCategory storage_request;
   Mail mail[MAIL_CAP];
   RFMediaOutcome outcomes[MAIL_CAP];
   unsigned head, count, out_head, out_count, reserved;
@@ -755,6 +756,10 @@ static RFMediaResult start_projection(Engine *e)
   return RF_MEDIA_OK;
 }
 
+#ifdef RF_HELM_MEDIA
+#include "rec_storage.inc"
+#endif
+
 static int thread_main(void *context)
 {
   RFMediaWorker *w=context;
@@ -847,6 +852,7 @@ static int thread_main(void *context)
 #ifdef RF_HELM_MEDIA
     // @relation(RF-SW-HELM-POD-002, RF-SW-REC-POD-002, scope=range_start, role=Implementation)
     if (ready) {
+      if (active(w)) storage_work(e);
       int turn=!e->podcast_turn && e->connection!=RF_MEDIA_CONNECTING;
       skip_idle=(int)e->podcast_turn;
       e->podcast_turn=0;

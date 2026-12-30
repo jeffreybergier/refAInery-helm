@@ -10,7 +10,7 @@ enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
 static int pane_layer(const Pane *p)
 {
 #ifdef RF_HELM_MEDIA
-  if (p->video_dialog) return PRESENT_VIDEO;
+  if (p->video_dialog || p->rec.confirm) return PRESENT_VIDEO;
 #endif
   if (p->cancel_armed) return PRESENT_CANCEL;
   if (p->mail.confirming) return PRESENT_TRASH;

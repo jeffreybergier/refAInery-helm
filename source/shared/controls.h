@@ -230,6 +230,39 @@ static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 #include "goal_controls.h"
 
 #ifdef RF_HELM_MEDIA
+static void rec_confirmation(App *app,RFControls *pass)
+{
+  Pane *p=app->pane;
+  int storage=p->workspace==REC_MEDIA,choice=p->rec.confirm;
+  int seen=choice==ELEM_REC_READ;
+  const char *verb=storage ? "Remove" : p->rec.podcast ? (seen ? "Mark Played" : "Mark Unplayed") :
+    seen ? "Mark Read" : "Mark Unread";
+  int w=SDL_min(336,app->width-32),h=194;
+  SDL_Rect box={(app->width-w)/2,(app->height-h)/2,w,h};
+  if (pass->paint) {
+    char title[128],message[256];
+    if (storage) {
+      char amount[32];
+      storage_size(amount,p->media->confirmed.bytes[choice]);
+      snprintf(title,sizeof title,"Remove %s?",choice==RF_STORAGE_AUDIO || choice==RF_STORAGE_REC_AUDIO ? "podcast audio" : "YouTube videos");
+      snprintf(message,sizeof message,"Free %s on %s. Keep notes and playback progress.",amount,
+        choice>=RF_STORAGE_REC_NEWS ? "the REC server" : "this device");
+    } else {
+      snprintf(title,sizeof title,"Mark %d %s%s %s?",p->rec.affected,p->rec.podcast ? "episode" : "article",
+        p->rec.affected==1 ? "" : "s",p->rec.podcast ? (seen ? "played" : "unplayed") : seen ? "read" : "unread");
+      sqlite3_snprintf(sizeof message,message,"Collection: %!.60s",p->title);
+    }
+    surface(app,box,4,0);
+    rf_center_label(&app->ui,(SDL_Rect){box.x,box.y+9,w,30},title,17,app->theme->ink);
+    rf_label(&app->ui,message,box.x+16,box.y+44,w-32,2,RF_DETAIL);
+    rf_fill(app->renderer,(SDL_Rect){box.x,box.y+104,w,1},app->theme->edge);
+  }
+  SDL_Rect row={box.x+4,box.y+106,w-8,44};
+  action_row(app,pass,row,ELEM_VIDEO_CONFIRM,verb,storage,0);
+  row.y+=44;
+  action_row(app,pass,row,ELEM_VIDEO_DISMISS,"Cancel",0,0);
+}
+
 static void video_dialog(App *app,RFControls *pass)
 {
   const RFMediaVideo *video=&app->pane->media->target;
@@ -272,6 +305,7 @@ static int modal_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
 #ifdef RF_HELM_MEDIA
+  if (p->rec.confirm) { rec_confirmation(app,pass); return 1; }
   if (p->video_dialog) { video_dialog(app,pass); return 1; }
 #endif
   if (p->goal_open) {

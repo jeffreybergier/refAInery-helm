@@ -31,11 +31,15 @@ static void goal_controls(App *app,RFControls *pass)
     rf_control(pass,(RFControl){.id=ELEM_COMPOSER,.frame=g.field,.title=text,.style=RF_FIELD,.placeholder=!p->draft[0]});
     if (pass->paint && !p->roots.count)
       rf_label(&app->ui,"Loading agents…",14,g.y,w-28,1,RF_NOTE);
-    if (p->roots.count) for (int row=g.first;row<g.first+g.visible;++row) {
+    int shift=menu ? 0 : p->presentation.touch.shift;
+    int visible=body_begin(app,pass,(SDL_Rect){0,g.y,w,g.visible*44});
+    int end=SDL_min(g.rows,g.first+g.visible+(shift>0 && g.visible));
+    if (visible && p->roots.count) for (int row=g.first;row<end;++row) {
       int id=goal_row_id(&g,row),values[RF_ROOT_LIMIT],current;
       const char *titles[RF_ROOT_LIMIT];
       if (!goal_choices(p,id,titles,values,&current)) continue;
       SDL_Rect b=goal_selector(app,&g,row);
+      b.y-=shift;
       const char *name=row==0 ? "Agent" : row==1 ? "Priority" : row==2 ? "Time limit" : p->roots.roles[id-ELEM_LEVEL].name;
       if (pass->paint) {
         if (!menu && row==p->goal_focus) rf_fill(app->renderer,(SDL_Rect){5,b.y,3,b.h},app->theme->signal);
@@ -46,6 +50,7 @@ static void goal_controls(App *app,RFControls *pass)
       }
       rf_control(pass,(RFControl){.id=id,.frame=b,.style=RF_SELECTOR,.title=titles[current],.selected=menu==id});
     }
+    body_end(app,pass);
     if (g.visible && g.visible<g.rows) {
       int y=g.submit.y-40;
       rf_header_action(pass,ELEM_GOAL_PREV,(SDL_Rect){12,y,94,36},"Previous",!g.first);

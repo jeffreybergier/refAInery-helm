@@ -68,36 +68,19 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
 
 static void sheet_scroll(App *app,int delta)
 {
-  Pane *p=app->pane;
-  if (p->goal_open) {
-    p->sheet_delta+=delta;
-    int steps=p->sheet_delta/44;
-    p->sheet_delta%=44;
-    if (p->list_menu) p->menu_focus=SDL_max(0,SDL_min(menu_count(p)-1,p->menu_focus+steps));
-    else {
-      GoalLayout g=goal_layout(app);
-      p->goal_first=SDL_max(0,SDL_min(g.rows-g.visible,g.first+steps));
-    }
-  } else if (p->reader.text) reader_scroll(&p->reader,app->width,reader_height(app),delta);
-  else if (p->stats_open) stats_move(app,delta);
-  else if (p->agents_open || p->picker_view) {
-    int stride=p->agents_open ? RF_CELL_HEIGHT : picker_stride(app);
-    p->sheet_delta+=delta;
-    int rows=p->sheet_delta/stride;
-    p->sheet_delta%=stride;
-    if (!rows) return;
-    if (p->agents_open) {
-      p->agent_first=(int)fmax(0,fmin(p->agent_count-agent_capacity(app),p->agent_first+rows));
-    } else {
-      int assets=p->picker_view==2,cols=picker_columns(app);
-      long total=assets ? p->picker_asset_total : p->picker_pack_total;
-      long *first=assets ? &p->asset_first : &p->pack_first;
-      long last=((total+cols-1)/cols)*cols-picker_row_cap(app);
-      long next=(long)fmax(0,fmin(last,*first+(double)rows*cols));
-      if (next!=*first) { *first=next; picker_refresh(app); }
-    }
+  RFPresentation *layer=app_layer(app) ? &app->overlay : &app->pane->presentation;
+  /* Wheel and keyboard already supply displacement, not flick velocity. */
+  if (surface_id(app,layer)==PRESENT_TEXT) {
+    layer->touch=(RFTouch){0};
+    reader_scroll(&app->pane->reader,app->width,reader_height(app),delta);
+    app->dirty=1;
+    return;
   }
-  app->dirty=1;
+  surface_press(app,layer,0,SDL_GetTicks());
+  RFTouch *t=&layer->touch;
+  t->down=0;
+  t->view.pos=fmax(0,fmin(t->limit,t->view.pos+delta));
+  surface_apply(app,layer);
 }
 
 static void sheet_resize(App *app,int distance)
@@ -135,6 +118,7 @@ static void layer_key(App *app,SDL_Keycode key)
     int count=menu_count(p);
     if (!count) return;
     if (key==SDLK_UP || key==SDLK_DOWN) {
+      p->presentation.touch=(RFTouch){0};
       p->menu_focus=(p->menu_focus+count+(key==SDLK_UP ? -1 : 1))%count;
       app->dirty=1;
     } else if (key==SDLK_RETURN || key==SDLK_KP_ENTER) activate_control(app,menu_base(p)+p->menu_focus);

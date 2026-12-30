@@ -182,16 +182,17 @@ static void session_menu(App *app, RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   if (p->agents_open) {
     sheet_header(app,pass,"Agents",ELEM_MENU_CLOSE);
-    int cap = agent_capacity(app);
-    if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,s.y+80,s.w-32,1,RF_DETAIL);
-    for (int i=0;i<cap && i+p->agent_first<p->agent_count;++i) {
+    int cap=agent_capacity(app),shift=p->presentation.touch.shift;
+    if (!body_begin(app,pass,(SDL_Rect){s.x,s.y+68,s.w,cap*RF_CELL_HEIGHT})) return;
+    if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,s.y+80-shift,s.w-32,1,RF_DETAIL);
+    for (int i=0;i<cap+(shift>0) && i+p->agent_first<p->agent_count;++i) {
       int n = i+p->agent_first;
       const RFUnit *root = &p->smodel.units[p->agent_root];
       const RFUnitChild *child = n ? &p->smodel.children[p->agent_begin+n-1] : NULL;
       int indent = child ? (int)fmin(3,child->depth)*12 : 0;
       const char *key = child ? child->key : root->session_key;
       int selected = !strcmp(key,p->thread);
-      SDL_Rect box = {s.x+indent,s.y+68+i*RF_CELL_HEIGHT,s.w-indent,RF_CELL_HEIGHT};
+      SDL_Rect box = {s.x+indent,s.y+68+i*RF_CELL_HEIGHT-shift,s.w-indent,RF_CELL_HEIGHT};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
       const char *name = child ? child->participant : root->participant;
@@ -201,6 +202,7 @@ static void session_menu(App *app, RFControls *pass)
         .title=label,.subtitle=child ? child->title : root->title,.selected=selected,
         .accessory=selected ? CELL_CHECK : CELL_PLAIN},state);
     }
+    body_end(app,pass);
   } else conversation_actions(app,pass);
 }
 

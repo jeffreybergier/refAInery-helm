@@ -679,6 +679,13 @@ int main(int argc, char **argv)
   menu.mode=MENU_SINGLE;
   CHECK(menu_choose(&menu,2) && choices[2].checked && !choices[3].checked && menu.dismiss);
   int focus=app->pane->menu_focus;
+  CHECK(box_for(app,ELEM_TIER1,&frame));
+  int menu_y=frame.y+12;
+  pointer(app,0,frame.x+16,menu_y,0);
+  pointer(app,1,frame.x+16,menu_y+25,0);
+  pointer(app,2,frame.x+16,menu_y+25,0);
+  CHECK(app->pane->tier_open && app->pane->presentation.touch.view.fling);
+  CHECK(box_for(app,ELEM_TIER1,&frame) && frame.y+12>menu_y);
   layer_key(app,SDLK_DOWN);
   CHECK(app->pane->menu_focus==(focus+1)%4);
   for (int i = ELEM_TIER1; i <= ELEM_TIER4; ++i) CHECK(box_for(app, i, &frame) && frame.h>=44);
@@ -756,6 +763,7 @@ int main(int argc, char **argv)
   start_text(app,composer_box(app));
   activate_control(app, ELEM_ROWS);
   CHECK(app->pane->reader.text && !strcmp(app->pane->reader.text, answer));
+  advance_effects(app,SDL_GetTicks());
   // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-008, scope=range_start, role=Test)
   draw(app);
   for (int tap=0;tap<2;tap++) {
@@ -780,6 +788,18 @@ int main(int argc, char **argv)
   CHECK(app->pane->reader.scroll==44 && app->pane->lv.pos==behind);
   wheel_at(app,100,0,1);
   CHECK(!app->pane->reader.scroll);
+  /* A real document drag must coast without moving the conversation.
+   * Touching Done while coasting only catches it; the next tap closes. */
+  route_pointer(app,0,100,300,0);
+  route_pointer(app,1,100,260,0);
+  route_pointer(app,2,100,260,0);
+  RFTouch *reader_motion=&app->pane->presentation.touch;
+  CHECK(reader_motion->view.fling && app->pane->reader.scroll==40);
+  advance_effects(app,reader_motion->tick+16);
+  CHECK(app->pane->reader.scroll>40 && app->pane->lv.pos==behind);
+  route_pointer(app,0,frame.x+10,frame.y+10,0);
+  route_pointer(app,2,frame.x+10,frame.y+10,0);
+  CHECK(!reader_motion->view.fling && app->pane->reader.text);
   activate_control(app, ELEM_CLOSE_TEXT);
   CHECK(!app->pane->reader.text);
   advance_effects(app,SDL_GetTicks());
@@ -1021,6 +1041,14 @@ int main(int argc, char **argv)
   route_pointer(app,0,sx,32,1);
   route_pointer(app,2,sx,32,1);
   CHECK(app->sync_open);
+  advance_effects(app,SDL_GetTicks());
+  route_pointer(app,0,400,300,0);
+  route_pointer(app,1,400,350,0);
+  route_pointer(app,2,400,350,0);
+  CHECK(app->overlay.touch.view.pos<0 && app->overlay.touch.view.fling);
+  Uint32 released=SDL_GetTicks();
+  for (int i=1;i<=120;i++) advance_effects(app,released+16*i);
+  CHECK(!app->overlay.touch.view.fling && app->overlay.touch.view.pos==0 && app->sync_open);
   RFControls done={.find_id=ELEM_SYNC_CLOSE};
   sync_dialog(app,&done);
   RFControls now={.find_id=ELEM_SYNC_NOW};
@@ -1035,6 +1063,13 @@ int main(int argc, char **argv)
   SDL_Event escape={.type=SDL_KEYDOWN};
   escape.key.keysym.sym=SDLK_ESCAPE;
   CHECK(input(app,app->window,&escape) && !app->sync_open);
+  route_pointer(app,0,400,160,0);
+  route_pointer(app,1,400,120,0);
+  route_pointer(app,2,400,120,0);
+  CHECK(app->leaf==HOME && app->panes[HOME].presentation.touch.shift>0);
+  Uint32 home_tick=SDL_GetTicks();
+  for (int i=1;i<=120;i++) advance_effects(app,home_tick+16*i);
+  CHECK(!app->panes[HOME].presentation.touch.shift);
   CHECK(footer_top(app)==app->height);
   SDL_Rect pill=toast_box(app);
   CHECK(pill.h==52 && pill.w<=360 && pill.w<=app->width-24);

@@ -89,31 +89,59 @@ void rf_list_scroll_to(RFListView *view, const RFListModel *model, int area,
 
 void rf_list_press(RFListView *view, double pos, unsigned now)
 {
-  view->velocity = 0;
+  view->carry = view->fling ? view->velocity : 0;
+  view->velocity = view->sample = 0;
   view->fling = 0;
   view->drag_anchor = pos;
   view->drag_total = 0;
-  view->last_move = now;
+  view->pressed_at = view->last_move = now;
 }
 
 void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
                   unsigned now)
 {
+  rf_scroll_move(view,dy,list_max(view,model,area),now);
+}
+
+void rf_scroll_move(RFListView *view, int dy, double max, unsigned now)
+{
+  if (!dy) return;
+  if (view->last_move==view->pressed_at && !view->drag_total) {
+    double edge=fmax(0,fmin(max,view->drag_anchor));
+    double excess=view->drag_anchor-edge;
+    if (excess && fabs(excess)<RF_SCROLL_RUBBER_LIMIT)
+      view->drag_anchor=edge+copysign(rf_motion_unrubber(fabs(excess)),excess);
+  }
   view->continuous = 1;
   view->drag_total += dy;
-  view->pos = rubber(view->drag_anchor + view->drag_total,
-                     list_max(view, model, area));
+  view->pos = rubber(view->drag_anchor + view->drag_total,max);
   unsigned dt = now - view->last_move;
-  if (dt > 0) {
-    double inst = (double)dy * 1000.0 / dt;
-    view->velocity += (inst - view->velocity) * RF_SCROLL_SAMPLE_WEIGHT;
-  }
+  if (dt > 100 || dy * view->carry < 0) view->carry = 0;
+  if (dt > 100 || dy * view->velocity < 0) view->velocity = 0;
+  /* SDL may deliver several moves with one timestamp. */
+  view->sample += dy;
+  if (dt < 4) return;
+  double inst = view->sample * 1000. / dt;
+  double weight = view->velocity ? RF_SCROLL_SAMPLE_WEIGHT : 1.;
+  view->velocity += (inst - view->velocity) * weight;
+  view->sample = 0;
   view->last_move = now;
 }
 
 void rf_list_release(RFListView *view, const RFListModel *model, int area)
 {
-  double max = list_max(view, model, area);
+  rf_scroll_release(view,list_max(view,model,area),view->last_move);
+}
+
+void rf_scroll_release(RFListView *view, double max, unsigned now)
+{
+  unsigned age = now - view->last_move;
+  double v = view->velocity;
+  if (view->sample && !v) v = view->sample * 1000. / fmax(16,age);
+  if (age > 90) v = 0;
+  if (now - view->pressed_at < 300 && v * view->carry > 0 && fabs(v) >= 180 &&
+      view->pos > 0 && view->pos < max) v += RF_SCROLL_CARRY * view->carry;
+  view->velocity = fmax(-RF_SCROLL_SPEED_LIMIT,fmin(RF_SCROLL_SPEED_LIMIT,v));
   view->fling = view->pos < 0.0 || view->pos > max ||
     fabs(view->velocity) >= RF_SCROLL_FLING_MIN;
   if (!view->fling) view->velocity = 0;
@@ -122,9 +150,13 @@ void rf_list_release(RFListView *view, const RFListModel *model, int area)
 int rf_list_physics(RFListView *view, const RFListModel *model, int area,
                     double dt)
 {
+  return view->fling && rf_scroll_step(view,list_max(view,model,area),dt);
+}
+
+int rf_scroll_step(RFListView *view, double max, double dt)
+{
   if (!view->fling) return 0;
   view->continuous = 1;
-  double max = list_max(view, model, area);
   double pos = view->pos;
   double v = view->velocity;
   double target = pos < 0 ? 0 : max;

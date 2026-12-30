@@ -176,7 +176,12 @@ static void sync_dialog(App *app, RFControls *pass)
   int gap=(int)fmin(12,fmax(0,(app->height-fixed-17*lines)/gaps));
   int step=lines ? (int)fmin(28,fmax(15,(app->height-fixed-gap*gaps)/lines)) : 0;
   int h=fixed+step*lines+gap*gaps;
-  int left=(app->viewport_w-w)/2, top=(app->height-h)/(app->multi ? 2 : 1), x=left+14, width=w-28;
+  app->sync_overflow=SDL_max(0,h-app->height);
+  int shift=app->overlay.touch.shift;
+  if (!app->overlay.touch.down && !app->overlay.touch.view.fling)
+    shift=SDL_max(0,SDL_min(app->sync_overflow,shift));
+  int top=SDL_max(0,(app->height-h)/(app->multi ? 2 : 1))-shift;
+  int left=(app->viewport_w-w)/2, x=left+14, width=w-28;
   if (pass->paint) {
     surface(app,(SDL_Rect){left,top,w,h},6,!app->multi);
     rf_label(&app->ui,"Sync Status",x,top+12,width-76,1,RF_NAV_TITLE);

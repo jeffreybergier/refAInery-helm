@@ -52,6 +52,46 @@ int main(void)
   rf_list_reset(&view);
 
   /* Dragging past the bottom stretches with diminishing resistance. */
+  rf_list_press(&view, 0, 10);
+  rf_list_move(&view, 60, &model, area, 10);
+  rf_list_release(&view, &model, area);
+  CHECK(view.fling && view.velocity > 0);
+  rf_list_reset(&view);
+  double previous=0;
+  for (int n=0;n<4;n++) {
+    unsigned start=100+n*80;
+    rf_list_press(&view,view.pos,start);
+    rf_list_move(&view,48,&model,area,start+32);
+    rf_list_release(&view,&model,area);
+    CHECK(view.velocity>previous && view.velocity<=10000);
+    previous=view.velocity;
+    rf_list_physics(&view,&model,area,.048);
+  }
+  rf_list_press(&view,view.pos,440);
+  rf_list_move(&view,-48,&model,area,472);
+  rf_list_release(&view,&model,area);
+  CHECK(view.velocity<0 && -view.velocity<previous);
+  rf_list_press(&view,view.pos,480);
+  rf_scroll_move(&view,-60,max,500);
+  rf_scroll_release(&view,max,700);
+  CHECK(!view.fling && !view.velocity);
+  /* Zero range still yields in both directions. Re-grabbing a stretched
+   * surface must not apply resistance to the same distance twice. */
+  for (int sign=-1;sign<=1;sign+=2) {
+    rf_list_reset(&view);
+    rf_list_press(&view,0,100);
+    rf_scroll_move(&view,sign*60,0,116);
+    double pull=view.pos*sign;
+    CHECK(pull>0 && pull<60);
+    rf_scroll_release(&view,0,120);
+    rf_list_press(&view,view.pos,130);
+    rf_scroll_move(&view,sign,0,146);
+    CHECK(view.pos*sign>=pull && view.pos*sign<=pull+1);
+    rf_scroll_release(&view,0,150);
+    for (int n=0;n<150 && view.fling;n++) rf_scroll_step(&view,0,.016);
+    CHECK(view.pos==0 && !view.fling);
+  }
+  rf_list_reset(&view);
   rf_list_press(&view, 0, 0);
   rf_list_move(&view, 4000, &model, area, 100);
   CHECK(view.pos > max && view.pos < max + 400);

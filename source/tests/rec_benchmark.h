@@ -558,10 +558,8 @@ static void bench_tick(App *app, Uint32 now)
     rec_bench.due=down+(motion*1000+59)/60;
 #ifdef RF_BENCH_DEEP
   } else if (deep && !rec_bench.deep.reached) {
-    /* Let list momentum run between strokes. The reader has no fling:
-     * re-press on the next iteration (after observing the released frame)
-     * so the next motion can land one beat later, without an idle beat. */
-    rec_bench.due=now+(s->layer==PRESENT_TEXT ? 0 : 140);
+    /* Let both lists and readers coast between strokes. */
+    rec_bench.due=now+140;
     Uint32 deadline=rec_bench.start_ms+BENCH_ACTION_MS+1;
     if (SDL_TICKS_PASSED(rec_bench.due,deadline)) rec_bench.due=deadline;
 #endif
@@ -623,7 +621,8 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
 #endif
   content=onscreen && s->content(app);
   int settled=content && target && !app->slide && !p->presentation.moving && !app->overlay.moving &&
-    !app->captured && !p->lv.fling && (s->layer!=PRESENT_TEXT || !p->reader.pending_scroll);
+    !app->captured && !p->lv.fling && !p->presentation.touch.view.fling &&
+    (s->layer!=PRESENT_TEXT || !p->reader.pending_scroll);
 #ifdef RF_BENCH_EXTRAS
   if (s->target==ELEM_FINISH && app->fade) settled=0;
 #endif

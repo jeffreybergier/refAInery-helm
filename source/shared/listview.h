@@ -27,7 +27,8 @@ typedef struct {
   int continuous; /* Relative input or physics since the last chat preparation. */
   unsigned bar_released;
   double drag_anchor, drag_total;
-  unsigned last_move;
+  unsigned last_move, pressed_at;
+  double carry, sample;
   /* Measured prefix sums for the bounded chat window only. Outside this
    * interval use the model estimate; snapshots copy the geometry by value. */
   long first;
@@ -42,6 +43,10 @@ void rf_list_reset(RFListView *view);
 double rf_list_max(const RFListView *view, const RFListModel *model, int area);
 void rf_list_scroll_to(RFListView *view, const RFListModel *model, int area,
                        double y);
+/* Scalar bounds for non-list surfaces; zero is a valid elastic range. */
+void rf_scroll_move(RFListView *view, int dy, double max, unsigned now);
+void rf_scroll_release(RFListView *view, double max, unsigned now);
+int rf_scroll_step(RFListView *view, double max, double dt);
 void rf_list_press(RFListView *view, double pos, unsigned now);
 void rf_list_move(RFListView *view, int dy, const RFListModel *model, int area,
                   unsigned now);

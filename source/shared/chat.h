@@ -257,7 +257,7 @@ static void chat_measure(App *app, int area, int kept)
     }
   }
   int old_y = rf_list_y(v, anchor, CHAT_ESTIMATE);
-  int pinned = !p->down && !p->reader.text && (!floor || !v->fling) && v->pos >= old_max - 2;
+  int pinned = !p->down && !p->reader.text && !v->fling && v->pos >= old_max - 2;
   /* A background poll can rebuild the entire window during the double-tap
    * interval. Hold at most the tapped preview until its replacement is known. */
   RFMarkdown tapped={0};

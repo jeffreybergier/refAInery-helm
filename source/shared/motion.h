@@ -37,9 +37,18 @@ static inline double rf_ease_out_back(double t, double overshoot)
 #define RF_SCROLL_COAST_STOP 6.0
 #define RF_SCROLL_SPRING_STOP 8.0
 #define RF_SCROLL_SNAP_DISTANCE 0.5
+#define RF_SCROLL_CARRY 0.85
+#define RF_SCROLL_SPEED_LIMIT 10000.
+#define RF_SCROLL_RUBBER_LIMIT 192.
+#define RF_SCROLL_RESISTANCE 0.55
 static inline double rf_motion_rubber(double distance)
 {
-  return distance * 120. / (120. + distance) * 1.6;
+  double d=distance*RF_SCROLL_RESISTANCE;
+  return d*RF_SCROLL_RUBBER_LIMIT/(RF_SCROLL_RUBBER_LIMIT+d);
+}
+static inline double rf_motion_unrubber(double distance)
+{
+  return distance*RF_SCROLL_RUBBER_LIMIT/((RF_SCROLL_RUBBER_LIMIT-distance)*RF_SCROLL_RESISTANCE);
 }
 
 /* 2. Standalone fades. Player controls traverse the same smoothstep in

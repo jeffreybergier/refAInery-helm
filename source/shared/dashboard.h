@@ -15,12 +15,6 @@ static int stats_max(const App *app)
   const Pane *p = app->pane;
   return p->stats_ready ? (int)fmax(0, stats_top(p) + stats_height(p) - app->height) : 0;
 }
-static void stats_move(App *app, int delta)
-{
-  Pane *p = app->pane;
-  p->stats_scroll = (int)fmin(stats_max(app), fmax(0, p->stats_scroll + delta));
-  app->dirty = 1;
-}
 static void duration_text(char *out, size_t cap, int64_t ms)
 {
   long long sec = ms / 1000;
@@ -159,7 +153,7 @@ static void dashboard(App *app, RFControls *pass)
       .selected=i==p->stats_scope,.frame={16+i*(w-28)/2,53,(w-36)/2,34}});
   SDL_Rect clip = {0,top,w,app->height-top};
   if (paint) SDL_RenderSetClipRect(app->renderer,&clip);
-  int y = top - (int)fmin(stats_max(app),p->stats_scroll);
+  int y = top - (int)fmin(stats_max(app),p->stats_scroll) - p->presentation.touch.shift;
   if (paint) {
     rf_fill(app->renderer,(SDL_Rect){16,y+2,w-32,76},t->plate);
     duration_text(text,sizeof text,s->duration);

@@ -61,6 +61,11 @@ static int reader_extend(RFMarkdown *doc,int base,int bottom,int pending)
 /* Layout for paint can stop at a shorter frontier during the slide. A
  * scroll request (including an anchor after reflow/replacement) still needs
  * the full logical viewport to resolve its position and end clamp. */
+static int reader_limit(const RFReader *r,int height)
+{
+  return SDL_max(0,r->doc.rows*RF_MD_LINE+READER_TOP-height+(r->doc.flow ? 0 : 12));
+}
+
 static void reader_advance(RFReader *r,int width,int height,int layout_bottom,int delta)
 {
   int row=r->scroll/RF_MD_LINE;
@@ -87,7 +92,7 @@ static void reader_advance(RFReader *r,int width,int height,int layout_bottom,in
     r->scroll=r->pending_scroll=0;
     return;
   }
-  int limit=SDL_max(0,r->doc.rows*RF_MD_LINE+READER_TOP-height+(r->doc.flow ? 0 : 12));
+  int limit=reader_limit(r,height);
   r->scroll=(int)SDL_min(limit,wanted);
   r->pending_scroll=r->doc.flow ? (int)(wanted-r->scroll) : 0;
 }

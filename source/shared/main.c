@@ -89,6 +89,14 @@ extern int rf_web_media_namespace(char *,size_t);
 #include "rec_store.h"
 #include "bunk_ui.h"
 typedef struct {
+  RFListView view;
+  double limit;
+  int active,kind,shift,down,start,last,dragged,stop;
+  Uint32 tick;
+} RFTouch;
+
+typedef struct {
+  RFTouch touch;
   int kind, offset, moving, dismiss, resizing;
   double resize_remaining;
   Uint32 start;
@@ -160,7 +168,7 @@ typedef struct {
   int video_dialog;
 #endif
   int can_queue, writing;
-  int down, dragged, y_down, y_last;
+  int down, dragged, y_down, y_last, stop_coast;
   int pressed, hover, pop_id, pop_age;
   Uint32 pop_started, tick_last;
   RFListView lv;
@@ -228,7 +236,7 @@ typedef struct {
   char cancel_target[RF_OPERATION_SIZE];
   RFMailQuery trash_target;
   RFPresentation presentation;
-  int menu_focus, expanded, sheet_drag, sheet_delta;
+  int menu_focus, expanded, sheet_drag, pack_shift;
   long pack_first, asset_first;
   /* MESS list provider filter; "" shows every provider. Persisted in the
    * store prefs table so the choice survives restarts. */
@@ -354,7 +362,8 @@ typedef struct {
   double keyboard_fraction, editor_fraction;
   int mouse_x, mouse_y, down_x, down_offset, gesture;
   SDL_FingerID finger;
-  int finger_active;
+  int finger_active, sync_overflow;
+  Uint32 touch_time;
   unsigned frame;
   int dirty, background;
   int fade, animate_feedback;
@@ -1622,7 +1631,7 @@ static void picker_fetch(App *app, const char *kind, const char *room,
 
 static void picker_open(App *app)
 {
-  app->pane->sheet_delta=0;
+  app->pane->presentation.touch=(RFTouch){0};
   app->pane->notice=NULL;
   app->pane->pack_first=app->pane->asset_first=0;
   app->pane->expanded=1;
@@ -1648,7 +1657,8 @@ static void picker_select_pack(App *app, size_t index)
   (void)snprintf(app->pane->picker_kind, sizeof app->pane->picker_kind, "%s",
                  app->pane->picker_packs[index].kind);
   app->pane->picker_view = 2;
-  app->pane->sheet_delta=0;
+  app->pane->pack_shift=app->pane->presentation.touch.shift;
+  app->pane->presentation.touch=(RFTouch){0};
   app->pane->notice=NULL;
   app->pane->asset_first=0;
   picker_refresh(app);
@@ -2092,7 +2102,7 @@ static void refresh_visible_detail(App *app)
   int tier=p->tier;
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
-  int pinned = !p->down && !p->reader.text && (p->module!=RF_FLOOR || !p->lv.fling) &&
+  int pinned = !p->down && !p->reader.text && !p->lv.fling &&
     (p->newest ? p->lv.pos <= 2 : p->lv.pos >= rf_list_max(&p->lv, &model, area_height(app)) - 2);
   char anchor[RF_ID_SIZE];
   save_anchor(p, anchor);
@@ -2430,6 +2440,7 @@ static const RFTheme *saved_theme(App *app)
 static void activate_control(App *app, int id);
 #include "participants.h"
 #include "mail_compose.h"
+#include "surface_motion.h"
 #include "presentation_input.h"
 
 static int open_unit(App *app,const RFUnit *u,RFDestination destination)
@@ -2594,7 +2605,7 @@ static void activate_control(App *app, int id)
       if (id == ELEM_PICKERBACK) {
         app->pane->picker_view = 1;
         app->pane->picker_read_pending=0;
-        app->pane->sheet_delta=0;
+        app->pane->presentation.touch=(RFTouch){.kind=PRESENT_PACKS,.shift=app->pane->pack_shift};
         app->pane->notice=NULL;
         picker_refresh(app);
         app->dirty = 1;
@@ -2702,7 +2713,8 @@ static void activate_control(App *app, int id)
       suspend_editor(app);
       detail->more_open = id == ELEM_MORE;
       detail->agents_open = id == ELEM_AGENTS;
-      detail->expanded=detail->sheet_delta=0;
+      detail->expanded=0;
+      detail->presentation.touch=(RFTouch){0};
       if (detail->agents_open) load_agents(app);
       app->dirty = 1;
       return;
@@ -2970,12 +2982,18 @@ static void click(App *app, int x, int y)
 static void pointer(App *app, int event, int x, int y, int mouse)
 {
   boot("ptr: ev=%d x=%d y=%d mouse=%d\n", event, x, y, mouse);
+  Pane *owner=app->pane;
+  RFPresentation *layer=&owner->presentation;
+  int surface=pane_layer(owner) || owner->screen==HOME;
+  Uint32 now=app->touch_time ? app->touch_time : SDL_GetTicks();
   if (event == 0) {
     app->pane->down = 1;
     app->pane->dragged = 0;
     app->pane->y_down = y;
     app->pane->y_last = y;
-    if (!pane_layer(app->pane)) rf_list_press(&app->pane->lv,app->pane->lv.pos,SDL_GetTicks());
+    owner->stop_coast=!mouse && (surface ? layer->touch.view.fling : owner->lv.fling);
+    if (surface) surface_press(app,layer,y,now);
+    else rf_list_press(&owner->lv,owner->lv.pos,now);
     int id = hit(app, x, y);
     document_press(app,x,y,id);
     app->pane->sheet_drag=id==ELEM_GRAB;
@@ -2984,8 +3002,8 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->dirty = 1;
     }
   } else if (event == 1) {
-    if (app->pane->down && app->pane->screen != HOME &&
-        (pane_layer(app->pane) ||
+    if (app->pane->down &&
+        (surface ||
          (app->pane->y_down >= list_top(app) && app->pane->y_down < footer_top(app)))) {
       if (!app->pane->dragged && abs(y - app->pane->y_down) > 5) {
         app->pane->dragged = 1;
@@ -2994,13 +3012,13 @@ static void pointer(App *app, int event, int x, int y, int mouse)
           app->dirty = 1;
         }
       }
-      if (app->pane->dragged && pane_layer(app->pane)) {
-        if (!app->pane->sheet_drag) sheet_scroll(app,app->pane->y_last-y);
+      if (app->pane->dragged && surface) {
+        if (!owner->sheet_drag) surface_move(app,layer,y,now);
       } else if (app->pane->dragged) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
-                     list_height(app), SDL_GetTicks());
+                     list_height(app), now);
         app->dirty = 1;
       }
       app->pane->y_last = y;
@@ -3015,6 +3033,19 @@ static void pointer(App *app, int event, int x, int y, int mouse)
   } else if (event == 2 && app->pane->down) {
     app->pane->down = 0;
     int id = hit(app, x, y);
+    if (surface) surface_release(app,layer,now);
+    if (!owner->dragged && !surface && !mouse) {
+      RowCtx rc={.app=app};
+      RFListModel model=make_model(&rc);
+      rf_scroll_release(&owner->lv,rf_list_max(&owner->lv,&model,list_height(app)),now);
+      owner->tick_last=SDL_GetTicks();
+    }
+    if (!owner->dragged && owner->stop_coast) {
+      owner->pressed=ELEM_NONE;
+      owner->tap.serial=0;
+      app->dirty=1;
+      return;
+    }
     if (!app->pane->dragged) {
       int activate = id != ELEM_NONE && id == app->pane->pressed;
       if (app->animate_feedback && activate) {
@@ -3050,14 +3081,14 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       }
       if (activate && id==dismiss_id(app->pane)) dismiss_presentation(app,id,SDL_GetTicks());
       else if (activate) activate_control(app,id);
-    } else if (pane_layer(app->pane)) {
+    } else if (surface) {
       if (app->pane->sheet_drag) sheet_resize(app,y-app->pane->y_down);
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */
       RowCtx rc = { .app = app };
       RFListModel model = make_model(&rc);
-      rf_list_release(&app->pane->lv, &model, list_height(app));
+      rf_scroll_release(&owner->lv,rf_list_max(&owner->lv,&model,list_height(app)),now);
       app->pane->tick_last = SDL_GetTicks();
       if (app->pane->pressed != ELEM_NONE) {
         app->pane->pressed = ELEM_NONE;
@@ -3082,7 +3113,24 @@ static void cancel_pointer(App *app)
   app->player.pressed=0;
 #endif
   app->sync_pressed=0;
+  app->finger_active=0;
+  app->touch_time=0;
+  if (app->overlay.touch.down) app->overlay.touch=(RFTouch){0};
   if (app->captured) {
+    Pane *owner=app->captured;
+    if (owner->presentation.touch.down) {
+      owner->presentation.touch.view.velocity=owner->presentation.touch.view.sample=0;
+      surface_release(app,&owner->presentation,SDL_GetTicks());
+    } else if (owner->screen!=HOME && !pane_layer(owner)) {
+      Pane *saved=app->pane;
+      app->pane=owner;
+      RowCtx rc={.app=app};
+      RFListModel model=make_model(&rc);
+      owner->lv.velocity=owner->lv.sample=0;
+      owner->tick_last=SDL_GetTicks();
+      rf_scroll_release(&owner->lv,rf_list_max(&owner->lv,&model,list_height(app)),owner->tick_last);
+      app->pane=saved;
+    }
     app->captured->down = 0;
     app->captured->pressed = ELEM_NONE;
     app->captured = NULL;
@@ -3100,13 +3148,31 @@ static void cancel_pointer(App *app)
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
 #ifdef RF_HELM_MEDIA
-  if (app->player.open) {
-    if (!app->overlay.moving) player_pointer(app,event,x,y);
+  if (app->player.open && app->player.pressed==ELEM_MEDIA_SEEK && event) {
+    player_pointer(app,event,x,y);
+    app->overlay.touch.down=0;
     return;
   }
 #endif
   if (app_layer(app)) {
     if (app->overlay.moving) return;
+    RFTouch *t=&app->overlay.touch;
+    Uint32 now=app->touch_time ? app->touch_time : SDL_GetTicks();
+    if (!event) surface_press(app,&app->overlay,y,now);
+    else if (t->down) {
+      if (y!=t->last && (t->dragged || abs(y-t->start)>5)) surface_move(app,&app->overlay,y,now);
+      if (event==2) surface_release(app,&app->overlay,now);
+      if (t->dragged || t->stop) {
+        app->sync_pressed=0;
+#ifdef RF_HELM_MEDIA
+        app->player.pressed=0;
+#endif
+        return;
+      }
+    }
+#ifdef RF_HELM_MEDIA
+    if (app->player.open) { player_pointer(app,event,x,y); return; }
+#endif
     RFControls pass={.x=x,.y=y};
     sync_dialog(app,&pass);
     if (event==0) app->sync_pressed=pass.result;
@@ -3173,6 +3239,8 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
       if (event == 2) cancel_pointer(app);
       app->dirty = 1;
     } else if (event == 2) {
+      /* A short flick may have no intermediate SDL motion event. */
+      if (!mouse && app->gesture<0 && target->y_last!=y) pointer(app,1,local_x,y,mouse);
       app->captured = NULL;
       if (target->dragged || (!app->gesture && pane_at(app, x) == target))
         pointer(app, event, local_x, y, mouse);
@@ -3192,7 +3260,10 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
 
 static void wheel_at(App *app, int x, int horizontal, int vertical)
 {
-  if (app_layer(app)) return;
+  if (app_layer(app)) {
+    if (app_layer(app)==PRESENT_SYNC && !app->overlay.moving && vertical) sheet_scroll(app,-vertical*44);
+    return;
+  }
   Pane *target=pane_at(app,x);
   if (target) {
     target->tap.serial=0;
@@ -3413,6 +3484,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       if (!app->finger_active) {
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
+        app->touch_time=event->tfinger.timestamp;
         route_pointer(app, 0, (int)(event->tfinger.x * app->viewport_w),
                       (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
       }
@@ -3420,10 +3492,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     case SDL_FINGERMOTION:
     case SDL_FINGERUP:
       if (app->finger_active && event->tfinger.fingerId == app->finger) {
+        app->touch_time=event->tfinger.timestamp;
         route_pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
                       (int)(event->tfinger.x * app->viewport_w),
                       (int)(event->tfinger.y * app->viewport_h) - app->viewport_top, 0);
-        if (event->type == SDL_FINGERUP) app->finger_active = 0;
+        if (event->type == SDL_FINGERUP) { app->finger_active = 0; app->touch_time=0; }
       }
       break;
     case SDL_MOUSEWHEEL:
@@ -3583,9 +3656,11 @@ static void advance_effects(App *app, Uint32 now)
      * frame, before native idle waits for another input event. */
     if (i>=LIST) document_tick(app,now);
     tick_presentation(app,&pane->presentation,pane_layer(pane),now);
+    surface_tick(app,&pane->presentation,now);
   }
   app->pane=&app->panes[app->leaf];
   tick_presentation(app,&app->overlay,app_layer(app),now);
+  surface_tick(app,&app->overlay,now);
 #ifdef RF_HELM_MEDIA
   if (player_fading(app)) player_advance_fade(app,now);
 #endif
@@ -3614,11 +3689,11 @@ static int animating(const App *app)
 #ifdef RF_HELM_MEDIA
   if (player_fading(app)) return 1;
 #endif
-  if (app->entering || app->fade || app->overlay.moving ||
+  if (app->entering || app->fade || app->overlay.moving || app->overlay.touch.view.fling ||
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->presentation.moving || pane->pop_id != ELEM_NONE || pane->lv.fling ||
+    if (pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }
   return 0;

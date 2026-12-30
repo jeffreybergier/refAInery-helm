@@ -116,14 +116,20 @@ static void draw_screen(App *app, const View *v, int dx, int anim,
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
-  screen_controls(app, &pass, v->screen, v->module, live);
   if (v->screen == HOME) {
+    RFPresentation *layer=&app->panes[HOME].presentation;
+    SDL_Rect previous;
+    int pull=live && layer->touch.shift;
+    if (pull) previous=layer_begin(app,layer,0);
+    screen_controls(app,&pass,v->screen,v->module,live);
     home(app);
+    if (pull) SDL_RenderSetViewport(app->renderer,&previous);
     return;
   }
+  screen_controls(app, &pass, v->screen, v->module, live);
   if (v->screen == DETAIL) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
   if (v->empty_message) {
-    rf_empty_state(&app->ui,(SDL_Rect){dx,v->top,app->width,v->height},v->empty_icon,v->empty_message);
+    rf_empty_state(&app->ui,(SDL_Rect){dx,v->top-(int)v->lv->pos,app->width,v->height},v->empty_icon,v->empty_message);
     return;
   }
   {
@@ -230,15 +236,15 @@ static void draw_pane(App *app)
   if (app->networked) {
     int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
     const char *history=history_hint(app);
-    if (history) rf_label(&app->ui,history,24,detail_top(app)+24,app->width-48,2,RF_NOTE_MUTED);
+    if (history) rf_label(&app->ui,history,24,detail_top(app)+24-(int)p->lv.pos,app->width-48,2,RF_NOTE_MUTED);
     if (p->screen==LIST && p->workspace==CHAT_LIST && !p->count && health>0)
       rf_label(&app->ui,sessions_mode(app) ? "No matching sessions" : "No conversations",
-               24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+               24,list_top(app)+24-(int)p->lv.pos,app->width-48,1,RF_NOTE_MUTED);
     if (p->module==RF_REC && p->screen==LIST && p->workspace!=REC_MEDIA) {
       if (subscription_hint(p))
         rf_label(&app->ui,p->rec.status,16,NAV_BAR_H+4,app->width-32,2,RF_NOTE_MUTED);
       else if (!p->count) rf_label(&app->ui,p->rec.podcast ? "No episodes here" : "No articles here",
-        24,list_top(app)+24,app->width-48,1,RF_NOTE_MUTED);
+        24,list_top(app)+24-(int)p->lv.pos,app->width-48,1,RF_NOTE_MUTED);
     }
   }
 #endif

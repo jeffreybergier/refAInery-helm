@@ -26,6 +26,23 @@ Build order: foundation, menus and alerts, action sheet, sheets and full-screen 
 - Keep content presentations, including alerts and immersive media, inside the originating pane. Center alerts in that pane and restrict dimming and hit testing to it. Only Sync Status spans the app. On compact displays a pane fills the available screen. Recompute bounds on resize; never rely on 360-wide coordinates. Safely dismiss when the owner is replaced.
 - Draw and hit-test from the same layout. Top layer owns touch, mouse, wheel, keyboard and text input within scope. Outside dismissal consumes the gesture; never activate or scroll through a covered surface. Escape dismisses the top layer safely. Restore valid underlying draft, focus and scroll position. Closing an alert cannot trigger its underlying action.
 
+### Vertical touch motion
+
+All panes and presentations, including Home, short lists, menus and Sync Status, should yield to a vertical pull even with zero overflow and spring back on release. Use the list's time-based coast and spring. A quick same-direction re-flick carries bounded speed; reversing or holding cancels carry. Touching a coast stops it without activating a row. Preserve independent layer positions, pinned reader controls, grabber resize, horizontal panning and player seeking. Dragging must never submit a button. Verify with synthetic timed gestures, including coalesced events and a zero-range surface.
+
+#### Scroll audit and device checklist
+
+| Surface | What should move | What must remain independent |
+| --- | --- | --- |
+| FLOOR sessions and transcript; MESS chat, Mail lists and message view; REC sources, items, article, notes and media lists; BUNK lists and details | List rows, including a short last page | Navigation, toolbar, composer and other panes |
+| FLOOR and MESS expanded messages, Quote reader, Mail review | Document body, including while layout extends | Done, Quote, Queue, underlying conversation or draft |
+| Statistics | Dashboard content | Header and scope controls |
+| Agents, LINE catalog and assets, goal selectors, popup choices | Rows move by pixels, including partially visible rows | Grabber, header, footer, catalog position on Back |
+| Sync Status | Whole dialog, including access to overflow on short displays | Underlying panes; dragging across Retry or Done never taps it |
+| Home, actions, quote summary, alerts, photo, video and player | Elastic displacement even without overflow | No activation on drag; player scrubber still seeks |
+
+On a compact phone and in a multi-pane layout, pull both ways on fitting content, flick three times in one direction mid-list, reverse, catch a coast, then tap again. Verify that the first tap stops motion and only the second activates. Repeat across a pane boundary, dismiss, and check the underlying position. Horizontal document and pane drags remain separate from vertical kinetics.
+
 ### menu
 
 Anchor above or below the control with no dimming, a visible check on selected rows and scrollable overflow. Single choices apply and dismiss; multiple choices toggle in place. Support disabled rows, commands, separators, optional section titles and icons. Outside tap and Escape dismiss. Arrow keys navigate and Return chooses an enabled row.

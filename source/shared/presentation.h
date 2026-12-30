@@ -105,6 +105,13 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
   }
   SDL_Rect shifted=viewport;
   shifted.y+=layer->offset;
+  /* Fixed presentations yield as a unit. Scrollable bodies apply their
+   * own offset inside pinned headers and footers instead. */
+  switch (layer->touch.kind) {
+    case PRESENT_TEXT: case PRESENT_STATS: case PRESENT_GOAL: case PRESENT_MENU:
+    case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: break;
+    default: shifted.y-=layer->touch.shift; break;
+  }
   shifted.h=SDL_max(1,layer_exposed_height(app,layer));
   SDL_RenderSetViewport(app->renderer,&shifted);
   return viewport;

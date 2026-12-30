@@ -44,6 +44,19 @@ static int menu_choose(RFMenu *m,int index)
   return item->id;
 }
 
+/* Apply the same visible band to hit tests and drawing, including partially
+ * exposed leading/trailing rows during a drag. */
+static int body_begin(App *app,RFControls *pass,SDL_Rect body)
+{
+  if (pass->paint) SDL_RenderSetClipRect(app->renderer,&body);
+  return pass->paint || pass->find_id || (pass->y>=body.y && pass->y<body.y+body.h);
+}
+
+static void body_end(App *app,RFControls *pass)
+{
+  if (pass->paint) SDL_RenderSetClipRect(app->renderer,NULL);
+}
+
 static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *menu,int preferred)
 {
   if (menu->count<=0) return;
@@ -68,8 +81,15 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
   backdrop_width(app,pass,body,ELEM_LIST_DISMISS,extent);
   if (pass->paint) surface(app,body,4,0);
   int cell_width=(width-8)/columns;
-  for (int i=0;i<count;++i) {
-    SDL_Rect b={x+4+i/rows*cell_width,y+4+i%rows*stride,cell_width,stride};
+  RFTouch *t=&app->pane->presentation.touch;
+  int shift=0;
+  if (!menu->fullscreen && t->active && t->kind==PRESENT_MENU) {
+    first=SDL_max(0,SDL_min(menu->count-count,t->shift/stride));
+    shift=t->shift-first*stride;
+  }
+  if (!body_begin(app,pass,(SDL_Rect){x+4,y+4,width-8,height-8})) return;
+  for (int i=0;i<count+(shift>0 && first+count<menu->count);++i) {
+    SDL_Rect b={x+4+i/rows*cell_width,y+4+i%rows*stride-shift,cell_width,stride};
     const RFMenuItem *item=&menu->items[first+i];
     RFState state=rf_control(pass,(RFControl){.id=item->id,.title=item->title,.frame=b,.style=RF_CUSTOM,
       .disabled=item->disabled || item->heading,.selected=item->checked});
@@ -79,6 +99,7 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
       .disabled=item->disabled || item->heading,.divider=item->separator,
       .selected=first+i==menu->focus,.accessory=item->checked ? CELL_CHECK : CELL_PLAIN},state);
   }
+  body_end(app,pass);
 }
 
 static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *title,int danger,int disabled)
@@ -181,14 +202,18 @@ static void pack_sheet(App *app,RFControls *pass)
     if (!picker_pack_imported(app))
       rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
   }
+  int shift=p->presentation.touch.shift;
+  int cap=picker_row_cap(app), cols=picker_columns(app);
+  if (!body_begin(app,pass,(SDL_Rect){s.x,s.y+66,s.w,cap/cols*picker_stride(app)})) return;
   size_t count=assets ? p->picker_assets_n : p->picker_packs_n;
   if (!count && pass->paint) {
     long total=assets ? p->picker_asset_total : p->picker_pack_total;
     rf_label(&app->ui,p->notice ? p->notice : total ? "Loading…" : assets ? "No assets" : "No packs available",
-             s.x+16,s.y+80,s.w-32,2,RF_NOTE_MUTED);
+             s.x+16,s.y+80-shift,s.w-32,2,RF_NOTE_MUTED);
   }
-  for (int i=0;i<picker_row_cap(app) && (size_t)i<count;++i) {
+  for (int i=0;i<cap+(shift>0 ? cols : 0) && (size_t)i<count;++i) {
     SDL_Rect b=picker_row_box(app,i);
+    b.y-=shift;
     const char *name=assets ? p->picker_assets[i].name : p->picker_packs[i].name;
     RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+i,.frame=b,.style=RF_CUSTOM,.title=name});
     if (!pass->paint) continue;
@@ -207,5 +232,6 @@ static void pack_sheet(App *app,RFControls *pass)
 #endif
     rf_label(&app->ui,name,b.x+4,b.y+58,b.w-8,1,RF_FOOTNOTE);
   }
+  body_end(app,pass);
 }
 #endif

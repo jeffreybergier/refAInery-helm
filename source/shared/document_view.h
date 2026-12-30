@@ -119,11 +119,12 @@ static void reader_draw(App *a,RFReader *r,int width,int height,int exposed)
   int layout_bottom=SDL_min(height,paint_bottom+RF_MD_LINE);
   reader_advance(r,width,height,layout_bottom,0);
   if (r->pending_scroll) a->ui.next_frame=1;
+  int shift=a->pane->presentation.touch.shift;
   if (!r->doc.rows && exposed>READER_TOP-RF_TEXT_PAD) {
     const char *status=r->doc.serial && !r->doc.layout_failed ? "Empty body" : "Document unavailable";
-    rf_label(&a->ui,status,20,READER_TOP,width-40,1,RF_NOTE_MUTED);
+    rf_label(&a->ui,status,20,READER_TOP-shift,width-40,1,RF_NOTE_MUTED);
   }
-  int y=READER_TOP-r->scroll%RF_MD_LINE;
+  int y=READER_TOP-r->scroll%RF_MD_LINE-shift;
   for (int i=r->scroll/RF_MD_LINE;i<r->doc.rows && y<paint_bottom;i++,y+=RF_MD_LINE)
     document_row(a,&r->doc,i,20,y,width-40,r->source,r->selection);
 }

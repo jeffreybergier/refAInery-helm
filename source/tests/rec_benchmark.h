@@ -184,7 +184,7 @@ static const BenchStep journey_tail[] = {
   {"mess-back-to-chats", BENCH_SLIDE, ELEM_BACK, bench_mess_list, 0, 0},
   {"mess-chats-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_mess_list, 0, 0},
   {"mess-back-to-menu", BENCH_SLIDE, ELEM_BACK, bench_mess_menu, 0, 0},
-  {"mail-accounts", BENCH_SLIDE, ELEM_ROWS+1, bench_mail_accounts, 0, 0},
+  {"mail-accounts", BENCH_SLIDE, ELEM_ROWS+CHAT_DESTINATIONS+1, bench_mail_accounts, 0, 0},
   {"mail-folders", BENCH_SLIDE, ELEM_ROWS, bench_mail_folders, 0, 0},
   {"mail-inbox", BENCH_SLIDE, ELEM_ROWS, bench_mail_inbox, 0, 0},
   {"mail-reader", BENCH_SLIDE, ELEM_ROWS, bench_mail_reader, 0, 0},

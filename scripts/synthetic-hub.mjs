@@ -268,7 +268,7 @@ const hub = {
         {id:'year',name:'Archive - 2026'}, {id:'trash',name:'Deleted Messages',role:'trash'},
         {id:'junk',name:'Junk',role:'junk'}, {id:'sent',name:'Sent Messages',role:'sent'},
         {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
-        {id:'f',name:'Local inbox',role:'inbox',pages:[{key,archive:false}]}
+        {id:'f',name:'Local inbox',role:'inbox',unread:17,pages:[{key,archive:false}]}
       ].map(folder=>({pages:[],...folder}));
       return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
     }

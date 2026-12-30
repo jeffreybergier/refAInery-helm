@@ -113,7 +113,7 @@ class Browser {
   }
   async open(name) {
     await this.click('MESS');
-    await this.click('Chats');
+    await this.click('All Chats');
     await this.click(name);
     return this.wait(s=>s.title === name && s.leaf === 3,`open ${name}`);
   }

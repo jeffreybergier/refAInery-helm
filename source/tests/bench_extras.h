@@ -451,7 +451,7 @@ static const BenchStep journey_extras[] = {
   TAP("photo-large-done",ELEM_PHOTO_DONE,bench_photo_large_chat,0),
   SLIDE("photo-large-back",ELEM_BACK,bench_mess_list),
   SLIDE("photo-back-to-mess",ELEM_BACK,bench_mess_menu),
-  SLIDE("extras-mail-accounts",ELEM_ROWS+1,bench_mail_accounts),
+  SLIDE("extras-mail-accounts",ELEM_ROWS+CHAT_DESTINATIONS+1,bench_mail_accounts),
   SLIDE("extras-mail-folders",ELEM_ROWS,bench_mail_folders),
   SLIDE("extras-mail-inbox",ELEM_ROWS,bench_mail_inbox),
   SLIDE("extras-mail-message",ELEM_ROWS,extra_mail_message),

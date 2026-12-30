@@ -11,14 +11,15 @@ Copy the address bar after selecting an object. The connected WASM client uses `
 
 | Fragment after `#` | Identity |
 | --- | --- |
-| `/`, `/mess`, `/mess/chats`, `/mess/mail`, `/floor` | Home and module lists |
+| `/`, `/mess`, `/mess/mail`, `/floor` | Home, MESS, Mailboxes and FLOOR |
+| `/mess/chats`, `/mess/line`, `/mess/messages` | All Chats, LINE and Messages respectively |
 | `/mess/chats/<room>[/<event>]` | Conversation or selected Matrix event |
 | `/mess/threads/<room>/<root>[/<reply>]` | Thread or reply reader |
 | `/mess/mail/<account>[/<mailbox>[/<id>]]` | Account, mailbox or message placement |
 | `/floor/jobs/<request>`, `/floor/runs/<run>`, `/floor/sessions/<session>` | Job (including queued), run or individual session |
 | `/floor/entries/<session>/<tier>/<card>` | Source session, projection tier and source line with within-line ordinal |
 
-Identifiers containing only ASCII letters, digits, `_`, `-` and `.` are literal. Otherwise the **entire** identifier is `~` followed by unpadded Base64url of its UTF-8 bytes: `a/b` becomes `~YS9i`. No percent escapes or padding. This is reversible encoding, not secrecy. Do not share a link with someone who should not see its identifiers. Never include credentials or content. Mail links name a placement, not a subject or Internet Message-ID; moving or deleting a placement can invalidate its link. Transcript coordinates are scoped to the source projection, not a local row or page. Transient controls, drafts and unsent outbox items do not acquire source identities.
+Identifiers containing only ASCII letters, digits, `_`, `-` and `.` are literal. Otherwise the **entire** identifier is `~` followed by unpadded Base64url of its UTF-8 bytes: `a/b` becomes `~YS9i`. No percent escapes or padding. This is reversible encoding, not secrecy. Do not share a link with someone who should not see its identifiers. Never include credentials or content. Inbox shortcuts use the same canonical URLs as the full Mailboxes browser. Opening an external mail link resolves its account and folder through that browser. Mail links name a placement, not a subject or Internet Message-ID; moving or deleting a placement can invalidate its link. Transcript coordinates are scoped to the source projection, not a local row or page. Transient controls, drafts and unsent outbox items do not acquire source identities.
 
 History follows explicit selection and dismissal, not scrolling. Opening a selection takes precedence over the saved reading position. Browser history is a platform adapter; native OS link registration is out of scope.
 

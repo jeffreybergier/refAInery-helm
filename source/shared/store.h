@@ -241,6 +241,8 @@ int rf_store_threads_at(RFStore *store, RFModule module, long offset,
  * provider means no filter. Counts stay immediate and windows keep the
  * bounded OFFSET/LIMIT shape with the same time DESC, id DESC tie
  * breakers, so the list view can filter from committed state only. */
+typedef struct { int all, line, messages; } RFChatCounts;
+int rf_store_chat_counts(RFStore *store, RFChatCounts *counts);
 int rf_store_thread_count_service(RFStore *store, RFModule module,
                                   const char *provider, long *count);
 int rf_store_threads_at_service(RFStore *store, RFModule module,

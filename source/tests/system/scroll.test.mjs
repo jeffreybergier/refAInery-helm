@@ -66,7 +66,7 @@ for (const name of ['Chats','REC sources','REC articles','Mail','FLOOR']) {
       } else if (name==='FLOOR') {
         await d.click(name); await scroll(d,name,/^Session /);
       } else {
-        await d.click('MESS'); await d.click(name);
+        await d.click('MESS'); await d.click(name==='Mail' ? 'Mailboxes' : 'All Chats');
         if (name==='Mail') { await d.click('Test & Mail'); await d.click('Inbox'); }
         await scroll(d,name,name==='Mail' ? /^Letter / : /^Room /);
       }

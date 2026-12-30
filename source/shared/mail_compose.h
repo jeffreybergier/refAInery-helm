@@ -18,6 +18,7 @@ static int mail_save(App *app,Pane *p)
 static void mail_cleanup(RFMailView *m)
 {
   mail_document_clear(&m->document);
+  free(m->inboxes);
   free(m->draft);
 }
 
@@ -100,10 +101,10 @@ static int mail_activate(App *app,int id)
 {
   Pane *p=app->pane;
   RFMailView *m=&p->mail;
-  if (m->pending) return 1;
+  if (m->pending || (m->loading && id!=ELEM_BACK)) return 1;
   // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
   if (id==ELEM_MAIL_THREAD || (m->query.thread && id!=ELEM_BACK)) {
-    if (m->draft || m->confirming || !m->local || m->loading) return 1;
+    if (m->draft || m->confirming || !m->local) return 1;
     if (id==ELEM_MAIL_THREAD) {
       char root[RF_ID_SIZE];
       strcpy(root,m->query.key);
@@ -153,9 +154,9 @@ static int mail_activate(App *app,int id)
 
 static void mail_finished(App *app,RFMailJob *job)
 {
-  Pane *p=&app->panes[READER_DEPTH];
+  Pane *p=&app->panes[app->leaf];
   RFMailView *m=&p->mail;
-  if (app->leaf!=READER_DEPTH || m->pending!=job->op || strcmp(m->query.account,job->target.account) ||
+  if (p->workspace!=MAIL_READ || m->pending!=job->op || strcmp(m->query.account,job->target.account) ||
       strcmp(m->query.folder,job->target.folder) || strcmp(m->query.key,job->target.key)) return;
   app->pane=p;
   m->pending=MAIL_IDLE;
@@ -187,7 +188,7 @@ static void mail_finished(App *app,RFMailJob *job)
     if (!p->reader.text) { p->notice="Review unavailable"; return; }
     memcpy(m->token,job->token,sizeof m->token);
   } else {
-    Pane *list=&app->panes[READER_DEPTH-1];
+    Pane *list=&app->panes[app->leaf-1];
     RFMailView *l=&list->mail;
     list->pressed=ELEM_NONE;
     for (int i=0;i<l->count;++i) if (!strcmp(l->rows[i].id,m->query.key)) {
@@ -203,7 +204,7 @@ static void mail_finished(App *app,RFMailJob *job)
     if (job->op==MAIL_SEEN) {
       m->unread=!job->seen;
       p->notice=job->queued ? "Read state queued for sync" : "Read state updated";
-    } else if (go(app,READER_DEPTH-1)) {
+    } else if (go(app,app->leaf-1)) {
       select_screen(app);
       list->notice=job->queued ? "Move queued for sync" : "Message moved";
     }

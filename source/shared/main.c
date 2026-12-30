@@ -124,7 +124,7 @@ typedef struct {
 
 typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
- * Home → MESS → Chats → conversation, or Mail → folders → envelopes → reader.
+ * Home → MESS → chat scope/inbox → detail, or Mailboxes → account → folder → reader.
  * FLOOR has no workspace menu, so its detail is one column earlier. */
 enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
 #ifdef RF_HELM_MEDIA
@@ -246,8 +246,7 @@ typedef struct {
   RFPresentation presentation;
   int menu_focus, expanded, sheet_drag, pack_shift;
   long pack_first, asset_first;
-  /* MESS list provider filter; "" shows every provider. Persisted in the
-   * store prefs table so the choice survives restarts. */
+  /* Explicit chat destination; "" includes unclassified rooms. */
   char service[RF_SMALL_SIZE];
   char request_id[RF_OPERATION_SIZE];
   char agent_id[RF_SMALL_SIZE];
@@ -894,8 +893,7 @@ static int footer_top(const App *app)
         (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
     if (p->screen==DETAIL && (p->view_root[0] || !p->can_queue))
       return app->height-(tools_visible(app) ? CTRL_H+8 : 0);
-    if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS)
-      return app->height-CTRL_H-8;
+    if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS) return app->height;
   }
   return app->height - FOOT - recipient_height(app) - toolbar_height(app) - composer_extra(app);
 }
@@ -907,23 +905,6 @@ static int area_height(const App *app)
 static int sessions_mode(const App *app)
 {
   return floor_list(app->pane) && app->networked;
-}
-/* Messages is a display group, never a routing provider. */
-#define SERVICE_PREF "mess.service"
-static const char *const service_values[] = { "", "line", "messages" };
-static const char *const service_labels[] = { "ALL", "LINE", "Messages" };
-enum { SERVICE_COUNT = SDL_arraysize(service_values) };
-static const char *saved_service(const char *pref)
-{
-  if (!strcmp(pref,"imessage") || !strcmp(pref,"sms")) return "messages";
-  for (int i = 1; i < SERVICE_COUNT; ++i)
-    if (!strcmp(pref,service_values[i])) return service_values[i];
-  return ""; /* Retired Matrix filter and unknown preferences show ALL. */
-}
-static int service_filter_on(const App *app)
-{
-  return app->pane->screen == LIST && app->pane->module == RF_MESS &&
-    app->pane->workspace == CHAT_LIST && app->networked;
 }
 
 static int subscription_hint(const Pane *p)
@@ -949,7 +930,7 @@ static SDL_Rect chip_box(const App *app, int i)
 {
   SDL_Rect row = toolbar_box(app);
   int gap = 4, span = row.w + gap;
-  int slots = service_filter_on(app) ? SERVICE_COUNT : 4;
+  int slots = 4;
   int left = i * span / slots, right = (i + 1) * span / slots;
   return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
 }
@@ -1061,7 +1042,6 @@ typedef enum {
   ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
   ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
-  ELEM_SERVICE0 = 1032,
   /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
    * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
    * it clears the selection instead of opening the picker. */
@@ -1295,7 +1275,7 @@ refill:
   Uint64 began = SDL_GetPerformanceCounter();
 #endif
   int rc2 = app->pane->screen == LIST ?
-    (service_filter_on(app) && app->pane->service[0] ?
+    (app->pane->service[0] ?
       rf_store_threads_at_service(&app->store, app->pane->module, app->pane->service, want,
                                   app->pane->win_threads, (size_t)need, &got) :
       rf_store_threads_at(&app->store, app->pane->module, want,
@@ -1886,6 +1866,12 @@ static void draw_panes(App *app)
     SDL_RenderGetViewport(app->renderer,&surface);
     SDL_Rect bounds={app->panel_gap-app->width,app->viewport_top,app->width,app->height};
     if (app->ghost.view.lv) {
+#ifdef RF_SYSTEM_TEST
+      /* Cold fragment navigation can paint the outgoing pane before any
+       * live pane has reached the presentation probe. */
+      const View *out=&app->ghost.view;
+      rf_observe_pane(out->depth,bounds.x,bounds.w,out->top,out->height,out->lv->pos,out->lv->bar);
+#endif
       (void)SDL_RenderSetViewport(app->renderer,&bounds);
       draw_screen(app,&app->ghost.view,0,-1,0);
     }
@@ -2005,18 +1991,13 @@ static void refresh_list(App *app)
 {
   if (app->pane->module==RF_BUNK) { app->pane->count=2; return; }
   if (app->pane->workspace != CHAT_LIST) {
-    if (app->pane->workspace == MESS_MENU) app->pane->count = SDL_arraysize(workspaces);
+    if (app->pane->workspace == MESS_MENU) mess_menu_open(app,app->pane);
     return;
   }
   long count = 0;
   if (sessions_mode(app)) {
     sessions_rebuild(app);
   } else {
-    if (service_filter_on(app)) {
-      char pref[RF_SMALL_SIZE] = "";
-      if (rf_store_pref_get(&app->store, SERVICE_PREF, pref, sizeof pref) == SQLITE_OK)
-        (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", saved_service(pref));
-    }
     if (rf_store_thread_count_service(&app->store, app->pane->module,
                                       app->pane->service[0] ? app->pane->service : NULL,
                                       &count) == SQLITE_OK)
@@ -2043,7 +2024,7 @@ static void select_screen(App *app)
     pane->workspace==REC_READER ? pane->thread : "");
 #endif
   SDL_SetWindowTitle(app->window, pane->screen == DETAIL ? pane->title :
-                     pane->screen == LIST ? (pane->module == RF_MESS ? workspace_title(pane->workspace) : module_name(pane->module)) : "refAInery");
+                     pane->screen == LIST ? (pane->module == RF_MESS ? workspace_title(pane) : module_name(pane->module)) : "refAInery");
 }
 
 static void refresh_pending(App *app)
@@ -2751,11 +2732,22 @@ static void activate_control(App *app, int id)
     if (id >= ELEM_ROWS && w != CHAT_LIST) {
       int i = id - ELEM_ROWS;
       if (i >= list->count || m->loading || w == MAIL_READ) return;
-      if (w == MESS_MENU && i == 0) {
+      if (w==MESS_MENU) {
         if (!go(app,depth+1)) return;
-        app->pane->workspace = CHAT_LIST;
-        refresh_list(app);
-      } else if (w != MESS_MENU && (m->status || i >= m->count)) {
+        if (i<CHAT_DESTINATIONS) {
+          app->pane->workspace=CHAT_LIST;
+          strcpy(app->pane->service,chat_destinations[i].scope);
+          refresh_list(app);
+        } else if (i-CHAT_DESTINATIONS<m->count) {
+          const RFInbox *box=&m->inboxes[i-CHAT_DESTINATIONS];
+          RFMailView *child=&app->pane->mail;
+          child->local=box->local;
+          strcpy(child->query.account,box->account);
+          strcpy(child->query.folder,box->folder);
+          strcpy(child->folder_name,box->title);
+          mail_request(app,MAIL_LIST,"");
+        } else mail_request(app,MAIL_ACCOUNTS,"");
+      } else if (m->status || i >= m->count) {
         if (app->leaf > depth && !go(app,depth)) return;
 #ifdef RF_NOC_CLIENT
         if (m->status || !m->next[0] || i!=m->count) rf_noc_mail_refresh(app->noc);
@@ -2772,7 +2764,7 @@ static void activate_control(App *app, int id)
           snprintf(child->folder_name,sizeof child->folder_name,"%s",m->rows[i].title);
           snprintf(child->query.folder,sizeof child->query.folder,"%s",m->rows[i].id);
         }
-        RFWorkspace target = w==MESS_MENU ? MAIL_ACCOUNTS : w==MAIL_ACCOUNTS ? MAIL_FOLDERS :
+        RFWorkspace target = w==MAIL_ACCOUNTS ? MAIL_FOLDERS :
           w==MAIL_FOLDERS ? MAIL_LIST : MAIL_READ;
         mail_request(app,target,w==MAIL_LIST ? m->rows[i].id : "");
       }
@@ -3026,17 +3018,6 @@ static void activate_control(App *app, int id)
     }
     if (id == ELEM_SEARCH) {
       start_text(app, search_box(app));
-      return;
-    }
-  }
-  if (service_filter_on(app)) {
-    if (id >= ELEM_SERVICE0 && id < ELEM_SERVICE0 + SERVICE_COUNT) {
-      int i = id - ELEM_SERVICE0;
-      (void)snprintf(app->pane->service, sizeof app->pane->service, "%s", service_values[i]);
-      (void)rf_store_pref_set(&app->store, SERVICE_PREF, app->pane->service);
-      refresh_list(app);
-      rf_list_reset(&app->pane->lv);
-      app->dirty = 1;
       return;
     }
   }
@@ -3996,6 +3977,7 @@ static int advance(App *app, int snapshot_chat)
     for (int i=LIST; i<=app->leaf; ++i) {
       app->pane = &app->panes[i];
       if (app->pane->screen==LIST && app->pane->workspace==CHAT_LIST) refresh_list(app);
+      if (app->pane->workspace==MESS_MENU) rf_store_chat_counts(&app->store,&app->pane->mail.chats);
     }
     app->pane = &app->panes[app->leaf];
     if (app->pane->request_only && !app->captured && !pane_layer(app->pane)) navigation_promote_job(app);
@@ -4402,6 +4384,10 @@ static int seed(RFStore *store)
         (void)snprintf(title, sizeof title, "%s %03d",
                        module == RF_MESS ? "MESS chat" : "FLOOR session", i + 1);
       rc = rf_store_thread(store, (RFModule)module, thread, latest - i * 900, title);
+      if (rc==SQLITE_OK && module==RF_MESS) {
+        static const char *const services[]={"line","imessage","sms","matrix"};
+        rc=rf_store_thread_meta(store,RF_MESS,thread,services[i%SDL_arraysize(services)],"chat",i%17==0);
+      }
       int total = i == 0 ? 12000 : 12;
       for (int j = 0; rc == SQLITE_OK && j < total; ++j) {
         char event[24];

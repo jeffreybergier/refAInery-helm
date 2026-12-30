@@ -635,6 +635,14 @@ static void test_service_filter(RFStore *store)
   OK(sqlite3_trace_v2(store->db, 0, NULL, NULL));
   assert(n == 2 && !strcmp(rows[0].id,"svc-sms") && !strcmp(rows[1].id,"svc-imessage-1"));
   assert(plan.full == 0 && plan.sorts == 0 && plan.steps > 0);
+  RFChatCounts badges={0};
+  OK(rf_store_chat_counts(store,&badges));
+  assert(badges.line==286 && badges.messages==0 && badges.all>=287);
+  int before=badges.all;
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-sms", "sms", "chat", 1));
+  OK(rf_store_thread_meta(store, RF_MESS, "svc-imessage-1", "imessage", "chat", 1));
+  OK(rf_store_chat_counts(store,&badges));
+  assert(badges.messages==2 && badges.all==before+2);
   /* Preferences persist selections; missing keys read back empty. */
   OK(rf_store_pref_set(store, "mess.service", "line"));
   OK(rf_store_pref_get(store, "mess.service", pref, sizeof pref));

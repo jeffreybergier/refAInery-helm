@@ -474,6 +474,7 @@ static int work(void *opaque)
       if (!strcmp(kind,"mail-action")) {
         report->mail_job=w->mail_job;
         rf_noc_mail_action(&noc,&db,w->mail_job);
+        if (w->mail_job->ok && w->mail_job->op<=MAIL_ARCHIVE) SDL_AtomicIncRef(&w->mail_revision);
         snprintf(result,sizeof result,"MAIL ACTION");
       } else if (!strcmp(kind, "mail")) {
         /* The slot remains exclusively owned until outcome consumption. */

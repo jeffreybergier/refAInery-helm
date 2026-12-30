@@ -300,7 +300,7 @@ static void check_routes(void)
 {
   RFRoute r;
   char url[RF_URL_SIZE];
-  const char *cases[]={"/", "/mess", "/mess/chats", "/mess/chats/~IWE6Yg", "/mess/chats/r/~JGU",
+  const char *cases[]={"/", "/mess", "/mess/line", "/mess/messages", "/mess/chats", "/mess/chats/~IWE6Yg", "/mess/chats/r/~JGU",
     "/mess/threads/r/root", "/mess/threads/r/root/reply", "/mess/mail", "/mess/mail/a",
     "/mess/mail/a/~SU4vQk9Y", "/mess/mail/a/~SU4vQk9Y/~6ZuqIyU", "/mess/mail/~fllR", "/mess/mail/~JTJG", "/floor",
     "/floor/jobs/request", "/floor/runs/run", "/floor/sessions/s", "/floor/entries/s/2/~NDU6MDAwMDAx"};
@@ -675,8 +675,6 @@ int main(int argc, char **argv)
   strcpy(line.provider,"sms");
   CHECK(!strcmp(conversation_name(&line,display),"Mina"));
   CHECK(!strcmp(service_badge(&line,""),"SMS") && !service_badge(&line,"messages"));
-  CHECK(!strcmp(saved_service("matrix"), ""));
-  CHECK(!strcmp(saved_service("imessage"), "messages"));
   CHECK(hit(app, floor.x + floor.w - 1, floor.y + 1) == ELEM_FLOOR);
 
   /* Geometry and input must agree even before the next draw. */
@@ -750,10 +748,7 @@ int main(int argc, char **argv)
   CHECK(box_for(app,ELEM_NEW_GOAL,&frame));
   app->pane->draft[0] = 0;
   app->pane->module = RF_MESS;
-  CHECK(box_for(app, ELEM_SERVICE0 + 2, &frame) && frame.x + frame.w == find_button.x + find_button.w);
-  CHECK(!box_for(app, ELEM_SERVICE0 + 3, &frame));
-  CHECK(box_for(app, ELEM_SERVICE0, &frame) && frame.y == find_button.y);
-  CHECK(frame.y == find_button.y && list_top(app) + list_height(app) <= frame.y);
+  CHECK(list_top(app)+list_height(app)==app->height);
   app->pane = &app->panes[DETAIL];
   app->pane->screen = DETAIL;
   app->pane->module = RF_MESS;
@@ -1260,7 +1255,7 @@ int main(int argc, char **argv)
   app->pane=&app->panes[HOME];
   CHECK(hit(app,app->width-30,30) != ELEM_FINISH);
   app->pane=&app->panes[LIST];
-  CHECK(app->pane->count == 2);
+  CHECK(app->pane->count == 4);
   /* Hover covers both gutters without painting over the pane divider. */
   int row_y = list_top(app) + 15;
   app->pane->hover = ELEM_ROWS;
@@ -1273,9 +1268,18 @@ int main(int argc, char **argv)
   CHECK(hit(app,0,row_y) == ELEM_ROWS && hit(app,399,row_y) == ELEM_ROWS);
   CHECK(hit(app,-1,row_y) == ELEM_NONE && hit(app,400,row_y) == ELEM_NONE);
   app->pane->hover = ELEM_NONE;
-  activate_control(app, ELEM_ROWS + 1);
+  CHECK(rf_store_pref_set(&app->store,"mess.service","messages")==SQLITE_OK);
+  activate_control(app,ELEM_ROWS+1);
+  CHECK(app->pane->workspace==CHAT_LIST && !strcmp(app->pane->service,"line") && app->pane->count>0);
+  refresh_list(app);
+  CHECK(!strcmp(app->pane->service,"line"));
+  activate_control(app,ELEM_BACK);
+  activate_control(app,ELEM_ROWS+2);
+  CHECK(app->pane->workspace==CHAT_LIST && !strcmp(app->pane->service,"messages") && app->pane->count>0);
+  activate_control(app,ELEM_BACK);
+  activate_control(app, ELEM_ROWS + 3);
   CHECK(app->leaf == WORKSPACE_DEPTH && app->pane->count == 1 && !app->mail_pending);
-  CHECK(app->panes[LIST].workspace == MESS_MENU && app->panes[LIST].count == 2);
+  CHECK(app->panes[LIST].workspace == MESS_MENU && app->panes[LIST].count == 4);
   for (int i=WORKSPACE_DEPTH;i<READER_DEPTH;++i) {
     Pane *parent=app->pane;
     RFMailView *m=&parent->mail;
@@ -1373,16 +1377,16 @@ int main(int argc, char **argv)
     if (i>WORKSPACE_DEPTH) activate_control(app,ELEM_BACK);
   }
   activate_control(app, ELEM_BACK);
-  CHECK(app->leaf == LIST && app->pane->count == 2);
+  CHECK(app->leaf == LIST && app->pane->count == 4);
   activate_control(app, ELEM_ROWS);
-  CHECK(app->pane->count > 2);
-  CHECK(app->leaf==WORKSPACE_DEPTH && app->panes[LIST].workspace==MESS_MENU && app->panes[LIST].count==2);
+  CHECK(app->pane->count > 2 && !*app->pane->service);
+  CHECK(app->leaf==WORKSPACE_DEPTH && app->panes[LIST].workspace==MESS_MENU && app->panes[LIST].count==4);
   SDL_SetWindowSize(app->window, 1200, 740);
   layout(app,app->window);
   CHECK(pane_at(app,100)==&app->panes[HOME] && pane_at(app,500)==&app->panes[LIST]);
   CHECK(pane_at(app,900)==app->pane && app->pane->workspace==CHAT_LIST);
   activate_control(app, ELEM_BACK);
-  CHECK(app->leaf == LIST && app->pane->count == 2);
+  CHECK(app->leaf == LIST && app->pane->count == 4);
   activate_control(app, ELEM_ROWS);
   /* iPhone 5: visible rows plus overscan exceed the store page limit. */
   SDL_SetWindowSize(app->window, 640, 1136);

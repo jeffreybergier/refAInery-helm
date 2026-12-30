@@ -27,7 +27,7 @@ const sends = f => f.events.filter(e=>e.kind==='send');
 const compose = async (d,value) => { await d.edit(); return d.fill(value); };
 const submit = async (d,value) => { await compose(d,value); await d.press('Control+Enter'); };
 const settled = (d, value) => d.wait(s=>has(s,value) && has(s,'SENT') && !s.editor,'outgoing text and SENT',21000);
-const back = async d => { await d.click('< Back'); await d.wait(s=>s.leaf===2 && s.title==='Chats','back to list'); };
+const back = async d => { await d.click('< Back'); await d.wait(s=>s.leaf===2 && s.title==='All Chats','back to list'); };
 
 // @relation(RF-SYST-HELM-001, RF-SWT-HELM-001, scope=range_start, role=Test)
 mess(1,'Compose in the selected room',text,async ({driver:d,fixture:f})=>{
@@ -225,10 +225,11 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
 // @relation(RF-SYST-HELM-005, RF-SWT-HELM-005, scope=range_end)
 
 // @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_start, role=Test)
-mess(30,'Persist LINE filter without retargeting sends',['RF-SYS-059','RF-SW-HELM-015'],async ({driver:d,fixture:f})=>{
-  await d.click('MESS'); await d.click('Chats'); await d.label(room); await d.click('LINE');
+mess(30,'Restore the LINE destination without retargeting sends',['RF-SYS-059','RF-SW-HELM-015'],async ({driver:d,fixture:f})=>{
+  await d.click('MESS'); await d.click('LINE');
   const filtered=s=>has(s,line) && !has(s,room) && !has(s,'Archive');
-  await d.wait(filtered,'only LINE'); await d.reload(); await d.click('MESS'); await d.click('Chats'); await d.wait(filtered,'restored LINE');
+  await d.wait(filtered,'only LINE'); assert.equal(await d.fragment(),'#/mess/line');
+  await d.reload('#/mess/line'); await d.wait(filtered,'restored LINE');
   await d.click(line); await d.label('Write a message'); await submit(d,'Filtered'); await settled(d,'Filtered');
   assert.equal(oneEffect(f.events,'Filtered').room,f.lineRoom);
 });
@@ -304,7 +305,7 @@ mess(41,'Restore a message from browser history and open an uncached event',['RF
   assert.equal(sends(f).length,0);
 });
 mess(42,'Share a mail placement without percent escapes',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
-  await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+  await d.click('MESS'); await d.click('Mailboxes'); await d.click('Test & Mail');
   await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
   const link=await d.fragment();
   assert.equal(link,'#/mess/mail/~VGVzdCAmIE1haWw/~aW4rYm94/~YS9i');

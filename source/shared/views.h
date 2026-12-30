@@ -94,15 +94,13 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
         (column->rec.podcast ? "Episode notes" : "Article") : column->title;
     }
     if (v->screen == LIST && v->module == RF_MESS) {
-      heading=workspace_title(column->workspace);
-      if (column->workspace==MAIL_LIST) heading=column->mail.folder_name;
+      heading=workspace_title(column);
       if (column->workspace==MAIL_READ && column->mail.query.thread)
         heading=column->mail.members ? column->title : "Thread";
       if (column->workspace==MAIL_READ && column->mail.cached_only && !column->mail.status &&
           !column->mail.query.thread) heading="Cached message";
       if (column->workspace==MAIL_READ && column->mail.draft)
         heading=column->mail.draft->forward ? "Forward" : "Reply";
-      if (column->workspace==MAIL_FOLDERS) heading=column->mail.query.account;
     }
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
     if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));

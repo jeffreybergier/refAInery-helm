@@ -64,7 +64,7 @@ static int navigation_url(const Pane *p,char *url)
       strcpy(r.id[1],entry);
     }
   } else if (p->workspace==MESS_MENU) r.kind=LINK_MESS;
-  else if (p->workspace==CHAT_LIST) r.kind=LINK_CHATS;
+  else if (p->workspace==CHAT_LIST) r.kind=chat_destinations[chat_destination(p)].route;
   else {
     r.kind=(RFDestination)(LINK_MAIL+p->workspace-MAIL_ACCOUNTS);
     strcpy(r.id[0],q->account);
@@ -179,7 +179,7 @@ static int navigation_mail(App *app,const RFRoute *r)
     if (i==m->count || m->status) return -1;
     activate_control(app,ELEM_ROWS+i);
   } else {
-    if (!go(app,READER_DEPTH)) return -1;
+    if (!go(app,app->leaf+1)) return -1;
     RFMailView *child=&app->pane->mail;
     child->query=m->query;
     child->local=m->local;
@@ -249,9 +249,13 @@ static int navigation_start(App *app,const RFRoute *r)
   if (app->leaf!=LIST) return -1;
   if (r->kind==LINK_MESS || r->kind==LINK_FLOOR) return 1;
   if (r->kind<LINK_FLOOR) {
-    activate_control(app,ELEM_ROWS+(r->kind>=LINK_MAIL));
+    /* Resolve old placement links through the full browser, never by a
+     * shortcut that may be missing, stale or ordered differently. */
+    int row=r->kind>=LINK_MAIL ? (int)app->pane->count-1 : 0;
+    for (int i=0;i<CHAT_DESTINATIONS;i++) if (r->kind==chat_destinations[i].route) row=i;
+    activate_control(app,ELEM_ROWS+row);
     if (app->leaf!=WORKSPACE_DEPTH) return -1;
-    if (r->kind==LINK_CHATS || r->kind==LINK_MAIL) return 1;
+    if (r->kind<LINK_ROOM || r->kind==LINK_MAIL) return 1;
     if (r->kind>=LINK_MAIL) return 0;
   }
   rf_noc_worker_link(app->noc,r);

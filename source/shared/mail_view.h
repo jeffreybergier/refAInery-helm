@@ -1,11 +1,7 @@
 #ifndef RF_MAIL_VIEW_H
 #define RF_MAIL_VIEW_H
 #include "mail_document.h"
-/* Each Mail depth owns its local projection and scrolling state. */
-static const struct { const char *title, *subtitle; } workspaces[] = {
-  { .title="Chats", .subtitle="LINE, iMessage and SMS" },
-  { .title="Mail", .subtitle="Accounts and mailboxes" }
-};
+#include "mess_menu.h"
 
 /* Never infer roles from display names (e.g. Archive - 2026). */
 static const struct { const char *role; RFIcon icon; } mailbox_roles[] = {
@@ -14,14 +10,14 @@ static const struct { const char *role; RFIcon icon; } mailbox_roles[] = {
   {NULL, RF_ICON_FOLDER}
 };
 
-static const char *workspace_title(RFWorkspace w)
+static const char *workspace_title(const Pane *p)
 {
-  switch (w) {
-    case CHAT_LIST: return "Chats";
-    case MAIL_ACCOUNTS: return "Mail";
-    case MAIL_FOLDERS: return "Mailboxes";
+  switch (p->workspace) {
+    case CHAT_LIST: return chat_destinations[chat_destination(p)].title;
+    case MAIL_ACCOUNTS: return "Mailboxes";
+    case MAIL_FOLDERS: return p->mail.query.account;
     case MAIL_READ: return "Message";
-    case MAIL_LIST: return "Mail";
+    case MAIL_LIST: return p->mail.folder_name;
     default: return "MESS";
   }
 }
@@ -37,14 +33,9 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
   }
   const Pane *child=cell_destination(app,p);
   RFCell cell={.style=RF_CELL_STANDARD,.image=CELL_SYMBOL,.accessory=CELL_DISCLOSE};
+  int count=0;
   if (p->workspace==MESS_MENU) {
-    if ((size_t)row>=SDL_arraysize(workspaces)) return;
-    cell.style=RF_CELL_SUBTITLE;
-    cell.icon=row ? RF_ICON_CLOSED_MAIL : RF_ICON_CHAT;
-    cell.title=workspaces[row].title;
-    cell.subtitle=workspaces[row].subtitle;
-    cell.emphasized=1;
-    cell.selected=child && child->workspace==(row ? MAIL_ACCOUNTS : CHAT_LIST);
+    count=mess_menu_cell(m,row,child,&cell);
   } else if (m->status || row>=m->count) {
     int older=!m->status && m->next[0] && row==m->count;
     cell.icon=older ? RF_ICON_DOWN : RF_ICON_SYNC;
@@ -58,7 +49,8 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
     if (p->workspace==MAIL_FOLDERS) {
       cell.icon=mailbox_roles[item->folder_rank].icon;
       cell.emphasized=cell.icon!=RF_ICON_FOLDER;
-      cell.muted_icon=!cell.emphasized;
+      if (!cell.emphasized) cell.image=CELL_NONE;
+      count=item->unread;
       cell.divider=!cell.emphasized && row && m->rows[row-1].folder_rank!=item->folder_rank;
       cell.selected=next && !strcmp(next->folder,item->id);
     } else if (p->workspace==MAIL_LIST) {
@@ -70,13 +62,14 @@ static void workspace_draw(App *app, const Pane *p, int row, int x, int y, int w
       cell.accessory=CELL_PLAIN;
       cell.selected=next && !strcmp(next->key,item->id);
     } else {
-      cell.style=RF_CELL_SUBTITLE;
       cell.icon=RF_ICON_CLOSED_MAIL;
-      cell.subtitle=item->subtitle;
+      if (!item->local) { cell.style=RF_CELL_SUBTITLE; cell.subtitle="Read only"; }
       cell.emphasized=1;
       cell.selected=next && !strcmp(next->account,item->id);
     }
   }
+  char badge[24];
+  if (count>0) { snprintf(badge,sizeof badge,"%d",count); cell.value=badge; }
   rf_cell_draw(&app->ui,(SDL_Rect){x,y,width,RF_CELL_HEIGHT},cell,state);
 }
 
@@ -181,7 +174,6 @@ static int mail_project(App *app,Pane *p,int legacy)
       const char *sub=(const char *)sqlite3_column_text(s,2);
       if (!sub) sub="";
       r->local=p->workspace==MAIL_ACCOUNTS && !strcmp(sub,"local");
-      if (p->workspace==MAIL_ACCOUNTS) sub=r->local ? "Mailboxes" : "Read only";
       if (p->workspace==MAIL_FOLDERS) {
         int rank=0;
         while (mailbox_roles[rank].role && strcmp(mailbox_roles[rank].role,sub)) ++rank;
@@ -190,6 +182,7 @@ static int mail_project(App *app,Pane *p,int legacy)
       }
       r->unread=p->workspace==MAIL_LIST && !strncmp(sub,"Unread  ",8);
       if (r->unread) sub+=8;
+      if (p->workspace==MAIL_FOLDERS && !legacy) r->unread=sqlite3_column_int(s,3);
       /* The cache encodes a date of at most ten bytes, two spaces, then sender. */
       r->date[0]=0;
       const char *sep=p->workspace==MAIL_LIST ? strstr(sub,"  ") : NULL;
@@ -258,21 +251,24 @@ static void mail_update_pane(App *app,Pane *p,unsigned revision)
 static void mail_updates(App *app)
 {
   unsigned revision=rf_noc_mail_revision(app->noc);
+  Pane *menu=&app->panes[LIST];
+  if (app->leaf>=LIST && menu->workspace==MESS_MENU && menu->mail.revision!=revision)
+    mess_inboxes(app,menu,revision);
   for (int i=WORKSPACE_DEPTH;i<=app->leaf;++i) mail_update_pane(app,&app->panes[i],revision);
-  if (app->leaf==READER_DEPTH) {
-    RFMailView *reader=&app->panes[READER_DEPTH].mail;
-    RFMailView *list=&app->panes[READER_DEPTH-1].mail;
+  Pane *p=&app->panes[app->leaf];
+  if (p->workspace==MAIL_READ) {
+    RFMailView *reader=&p->mail;
+    RFMailView *list=&app->panes[app->leaf-1].mail;
     if (reader->revision==list->revision || reader->loading || reader->draft || reader->pending) return;
     reader->revision=list->revision;
     /* Follow replacements only after this exact selection was admitted.
      * Never resurrect a denied external navigation from a later list poll. */
-    Pane *p=&app->panes[READER_DEPTH];
     if (reader->follow_cache && !mail_project(app,p,0)) {
       mail_unavailable(p);
       app->dirty=1;
     }
     for (int i=0;i<list->count;++i) if (!strcmp(list->rows[i].id,reader->query.key)) {
-      if (reader->unread!=list->rows[i].unread) app->panes[READER_DEPTH].pressed=ELEM_NONE;
+      if (reader->unread!=list->rows[i].unread) p->pressed=ELEM_NONE;
       reader->unread=list->rows[i].unread;
       break;
     }

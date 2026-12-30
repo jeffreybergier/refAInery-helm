@@ -72,8 +72,9 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
         if (method === 'mess.mail') {
           const {action, input:q} = input;
           record({kind:method, action, batch:Boolean(q.bodies), q});
-          if (action==='sync' && mailSync?.enabled) {
-            if (mailSync.gate) await mailSync.gate;
+          if (mailSync?.enabled && ['sync','read','flag'].includes(action)) {
+            if (action==='sync' && mailSync.gate) await mailSync.gate;
+            if (action==='read' && mailSync.readGate) await mailSync.readGate;
             return base.callModule(role,method,input);
           }
           if (mailSync || action==='sync') return {status:503};

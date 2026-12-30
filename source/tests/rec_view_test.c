@@ -738,6 +738,7 @@ static void check_rec_prefetch_web(void)
 }
 
 #include "rec_original_test.h"
+#include "mess_menu_test.h"
 
 // @relation(RF-SWT-REC-006, scope=line, role=Test)
 int main(int argc,char **argv)
@@ -756,6 +757,9 @@ int main(int argc,char **argv)
   }
   if (argc==3 && !strcmp(argv[1],"--reader-authority")) {
     check_rec_reader_authority(argv[2]); SDL_Quit(); return 0;
+  }
+  if (argc==2 && !strcmp(argv[1],"--mess-menu")) {
+    check_mess_menu(); SDL_Quit(); return 0;
   }
   assert(argc==1);
   const char *async=getenv("RF_REC_ASYNC_CASE");
@@ -835,6 +839,7 @@ int main(int argc,char **argv)
   input(a,a->window,&wake);
   assert(a->height==600);
   a->loader=NULL;
+  check_mess_menu();
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
   check_floor_preview(a);
   check_history_states(a);

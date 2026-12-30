@@ -40,7 +40,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       strstr(path,"?bodies=") && !strcmp(noc->origin,"mail-gone") ?
         "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"unavailable\"}}]}" :
       strstr(path,"?bodies=") ? "{\"bodies\":[{\"ref\":\"" KEY "\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"8bfc494501373bbc80f8b8884d824b794413b43968aa349283c7e360c5d824b2\",\"bytes\":6,\"offset\":0,\"nextOffset\":null,\"markdown\":\"Letter\",\"assets\":[]}}]}" :
-      "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Inbox\",\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
+      "{\"profile\":\"rf-md-1\",\"revision\":\"" KEY "\",\"accounts\":[{\"name\":\"a\",\"local\":true,\"folders\":[{\"id\":\"f\",\"name\":\"Posteingang\",\"role\":\"inbox\",\"unread\":17,\"pages\":[{\"key\":\"" KEY "\",\"archive\":false}]}]}]}";
     r->data=strdup(reply); r->length=strlen(reply); r->status=200; return 1;
   }
   if (noc->origin && !strcmp(noc->origin, "offline")) return 0;
@@ -253,6 +253,13 @@ int main(void)
   assert(cached && sqlite3_column_count(cached)==3 && sqlite3_step(cached)==SQLITE_ROW);
   assert(!strcmp((const char *)sqlite3_column_text(cached,2),"local"));
   sqlite3_finalize(cached);
+  /* Totals include uncached pages. Names never determine inbox membership. */
+  cached=rf_mail_cached(&db,&(RFMailQuery){.kind=MESS_MENU});
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW);
+  assert(!strcmp((const char *)sqlite3_column_text(cached,0),"a"));
+  assert(!strcmp((const char *)sqlite3_column_text(cached,1),"f"));
+  assert(sqlite3_column_int(cached,2)==17);
+  sqlite3_finalize(cached);
   RFMailQuery query = {.kind=MAIL_READ,.account="a",.folder="f",.key="1"};
   cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && strstr((const char *)sqlite3_column_text(cached,1),"Letter"));
@@ -275,6 +282,9 @@ int main(void)
   RFMailJob action={.target=query,.op=MAIL_SEEN,.seen=1};
   rf_noc_mail_action(&mail,&db,&action);
   assert(action.ok && action.queued);
+  cached=rf_mail_cached(&db,&(RFMailQuery){.kind=MAIL_FOLDERS,.account="a"});
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && sqlite3_column_int(cached,3)==16);
+  sqlite3_finalize(cached);
   query.kind=MAIL_LIST; query.key[0]=0;
   cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(cached,1),"Test"));
@@ -284,6 +294,13 @@ int main(void)
   assert(!action.ok && count("SELECT count(*) FROM mail_ack WHERE state=1")==1);
   rf_noc_mail_action(&mail,&db,&action);
   assert(action.ok && count("SELECT count(*) FROM mail_items")==1);
+  cached=rf_mail_cached(&db,&(RFMailQuery){.kind=MESS_MENU});
+  assert(cached && sqlite3_step(cached)==SQLITE_ROW && sqlite3_column_int(cached,2)==16);
+  sqlite3_finalize(cached);
+  assert(!sqlite3_exec(db.db,"INSERT INTO mail_catalog VALUES('a','another','Inbox','inbox')",NULL,NULL,NULL));
+  cached=rf_mail_cached(&db,&(RFMailQuery){.kind=MESS_MENU});
+  assert(cached && sqlite3_step(cached)==SQLITE_DONE);
+  sqlite3_finalize(cached);
   cached=rf_mail_cached(&db,&query);
   assert(cached && sqlite3_step(cached)==SQLITE_ROW && sqlite3_column_type(cached,1)==SQLITE_NULL);
   sqlite3_finalize(cached);

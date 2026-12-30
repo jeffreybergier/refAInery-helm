@@ -8,7 +8,7 @@
  * source ID is one segment, never a pre-escaped string or a path. */
 enum { RF_URL_SIZE = 32 + 4 * RF_ID_SIZE };
 typedef enum {
-  LINK_HOME, LINK_MESS, LINK_CHATS, LINK_ROOM, LINK_MESSAGE, LINK_THREAD, LINK_REPLY,
+  LINK_HOME, LINK_MESS, LINK_CHATS, LINK_LINE, LINK_MESSAGES, LINK_ROOM, LINK_MESSAGE, LINK_THREAD, LINK_REPLY,
   LINK_MAIL, LINK_ACCOUNT, LINK_FOLDER, LINK_EMAIL, LINK_FLOOR, LINK_JOB, LINK_RUN,
   LINK_SESSION, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
   LINK_REC_NEWS, LINK_REC_YOUTUBE, LINK_REC_PLAYLIST, LINK_REC_VIDEO,
@@ -18,7 +18,8 @@ typedef enum {
 } RFDestination;
 typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
-  {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/chats",1}, {"/mess/chats",2},
+  {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/line",0}, {"/mess/messages",0},
+  {"/mess/chats",1}, {"/mess/chats",2},
   {"/mess/threads",2}, {"/mess/threads",3}, {"/mess/mail",0}, {"/mess/mail",1},
   {"/mess/mail",2}, {"/mess/mail",3}, {"/floor",0}, {"/floor/jobs",1},
   {"/floor/runs",1}, {"/floor/sessions",1}, {"/floor/entries",3},

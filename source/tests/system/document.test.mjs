@@ -356,7 +356,7 @@ test('REC root badge follows a confirmed collection mark, not a cancelled one', 
 
 // @relation(RF-SYS-TEST-DOC-001, RF-SYS-TEST-HELM-DOC-008, scope=range_start, role=Test)
 for (const [module,path,handled] of [
-  ['Mail',['MESS','Mail','Test & Mail','Inbox','Test letter'],e=>e.kind==='mess.mail' && e.action==='read' &&
+  ['Mail',['MESS','Mailboxes','Test & Mail','Inbox','Test letter'],e=>e.kind==='mess.mail' && e.action==='read' &&
     e.q.account==='Test & Mail' && e.q.mailbox==='in+box' && e.q.id==='a/b'],
   ['REC',['REC','News','All','Shared article'],e=>e.kind==='rec.bodies'],
   ['FLOOR',['FLOOR','Fixture FLOOR'],e=>e.kind==='floor.sessionOperation' && e.op==='detail' && e.tier==='2']
@@ -405,7 +405,7 @@ for (const mode of ['authorized REC','stale REC ref','REC token in Mail','REC to
         try {
           await d.resize(320);
           if (mode==='REC token in Mail') {
-            for (const name of ['MESS','Mail','Test & Mail','Inbox','Test letter']) await d.click(name);
+            for (const name of ['MESS','Mailboxes','Test & Mail','Inbox','Test letter']) await d.click(name);
           } else if (mode==='REC token in FLOOR') {
             await d.click('FLOOR');
             await d.click('Fixture FLOOR');

@@ -61,7 +61,7 @@ static int bench_mess_seed(RFStore *store)
 }
 
 static int bench_mess_menu(App *app)
-{ return app->pane->module==RF_MESS && app->pane->workspace==MESS_MENU && app->pane->count==2; }
+{ return app->pane->module==RF_MESS && app->pane->workspace==MESS_MENU && app->pane->count==CHAT_DESTINATIONS+2; }
 
 static int bench_mess_list(App *app)
 {

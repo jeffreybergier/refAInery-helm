@@ -14,6 +14,10 @@ typedef struct {
   char id[RF_ID_SIZE], title[RF_TITLE_SIZE], subtitle[RF_TITLE_SIZE], date[11];
   int unread, folder_rank, source_index, local;
 } RFMailRow;
+typedef struct {
+  char account[RF_ID_SIZE], folder[RF_ID_SIZE], title[RF_TITLE_SIZE];
+  int unread, archive, trash, local;
+} RFInbox;
 enum { MAIL_LINE_HEIGHT = 24 };
 typedef struct {
   char *text;
@@ -47,6 +51,8 @@ typedef struct {
   char token[128];
   RFMailQuery query;
   RFMailRow *rows;
+  RFInbox *inboxes; /* MESS_MENU only; count is the number of shortcuts. */
+  RFChatCounts chats;
   int count, capacity, loading, cached_only, follow_cache;
   unsigned revision;
   char next[RF_ID_SIZE], folder_name[RF_TITLE_SIZE];

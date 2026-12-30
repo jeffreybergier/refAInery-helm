@@ -15,7 +15,7 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 - [x] Adopt Cleanroom and After Hours in the shared SDL client. The two themes were approved; Chromium verified theme persistence across reload. Both real rooms open from the animated factory. The iOS 6 VM received a standalone visual check of the initial redesign (`583ec13`, `98e2a41`).
 - [x] Verify desktop home → list → detail → home at 1180 logical pixels. Home starts centered, moves left to make room and recenters on close. Desktop uses ×; compact screens retain Back. Draw the separator on the incoming panel, never beside solo home.
 - [x] Remove the After Hours elevator and rail. Verify Font Awesome icons, compact actor rows and unread styling in both themes at 2× in Chromium. Host tests cover native-resolution dot and ring edges (`708435a`).
-- [x] Verify Home → MESS → Chats → conversation and Home → MESS → Mail → account → mailbox → message as independent desktop panes. Check compact Back, desktop close and retained parent scrolling in Chromium and compact navigation on the iOS 6 VM.
+- [x] Verify the original Home → MESS → Chats → conversation and Home → MESS → Mail → account → mailbox → message as independent desktop panes. Check compact Back, desktop close and retained parent scrolling in Chromium and compact navigation on the iOS 6 VM.
 - [ ] Recheck toolbar spacing and transitions outside Mail on small iOS screens, and all workspaces on a tablet.
 
 ## FLOOR — goals as conversations
@@ -51,12 +51,14 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ### Implemented
 
 - [x] Store verified account ownership from history, events and threads in SQLite. Never infer ownership from names or unverified send identities. Show grouped left/right bubbles, wrapped text, variable heights, timestamps and date separators.
-- [x] Explain read-only rooms and allow authorized text with independent multiline drafts. Put service filters at the bottom of the list and PACKS/CLEAR below the composer, aligned to its outer edges.
+- [x] Explain read-only rooms and allow authorized text with independent multiline drafts. Keep PACKS/CLEAR below the composer, aligned to its outer edges. Service filters moved to the MESS menu.
 - [x] Show optimistic outgoing messages, pending and failure states. Check send status before retrying a lost acknowledgement; retire local bubbles by exact event ID. Cover status-404 retry and scoped browser transport.
 - [x] Load visible photos and stickers, preserve aspect ratios and captions, render inline custom emoji and support full-screen viewing with tap or Escape to dismiss. Show loading and failure states. Unsupported originals or those exceeding the 4 MiB decoded-RGBA limit without a suitable derivative show as unavailable.
 - [x] Preserve same-second insertion order and show in-flight sends before the HTTP response. Refresh the open picker after worker commits. Browsing a pack does not permanently retain its assets; explicit import promotes them.
 
-### Verified filters and explicit Read
+### Chat destinations and explicit Read
+
+- [x] Supersede the original service chips with All Chats, LINE and Messages destinations in MESS. Use the selected scope or link, not the previous filter preference. Count unread conversations using the list receipt rules. See [MESS menus](spec/SPEC-mess-menus.md).
 
 - [x] Replace the Matrix tab with **ALL | LINE | Messages**. Combine iMessage and SMS without merging conversations. Show service badges in ALL and remove redundant title suffixes, including `(iMessage)` on SMS. Chromium fixtures verified filter persistence, SMS history targeting and LINE send targeting (`71fb5c8`).
 - [x] Check deployed read-only metadata: 35 rooms at inspection, 4 LINE and 31 Messages (17 iMessage, 14 SMS). Classify SMS by bridge protocol, not title. Unclassified Matrix rooms remain in ALL.
@@ -89,7 +91,9 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 ### Implemented and checked with synthetic mail
 
-- [x] Separate Mail from Chats. Keep ALL, LINE and Messages in Chats. Read committed local mail offline and synchronize in the background, with older pages and missing bodies available on demand.
+- [x] Promote role-identified inboxes into MESS. Retain all accounts under Mailboxes, show mirrored unread totals and preserve triage on either path.
+- [ ] Repeat direct-inbox and service navigation on iOS using a disposable fixture.
+- [x] Separate Mail from Chats. Read committed local mail offline and synchronize in the background, with older pages and missing bodies available on demand.
 - [x] Group special mailboxes by role with distinct icons. Keep annual archives ordinary. Show unread styling in the list and a scrolling message pane; opening mail never marks it read.
 - [x] Pin Delete, Archive, Reply, Forward and Read/Unread to the reader. Verify targeting, Trash confirmation, read-only accounts and list updates in Chromium. Check spacing, confirmation and explicit Read on the iOS 6 VM.
 - [x] In Chromium, verify separate reply and forward drafts, review including forwarded attachments, queue acceptance and draft retention without automatic retry after an uncertain result.

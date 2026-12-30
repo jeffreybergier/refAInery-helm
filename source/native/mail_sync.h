@@ -50,7 +50,7 @@ static int mail_manifest(RFStore *db,const cJSON *doc)
 {
   const cJSON *accounts=get(doc,"accounts"), *account, *folder, *page;
   const char *rev=str(doc,"revision");
-  if (strcmp(str_or(doc,"profile"),"rf-md-1") || !key_ok(rev) || !cJSON_IsArray(accounts) || !sql(db,"DELETE FROM mail_catalog;DELETE FROM mail_state;UPDATE mail_pages SET old=1")) return 0;
+  if (strcmp(str_or(doc,"profile"),"rf-md-1") || !key_ok(rev) || !cJSON_IsArray(accounts) || !sql(db,"DELETE FROM mail_catalog;DELETE FROM mail_counts;DELETE FROM mail_state;UPDATE mail_pages SET old=1")) return 0;
   cJSON_ArrayForEach(account,accounts) {
     const char *a=str_or(account,"name");
     const cJSON *folders=get(account,"folders");
@@ -61,6 +61,9 @@ static int mail_manifest(RFStore *db,const cJSON *doc)
       const cJSON *pages=get(folder,"pages");
       if (!*f || strlen(f)>=RF_ID_SIZE || !str(folder,"name") || !cJSON_IsArray(pages) ||
           !mail_sql(db,"INSERT INTO mail_catalog VALUES(%Q,%Q,%Q,%Q)",a,f,str(folder,"name"),str_or(folder,"role"))) return 0;
+      const cJSON *unread=get(folder,"unread");
+      if (unread && (!cJSON_IsNumber(unread) || unread->valueint<0 || unread->valuedouble!=unread->valueint ||
+          !mail_sql(db,"INSERT INTO mail_counts VALUES(%Q,%Q,%d)",a,f,unread->valueint))) return 0;
       int pos=0;
       cJSON_ArrayForEach(page,pages) {
         const char *k=str(page,"key");
@@ -355,14 +358,31 @@ int rf_mail_step(const RFNoc *noc,RFStore *db,int manifest)
   return result;
 }
 
-/* A prepared projection has the same three columns as the legacy on-demand reply.
- * No network, schema writes or JSON decoding on the UI thread. */
+/* The server counted the whole mirror. Only adjust live acknowledgments
+ * on that exact catalog's pages, never the previous generation or a partial
+ * count of downloaded envelopes. Unknown totals stay NULL. */
+#define MAIL_TOTALS \
+  "WITH delta AS (SELECT p.a,p.f,sum((ack.state=0)-(substr(i.subtitle,1,8)='Unread  ')) AS change " \
+  "FROM mail_ack ack CROSS JOIN mail_pages p ON p.k=ack.page CROSS JOIN mail_items i " \
+  "ON i.page=ack.page AND i.id=ack.id WHERE p.old=0 AND ack.until>strftime('%%s','now') GROUP BY p.a,p.f) "
+#define MAIL_COUNT "n.unread+coalesce(d.change,0)"
+#define MAIL_COUNTS_JOIN " LEFT JOIN mail_counts n USING(a,f) LEFT JOIN delta d USING(a,f) "
+
+/* No network, schema writes or JSON decoding on the UI thread. */
 sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
 {
   char *query=NULL;
   sqlite3_stmt *s=NULL;
   if (q->kind==MAIL_ACCOUNTS) query=sqlite3_mprintf("SELECT a,title,role FROM mail_catalog WHERE f='' ORDER BY rowid");
-  if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf("SELECT f,title,role FROM mail_catalog WHERE a=%Q AND f!='' ORDER BY role='inbox' DESC,rowid",q->account);
+  if (q->kind==MESS_MENU) query=sqlite3_mprintf(MAIL_TOTALS
+    ", roles AS (SELECT a,max(CASE WHEN role='inbox' THEN f END) AS f,"
+    "sum(role='archive')=1 AS archive,sum(role='trash')=1 AS trash FROM mail_catalog "
+    "WHERE f!='' GROUP BY a HAVING sum(role='inbox')=1) "
+    "SELECT r.a,r.f," MAIL_COUNT ",r.archive,r.trash,account.role='local' FROM roles r" MAIL_COUNTS_JOIN
+    "JOIN mail_catalog account ON account.a=r.a AND account.f='' ORDER BY account.rowid");
+  if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf(MAIL_TOTALS
+    "SELECT m.f,m.title,m.role," MAIL_COUNT " FROM mail_catalog m" MAIL_COUNTS_JOIN
+    "WHERE m.a=%Q AND m.f!='' ORDER BY m.role='inbox' DESC,m.rowid",q->account);
   /* Subject, reading body, literal envelope, and explicit state. */
   /* Select a single member without materializing every body. A missing
    * placement keeps its position but cannot resolve another box's body. */
@@ -393,7 +413,8 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
       "ON p.a=c.a AND p.f=c.f AND p.old=c.old AND p.pos=c.pos+1 "
       "UNION ALL SELECT coalesce('@'||p.k,''),NULL,NULL,0 FROM mail_catalog m LEFT JOIN mail_pages p "
       "ON p.a=m.a AND p.f=m.f AND p.pos=0 AND p.old=0 WHERE m.a=%Q AND m.f=%Q AND m.f!='' AND %Q='' "
-      "AND (p.k IS NULL OR (p.archive=1 AND p.ready=0)) AND NOT EXISTS(SELECT 1 FROM cur) ORDER BY n",
+      "AND (p.k IS NULL OR (p.archive=1 AND p.ready=0)) AND NOT EXISTS(SELECT 1 FROM cur) "
+      "AND EXISTS(SELECT 1 FROM mail_catalog a WHERE a.a=m.a AND a.f='' AND a.role='local') ORDER BY n",
       q->account,q->folder,q->key,q->key,q->account,q->folder,q->key);
   }
   if (query) sqlite3_prepare_v2(db->db,query,-1,&s,NULL);

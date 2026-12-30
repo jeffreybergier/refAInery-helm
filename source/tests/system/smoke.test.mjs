@@ -3,6 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withBrowser } from './browser.mjs';
 
+async function openMailboxes(d) {
+  await d.click('MESS'); await d.click('Mailboxes'); await d.click('Test & Mail');
+}
+
 test('HELM home highlights AI in both themes', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
     for (const [width,accent] of [[320,[255,163,120]], [1100,[0,95,225]]]) {
@@ -23,7 +27,7 @@ test('HELM home highlights AI in both themes', {timeout:30000}, async () => {
 test('one global sync header reports partial failure, offline and recovery', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(1100);
-    await d.click('MESS'); await d.click('Chats');
+    await d.click('MESS'); await d.click('All Chats');
     const list=await d.label('Fixture LINE');
     const checkHeader=s=>{
       for (const name of ['Sync Status','Use Cleanroom'])
@@ -84,11 +88,11 @@ test('a trusted canvas click works after HELM presents the startup gate and Home
     assert.deepEqual(first.controls, [], 'Home controls must not precede migration');
     assert.deepEqual(first.panes, [], 'Home must not paint behind the startup gate');
     await driver.click('MESS');
-    await driver.click('Chats');
-    const screen = await driver.wait(s => s.title === 'Chats' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');
+    await driver.click('All Chats');
+    const screen = await driver.wait(s => s.title === 'All Chats' && s.labels.some(l => l.text === 'Fixture LINE'), 'MESS list');
     assert.equal(screen.trusted, true);
     const {state,png} = await driver.capture();
-    assert.equal(state.title,'Chats');
+    assert.equal(state.title,'All Chats');
     assert.ok(png.length > 1000);
   });
 });
@@ -96,16 +100,16 @@ test('a trusted canvas click works after HELM presents the startup gate and Home
 test('wide Chats preserves Home and MESS, then opens the room to the right', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d})=>{
     await d.resize(1100);
-    await d.click('MESS'); await d.click('Chats');
+    await d.click('MESS'); await d.click('All Chats');
     const list=await d.label('Fixture LINE');
     assert.deepEqual(list.panes.map(p=>p.screen),[0,1,2]);
     assert.ok(list.labels.some(l=>l.screen===0 && l.text==='HELM'));
-    const mail=list.labels.find(l=>l.screen===1 && l.text==='Mail');
+    const mail=list.labels.find(l=>l.screen===1 && l.text==='Mailboxes');
     assert.ok(mail && mail.x<list.panes[2].x);
     await d.click('Fixture LINE');
     const room=await d.wait(s=>s.leaf===3 && s.title==='Fixture LINE','chat detail');
     assert.ok(room.labels.some(l=>l.screen===2 && l.text==='Fixture LINE'));
-    const sibling=room.labels.find(l=>l.screen===1 && l.text==='Mail');
+    const sibling=room.labels.find(l=>l.screen===1 && l.text==='Mailboxes');
     await d.at(sibling.x+10,sibling.y+5);
     const accounts=await d.label('Test & Mail');
     assert.deepEqual(accounts.panes.map(p=>p.screen),[0,1,2]);
@@ -132,7 +136,17 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     await new Promise(resolve=>setTimeout(resolve,1200));
     mailSync.enabled=false;
     await d.reload();
-    await d.click('MESS'); await d.click('Mail'); await d.click('Cached mail');
+    await d.click('MESS');
+    const menu=await d.label('Cached mail Inbox');
+    const inbox=menu.labels.find(l=>l.text==='Cached mail Inbox');
+    assert.ok(menu.labels.some(l=>l.text==='17' && Math.abs(l.y-inbox.y)<10 && l.x>inbox.x));
+    await d.click('Cached mail Inbox');
+    const direct=await d.label('Cached subject');
+    assert.equal(direct.leaf,2);
+    await d.click('Cached subject');
+    assert.equal((await d.label('Offline letter')).leaf,3);
+    await d.click('< Back'); await d.click('< Back');
+    await d.click('Mailboxes'); await d.click('Cached mail');
     const folders=await d.label('Local inbox');
     const folderNames=folders.labels.filter(l=>l.screen===folders.leaf).map(l=>l.text);
     assert.ok(folderNames.includes('Archive') && folderNames.indexOf('Archive')<folderNames.indexOf('Archive - 2026'));
@@ -147,18 +161,46 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
   },{mailSync});
 });
 
+test('a direct inbox keeps placement actions and updates both unread counts', {timeout:40000}, async()=>{
+  const mailSync={enabled:true};
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.wait(()=>f.events.some(e=>e.batch),'inbox synced');
+    let release;
+    mailSync.readGate=new Promise(resolve=>{ release=resolve; });
+    try {
+      await d.click('MESS'); await d.click('Cached mail Inbox'); await d.click('Cached subject');
+      const cached=await d.label('Offline letter');
+      assert.equal(cached.leaf,3);
+      assert.ok(cached.controls.some(c=>c.text==='Read' && c.disabled),'no write while revalidating');
+    } finally { release(); }
+    const reader=await d.wait(s=>s.controls.some(c=>c.text==='Thread' && !c.disabled),'placement revalidated');
+    for (const text of ['Archive','Delete','Read'])
+      assert.ok(reader.controls.some(c=>c.text===text && !c.disabled),text);
+    assert.ok(!f.events.some(e=>e.action==='flag'));
+    await d.click('Read'); await d.label('Unread');
+    const writes=f.events.filter(e=>e.action==='flag');
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].q.account,'Cached mail');
+    assert.equal(writes[0].q.mailbox,'f'); assert.equal(writes[0].q.id,'1');
+    await d.click('< Back'); await d.click('< Back');
+    assert.equal((await d.label('16')).leaf,1);
+    await d.click('Mailboxes'); await d.click('Cached mail');
+    assert.equal((await d.label('16')).leaf,3);
+  },{mailSync});
+});
+
 // @relation(RF-SWT-HELM-010, scope=line, role=Test)
 test('shared cells align titles, separate mail metadata and distinguish actions', {timeout:35000}, async()=>{
   await withBrowser(async ({driver:d})=>{
     await d.resize(320);
     await d.click('MESS');
-    for (const title of ['Mail','Test & Mail','Inbox','Test letter','Read letter','Older messages','Refresh']) {
+    for (const title of ['Mailboxes','Test & Mail','Inbox','Test letter','Read letter','Older messages','Refresh']) {
       const s=await d.label(title);
       const row=s.labels.find(l=>l.screen===s.leaf && l.text===title);
       assert.equal(row.x,64,title);
       assert.equal(row.size,17,title);
       assert.ok(!s.labels.some(l=>l.text==='>'));
-      if (title==='Mail') assert.ok(s.labels.some(l=>l.text==='Accounts and mailboxes' && l.x===64 && l.size===14));
+      if (title==='Mailboxes') assert.ok(!s.labels.some(l=>l.size===14 && l.x===64));
       if (title==='Test letter') {
         const sender=s.labels.find(l=>l.text==='test@example.org');
         const date=s.labels.find(l=>l.text==='2026-12-27');
@@ -169,19 +211,20 @@ test('shared cells align titles, separate mail metadata and distinguish actions'
         const pixels=await d.count([191,188,204],{x:290,y:row.y,w:26,h:26});
         assert.equal(pixels>0,title==='Inbox',title);
       }
-      if (['Mail','Test & Mail','Inbox'].includes(title)) await d.click(title);
+      if (['Mailboxes','Test & Mail','Inbox'].includes(title)) await d.click(title);
     }
   });
 });
 
 test('Mail groups role icons ahead of ordinary folders, including yearly archives', {timeout:30000}, async()=>{
   await withBrowser(async ({driver:d})=>{
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     const s=await d.label('Inbox');
     const p=s.panes.find(p=>p.screen===s.leaf);
     const names=['Inbox','Drafts','Sent Messages','Archive','Junk','Deleted Messages','Archive - 2026','Receipts'];
     const labels=s.labels.filter(l=>l.screen===s.leaf && names.includes(l.text));
     assert.deepEqual(labels.map(l=>l.text),names);
+    assert.deepEqual(labels.map(l=>l.x),[64,64,64,64,64,64,16,16]);
     for (let i=0;i<6;++i) assert.ok(await d.count([255,163,120],{x:16,y:p.top+i*60+10,w:40,h:40})>25,names[i]);
     assert.ok(await d.count([64,64,87],{x:24,y:p.top+358,w:300,h:5})>=275);
     assert.equal(await d.count([255,163,120],{x:16,y:p.top+370,w:40,h:40}),0);
@@ -191,7 +234,7 @@ test('Mail groups role icons ahead of ordinary folders, including yearly archive
 test('Mail toolbar targets the open item, confirms trash and keeps the list in sync', {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(800);
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
     await d.click('Read'); await d.click('Unread');
     await d.wait(s=>s.controls.some(c=>c.text==='Read' && !c.disabled),'unread again');
@@ -221,7 +264,7 @@ test('Mail toolbar targets the open item, confirms trash and keeps the list in s
 
 test('Mail toolbar drafts replies and forwards; only reviewed mail may queue', {timeout:75000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
     await d.click('Reply'); await d.click('Write reply'); await d.fill('Reply body');
     await d.click('Review'); await d.label('Reply body'); await d.label(/To: test@example.org/);
@@ -234,7 +277,7 @@ test('Mail toolbar drafts replies and forwards; only reviewed mail may queue', {
     await d.wait(s=>!s.controls.some(c=>c.text==='Queue'),'Escape returns to draft');
     assert.ok(!f.events.some(e=>e.action==='queue'));
     await d.click('Cancel');
-    await d.click('Forward'); await d.click('Recipient email'); await d.fill('friend@example.org');
+    await d.click('Forward'); await d.click('Emails, comma-separated'); await d.fill('friend@example.org');
     await d.click('Body'); await d.click('Write message'); await d.fill('Forward body');
     await d.click('Review'); await d.label(/To: friend@example.org/);
     await d.label(/Attachment: note.txt/);
@@ -250,7 +293,7 @@ test('Mail toolbar drafts replies and forwards; only reviewed mail may queue', {
 
 test('Mail blocks mutations and native thread access for remote-only accounts', {timeout:30000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
     const caption = 'Thread unavailable · Read only';
     const s = await d.label(caption);
@@ -270,7 +313,7 @@ test('Mail blocks mutations and native thread access for remote-only accounts', 
 
 test('Uncertain queue invalidates review without losing the draft or retrying', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
     await d.click('Reply'); await d.click('Write reply'); await d.fill('Keep me');
     await d.click('Review'); await d.click('Queue');
@@ -284,13 +327,13 @@ test('Uncertain queue invalidates review without losing the draft or retrying', 
 
 test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async () => {
   await withBrowser(async ({driver:d,fixture:f}) => {
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter'); await d.label('Hello mail');
     await d.click('< Back'); await d.click('Older messages'); await d.label('Older letter');
     await d.click('< Back'); await d.label('Inbox'); await d.click('< Back');
     await d.click('Offline'); await d.label(/^Mail unavailable/);
     await d.click('< Back'); await d.label('Test & Mail'); await d.click('< Back');
-    await d.click('Chats'); await d.label('Fixture LINE');
+    await d.click('All Chats'); await d.label('Fixture LINE');
     assert.deepEqual(f.events.filter(e=>e.kind==='mess.mail' && e.action!=='sync').map(e=>e.action),
       ['accounts','mailboxes','list','read','list','mailboxes']);
   });
@@ -299,7 +342,7 @@ test('Mail uses scoped NOC reads, independent of Chats', {timeout:45000}, async 
 test('desktop Mail keeps the envelope list beside the reader and distinguishes unread rows', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d})=>{
     await d.resize(800);
-    await d.click('MESS'); await d.click('Mail'); await d.click('Test & Mail');
+    await openMailboxes(d);
     await d.click('Inbox'); await d.click('Test letter');
     const state=await d.label('Hello mail');
     const list=state.panes.find(p=>p.screen===4), reader=state.panes.find(p=>p.screen===5);
@@ -368,22 +411,21 @@ test('only Read acknowledges the selected room, and failed receipts remain actio
 test('Messages combines SMS and iMessage, leaving unrelated Matrix rooms in ALL', {timeout:30000}, async () => {
   await withBrowser(async ({driver:d}) => {
     await d.click('MESS');
-    await d.click('Chats');
+    await d.click('All Chats');
     const all = await d.label('SMS');
     assert.ok(all.labels.some(l => l.text === 'Sam'));
     assert.ok(!all.controls.some(c => ['Matrix','iMessage','SMS'].includes(c.text)));
-    await d.click('Messages');
+    await d.click('< Back'); await d.click('Messages');
     const grouped = s => ['Fixture iMessage','Sam'].every(name => s.labels.some(l => l.text === name)) &&
       !s.labels.some(l => ['Fixture MESS','Fixture LINE','SMS','iMessage','Sam (iMessage)'].includes(l.text));
     await d.wait(grouped, 'both Apple services only');
-    await d.reload();
-    await d.click('MESS');
-    await d.click('Chats');
+    assert.equal(await d.fragment(),'#/mess/messages');
+    await d.reload('#/mess/messages');
     await d.wait(grouped, 'Messages restored');
     await d.click('Sam');
     await d.label('SMS history');
     await d.click('< Back');
-    await d.click('ALL');
+    await d.click('< Back'); await d.click('All Chats');
     await d.label('Fixture MESS');
   }, {sms:true});
 });
@@ -397,16 +439,16 @@ test('Cleanroom survives reload and both finishes open real lists', {timeout:300
     await d.reload();
     await d.wait(light, 'moon icon after reload');
     await d.click('MESS');
-    await d.click('Chats');
+    await d.click('All Chats');
     const all = await d.label('Fixture LINE');
     const row = all.labels.find(l => l.text === 'Fixture LINE');
     assert.ok(all.labels.some(l => l.text === 'LINE' && l.y > row.y && l.y < row.y+40));
     const bar = {x:8,y:row.y,w:7,h:32};
     assert.ok(await d.count([0,95,225],bar) > 60, 'blue unread bar');
-    await d.click('LINE');
+    await d.click('< Back'); await d.click('LINE');
     const filtered = await d.wait(s => !s.labels.some(l => l.text === 'Fixture MESS') &&
       s.labels.some(l => l.text === 'Fixture LINE'), 'filtered service');
-    assert.equal(filtered.labels.filter(l => l.text === 'LINE').length,1,'only the filter remains');
+    assert.equal(filtered.labels.filter(l => l.text === 'LINE').length,1,'only the heading remains');
     await d.click('Use After Hours');
     await d.wait(async () => await d.count([255,163,120],{...bar,y:76}) > 60, 'amber unread bar');
     await d.click('< Back');

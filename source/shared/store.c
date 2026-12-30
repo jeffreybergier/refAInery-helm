@@ -13,10 +13,11 @@
 #define NEEDS_RECEIPT "((threads.unread=1 OR (threads.unread=-1 AND NOT e.from_me)) " \
   "AND e.id<>threads.receipt_event AND e.id<>threads.synced_event)"
 #define MESSAGE_SERVICES "provider IN ('imessage','sms')"
-#define THREAD_COLUMNS \
-  "SELECT time,id,title,provider,kind,coalesce((SELECT " NEEDS_RECEIPT \
+#define THREAD_UNREAD "coalesce((SELECT " NEEDS_RECEIPT \
   " FROM entries e WHERE e.module=threads.module AND e.thread=threads.id " \
-  "ORDER BY e.time DESC,e.id DESC LIMIT 1),unread=1),coalesce((" \
+  "ORDER BY e.time DESC,e.id DESC LIMIT 1),unread=1)"
+#define THREAD_COLUMNS \
+  "SELECT time,id,title,provider,kind," THREAD_UNREAD ",coalesce((" \
   "SELECT CASE WHEN m.redacted THEN '[Message redacted]' " \
   "WHEN e.body='' THEN coalesce(m.media_kind,'') ELSE " \
   "substr(CASE WHEN e.from_me THEN 'You: ' ELSE '' END || e.body,1,120) END " \
@@ -282,7 +283,8 @@ static int migrate_floor(RFStore *store)
   };
   int rc=rf_store_begin(store);
   if (rc!=SQLITE_OK) return rc;
-  rc=exec(store,"CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
+  rc=exec(store,"CREATE TABLE IF NOT EXISTS mail_counts(a TEXT,f TEXT,unread INTEGER,PRIMARY KEY(a,f));"
+    "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
     "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
@@ -1483,6 +1485,22 @@ int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
 {
   return count_rows(store, "SELECT COUNT(*) FROM entries WHERE module=?1 AND thread=?2",
                     module, thread, count);
+}
+
+int rf_store_chat_counts(RFStore *store, RFChatCounts *counts)
+{
+  sqlite3_stmt *s=NULL;
+  int rc=sqlite3_prepare_v2(store->db,
+    "SELECT count(*),sum(provider='line'),sum(" MESSAGE_SERVICES ") "
+    "FROM threads WHERE module=?1 AND " THREAD_UNREAD,-1,&s,NULL);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(s,1,RF_MESS);
+  if (rc==SQLITE_OK) rc=sqlite3_step(s);
+  if (rc==SQLITE_ROW) {
+    *counts=(RFChatCounts){sqlite3_column_int(s,0),sqlite3_column_int(s,1),sqlite3_column_int(s,2)};
+    rc=SQLITE_OK;
+  }
+  sqlite3_finalize(s);
+  return rc;
 }
 
 int rf_store_thread_count_service(RFStore *store, RFModule module,

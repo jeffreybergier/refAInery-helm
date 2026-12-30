@@ -1,14 +1,27 @@
 /* Shared controls use exactly the same rectangles for painting and hit testing. */
 static int mail_destination(const App *app,const char *role)
 {
-  const RFMailView *folders=&app->panes[READER_DEPTH-2].mail;
+  const RFMailQuery *q=&app->pane->mail.query;
+  int depth=depth_of(app,app->pane);
+  if (depth<2) return 0;
+  const Pane *parent=&app->panes[depth-2];
+  const RFMailView *folders=&parent->mail;
+  if (parent->workspace==MESS_MENU) {
+    for (int i=0;i<folders->count;i++) {
+      const RFInbox *box=&folders->inboxes[i];
+      if (inbox_matches(box,q)) return box->local && (!strcmp(role,"archive") ? box->archive :
+                                                     !strcmp(role,"trash") && box->trash);
+    }
+    return 0;
+  }
+  if (parent->workspace!=MAIL_FOLDERS || strcmp(folders->query.account,q->account)) return 0;
   int matches=0;
   if (folders->status) return 0;
   for (int i=0;i<folders->count;++i) {
     const RFMailRow *r=&folders->rows[i];
     const char *found=mailbox_roles[r->folder_rank].role;
     if (!found || strcmp(found,role)) continue;
-    if (!strcmp(r->id,app->pane->mail.query.folder)) return 0;
+    if (!strcmp(r->id,q->folder)) return 0;
     ++matches;
   }
   return matches==1;
@@ -19,7 +32,7 @@ static void mail_controls(App *app,RFControls *pass)
   Pane *p=app->pane;
   RFMailView *m=&p->mail;
   if (!app->networked || (m->status && !m->query.thread)) return;
-  int busy=m->pending!=MAIL_IDLE;
+  int busy=m->loading || m->pending!=MAIL_IDLE;
   SDL_Rect row=toolbar_box(app);
   if (!m->draft) {
     int member=m->query.thread;
@@ -27,7 +40,7 @@ static void mail_controls(App *app,RFControls *pass)
     SDL_Rect box={row.x,footer_top(app)+4,span,40};
     rf_control(pass,(RFControl){.id=ELEM_MAIL_THREAD,.title=member ? "Message" :
       m->local ? "Thread" : "Thread unavailable · Read only",
-      .frame=box,.disabled=busy || m->loading || !m->local});
+      .frame=box,.disabled=busy || !m->local});
     if (member) {
       box.x+=span+3; box.w-=3;
       rf_control(pass,(RFControl){.id=ELEM_MAIL_PREV,.title="Previous",.frame=box,

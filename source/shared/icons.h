@@ -28,6 +28,25 @@ typedef struct {
 } Glyph;
 
 /* Logical size, optical center and longest dimension in font units. */
+/* Monochrome LINE tile. The bubble is a cutout, including on selection. */
+#define LM(x,y) {x,y,0,0,0,0,STBTT_vmove,0}
+#define LL(x,y) {x,y,0,0,0,0,STBTT_vline,0}
+#define LQ(x,y,u,v) {x,y,u,v,0,0,STBTT_vcurve,0}
+static stbtt_vertex fa_line[]={
+  LM(120,0),LL(392,0),LQ(512,120,512,0),LL(512,392),LQ(392,512,512,512),
+  LL(120,512),LQ(0,392,0,512),LL(0,120),LQ(120,0,0,0),
+  LM(256,452),LQ(468,278,468,452),LQ(256,52,468,172),LL(231,52),LL(240,109),
+  LQ(44,278,44,118),LQ(256,452,44,452),
+  LM(91,224),LL(161,224),LL(161,249),LL(117,249),LL(117,332),LL(91,332),LL(91,224),
+  LM(174,224),LL(200,224),LL(200,332),LL(174,332),LL(174,224),
+  LM(220,224),LL(246,224),LL(246,289),LL(296,224),LL(321,224),LL(321,332),
+  LL(295,332),LL(295,267),LL(245,332),LL(220,332),LL(220,224),
+  LM(341,224),LL(416,224),LL(416,248),LL(367,248),LL(367,266),LL(410,266),
+  LL(410,290),LL(367,290),LL(367,308),LL(416,308),LL(416,332),LL(341,332),LL(341,224)
+};
+#undef LM
+#undef LL
+#undef LQ
 #define GLYPH(name, size, x, y, span) { fa_##name, SDL_arraysize(fa_##name), size, x, y, span }
 static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_ROBOT] = GLYPH(robot, 24, 320, 224, 640),
@@ -60,6 +79,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_JUNK] = GLYPH(triangle_exclamation, 22, 256, 208, 516),
   [RF_ICON_TRASH] = GLYPH(trash, 21, 224, 200, 528),
   [RF_ICON_FOLDER] = GLYPH(folder, 20, 256, 208, 512),
+  [RF_ICON_LINE] = GLYPH(line, 24, 256, 256, 512),
   [RF_ICON_CHAT] = GLYPH(comment_dots, 22, 255, 191, 514),
   [RF_ICON_DOWN] = GLYPH(arrow_down, 20, 192, 191, 515),
   [RF_ICON_CHECK] = GLYPH(check, 17, 224, 178, 455),

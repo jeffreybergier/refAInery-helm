@@ -41,11 +41,6 @@ def run_key(run):
     return tuple(run.get(k) for k in ('renderer', 'vsync', 'width', 'height', 'episodes', 'fixture', 'version'))
 
 
-def action_sequence(run):
-    return [(a['name'], a['kind'], a['control_ms'], a.get('possible'), a.get('deep_spec'))
-            for a in run['actions']]
-
-
 def load_dir(directory):
     paths = sorted(directory.glob('run-*.log'), key=lambda path: int(path.stem.removeprefix('run-')))
     if not paths:
@@ -128,12 +123,12 @@ def compare_dirs(dir_a, dir_b):
     if runs_a.keys() != runs_b.keys():
         raise ValueError('run filenames differ between directories')
     first = next(iter(runs_a.values()))
-    sequence = action_sequence(first)
+    sequence = rec_benchmark.action_sequence(first)
     for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
         for name, run in runs.items():
             if run_key(run) != run_key(first):
                 raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or trace version differ')
-            if action_sequence(run) != sequence:
+            if rec_benchmark.action_sequence(run) != sequence:
                 raise ValueError(f'{directory}/{name}.log: action order, kind, controls, phases or deep targets differ')
 
     rows = []

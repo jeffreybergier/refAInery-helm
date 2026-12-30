@@ -1,4 +1,6 @@
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -73,6 +75,133 @@ def supplemental_trace(version, names, total):
     actions = ''.join(f'perf: action {name} 0 0 tap\n'
                       'perf: frame 5000 1000 2000 1000 0 0 0 0 2\n' for name in names)
     return prefix + actions + f'perf: end {4+len(names)} {8+len(names)}'
+
+
+CONTROLS_ONLY = (SWEEP_TRACE.splitlines()[0] + '\nperf: action control-scroll' +
+                 SWEEP_TRACE.split('perf: action control-scroll', 1)[1].replace('end 4 8', 'end 2 3'))
+
+
+def make_journey(version, milestones, total, tail):
+    """Build structurally valid samples without encoding the device's whole journey."""
+    header, controls = CONTROLS_ONLY.split('\n', 1)
+    controls = controls.rsplit('perf: end', 1)[0]
+    samples = {
+        'tap': [(5000, 0, 0, 2)], 'slide': [(5000, 0, 0, 2)],
+        'drag': [(5000, 0, 0, 1), (21000, 0, 30, 2)],
+        'deep': [(5000, 0, 0, '1 50 55 57 0 0'), (21000, 0, 30, '2 83 88 90 0 0')],
+    }
+
+    def record(name, kind):
+        fields = ' 81 1 0' if kind == 'deep' else ''
+        return (f'perf: action {name} {10 if kind == "slide" else 0} 0 {kind}{fields}\n' +
+                ''.join(f'perf: frame {t} 1000 1000 1000 {s} {p} 0 0 {state}\n'
+                        for t, s, p, state in samples[kind]))
+
+    filler = [(f'other-{i}', 'tap') for i in range(total - len(milestones) - len(tail) - 3)]
+    trace = (header.replace(' v2 ', f' {version} ') + '\n' + record('rec', 'slide') + controls +
+             ''.join(record(*step) for step in (*milestones, *filler, *tail)))
+    return trace + f'perf: end {total} {trace.count("perf: frame ")}'
+
+
+def current_journey(variant):
+    if variant == 'standard':
+        return make_journey('v2', (
+            ('youtube-playlist-scroll', 'drag'), ('floor-markdown', 'tap'), ('floor-markdown-warm', 'tap'),
+            ('floor-pi-session', 'slide'), ('mess-thread-scroll', 'drag'), ('mail-reader-scroll', 'drag'),
+            ('bunk-agenda-scroll', 'drag'), ('news-article-scroll', 'drag'), ('youtube-rec-job-detail', 'slide'),
+        ), 113, (('sync-status', 'tap'), ('sync-done', 'tap')))
+    if variant == 'deep':
+        return make_journey('v3', (
+            ('stress-episodes-out', 'deep'), ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'),
+            ('stress-markdown-end', 'deep'), ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'),
+            ('stress-goals-back', 'deep'),
+        ), 53, (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide')))
+    extras = (*((n, 'tap') for n in COVERAGE), ('podcast-scroll-to-shows', 'drag'),
+              *((n, 'tap') for n in PHOTO_STEPS), ('mail-thread-next', 'tap'))
+    themes = (('home-use-cleanroom', 'tap'), ('home-use-after-hours', 'tap'))
+    if variant == 'extras':
+        return make_journey('v8', extras, 126, themes)
+    return make_journey('v9', (*extras, *themes, *((n, 'tap') for n in EXPANDED_PLAYER[len(COVERAGE):-2])),
+                        154, (('player-now-playing', 'tap'), ('player-now-playing-done', 'tap')))
+
+
+class TestCurrentJourneyCLI(unittest.TestCase):
+    def run_cli(self, *logs, flags=('--expect-variant', 'standard', '--expect-current')):
+        with tempfile.TemporaryDirectory() as path:
+            paths = [Path(path) / f'run-{i}.log' for i in range(1, len(logs) + 1)]
+            for log, p in zip(logs, paths, strict=True):
+                p.write_text(log)
+            return subprocess.run([sys.executable, '-B', str(Path(bench.__file__)), '--json', *flags, *paths],
+                                  capture_output=True, text=True)
+
+    def test_current_rejects_controls_only_even_with_a_valid_end_record(self):
+        result = self.run_cli(CONTROLS_ONLY)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('expected 113 actions, got 2', result.stderr)
+
+    def test_current_requires_explicit_matching_header_version(self):
+        trace = current_journey('standard')
+        for header, message in [('', 'incomplete benchmark'),
+                                (trace.splitlines()[0].split(' v2 ')[0] + '\n', 'expected v2 benchmark, got v1'),
+                                (trace.splitlines()[0].replace(' v2 ', ' v3 ') + '\n',
+                                 'expected v2 benchmark, got v3')]:
+            with self.subTest(header=header):
+                result = self.run_cli(header + trace.split('\n', 1)[1])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_current_rejects_truncated_trace_even_with_recounted_footer(self):
+        trace = current_journey('standard').split('perf: action sync-done', 1)[0]
+        result = self.run_cli(trace + f'perf: end 112 {trace.count("perf: frame ")}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('expected 113 actions, got 112', result.stderr)
+
+    def test_current_requires_ordered_milestones_unique_names_and_known_tail_at_full_count(self):
+        trace = current_journey('standard')
+        for invalid, message in [
+            (trace.replace('bunk-agenda-scroll', 'not-a-milestone'), 'checkpoints'),
+            (trace.replace('floor-markdown 0 0 tap', 'floor-markdown 10 0 slide'), 'checkpoints'),
+            (trace.replace('floor-markdown ', 'temp ').replace('floor-markdown-warm ', 'floor-markdown ')
+             .replace('temp ', 'floor-markdown-warm '), 'checkpoints'),
+            (trace.replace('other-1 ', 'other-0 '), 'incomplete benchmark'),
+            (trace.replace('sync-done', 'not-the-tail'), 'expected tail'),
+        ]:
+            with self.subTest(message=message):
+                result = self.run_cli(invalid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_other_current_journeys_reject_a_valid_action_after_the_known_tail(self):
+        for variant in ('deep', 'extras', 'extras-player'):
+            with self.subTest(variant=variant):
+                trace, footer = current_journey(variant).rsplit('perf: end ', 1)
+                # Move one filler action from the middle to after the real tail; counts still match.
+                filler = ('perf: action other-0 0 0 tap\n'
+                          'perf: frame 5000 1000 1000 1000 0 0 0 0 2\n')
+                self.assertIn(filler, trace)
+                result = self.run_cli(trace.replace(filler, '') + filler + 'perf: end ' + footer,
+                                      flags=('--expect-variant', variant, '--expect-current'))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('expected tail', result.stderr)
+
+    def test_historical_v2_and_v1_remain_available_without_current_gate(self):
+        old_v2 = make_journey('v2', (('floor-markdown', 'tap'),), 36, (('floor-home', 'slide'),))
+        for trace, flags in [(TRACE, ('--expect-version', 'v1')),
+                             (old_v2, ('--expect-variant', 'standard', '--expect-version', 'v2'))]:
+            with self.subTest(flags=flags):
+                result = self.run_cli(trace, flags=flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_cli(old_v2)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('expected 113 actions, got 36', result.stderr)
+
+    def test_current_batch_requires_the_same_journey_in_every_launch(self):
+        trace = current_journey('standard')
+        result = self.run_cli(trace, trace.replace('other-0 ', 'alternate '))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('run-2.log', result.stderr)
+        self.assertIn('action declarations differ', result.stderr)
+        self.assertEqual(result.stdout, '')
 
 
 class TestBenchmark(unittest.TestCase):

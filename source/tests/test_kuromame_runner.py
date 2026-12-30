@@ -8,8 +8,8 @@ import tempfile
 import unittest
 import zipfile
 
-from test_rec_benchmark import (COVERAGE, DEEP_TRACE, EXPANDED_PLAYER, PHOTO_STEPS,
-                                PLAYER, SWEEP_TRACE, supplemental_trace)
+from test_rec_benchmark import (CONTROLS_ONLY, COVERAGE, EXPANDED_PLAYER, PLAYER,
+                                current_journey, make_journey, supplemental_trace)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,7 +45,9 @@ class TestKuromameRunner(unittest.TestCase):
                 ])
 
     def run_on_minimal_phone(self, work, listing_fails=False, *, variant='standard',
-                             log=SWEEP_TRACE, fixture_variant=None):
+                             log=None, fixture_variant=None, second_log=None):
+        if log is None:
+            log = current_journey(variant)
         host_bin = work / 'host-bin'
         phone_bin = work / 'phone-bin'
         data = work / 'Containers/Data/Application/synthetic'
@@ -72,6 +74,8 @@ class TestKuromameRunner(unittest.TestCase):
         podman.write_text('#!/bin/sh\nexit 98\n')  # --reuse must not attempt a build.
         podman.chmod(0o700)
         (work / 'fixture.log').write_text(expected_trace)
+        if second_log is not None:
+            (work / 'fixture-2.log').write_text(f'bench: pid 317\nbench: fresh-db {store}\n{second_log}\n')
         (work / 'SystemVersion.plist').write_text('ProductVersion\n8.4.1\n')
         for name, script in {
             'sysctl': 'case "$2" in kern.hostname) echo Kuromame;; hw.machine) echo iPhone5,2;; esac',
@@ -79,7 +83,8 @@ class TestKuromameRunner(unittest.TestCase):
             'sleep': ':',
             'activator': 'echo springboard',
             'uiopen': '[ "$1" = refainery-helmbench://run ] || exit 71; '
-                      'echo active > "$WORK/active"; cat "$WORK/fixture.log" > "$TRACE"',
+                      'echo active > "$WORK/active"; '
+                      'suffix=; [ ! -f "$TRACE" ] || suffix=-2; cat "$WORK/fixture$suffix.log" > "$TRACE"',
             'launchctl': '''[ -z "$LISTING_FAILS" ] || exit 69
 printf '111\\t0\\tUIKitApplication:test.refainery.helmbench-other[0x1]\\n'
 if [ -f "$WORK/active" ]; then
@@ -109,7 +114,8 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
                    XDG_RUNTIME_DIR=str(work), TMPDIR=str(work),
                    HELM_BENCH_DEEP=str(int(deep)), HELM_BENCH_EXTRAS=str(int(extras)),
                    HELM_BENCH_PLAYERS=str(int(players)), LISTING_FAILS='1' if listing_fails else '')
-        result = subprocess.run(['bash', 'scripts/bench_kuromame.sh', '--reuse', '1'],
+        runs = '2' if second_log is not None else '1'
+        result = subprocess.run(['bash', 'scripts/bench_kuromame.sh', '--reuse', runs],
                                 cwd=work, env=env, capture_output=True, text=True, timeout=10)
         evidence, = (work / 'build/kuromame').iterdir()
         return result, evidence, expected_trace
@@ -124,14 +130,9 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
             self.assertFalse((work / 'active').exists())
 
     def test_reuse_accepts_only_the_current_trace_for_each_variant(self):
-        for variant, version, log in (
-            ('standard', 'v2', SWEEP_TRACE), ('deep', 'v3', DEEP_TRACE),
-            ('extras', 'v8', supplemental_trace('v8', COVERAGE + PHOTO_STEPS, 126)),
-            ('extras-player', 'v9', supplemental_trace(
-                'v9', COVERAGE + PHOTO_STEPS + EXPANDED_PLAYER[len(COVERAGE):], 154)),
-        ):
+        for variant, version in (('standard', 'v2'), ('deep', 'v3'), ('extras', 'v8'), ('extras-player', 'v9')):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as path:
-                result, evidence, trace = self.run_on_minimal_phone(Path(path), variant=variant, log=log)
+                result, evidence, trace = self.run_on_minimal_phone(Path(path), variant=variant)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((evidence / 'run-1.log').read_text(), trace)
                 self.assertIn(f'"version": "{version}"', (evidence / 'summary.json').read_text())
@@ -150,6 +151,31 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
                 self.assertIn(f'expected {current} benchmark, got {stale}', result.stderr)
                 self.assertEqual((evidence / 'run-1.log').read_text(), trace)
                 self.assertFalse((evidence / 'summary.json').exists())
+                self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
+
+    def test_reuse_rejects_incomplete_standard_journeys_and_keeps_raw_evidence(self):
+        for log, count in [(CONTROLS_ONLY, 2),
+                           (make_journey('v2', (), 36, (('floor-home', 'slide'),)), 36)]:
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as path:
+                result, evidence, trace = self.run_on_minimal_phone(Path(path), log=log)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'expected 113 actions, got {count}', result.stderr)
+                self.assertEqual((evidence / 'run-1.log').read_text(), trace)
+                self.assertFalse((evidence / 'summary.json').exists())
+                self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
+
+    def test_runner_does_not_publish_summary_for_unmatched_launches(self):
+        trace = current_journey('standard')
+        for matched in (True, False):
+            with self.subTest(matched=matched), tempfile.TemporaryDirectory() as path:
+                second = (trace.replace('perf: frame 5000 ', 'perf: frame 5100 ', 1)
+                          if matched else trace.replace('other-0 ', 'alternate '))
+                result, evidence, _ = self.run_on_minimal_phone(Path(path), log=trace, second_log=second)
+                self.assertEqual(result.returncode == 0, matched, result.stderr)
+                self.assertIn(second, (evidence / 'run-2.log').read_text())
+                self.assertEqual((evidence / 'summary.json').exists(), matched)
+                if not matched:
+                    self.assertIn('action declarations differ', result.stderr)
                 self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
 
     def test_current_trace_cannot_substitute_another_variants_fixture_database(self):

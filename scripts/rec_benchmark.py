@@ -130,12 +130,52 @@ COVERAGE_CHECKPOINTS = {
     'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
     'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
 }
-COVERAGE_COUNTS = {'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+COVERAGE_COUNTS = {'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+
+# Current acceptance contracts, not a list of every C action. Historical v2
+# also used shorter journeys, so never infer current coverage from its header.
+CURRENT_JOURNEYS = {
+    'v2': ((('youtube-playlist-scroll', 'drag'), ('floor-markdown', 'tap'), ('floor-markdown-warm', 'tap'),
+            ('floor-pi-session', 'slide'), ('mess-thread-scroll', 'drag'), ('mail-reader-scroll', 'drag'),
+            ('bunk-agenda-scroll', 'drag'), ('news-article-scroll', 'drag'), ('youtube-rec-job-detail', 'slide')),
+           (('sync-status', 'tap'), ('sync-done', 'tap'))),
+    'v3': ((('stress-episodes-out', 'deep'), ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'),
+            ('stress-markdown-end', 'deep'), ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'),
+            ('stress-goals-back', 'deep')),
+           (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide'))),
+    'v8': ((('podcast-scroll-to-shows', 'drag'), ('mail-thread-next', 'tap')),
+           (('home-use-cleanroom', 'tap'), ('home-use-after-hours', 'tap'))),
+    'v9': ((('podcast-scroll-to-shows', 'drag'), ('mail-thread-next', 'tap'),
+            ('home-use-cleanroom', 'tap'), ('home-use-after-hours', 'tap'), ('player-youtube-open', 'tap')),
+           (('player-now-playing', 'tap'), ('player-now-playing-done', 'tap'))),
+}
+
+
+def require_action_count(version, actions):
+    count = COVERAGE_COUNTS[version]
+    if len(actions) != count:
+        raise ValueError(f'{version}: expected {count} actions, got {len(actions)}')
+
+
+def check_current_journey(run):
+    version, actions = run['version'], run['actions']
+    require_action_count(version, actions)
+    checkpoints, tail = CURRENT_JOURNEYS[version]
+    steps = tuple((a['name'], a['kind']) for a in actions)
+    names = {name for name, _ in checkpoints}
+    if steps[0] != ('rec', 'slide') or tuple(step for step in steps if step[0] in names) != checkpoints:
+        raise ValueError(f'{version}: missing, unordered or wrong-kind current journey checkpoints')
+    if steps[-len(tail):] != tail:
+        raise ValueError(f'{version}: expected tail ' + ', '.join(name for name, _ in tail))
+
+
+def action_sequence(run):
+    return [(a['name'], a['kind'], a['control_ms'], a.get('possible'), a.get('deep_spec'))
+            for a in run['actions']]
 
 
 def check_supplemental(version, actions):
-    if len(actions) != COVERAGE_COUNTS[version]:
-        raise ValueError(f'{version}: expected {COVERAGE_COUNTS[version]} actions')
+    require_action_count(version, actions)
     names = tuple(a['name'] for a in actions)
     checkpoints = COVERAGE_CHECKPOINTS.get(version, ())
     if tuple(name for name in names if name in checkpoints) != checkpoints:
@@ -163,10 +203,10 @@ def summarize(log, expected_variant=None, *, expected_version=None):
     variant = TRACE_VARIANTS.get(trace_version) if version else 'legacy'
     if variant is None:
         raise ValueError('unknown trace version')
-    if expected_variant and variant != expected_variant:
-        raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
     if expected_version and trace_version != expected_version:
         raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
+    if expected_variant and variant != expected_variant:
+        raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
     deep = variant == 'deep'
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
@@ -261,16 +301,26 @@ if __name__ == '__main__':
     version = parser.add_mutually_exclusive_group()
     version.add_argument('--expect-version', choices=('v1', *TRACE_VARIANTS))
     version.add_argument('--expect-current', action='store_true',
-                         help='require the current trace version for --expect-variant')
+                         help='require complete, matching current journeys for --expect-variant')
     args = parser.parse_args()
     if args.expect_current and not args.expect_variant:
         parser.error('--expect-current requires --expect-variant')
     expected_version = CURRENT_VERSIONS[args.expect_variant] if args.expect_current else args.expect_version
-    try:
-        results = {str(path): summarize(path.read_text(), args.expect_variant,
-                                       expected_version=expected_version) for path in args.logs}
-    except (OSError, ValueError) as error:
-        raise SystemExit(str(error)) from error
+    results = {}
+    reference = None
+    for path in args.logs:
+        try:
+            run = summarize(path.read_text(), args.expect_variant, expected_version=expected_version)
+            if args.expect_current:
+                check_current_journey(run)
+                sequence = action_sequence(run)
+                if reference is None:
+                    reference = sequence
+                elif sequence != reference:
+                    raise ValueError(f'action declarations differ from {args.logs[0]}')
+            results[str(path)] = run
+        except (OSError, ValueError) as error:
+            raise SystemExit(f'{path}: {error}') from error
     if args.json:
         print(json.dumps(results, indent=2))
     else:

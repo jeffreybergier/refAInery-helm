@@ -14,6 +14,16 @@ The default command runs `podman compose run --rm -e HELM_BENCHMARK=rec ios-prev
 
 Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt` (device, checkout status and IPA hash), `run-*.log` (raw samples), and `summary.json` together. `--reuse` records the **current checkout**, not necessarily the source of the cached binary; match the IPA hash. A missing fresh trace, wrong route, empty fixture, stationary scroll, lost foreground, buffer overflow or failed delay control invalidates a run. An organically slow action is a measurement if the expected content still appears and settles within the 10 s action deadline and the complete sweep fits in 220 s. On a benchmark error, keep the partial trace and error line; they are not a baseline.
 
+Before publishing `summary.json`, the runner requires the current header and
+complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126), or
+extras-player v9 (154). Each trace must contain unique declarations, the expected
+ordered milestones and final steps, and both working stall controls. All launches
+must have identical ordered action declarations (names, kinds, slide phases, stall
+delays and deep targets). Rejected captures keep their raw logs but get no summary.
+To apply the same gate offline, use `python3 -B scripts/rec_benchmark.py --expect-current --expect-variant <variant> run-*.log`.
+Omit `--expect-current` for historical analysis, including the older 36-action
+standard v2 and v1 captures.
+
 ```sh
 # Set BEFORE and AFTER to the two printed evidence directories.
 python3 -B scripts/compare_kuromame.py "$BEFORE" "$AFTER" > comparison.tsv
@@ -101,7 +111,7 @@ HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh 3   # build/install, 3 launch
 HELM_BENCH_EXTRAS=1 bash scripts/bench_kuromame.sh --reuse 3
 ```
 
-Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh v8 (extras) or v9 (extras-player) trace after launch, even with `--reuse`. Standard and deep still require v2 and v3. Historical traces can still be analyzed separately without `--expect-current`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
+Use the existing kuromame setup described above and locally available pinned dependencies, preview image and SDK. The extras build also accepts the SDL archive already cached under `build/ios-bench/` or `build/ios-preview/`; it verifies the hash and will not download the archive. Do not combine `HELM_BENCH_DEEP` and `HELM_BENCH_EXTRAS`. The extras runner requires the extras IPA at `build/ios-bench-extras/HELMbench.ipa`. It checks the IPA variant before deployment and requires a fresh, complete current trace after launch, even with `--reuse`. The builds use the disposable HELMbench bundle; extras uses `helmbench-extras.sqlite` within its sandbox so its changed projections and preferences do not alter standard/deep runs.
 
 The 126-action v8 journey keeps all 116 v6 actions (including the original 91 v4 actions, the normal REC warm/cold path, and both injected delay controls). It covers:
 
@@ -170,6 +180,6 @@ Ordinary scroll p95 was 17.5–20.8 ms, with a worst gap of 32.5 ms. Injecting 1
 ## Extending the screen sweep
 
 1. Follow the module fixture/check headers (`source/tests/bench_floor.h`, `source/tests/bench_rec.h`) and register new fixtures in `bench_seed`. Use deterministic synthetic committed data. Keep fixture sizes constant across revisions. Do not enable real profiles, activate real accounts, or write to live services.
-2. Add named actions to `journey` in `source/tests/rec_benchmark.h`. A room or slide taps a real control ID (including `ELEM_ROWS + index` or `ELEM_BACK`); non-slide taps declare the expected layer, and drags specify the finger direction. Validate the visible content, not just the route. Use actual painted geometry when there is no rectangular control ID. Keep unique labels for repeats. Do not call destination setup directly or remove the positive controls.
+2. Add named actions to `journey` in `source/tests/rec_benchmark.h`. A room or slide taps a real control ID (including `ELEM_ROWS + index` or `ELEM_BACK`); non-slide taps declare the expected layer, and drags specify the finger direction. Validate the visible content, not just the route. Use actual painted geometry when there is no rectangular control ID. Keep unique labels for repeats. If the current journey changes, update the corresponding count, milestones or tail in `scripts/rec_benchmark.py` and its tests; keep historical analysis separate. Do not call destination setup directly or remove the positive controls.
 3. Run `make bench-rec` before using the phone. The runner has an 8,192-frame buffer, a 10 s deadline per action, and a 220 s total sweep limit. Split long sweeps rather than raising bounds indefinitely. Coordinate exclusive access. The original `make bench` remains the separate MESS/idle test.
 4. Rebuild and run at least three phone launches per revision. Compare matching fixtures and actions: medians, worst gaps, skipped phases and outliers. Separate warm opens and exclude `control-` rows (`control_ms != 0`). Keep raw evidence under `build/`, not in Git. Report untested paths separately; synthetic offline timing does not prove performance during sync.

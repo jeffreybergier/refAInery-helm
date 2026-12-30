@@ -159,4 +159,10 @@ for ((i=1; i<=runs; ++i)); do
   ' > "$log"
   "${validate[@]}" "$log"
 done
-"${validate[@]}" --json "$out"/run-*.log > "$out/summary.json"
+# Only publish a summary after all launches pass the matched-journey check.
+"${validate[@]}" --json "$out"/run-*.log > "$out/summary.json.tmp" || {
+  rc=$?
+  rm -f "$out/summary.json.tmp"
+  exit "$rc"
+}
+mv "$out/summary.json.tmp" "$out/summary.json"

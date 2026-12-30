@@ -284,8 +284,16 @@ static void check_atlas_updates(void)
     }
 
     for (int room=0;room<RF_ROOM_COUNT;++room) {
+      /* SDL's software renderer can leave the last draw's clip on the
+       * backing surface even after the renderer clip has been disabled. */
+      SDL_Rect previous={0,RF_ROOM_REC*H,W,H};
+      CHECK(SDL_SetClipRect(atlas.surface,&previous));
       rf_factory_draw(&atlas,r,theme,room,frame,phases[0]);
       read_room(r,frame,before);
+      rf_factory_draw(&fresh,r,theme,room,frame,phases[0]);
+      read_room(r,frame,after);
+      CHECK(!memcmp(before,after,W*H*sizeof *before));
+      rf_factory_clear(&fresh);
       for (size_t i=1;i<SDL_arraysize(phases);++i) {
         rf_factory_draw(&atlas,r,theme,room,frame,phases[i]);
         read_room(r,frame,after);

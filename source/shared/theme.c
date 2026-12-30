@@ -168,6 +168,7 @@ static int factory_prepare(RFFactory *f, SDL_Renderer *renderer, const RFTheme *
   shell();
   SDL_RenderPresent(brush);
   brush = NULL;
+  SDL_SetClipRect(f->surface,NULL);
   if (SDL_BlitSurface(f->surface,&frame,f->shell,NULL) || !factory_seams(f,theme->soot)) {
     rf_factory_clear(f);
     return 0;
@@ -203,6 +204,9 @@ static int factory_paint(RFFactory *f, int room, Uint32 phase)
     patch.h = end-top;
   }
   SDL_Rect dst = {patch.x,room*ROOM_H+patch.y,patch.w,patch.h};
+  /* SDL's software renderer may defer its clip reset until the next draw.
+   * A direct blit uses the surface clip immediately and shrinks dst in place. */
+  SDL_SetClipRect(f->surface,NULL);
   if (SDL_BlitSurface(f->shell,&patch,f->surface,&dst)) return 0;
   brush = f->brush;
   base_y = room*ROOM_H;

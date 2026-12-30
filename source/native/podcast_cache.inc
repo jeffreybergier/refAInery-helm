@@ -65,6 +65,27 @@ static int pod_hold(const PodCache *cache,const PodFile *f)
   return pod_complete(f) && (cache->pin.retained || f->temporary || f->memory);
 }
 
+/* Recheck policy at selection, chunk boundaries and publication. An
+ * unrestricted build needs neither a network probe nor a preference read. */
+static int pod_network_policy(PodCache *cache,RFStore *db,int probe)
+{
+#ifdef RF_UNRESTRICTED_DOWNLOADS
+  (void)db; (void)probe;
+  cache->wifi=-1;
+  cache->allow_other=1;
+#else
+  sqlite3_stmt *s=pod_query(db,"SELECT allow_other FROM podcast_settings WHERE singleton=1",NULL);
+  if (!s || sqlite3_step(s)!=SQLITE_ROW) { sqlite3_finalize(s); return 0; }
+  cache->allow_other=sqlite3_column_int(s,0);
+  sqlite3_finalize(s);
+  if (probe) {
+    cache->wifi=rf_podcast_wifi();
+    if (cache->wifi!=0 && cache->wifi!=1) cache->wifi=-1;
+  }
+#endif
+  return 1;
+}
+
 static int pod_can_transfer(const PodCache *cache,const PodFile *f,const PodEpisode *p,int64_t now)
 {
   if (!pod_live(cache,f,p,now)) return 0;
@@ -136,12 +157,7 @@ static int pod_refresh(PodCache *cache,RFMediaLane *lane,PodFile *f)
   PodEpisode p={0}; PodPin pin={0};
   if (lane->cancelled(lane->context) || pod_episode(db,f->id,&p)!=1 || !pod_pin_read(db,&pin)) return 0;
   cache->pin=pin;
-  if (f->mode==POD_AUTO) {
-    sqlite3_stmt *s=pod_query(db,"SELECT allow_other FROM podcast_settings WHERE singleton=1",NULL);
-    if (s && sqlite3_step(s)==SQLITE_ROW) cache->allow_other=sqlite3_column_int(s,0);
-    sqlite3_finalize(s);
-    cache->wifi=rf_podcast_wifi();
-  }
+  if (f->mode==POD_AUTO && !pod_network_policy(cache,db,1)) return 0;
   int64_t now=pod_now();
   if (!pod_can_transfer(cache,f,&p,now)) return 0;
   if (f->mode==POD_PLAY && !pod_retained(&p,now)) f->temporary=1;
@@ -230,9 +246,7 @@ static void pod_sweep(PodCache *cache,RFMediaLane *lane,int64_t now)
 static void pod_meter(PodCache *cache,RFMediaLane *lane)
 {
   RFStore *db=&lane->db;
-  cache->wifi=rf_podcast_wifi();
   cache->available=rf_podcast_available(lane->disk);
-  if (cache->wifi!=0 && cache->wifi!=1) cache->wifi=-1;
   if (cache->available<0) cache->available=-1;
   int request=pod_sql(db,"UPDATE podcast_control SET persist=0 WHERE singleton=1 AND persist=1") && sqlite3_changes(db->db);
   int persisted=rf_podcast_persist(!!request);
@@ -412,7 +426,7 @@ done:
   free(chunk);
 }
 
-static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network_turn,int reset,int *rejected)
+static int pod_tick(PodCache *cache,RFMediaLane *lane,int active,int network_turn,int reset,int *rejected)
 {
   RFStore *db=&lane->db;
   if (!cache->schema && !(cache->schema=pod_schema(db))) return 0;
@@ -432,20 +446,18 @@ static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network
     cache->sweep_at=ticks+(*cache->sweep ? 0u : 250u);
   }
   pod_admit(cache,lane,now);
-  if (foreground && due(ticks,cache->meter_at)) {
+  int meter=active && due(ticks,cache->meter_at);
+  if (!pod_network_policy(cache,db,meter)) return cache->changed;
+  if (meter) {
     if (!cache->indexed) cache->indexed=pod_sql(db,"CREATE INDEX IF NOT EXISTS podcast_eligible ON "
       "rec_podcasts(stage,id) WHERE eligible=1");
     pod_meter(cache,lane);
     cache->meter_at=ticks+1000u;
   }
-  sqlite3_stmt *s=pod_query(db,"SELECT allow_other FROM podcast_settings WHERE singleton=1",NULL);
-  if (!s || sqlite3_step(s)!=SQLITE_ROW) { sqlite3_finalize(s); return cache->changed; }
-  cache->allow_other=sqlite3_column_int(s,0);
-  sqlite3_finalize(s);
   /* REC audio can be configured independently of video. With no catalog
    * snapshot the authenticated podcast endpoint still decides admission. */
   if (lane->access==RF_ACCESS_REJECTED) cache->session=(PodSession){0};
-  else if (foreground && network_turn) {
+  else if (active && network_turn) {
     PodFile f={0}; PodEpisode p={0};
     int have=pod_next(cache,db,now,&f,&p);
     if (*cache->session.token && (!have || f.mode!=POD_PLAY || strcmp(f.id,cache->session.id) ||

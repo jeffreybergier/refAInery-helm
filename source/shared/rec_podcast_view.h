@@ -114,7 +114,11 @@ static void podcast_notes_action(App *a,Pane *p,int id)
 // @relation(RF-SW-HELM-POD-001, scope=range_end)
 
 // @relation(RF-SW-HELM-POD-002, scope=range_start, role=Implementation)
-enum { POD_SETTINGS_OTHER, POD_SETTINGS_NETWORK, POD_SETTINGS_USAGE, POD_SETTINGS_FAILURES,
+enum {
+#ifndef RF_UNRESTRICTED_DOWNLOADS
+       POD_SETTINGS_OTHER,
+#endif
+       POD_SETTINGS_NETWORK, POD_SETTINGS_USAGE, POD_SETTINGS_FAILURES,
 #ifdef __EMSCRIPTEN__
        POD_SETTINGS_PERSIST,
 #endif
@@ -125,6 +129,12 @@ static void podcast_settings_draw(App *a,const RFPodSettings *p,int row,int x,in
   char detail[128];
   RFCell c={.style=RF_CELL_SUBTITLE,.disabled=1};
   switch (row) {
+#ifdef RF_UNRESTRICTED_DOWNLOADS
+    case POD_SETTINGS_NETWORK:
+      c.title="Downloads on any network";
+      c.subtitle="Includes cellular and background transfers";
+      break;
+#else
     case POD_SETTINGS_OTHER:
       c.title="Allow other networks";
       c.subtitle=p->ready ? (p->allow_other ? "Automatic downloads may use any network" : "Automatic downloads use Wi-Fi only") :
@@ -136,6 +146,7 @@ static void podcast_settings_draw(App *a,const RFPodSettings *p,int row,int x,in
       c.subtitle=p->allow_other || p->wifi==1 ? "Automatic downloads allowed by network setting" :
         "Automatic downloads paused · Use Download or opt in";
       break;
+#endif
     case POD_SETTINGS_USAGE:
       c.title="Device audio storage";
       if (p->available<0) snprintf(detail,sizeof detail,"%.1f MiB used · Free space unknown",p->usage/1048576.0);
@@ -161,6 +172,9 @@ static void podcast_settings_draw(App *a,const RFPodSettings *p,int row,int x,in
 
 static void podcast_settings_action(App *a,Pane *p,int row)
 {
+#ifdef RF_UNRESTRICTED_DOWNLOADS
+  (void)a; (void)p; (void)row;
+#else
   if (!p->rec.settings.ready || !a->networked) return;
   int ok;
   if (row==POD_SETTINGS_OTHER) ok=rf_podcast_setting(&a->store,"allow_other",!p->rec.settings.allow_other);
@@ -170,6 +184,7 @@ static void podcast_settings_action(App *a,Pane *p,int row)
   else return;
   p->notice=ok ? NULL : "Could not update podcast settings";
   rec_invalidate(a);
+#endif
 }
 
 // @relation(RF-SW-HELM-POD-002, scope=range_end)

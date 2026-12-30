@@ -120,6 +120,24 @@ def prepare_sdl():
            'UIApplicationMain(argc, argv, NULL, [SDLUIKitDelegate getAppDelegateClassName]);',
            'NSString *principal = NSClassFromString(@"RFMediaApplication") ? @"RFMediaApplication" : nil;\n'
            '    UIApplicationMain(argc, argv, principal, [SDLUIKitDelegate getAppDelegateClassName]);')
+    # A legacy VoIP cold launch can occur while locked. Do not enter
+    # SDL_main (GL initialization and Keychain/account UI) until active.
+    change(source, 'src/video/uikit/SDL_uikitappdelegate.m',
+           '- (void)postFinishLaunch\n{', '''- (void)resumeLaunch:(NSNotification *)note
+{
+    (void)note;
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:UIApplicationDidBecomeActiveNotification object:nil];
+    [self performSelector:@selector(postFinishLaunch) withObject:nil afterDelay:0.0];
+}
+
+- (void)postFinishLaunch
+{
+    if ([[UIApplication sharedApplication] applicationState] == UIApplicationStateBackground) {
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(resumeLaunch:)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
+        return;
+    }''')
     change(source, 'src/video/uikit/SDL_uikitopenglview.m',
            '            return NO;', '            return nil;')
     # Honor the RGBA drawable requested for SDL controls above AVPlayerLayer.
@@ -271,6 +289,9 @@ def build():
     benchmark = os.environ.get('HELM_BENCHMARK') == '1'
     media = not benchmark
     account = not benchmark and not REC_BENCH and os.environ.get('HELM_FILE_FIXTURE') != '1'
+    background = media and not REC_BENCH
+    if background:
+        sources.append(ROOT / 'source/iOS/background.m')
     if media:
         sources.extend(ROOT / 'source/shared' / f'media_{name}.c' for name in ('session', 'store'))
         sources.extend(ROOT / 'source/native' / f'media_{name}.c'
@@ -308,6 +329,8 @@ def build():
                  '-std=c11', '-Wextra', '-Wpedantic', '-D_DARWIN_C_SOURCE', '-DRF_NOC_CLIENT']
         if media:
             flags.extend(['-DRF_HELM_MEDIA', '-I', str(ROOT / 'source/iOS')])
+        if background:
+            flags.extend(['-DRF_IOS_BACKGROUND', '-DRF_UNRESTRICTED_DOWNLOADS'])
         if account:
             flags.extend(['-DRF_IOS_ACCOUNT', '-isystem', str(cocoa / 'include')])
         if os.environ.get('HELM_TRACE_FRAMES') == '1':
@@ -389,7 +412,8 @@ def build():
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],
-        **({'UIBackgroundModes': ['audio']} if media and not PLAYER_BENCH else {}),
+        **({'UIBackgroundModes': ['audio', 'voip'] if background else ['audio']}
+           if media and not PLAYER_BENCH else {}),
         **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
         **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
         **({'HELMbenchPlayers': True} if PLAYER_BENCH else {}),

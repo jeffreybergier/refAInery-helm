@@ -92,7 +92,12 @@ typedef struct {
 
 static int active(RFMediaWorker *w)
 {
-  return !SDL_AtomicGet(&w->stopping) && SDL_AtomicGet(&w->foreground);
+  /* Visibility still controls the player surface, not permission to use
+   * execution time the OS gives the download worker. */
+#ifndef RF_UNRESTRICTED_DOWNLOADS
+  if (!SDL_AtomicGet(&w->foreground)) return 0;
+#endif
+  return !SDL_AtomicGet(&w->stopping);
 }
 
 static int cancelled(void *context) { return !active(context); }

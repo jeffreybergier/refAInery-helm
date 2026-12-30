@@ -20,13 +20,26 @@ static UIWindow *native_window(SDL_Window *window)
 /* On iOS 7+ the status bar is transparent. Keep SDL's controller and its
  * entire drawable below it; the parent supplies the matching background. */
 @interface RFStatusController : UIViewController {
-  BOOL lightBackground_;
+  BOOL lightBackground_, playerPresented_;
 }
+- (BOOL)setPlayerPresented:(BOOL)presented;
 - (UIStatusBarStyle)preferredStatusBarStyle NS_AVAILABLE_IOS(7_0);
 - (void)applyTheme:(const RFTheme *)theme;
 @end
 
 @implementation RFStatusController
+- (BOOL)prefersStatusBarHidden { return playerPresented_; }
+
+- (BOOL)setPlayerPresented:(BOOL)presented
+{
+  if (playerPresented_ == presented) return NO;
+  playerPresented_ = presented;
+  [(id<RFStatusAppearance>)self setNeedsStatusBarAppearanceUpdate];
+  [[self view] setNeedsLayout];
+  [[self view] layoutIfNeeded];
+  return YES;
+}
+
 - (UIStatusBarStyle)preferredStatusBarStyle
 {
   if (!lightBackground_) return UIStatusBarStyleLightContent;
@@ -50,7 +63,7 @@ static UIWindow *native_window(SDL_Window *window)
   [super viewDidLayoutSubviews];
   UIViewController *content = [[self childViewControllers] lastObject];
   CGRect bounds = [[self view] bounds];
-  CGFloat top = [[(id<RFStatusAppearance>)self topLayoutGuide] length];
+  CGFloat top = playerPresented_ ? 0 : [[(id<RFStatusAppearance>)self topLayoutGuide] length];
   [[content view] setFrame:UIEdgeInsetsInsetRect(bounds, UIEdgeInsetsMake(top,0,0,0))];
 }
 
@@ -60,8 +73,26 @@ static UIWindow *native_window(SDL_Window *window)
 }
 @end
 
+int rf_ios_window_player(SDL_Window *window, int presented)
+{
+  UIViewController *root = [native_window(window) rootViewController];
+  if ([root isKindOfClass:[RFStatusController class]])
+    return [(RFStatusController *)root setPlayerPresented:presented != 0];
+  if (!root || [root respondsToSelector:@selector(setNeedsStatusBarAppearanceUpdate)]) return 0;
+
+  /* On iOS 5/6 the status bar belongs to the process, not the controller. */
+  static BOOL ownsBar, savedHidden;
+  if (ownsBar == (presented != 0)) return 0;
+  UIApplication *app = [UIApplication sharedApplication];
+  if (presented) savedHidden = [app isStatusBarHidden];
+  ownsBar = presented != 0;
+  [app setStatusBarHidden:ownsBar || savedHidden withAnimation:UIStatusBarAnimationNone];
+  return 1;
+}
+
 void rf_ios_window_theme(SDL_Window *window, const RFTheme *theme)
 {
+  if (!theme) rf_ios_window_player(window, 0);
   UIWindow *native = native_window(window);
   UIViewController *root = [native rootViewController];
   /* Older UIKit already excludes its opaque black bar from the app frame. */
@@ -112,6 +143,7 @@ int rf_ios_view_points(SDL_Window *window, int *width, int *height)
   *height = (int)CGRectGetHeight([host bounds]);
   UIWindow *native = [host window];
   if (!native || [[native rootViewController] isKindOfClass:[RFStatusController class]]) return 0;
+  if ([[UIApplication sharedApplication] isStatusBarHidden]) return 0;
   CGRect bar = [[UIApplication sharedApplication] statusBarFrame];
   CGRect local = [host convertRect:[native convertRect:bar fromWindow:nil] fromView:native];
   CGRect overlap = CGRectIntersection([host bounds], local);

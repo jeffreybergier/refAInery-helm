@@ -489,6 +489,10 @@ static void range_offset_hot_path(RFNocProfile *p)
   RFMediaWorker *w=NULL;
   assert(rf_media_worker_open(&w,p,"range-count")==RF_MEDIA_OK);
   wait_current(w);
+#ifdef RF_UNRESTRICTED_DOWNLOADS
+  /* The worker must fetch and commit every range without foregrounding. */
+  rf_media_worker_foreground(w,0);
+#endif
   post(w,(RFMediaRequest){.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=video});
   copy_state(w,RANGE_COUNT*RF_MEDIA_CHUNK_MAX);
   close_worker(w);

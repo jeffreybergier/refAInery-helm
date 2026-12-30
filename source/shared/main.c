@@ -80,6 +80,9 @@ extern int rf_web_media_namespace(char *,size_t);
 #ifdef __IPHONEOS__
 #include "../iOS/composer.h"
 #include "../iOS/window.h"
+#ifdef RF_IOS_BACKGROUND
+#include "../iOS/background.h"
+#endif
 #ifdef RF_IOS_ACCOUNT
 #include "../iOS/account.h"
 #endif
@@ -3550,6 +3553,11 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 #endif
 #ifdef RF_HELM_MEDIA
       media_foreground(app,1);
+#ifdef __IPHONEOS__
+      /* A pending dismissal can finish while hidden. Reconcile before
+       * measuring the viewport or processing the next input event. */
+      rf_ios_window_player(window, app->player.open);
+#endif
 #endif
       layout(app, window);
       app->dirty = 1;
@@ -4034,6 +4042,10 @@ static int advance(App *app, int snapshot_chat)
   }
 #endif
   if (app->dirty && !app->background) {
+#if defined(__IPHONEOS__) && defined(RF_HELM_MEDIA)
+    /* Dismissal keeps the layer open until the animation actually ends. */
+    if (rf_ios_window_player(app->window, app->player.open)) layout(app, app->window);
+#endif
     /* Reading anchors preserve scroll position only. Receipts require Read. */
     for (int i = (int)app->leaf; !prepared_bunk && i >= LIST; --i) {
       if (i != (int)app->leaf && !app->multi) continue;
@@ -4769,6 +4781,9 @@ start_session: ;
     if (woke && !input(app, window, &event)) break;
   }
 cleanup:
+#ifdef RF_IOS_BACKGROUND
+  rf_ios_background_stop();
+#endif
 #ifdef RF_HELM_MEDIA
   if (app) {
     media_stop(app);

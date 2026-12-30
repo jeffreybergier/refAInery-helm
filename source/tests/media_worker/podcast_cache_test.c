@@ -205,7 +205,7 @@ static void stop_worker(RFMediaWorker *w)
 // @relation(RF-SWT-REC-POD-002, scope=range_start, role=Test)
 int main(int argc,char **argv)
 {
-  assert(argc==2 && SDL_Init(SDL_INIT_TIMER)==0);
+  assert((argc==2 || argc==3) && SDL_Init(SDL_INIT_TIMER)==0);
   RFNocProfile p={0};
   snprintf(p.db,sizeof p.db,"%s/cache.sqlite",argv[1]);
   RFStore db={0};
@@ -215,6 +215,10 @@ int main(int argc,char **argv)
   assert(rf_media_worker_open(&w,&p,NS)==RF_MEDIA_OK);
   for (int i=0;i<500 && !SDL_AtomicGet(&catalog_calls);++i) SDL_Delay(10);
   assert(SDL_AtomicGet(&catalog_calls)>0 && rf_media_worker_status(w).catalog_ready);
+  if (argc==3) {
+    SDL_AtomicSet(&wifi,!strcmp(argv[2],"cellular") ? 0 : -1);
+    rf_media_worker_foreground(w,0);
+  }
   /* Video can start independently. Don't install or use podcast triggers on
    * a cache whose core REC tables have not been created by their owner. */
   assert(scalar(&db,"SELECT count(*) FROM sqlite_master WHERE name LIKE 'podcast_%'")==0);
@@ -229,6 +233,17 @@ int main(int argc,char **argv)
   const RFSend intent={.module=RF_REC,.operation="read-offline",.thread=ID,.text="pending intent"};
   assert(rf_store_send(&db,&intent)==SQLITE_OK);
   wait_for(&db,"SELECT available FROM podcast_settings",512*1024*1024);
+  if (argc==3) {
+    wait_for(&db,"SELECT count(*) FROM podcast_files WHERE state='ready'",1);
+    assert(scalar(&db,"SELECT allow_other FROM podcast_settings")==0);
+    assert(SDL_AtomicGet(&gets)==1);
+    rf_media_worker_foreground(w,1);
+    stop_worker(w);
+    rf_store_close(&db);
+    SDL_Quit();
+    printf("background podcast on %s: OK\n",argv[2]);
+    return 0;
+  }
   assert(SDL_AtomicGet(&gets)==0 && scalar(&db,"SELECT wifi FROM podcast_settings")==-1);
   assert(rf_podcast_setting(&db,"persist",1));
   wait_for(&db,"SELECT persisted FROM podcast_settings",0);

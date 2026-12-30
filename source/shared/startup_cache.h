@@ -19,7 +19,12 @@ static void cache_boot_upgrade(App *app)
   if (!rf_noc_worker_start(app->noc)) {
     app->pane->notice="NOC worker unavailable";
     boot("boot: worker-unavailable\n");
-  } else boot("boot: worker-started\n");
+  } else {
+    boot("boot: worker-started\n");
+#ifdef RF_IOS_BACKGROUND
+    rf_ios_background_start();
+#endif
+  }
 #ifdef RF_HELM_MEDIA
   media_start(app);
 #endif

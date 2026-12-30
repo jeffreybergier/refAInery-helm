@@ -17,7 +17,6 @@ typedef struct {
   int changed, schema, indexed, verify;
   uint32_t meter_at,sweep_at,verify_at;
   int64_t available;
-  int wifi;
 } PodCache;
 
 static RFMediaResult pod_erase(RFMediaDisk *disk,const PodFile *f)
@@ -224,9 +223,8 @@ static void pod_sweep(PodCache *cache,RFMediaLane *lane,int64_t now)
 static void pod_meter(PodCache *cache,RFMediaLane *lane)
 {
   RFStore *db=&lane->db;
-  cache->wifi=rf_podcast_wifi();
+  /* Keep the legacy meter column neutral; network type is no longer policy. */
   cache->available=rf_podcast_available(lane->disk);
-  if (cache->wifi!=0 && cache->wifi!=1) cache->wifi=-1;
   if (cache->available<0) cache->available=-1;
   int request=pod_sql(db,"UPDATE podcast_control SET persist=0 WHERE singleton=1 AND persist=1") && sqlite3_changes(db->db);
   int persisted=rf_podcast_persist(!!request);
@@ -237,7 +235,7 @@ static void pod_meter(PodCache *cache,RFMediaLane *lane)
       "usage=(SELECT coalesce(sum(received),0) FROM podcast_files WHERE memory=0),persisted=%d,error=%Q"
       " WHERE singleton=1 AND (wifi<>%d OR available<>%lld OR usage<>"
       "(SELECT coalesce(sum(received),0) FROM podcast_files WHERE memory=0) OR persisted<>%d OR error<>%Q)",
-      cache->wifi,(long long)cache->available,persisted,issue,cache->wifi,
+      -1,(long long)cache->available,persisted,issue,-1,
       (long long)cache->available,persisted,issue)) cache->changed|=!!sqlite3_changes(db->db);
 }
 
@@ -413,7 +411,7 @@ done:
   free(chunk);
 }
 
-static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network_turn,int reset,int *rejected)
+static int pod_tick(PodCache *cache,RFMediaLane *lane,int active,int network_turn,int reset,int *rejected)
 {
   RFStore *db=&lane->db;
   if (!cache->schema && !(cache->schema=pod_schema(db))) return 0;
@@ -433,7 +431,7 @@ static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network
     cache->sweep_at=ticks+(*cache->sweep ? 0u : 250u);
   }
   pod_admit(cache,lane,now);
-  if (foreground && due(ticks,cache->meter_at)) {
+  if (active && due(ticks,cache->meter_at)) {
     if (!cache->indexed) cache->indexed=pod_sql(db,"CREATE INDEX IF NOT EXISTS podcast_eligible ON "
       "rec_podcasts(stage,id) WHERE eligible=1");
     pod_meter(cache,lane);
@@ -442,7 +440,7 @@ static int pod_tick(PodCache *cache,RFMediaLane *lane,int foreground,int network
   /* REC audio can be configured independently of video. With no catalog
    * snapshot the authenticated podcast endpoint still decides admission. */
   if (lane->access==RF_ACCESS_REJECTED) cache->session=(PodSession){0};
-  else if (foreground && network_turn) {
+  else if (active && network_turn) {
     PodFile f={0}; PodEpisode p={0};
     int have=pod_next(cache,db,now,&f,&p);
     if (*cache->session.token && (!have || f.mode==POD_AUTO || strcmp(f.id,cache->session.id) ||

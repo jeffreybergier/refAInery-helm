@@ -325,6 +325,32 @@ function articlePeer(doc,{projection={}, media, stale=false}={}) {
   }};
 }
 
+test('REC root badge follows a confirmed collection mark, not a cancelled one', {timeout:60000}, async()=>{
+  const peer=articlePeer(reading(markdown),{projection:{read:false}}), writes=[];
+  const rec={callModule(role,method,q) {
+    if (method!=='rec.read') return peer.callModule(role,method,q);
+    writes.push(q);
+    return {result:{operationId:q.operationId,id:q.scope,read:q.read,accepted:true,
+      cursor:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:2'}};
+  }};
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(320);
+    await d.click('REC');
+    const root=await d.label('1');
+    assert.ok(match(root,'News').x<match(root,'1').x);
+    assert.ok(!match(root,'History') && !match(root,'Downloads') && match(root,'Storage'));
+    await d.click('News'); await d.click('All');
+    await d.click('Mark All Read'); await d.label('Mark 1 article read?');
+    await d.click('Cancel');
+    assert.deepEqual(writes,[]);
+    await d.click('Mark All Read'); await d.click('Mark Read');
+    await d.wait(()=>writes.length===1,'one collection receipt');
+    assert.equal(writes[0].scope,'news-all'); assert.equal(writes[0].read,true);
+    await d.click('< Back'); await d.click('< Back');
+    await d.wait(s=>match(s,'Storage') && !match(s,'1'),'zero badge hidden');
+  },{rec,documentProbe:true});
+});
+
 // @relation(RF-SYS-TEST-DOC-001, RF-SYS-TEST-HELM-DOC-008, scope=range_start, role=Test)
 for (const [module,path,handled] of [
   ['Mail',['MESS','Mail','Test & Mail','Inbox','Test letter'],e=>e.kind==='mess.mail' && e.action==='read' &&

@@ -154,8 +154,9 @@ build/media-wire-test build/media-catalog-test: source/native/media_wire.c $(HEA
 build/media-wire-test: $(MEDIA_TEST)/media_worker_test.c
 build/media-catalog-test: $(MEDIA_TEST)/media_catalog_test.c source/native/media_catalog.c
 
-build/media-lane-test: CPPFLAGS += $(MEDIA_FLAGS)
-build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
+build/media-roaming-test build/podcast-roaming-test: CPPFLAGS += -DRF_UNRESTRICTED_DOWNLOADS
+build/media-roaming-test build/media-lane-test: CPPFLAGS += $(MEDIA_FLAGS)
+build/media-roaming-test build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
   source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=rf_media_disk_stat,--wrap=rf_media_disk_discard $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
@@ -181,7 +182,7 @@ build/podcast-player-test: $(MEDIA_UI)/podcast_player_test.c $(NOC_SYNC_CORE) \
   source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) -ffunction-sections $(filter %.c,$^) $(LDFLAGS) -Wl,--gc-sections $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/podcast-cache-test: $(MEDIA_TEST)/podcast_cache_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
+build/podcast-roaming-test build/podcast-cache-test: $(MEDIA_TEST)/podcast_cache_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
   source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=gettimeofday,--wrap=rf_podcast_wifi,--wrap=rf_podcast_available,--wrap=rf_podcast_persist \
@@ -197,7 +198,7 @@ build/media-fixture.mp4: Makefile | build
 	$(FFMPEG) -nostdin -v error -y -f lavfi -i testsrc2=s=32x32:r=8 \
 	  -f lavfi -i anullsrc=r=44100:cl=mono -t 0.5 -c:v libx264 -profile:v baseline -c:a aac $@
 
-test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/photo-refresh-test build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
+test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/podcast-roaming-test build/media-roaming-test build/photo-refresh-test build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
 	@set -eu; for case in opening open dismiss held-done loading closed coalesced foreground released evicted backfill-denied backfill-pending; do \
 	  SDL_VIDEODRIVER=dummy build/photo-refresh-test "$$case"; done
@@ -206,9 +207,12 @@ test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/photo-refresh-test build/media-i
 	@set -eu; state=$$(mktemp -d); trap 'rm -rf "$$state"' EXIT; \
 	  XDG_STATE_HOME="$$state/native" build/media-native-test; \
 	  XDG_STATE_HOME="$$state/lane" build/media-lane-test "$$state/cache.sqlite" "$$state/replacement.sqlite"; \
+	  XDG_STATE_HOME="$$state/roaming" RF_MEDIA_LANE_CASE=ranges build/media-roaming-test "$$state/roaming.sqlite" "$$state/unused.sqlite"; \
 	  XDG_STATE_HOME="$$state/parity" build/media-parity-test; \
 	  XDG_STATE_HOME="$$state/flow" SDL_VIDEODRIVER=dummy RF_MEDIA_TEST_STORAGE=1 build/media-flow-test build/media-fixture.wav build/media-fixture.mp4; \
 	  XDG_STATE_HOME="$$state/podcast-cache" build/podcast-cache-test "$$state"; \
+	  for mode in cellular unknown; do mkdir "$$state/$$mode"; \
+	    XDG_STATE_HOME="$$state/$$mode" build/podcast-roaming-test "$$state/$$mode" "$$mode"; done; \
 	  XDG_STATE_HOME="$$state/podcast-platform" build/podcast-platform-test; \
 	  (cd "$$state" && "$(CURDIR)/build/podcast-player-test")
 

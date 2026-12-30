@@ -57,7 +57,11 @@ Tap a timeline preview to read its full stored text. Use **Prev / Next**, swipe 
 
 In a connected FLOOR transcript, use **Tier** (`T`, then `1`–`4`) for Goal & reports, Conversation, Activity or Thinking. Goal & reports applies to managed sessions. New transcripts start at Conversation; older cached tier-1 transcripts retain their tier until changed. A tier switch replaces that session’s cached view only after the new first page succeeds. **Oldest first / Newest first** (`O`) toggles local message order without changing the session-list sort. **Stats** (`S`) requests a fresh summary; use Prev/Next on shorter screens and Escape to close.
 
-On iOS HELM uses Core Text and native UIKit editors. To check the status bar, switch between After Hours and Cleanroom, open and dismiss the keyboard, then background and reopen HELM. The header should stay below the bar and fill the width. On iOS 7 and later, expect light status text in After Hours and dark text in Cleanroom, including after restoring the saved theme. On iOS 6 the black system bar stays unchanged.
+On iOS HELM uses Core Text and native UIKit editors. To check the status bar, switch between After Hours and Cleanroom, open and dismiss the keyboard, then background and reopen HELM. The header should stay below the bar and fill the width. On iOS 7 and later, expect light status text in After Hours and dark text in Cleanroom, including after restoring the saved theme. On iOS 6 the black system bar keeps its original style. **Now Playing** hides the status bar and uses the full height until dismissal. Verify that Done restores the bar and tap positions even when playback continues.
+
+On iOS, automatic and requested downloads can use **any network, including cellular**, even with an older Wi-Fi-only profile. They continue while the app is hidden whenever iOS allows execution. Storage limits and retry rules still apply. Browser podcast downloads also use any network; browser background scheduling is unchanged.
+
+Connected iOS sessions request a finite background task and register for legacy 600-second VoIP keep-alives in addition to normal background audio. This is best effort, not continuous execution: the OS may deny a task, suspend HELM or omit wakes. On expiry HELM ends the task and waits for another wake. A cold background launch waits for activation before accessing the account or starting graphics. To check without audio, lock the device and look for `HELM background:` registration, task, expiry and wake messages in the system log.
 
 For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
@@ -82,6 +86,8 @@ node --test source/tests/noc_browser_test.mjs
 ```
 
 For the browser-free media component checks and adapter ownership review, see [Media parity checks](docs/MEDIA-PARITY.md).
+
+**REC** shows unread News articles, unplayed Podcasts and the number of unique YouTube videos playable on this device. A video listed in multiple playlists counts once. Mark either direction for a whole collection from its bottom toolbar. **Storage** separates device and server downloads; removing audio or video keeps the underlying subscriptions, notes and playback progress.
 
 **Now Playing** is shared by videos and podcasts. The shortcut between sync and appearance shows ▶ during playback and ⏸ while paused. It returns to the player without changing playback and stays visible for one hour after playback stops advancing. Done dismisses without clearing a paused queue. REC → Now Playing remains available afterward. Up Next automatically lists unread episodes from active subscriptions, oldest first. Starting from a playlist or show takes a device-local snapshot at the selected item. Later library edits do not rearrange playback. For all media up to and including eight minutes, the two arrows move between entries (Previous restarts after five seconds). Longer items instead show 30-second rewind and 60-second forward. Tap the rate next to Play for a speed menu. Only long items strictly between 10% and 90% resume across devices; the current paused session keeps its position regardless.
 

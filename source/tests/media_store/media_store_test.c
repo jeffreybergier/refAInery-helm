@@ -184,6 +184,7 @@ static void queue_joins_local_revision_and_projected_view(RFMediaStore *writer, 
   assert(rf_media_store_video_window(reader,&playlist.key,NULL,1,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
   assert(!strcmp(video.occurrence.id,"second") && !strcmp(video.label.title,"canonical label"));
   assert(!video.playable && video.on_rec && video.duration_ms==900000);
+  assert(rf_media_store_playable_count(reader)==0); /* Server-only representation. */
   assert(rf_media_store_video_window(reader,&playlist.key,NULL,2,&video,1,&loaded)==RF_MEDIA_OK && !loaded);
   RFMediaEntry *queue = NULL;
   size_t count = 1;
@@ -193,6 +194,7 @@ static void queue_joins_local_revision_and_projected_view(RFMediaStore *writer, 
   assert(rf_media_store_apply(writer, &local, 1, NULL) == RF_MEDIA_OK);
   assert(rf_media_store_video_window(reader,&playlist.key,NULL,0,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);
   assert(video.playable && !strcmp(video.occurrence.id,"first"));
+  assert(rf_media_store_playable_count(reader)==1); /* Two occurrences, one local video. */
   /* A transfer update refreshes the same window by seek, even deep in a list. */
   RFMediaCursor anchor={.key=video.occurrence,.ordinal=video.ordinal};
   assert(rf_media_store_video_window(reader,&playlist.key,&anchor,1,&video,1,&loaded)==RF_MEDIA_OK && loaded==1);

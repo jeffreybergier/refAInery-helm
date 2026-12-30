@@ -44,6 +44,7 @@ def check_workflow_ownership(arch):
     shared_session = symbols(objects / 'source_shared_media_session.c.o', '-u')
     adapter = symbols(objects / 'source_iOS_media_adapter.m.o', '-u')
     assert {'_rf_media_session_start', '_rf_media_session_command'} <= shared_ui
+    assert {'_rf_ios_window_player', '_rf_ios_background_start', '_rf_ios_background_stop'} <= shared_ui
     assert '_rf_media_player_load' in shared_session
     assert fork in adapter
     imported = {'RDLPPlayerQueue', 'RDLPPlayerViewController', 'RDLPPlayerControls',
@@ -68,7 +69,7 @@ def main():
         raise SystemExit(f'Missing private test ABI in {abi}')
     app = PREVIEW / 'Payload/refAInery.app'
     with (app / 'Info.plist').open('rb') as manifest:
-        assert 'audio' in plistlib.load(manifest)['UIBackgroundModes']
+        assert {'audio', 'voip'} == set(plistlib.load(manifest)['UIBackgroundModes'])
     assert (app / 'RDLPPlayer.bundle').is_dir() and (app / 'LICENSE-Retro-DLP.txt').is_file()
     OUT.mkdir(parents=True, exist_ok=True)
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Werror',

@@ -92,7 +92,7 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ### Implemented and checked with synthetic mail
 
 - [x] Promote role-identified inboxes into MESS. Retain all accounts under Mailboxes, show mirrored unread totals and preserve triage on either path.
-- [ ] Repeat direct-inbox and service navigation on iOS using a disposable fixture.
+- [x] iOS 6 VM, 2026-12-30: verified All Chats, LINE, combined SMS/iMessage, direct inbox and Back with an isolated NOC. Opening a message left it unread. Explicit Read changed the inbox count from 17 to 16 on both paths; reading the LINE conversation cleared its count and reduced All Chats from 4 to 3.
 - [x] Separate Mail from Chats. Read committed local mail offline and synchronize in the background, with older pages and missing bodies available on demand.
 - [x] Group special mailboxes by role with distinct icons. Keep annual archives ordinary. Show unread styling in the list and a scrolling message pane; opening mail never marks it read.
 - [x] Pin Delete, Archive, Reply, Forward and Read/Unread to the reader. Verify targeting, Trash confirmation, read-only accounts and list updates in Chromium. Check spacing, confirmation and explicit Read on the iOS 6 VM.

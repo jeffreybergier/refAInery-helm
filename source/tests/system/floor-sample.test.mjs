@@ -11,6 +11,10 @@ test('walkthrough separates active requests, grouped runs and standalone session
   assert.ok(sessions.some(s => !s.managed));
   assert.ok(requests.some(r => r.status === 'queued' && !r.runId));
   assert.ok(requests.some(r => r.status === 'running' && sessions.some(s => s.managed?.requestId === r.id)));
+  const active=sessions.find(s=>s.managed?.isRoot && s.job.status==='running');
+  assert.equal(sample('floor.sessionOperation',{op:'detail',key:active.key}).result.canReply,false);
+  assert.equal(sample('floor.requestState',{id:active.managed.requestId}).result.canSteer,true);
+  assert.equal(sample('floor.sessionOperation',{op:'detail',key:sessions.find(s=>!s.managed).key}).result.followup,'idle');
   const roots = sessions.filter(s => s.managed?.isRoot);
   assert.ok(roots.some(s => s.managed.run.spawned === 17));
   assert.ok(roots.some(s => !s.unread && sessions.some(c => c.managed?.parentKey === s.key && c.unread)));

@@ -5,7 +5,7 @@
  * its layer. No renderer targets or screen-sized texture snapshots. */
 enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
        PRESENT_PACKS, PRESENT_REPLY, PRESENT_TEXT, PRESENT_STATS,
-       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_VIDEO, PRESENT_GOAL };
+       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_VIDEO, PRESENT_GOAL, PRESENT_FLOOR };
 
 static int pane_layer(const Pane *p)
 {
@@ -18,6 +18,7 @@ static int pane_layer(const Pane *p)
   if (p->goal_open) return PRESENT_GOAL;
   if (p->list_menu || p->tier_open) return PRESENT_MENU;
   if (p->reader.text) return PRESENT_TEXT;
+  if (p->panel.section) return PRESENT_FLOOR;
   if (p->stats_open) return PRESENT_STATS;
   if (p->agents_open) return PRESENT_AGENTS;
   if (p->more_open) return PRESENT_ACTIONS;
@@ -146,7 +147,7 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
   /* Fixed presentations yield as a unit. Scrollable bodies apply their
    * own offset inside pinned headers and footers instead. */
   switch (layer->touch.kind) {
-    case PRESENT_TEXT: case PRESENT_STATS: case PRESENT_GOAL: case PRESENT_MENU:
+    case PRESENT_TEXT: case PRESENT_STATS: case PRESENT_FLOOR: case PRESENT_GOAL: case PRESENT_MENU:
     case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: case PRESENT_PHOTO: break;
     default: shifted.y-=layer->touch.shift; break;
   }

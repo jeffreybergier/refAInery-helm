@@ -261,6 +261,7 @@ static int schedule_history(RFStore *db, RFModule module, const char *id, int64_
   return ok;
 }
 
+static int floor_run(RFStore *,const char *,const cJSON *);
 static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
 {
   const cJSON *rows = get(value, snapshot ? "sessions" : "upserts");
@@ -283,7 +284,7 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     RFSession full;
     fill_session(&full, session);
     ok = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title) == SQLITE_OK &&
-      rf_store_session(db, &full) == SQLITE_OK &&
+      rf_store_session(db, &full) == SQLITE_OK && floor_run(db,key,session) &&
       schedule_history(db, RF_FLOOR, key, number(session, "modified"));
   }
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
@@ -679,6 +680,8 @@ static int fetch_message_reactions(const RFNoc *noc, const char *thread,
 #define THREAD_PAGE_CAP 3    /* relation pages followed per root */
 
 #include "history_documents.h"
+#include "floor_projection.h"
+#include "floor_usage.h"
 
 typedef struct {
   char root[RF_ID_SIZE];
@@ -726,7 +729,7 @@ static int fetch_thread_replies(const RFNoc *noc, const char *thread,
     cJSON_ArrayForEach(item, items) {
       if (added >= THREAD_ITEM_CAP || *pending_n >= cap) break;
       RFReplyPending *slot=&pending[*pending_n];
-      if (!str(item,"sender") || !history_documents(noc,RF_MESS,thread,item,0,0,remaining,status) ||
+      if (!str(item,"sender") || !history_documents(noc,RF_MESS,thread,item,0,0,remaining,status,"") ||
           !utf8_copy(slot->root,sizeof slot->root,root) || !(slot->item=cJSON_Duplicate(item,1))) {
         cJSON_Delete(value);
         return 0;
@@ -774,10 +777,12 @@ static int checkpoint(RFStore *db, const HistoryJob *job, int failed)
 
 static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                         const char *thread, const cJSON *document,
-                        int replace, long long older, HistoryJob *job, int tier,long *status)
+                        int replace, long long older, HistoryJob *job, int tier,long *status,
+                        RFFloorAccess view,const char *filters)
 {
   const cJSON *rows = get(document, module == RF_FLOOR ? "entries" : "messages");
-  if (!cJSON_IsArray(rows)) return 0;
+  /* Never stage another branch's cards or document continuations under a pin. */
+  if (!cJSON_IsArray(rows) || (view.tip && number(document,"tip")!=view.tip)) return 0;
   if (module==RF_MESS) {
     const cJSON *message;
     cJSON_ArrayForEach(message,rows) {
@@ -795,7 +800,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     int64_t line=number(record,"line");
     card=line==prior ? card+1 : 0;
     prior=line;
-    if (!history_documents(noc,module,thread,record,tier,card,&remaining_bytes,status)) return 0;
+    if (!history_documents(noc,module,thread,record,tier,card,&remaining_bytes,status,filters)) return 0;
   }
   /* Fetch MESS reactions on the worker before opening the staging
    * transaction, mirroring how parts and reply targets are prepared ahead of
@@ -868,8 +873,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   }
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
   int ok = !replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread);
-  if (module == RF_FLOOR) ok = ok && save_target(db, module, thread, NULL, NULL,
-                                                 cJSON_IsTrue(get(document, "canReply")));
+  if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view);
   const cJSON *item;
   int64_t last_line = 0;
   unsigned ordinal = 0;
@@ -898,7 +902,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       char kind[24] = "", context[RF_TITLE_SIZE] = "";
       (void)utf8_copy(kind, sizeof kind, str(item, "kind"));
       (void)utf8_copy(context, sizeof context, str(item, "context"));
-      ok = rf_store_floor_card(db, thread, id, kind, context, rf_iso_ms(str(item, "timestamp")),
+      ok = floor_card_info(db,thread,id,item,document) &&
+           rf_store_floor_card(db, thread, id, kind, context, rf_iso_ms(str(item, "timestamp")),
                                cJSON_IsTrue(get(item, "failed"))) == SQLITE_OK;
     }
     if (!ok) break;
@@ -995,8 +1000,9 @@ int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
   cJSON *value = json_get(noc, path);
   if (!value) return 0;
   char *body = cJSON_PrintUnformatted(value);
+  if (!body || rf_store_begin(db)!=SQLITE_OK) { cJSON_free(body); cJSON_Delete(value); return 0; }
+  int lines=floor_breakdown(db,key,value,0) && floor_breakdown(db,key,get(value,"rollup"),1);
   cJSON_Delete(value);
-  if (!body) return 0;
   sqlite3_exec(db->db, "CREATE TABLE IF NOT EXISTS noc_statistics("
     "session TEXT PRIMARY KEY,body TEXT NOT NULL);", NULL, NULL, NULL);
   sqlite3_stmt *q = NULL;
@@ -1007,8 +1013,8 @@ int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
     sqlite3_bind_text(q, 2, body, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
     sqlite3_step(q) == SQLITE_DONE;
   sqlite3_finalize(q);
-  free(body);
-  return ok;
+  cJSON_free(body);
+  return finish(db,ok && lines);
 }
 
 static cJSON *statistics_data(RFStore *db, const char *key)
@@ -1051,7 +1057,15 @@ int rf_noc_action(const RFNoc *noc, const char *kind, const char *path,
                   const char *json)
 {
   RFResponse r = { 0 };
-  if (!json && (!strcmp(kind, "cancel") || !strcmp(kind, "wrap-up"))) json = "{}";
+  char command[80];
+  if (!json && (!strcmp(kind,"cancel") || !strcmp(kind,"wrap-up"))) {
+    unsigned char bytes[16];
+    sqlite3_randomness(sizeof bytes,bytes);
+    strcpy(command,"{\"operationId\":\"helm-");
+    for (size_t i=0;i<sizeof bytes;i++) snprintf(command+strlen(command),3,"%02x",bytes[i]);
+    strcat(command,"\"}");
+    json=command;
+  }
   if (!rf_noc_request_kind(noc, path, kind, json ? json : "", &r)) {
     rf_noc_response_free(&r);
     return RF_ACTION_FAILED;
@@ -1288,8 +1302,8 @@ int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],
   return (int)out;
 }
 
-static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
-                   HistoryJob *job, int pages, int requested_tier, int *failure)
+static int history_view(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
+                        HistoryJob *job, int pages, int requested_tier, int *failure,const RFFloorAccess *change)
 {
   if (module!=RF_MESS && module!=RF_FLOOR) return 0;
   char target[3 * RF_ID_SIZE], cursor[RF_CURSOR_SIZE] = "";
@@ -1297,6 +1311,14 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
   int tier = 2;
   if ((module == RF_FLOOR && (!key_ok(id) || !transcript_get(db, id, cursor, &offset, &tier))) ||
       !encode(target, sizeof target, id)) return 0;
+  RFFloorAccess view={0};
+  char filters[64]="";
+  if (module==RF_FLOOR) {
+    view=change ? *change : rf_floor_access(db,id);
+    if (view.tip) snprintf(filters,sizeof filters,"&tip=%d",view.tip);
+    if (view.hide_errors) strcat(filters,"&errors=0");
+    if (view.usage) strcat(filters,"&usage=1");
+  }
   /* Cursors and offsets belong to a specific projection. Keep the previous
    * projection readable until the new head commits with its tier. */
   if (requested_tier) {
@@ -1315,9 +1337,9 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     int delta = module == RF_FLOOR && *cursor && !offset;
     int n;
     if (module == RF_FLOOR && delta)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc&after=%s", target, tier, encoded);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc%s&after=%s", target, tier, filters, encoded);
     else if (module == RF_FLOOR)
-      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc&offset=%lld", target, tier, offset);
+      n = snprintf(path, sizeof path, "/api/pi-sessions/%s?format=doc-v1&tier=%d&order=desc%s&offset=%lld", target, tier, filters, offset);
     else
       n = snprintf(path, sizeof path, "/api/mess/history?id=%s&format=doc-v1%s%s", target, *cursor ? "&from=" : "", encoded);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
@@ -1340,7 +1362,7 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
       more = older || more_delta;
       if (job) job->next = more ? "pending" : "";
       ok = (!older || older > offset) && (!more_delta || strcmp(next, cursor)) &&
-        save_history(db, noc, module, id, value, replace, older, job, tier,&status);
+        save_history(db, noc, module, id, value, replace, older, job, tier,&status,view,filters);
     } else if (module == RF_MESS) {
       if (job) {
         const cJSON *item;
@@ -1355,7 +1377,7 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
         }
       }
       ok = (!next || !*next || (strlen(next) < sizeof cursor && strcmp(next, cursor))) &&
-        save_history(db, noc, module, id, value, 0, 0, job, 0,&status);
+        save_history(db, noc, module, id, value, 0, 0, job, 0,&status,view,filters);
       more = next && *next;
     }
     if (!ok && status==409 && restart) {
@@ -1379,6 +1401,17 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
     if (!ok || !more || job) return ok;
   }
   return 1;
+}
+
+static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *id,
+                   HistoryJob *job, int pages, int requested_tier, int *failure)
+{ return history_view(noc,db,module,id,job,pages,requested_tier,failure,NULL); }
+
+int rf_floor_view(const RFNoc *noc,RFStore *db,const char *key,int tip,int hide,int usage)
+{
+  RFFloorAccess view={.tip=tip,.hide_errors=!!hide,.usage=!!usage};
+  return key_ok(key) && tip>=0 && tip<=999999999 &&
+    history_view(noc,db,RF_FLOOR,key,NULL,1,rf_noc_tier(db,key),NULL,&view);
 }
 
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id)
@@ -1455,13 +1488,13 @@ int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continua
   cJSON *doc=cJSON_CreateObject(), *messages=doc ? cJSON_AddArrayToObject(doc,"messages") : NULL;
   int ok=messages && cJSON_AddItemToArray(messages,event);
   if (!ok) cJSON_Delete(event);
-  else ok=save_history(db,noc,RF_MESS,key,doc,0,0,NULL,0,NULL);
+  else ok=save_history(db,noc,RF_MESS,key,doc,0,0,NULL,0,NULL,(RFFloorAccess){0},"");
   cJSON_Delete(doc);
   if (ok && r->kind==LINK_REPLY) {
     cJSON *reply=linked_event(noc,db,key,r->id[2]);
     size_t left=8u*1024u*1024u;
     ok=reply && !strcmp(str_or(reply,"threadRoot"),r->id[1]) &&
-      history_documents(noc,RF_MESS,key,reply,0,0,&left,NULL) && rf_store_begin(db)==SQLITE_OK &&
+      history_documents(noc,RF_MESS,key,reply,0,0,&left,NULL,"") && rf_store_begin(db)==SQLITE_OK &&
       finish(db,save_reply(db,key,r->id[1],reply));
     cJSON_Delete(reply);
   }

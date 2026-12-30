@@ -1,0 +1,99 @@
+#include "noc_sync.h"
+#include "noc_outbox.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define KEY "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define JOB "request-example"
+static RFStore db;
+static const char *detail;
+static int pinned, offline;
+int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *r)
+{
+  (void)n;
+  assert(!body && sqlite3_get_autocommit(db.db));
+  if (offline) return 0;
+  const char *json=detail;
+  if (!strcmp(path,"/api/request-state/" JOB))
+    json="{\"id\":\"" JOB "\",\"runId\":\"run\",\"status\":\"running\",\"canSteer\":true,\"canWrapUp\":true,\"timeBoundStage\":\"grace\",\"steering\":[{\"kind\":\"steer\",\"targets\":[{\"id\":\"agent-002\",\"state\":\"delivered\"}]}]}";
+  else if (!strcmp(path,"/api/status")) json="{\"available\":true,\"enabled\":true,\"busy\":true,\"halted\":false}";
+  else if (!strcmp(path,"/api/config?refresh=1")) json="{\"agents\":[{\"id\":\"root\",\"availableTools\":[\"read\"]}],\"skills\":[{\"name\":\"cocoa\"}]}";
+  else if (!strcmp(path,"/api/pi-sessions/" KEY "/statistics/responses?offset=50"))
+    json="{\"responses\":[{\"line\":51,\"model\":\"test-model\",\"usage\":{\"tokens\":{\"input\":11},\"cost\":{\"total\":0.02}}}],\"nextOffset\":null}";
+  else if (!strcmp(path,"/api/pi-sessions/" KEY "/statistics"))
+    json="{\"usage\":{\"records\":2,\"providerCostRecords\":1},\"baseline\":{\"value\":1.4},\"byModel\":[{\"model\":\"example\"}]}";
+  else {
+    assert(strstr(path,"/api/pi-sessions/" KEY "?"));
+    if (pinned) assert(strstr(path,"tip=23") && strstr(path,"errors=0") && strstr(path,"usage=1"));
+  }
+  r->data=strdup(json); r->length=strlen(json); r->status=200; return 1;
+}
+int rf_noc_request_kind(const RFNoc *n,const char *p,const char *k,const char *b,RFResponse *r)
+{ (void)k; return rf_noc_request(n,p,b,r); }
+void rf_noc_response_free(RFResponse *r) { free(r->data); }
+static void sql(const char *s) { assert(sqlite3_exec(db.db,s,NULL,NULL,NULL)==SQLITE_OK); }
+static int contains(const char *text)
+{
+  sqlite3_stmt *s=NULL;
+  assert(sqlite3_prepare_v2(db.db,"SELECT 1 FROM floor_lines WHERE instr(title||detail,?1)>0",-1,&s,NULL)==SQLITE_OK);
+  sqlite3_bind_text(s,1,text,-1,SQLITE_STATIC);
+  int found=sqlite3_step(s)==SQLITE_ROW; sqlite3_finalize(s); return found;
+}
+int main(void)
+{
+  RFNoc n={0};
+  assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_noc_outbox_init(&db));
+  sql("INSERT INTO sessions(key,title,modified) VALUES('" KEY "','Pi',1)");
+  detail="{\"entries\":[],\"cursor\":\"a\",\"followup\":\"idle\"}";
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
+  assert(rf_noc_can_queue(&db,RF_FLOOR,KEY));
+  detail="{\"entries\":[],\"cursor\":\"b\",\"followup\":\"running\"}";
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY) && !rf_noc_can_queue(&db,RF_FLOOR,KEY));
+  sql("UPDATE sessions SET m_request='" JOB "',m_run='run',m_status='running',m_agent='agent-002';"
+      "INSERT INTO requests(id,status,run) VALUES('" JOB "','running','run')");
+  detail="{\"entries\":[],\"cursor\":\"c\",\"canReply\":false,\"tips\":[{\"line\":23}],\"outcome\":{\"title\":\"example outcome\"}}";
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY) && rf_floor_live(&n,&db,KEY));
+  RFFloorAccess a=rf_floor_access(&db,KEY);
+  assert(a.steer && !a.wrap && !a.cancel && !strcmp(a.request,JOB));
+  assert(contains("delivered") && contains("grace") && contains("example outcome"));
+  assert(!rf_noc_queue_floor_action(&db,RF_NOC_STEER,KEY,JOB,"agent-001","wrong target"));
+  assert(!rf_noc_queue_floor_action(&db,RF_NOC_REPLY,KEY,JOB,"agent-002","steer"));
+  assert(!rf_noc_queue_floor_action(&db,RF_NOC_PROMPT,KEY,JOB,"agent-002","steer"));
+  char draft[64];
+  assert(!rf_store_draft_set(&db,RF_FLOOR,KEY,"steer"));
+  assert(!rf_store_draft_set(&db,RF_FLOOR,"steer:" KEY,"steer"));
+  assert(rf_noc_queue_floor_action(&db,RF_NOC_STEER,KEY,JOB,"agent-002","steer"));
+  assert(!rf_store_draft_get(&db,RF_FLOOR,KEY,draft,sizeof draft) && !strcmp(draft,"steer"));
+  assert(!rf_store_draft_get(&db,RF_FLOOR,"steer:" KEY,draft,sizeof draft) && !*draft);
+  sql("UPDATE sessions SET is_root=1,m_status='completed'");
+  a=rf_floor_access(&db,KEY); assert(!a.steer && a.wrap && a.cancel);
+  sql("UPDATE sessions SET m_status='running',m_run='different'");
+  a=rf_floor_access(&db,KEY); assert(!a.steer && !a.wrap && !a.cancel);
+  sql("UPDATE sessions SET m_run='run'");
+  pinned=1;
+  detail="{\"entries\":[],\"cursor\":\"other\",\"tip\":24}";
+  assert(!rf_floor_view(&n,&db,KEY,23,1,1));
+  assert(!rf_floor_access(&db,KEY).tip && contains("example outcome"));
+  detail="{\"entries\":[],\"cursor\":\"pinned\",\"tip\":23,\"canReply\":true}";
+  assert(rf_floor_view(&n,&db,KEY,23,1,1));
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
+  a=rf_floor_access(&db,KEY); assert(a.tip==23 && a.hide_errors && a.usage && !a.steer && !a.wrap && !a.cancel);
+  offline=1; assert(!rf_floor_view(&n,&db,KEY,0,0,0) && rf_floor_access(&db,KEY).tip==23);
+  offline=0; pinned=0;
+  assert(rf_floor_view(&n,&db,KEY,0,0,0));
+  offline=1;
+  assert(!rf_floor_live(&n,&db,KEY) && !rf_floor_access(&db,KEY).steer);
+  offline=0;
+  detail="{\"entries\":[{\"kind\":\"usage\",\"line\":31,\"body\":[],\"title\":\"Model usage\",\"usage\":{\"tokens\":{\"reasoning\":13}},\"cacheMiss\":{\"missedTokens\":10}}],"
+    "\"cursor\":\"d\",\"outcome\":{\"title\":\"Failure\",\"reason\":\"An important message that has to be long enough to exercise the small screen presentation and continue onto more rows.\"}}";
+  assert(rf_floor_view(&n,&db,KEY,0,0,1));
+  assert(contains("reasoning: 13") && contains("missedTokens"));
+  RFFloorPanel panel={.section=FLOOR_INFO};
+  rf_floor_lines(&db,KEY,&panel);
+  assert(panel.count>=2 && strstr(panel.rows[panel.count-1].detail,"rows."));
+  assert(rf_floor_config(&n,&db,1) && contains("cocoa") && contains("read"));
+  assert(rf_noc_statistics(&n,&db,KEY) && contains("example") && contains("OpenRouter"));
+  assert(rf_floor_responses(&n,&db,KEY,50) && contains("test-model"));
+  rf_store_close(&db); puts("FLOOR operator checks passed");
+}

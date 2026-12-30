@@ -123,12 +123,18 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 #endif
     if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
     list_controls(app, pass);
-    if (composer_allowed(app,p)) rf_button(pass,ELEM_NEW_GOAL,search_box(app),"New Goal");
+    if (composer_allowed(app,p)) {
+      SDL_Rect create=search_box(app),tools=create;
+      tools.w=SDL_min(108,create.w/3); tools.x+=create.w-tools.w;
+      create.w-=tools.w+6;
+      rf_button(pass,ELEM_NEW_GOAL,create,"New Goal");
+      rf_button(pass,ELEM_F_CONFIG,tools,"Manage");
+    }
     return;
   }
   if (tools_visible(app)) {
     static const char *const tiers[]={"View","Goal","Chat","Activity","Thinking"};
-    const char *view=p->tier_pending ? "View…" : tiers[p->tier>=1 && p->tier<=4 ? p->tier : 0];
+    const char *view=p->tier_pending ? "View…" : p->access.tip ? "Pinned" : tiers[p->tier>=1 && p->tier<=4 ? p->tier : 0];
     const char *labels[] = {view, "Agents", "Stats", "More"};
     const int ids[] = {ELEM_TIER, ELEM_AGENTS, ELEM_TOOL0+3, ELEM_MORE};
     for (int i=0;i<4;++i)
@@ -154,6 +160,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   }
 }
 
+#include "floor_panel.h"
 #include "dashboard.h"
 
 #include "presentation_controls.h"
@@ -174,7 +181,7 @@ static void player_rate_menu(App *app,RFControls *pass,double rate)
 #endif
 
 static int agent_capacity(const App *app)
-{ return (int)fmax(1,(sheet_bounds(app).h-78)/RF_CELL_HEIGHT); }
+{ return (int)fmax(1,(sheet_bounds(app).h-78-(app->pane->session_managed ? 44 : 0))/RF_CELL_HEIGHT); }
 
 static void session_menu(App *app, RFControls *pass)
 {
@@ -182,6 +189,7 @@ static void session_menu(App *app, RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   if (p->agents_open) {
     sheet_header(app,pass,"Agents",ELEM_MENU_CLOSE);
+    if (p->session_managed) rf_button(pass,ELEM_F_AGENT,(SDL_Rect){s.x+12,s.y+s.h-46,s.w-24,38},"Selected agent progress");
     int cap=agent_capacity(app),shift=p->presentation.touch.shift;
     if (!body_begin(app,pass,(SDL_Rect){s.x,s.y+68,s.w,cap*RF_CELL_HEIGHT})) return;
     if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,s.y+80-shift,s.w-32,1,RF_DETAIL);
@@ -197,7 +205,8 @@ static void session_menu(App *app, RFControls *pass)
       if (!pass->paint) continue;
       const char *name = child ? child->participant : root->participant;
       char label[196];
-      snprintf(label,sizeof label,"%s  ·  %s",*name ? name : "Agent",child ? child->agent : "Lead");
+      const char *status=child ? child->status : root->status;
+      snprintf(label,sizeof label,"%.62s · %.60s · %.60s",*name ? name : "Agent",status,child ? child->agent : "Lead");
       rf_cell_draw(pass->paint,box,(RFCell){.style=RF_CELL_SUBTITLE,.image=CELL_AGENT,
         .title=label,.subtitle=child ? child->title : root->title,.selected=selected,
         .accessory=selected ? CELL_CHECK : CELL_PLAIN},state);
@@ -304,6 +313,8 @@ static int modal_controls(App *app, RFControls *pass)
       rf_label(&app->ui,p->notice ? p->notice : "Done returns to your draft",16,h+22,w-126,1,RF_DETAIL);
     }
     if (review && (!pass->paint || h<exposed)) rf_header_action(pass,ELEM_MAIL_CONFIRM,(SDL_Rect){w-104,h+10,96,44},"Queue",busy || !mail_writable(app,p));
+  } else if (p->panel.section) {
+    floor_panel(app,pass);
   } else if (p->stats_open) {
     dashboard(app,pass);
   } else if (p->agents_open || p->more_open) {

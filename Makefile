@@ -106,6 +106,14 @@ build/assets-test: source/tests/assets_test.c source/native/noc_assets.c source/
 build/bunk-art-test: source/tests/bunk_art_test.c $(GUI) $(HEADERS) $(GFX) source/deps/stb/stb_truetype.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
+test: test-floor-operator
+.PHONY: test-floor-operator
+test-floor-operator: build/floor-operator-test
+	$<
+
+build/floor-operator-test: source/tests/floor_operator_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
+
 build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 

@@ -28,7 +28,9 @@ export function sampleCards(s, query) {
     finished ? s.job.status : undefined,['blocked','failed','interrupted'].includes(s.job?.status));
   const cursor = `${cards.length}.101.${s.key.slice(-43)}.${String(tier).padStart(43,'0')}`;
   const after = query.get('after');
-  return {entries:after===cursor ? [] : cards.reverse(),cursor,nextOffset:null,canReply:s.job?.status==='running' && s.managed.isRoot,
+  const live=!query.has('tip');
+  return {entries:after===cursor ? [] : cards.reverse(),cursor,nextOffset:null,
+    ...(s.managed ? {canReply:live && !!finished} : {followup:live ? 'idle' : null}),
     ...(after && {reset:after!==cursor,deltaMore:false})};
 }
 

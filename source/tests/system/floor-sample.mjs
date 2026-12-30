@@ -80,6 +80,11 @@ export function floorSample(now = Date.now()) {
   const rows = [...byKey.values()].sort((a,b) => b.modified - a.modified).map(session => ({session,revision:session.key}));
   return (method, input) => {
     if (method === 'floor.sessionSnapshot') return {result:{rows,requests}};
+    if (method==='floor.requestState') {
+      const job=requests.find(r=>r.id===input.id);
+      const running=job?.status==='running';
+      return job ? {result:{...job,canSteer:running,canWrapUp:running,steering:[],timeBound:'unbound'}} : {status:404};
+    }
     const s = byKey.get(input?.key);
     if (method !== 'floor.sessionOperation' || !s) return {status:404};
     if (input.op === 'statistics') return {result:sampleStats(s, byKey)};

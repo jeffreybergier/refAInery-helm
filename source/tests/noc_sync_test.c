@@ -1,4 +1,5 @@
 #include "noc_outbox.h"
+#include "floor_permissions.h"
 #include "noc_assets.h"
 #include "noc_media.h"
 #include "parts.h"
@@ -293,19 +294,26 @@ int main(int argc, char **argv)
       CHECK(rf_store_outbox(&store, RF_FLOOR, targets[i], &row, 1, &n) == SQLITE_OK && n == 1);
       CHECK(row.status == RF_ACCEPTED);
     }
-    puts("FLOOR reply and goal receipts persisted");
+    CHECK(rf_noc_action(&noc,"wrap-up","/api/requests/request-helm/wrap-up",NULL)==RF_ACTION_ACCEPTED);
+    CHECK(rf_noc_action(&noc,"cancel","/api/requests/request-helm/cancel",NULL)==RF_ACTION_ACCEPTED);
+    CHECK(rf_noc_action(&noc,"read","/api/pi-sessions/read",NULL)==RF_ACTION_ACCEPTED);
+    CHECK(rf_floor_config(&noc,&store,1));
+    CHECK(rf_floor_responses(&noc,&store,session,0));
+    puts("FLOOR reply, submission and operator routes accepted");
   }
   if (!strcmp(argv[4], "floor-compose")) {
     char text[3001];
     for (size_t i = 0; i < 2997; ++i) text[i] = i % 3 == 0 ? '"' : i % 3 == 1 ? '\\' : '\n';
     memcpy(text + 2997, "雪", sizeof "雪");
     CHECK(!rf_noc_queue_floor_action(&store, RF_NOC_STEER, session, "wrong", "agent-001", text));
+    CHECK(fixture_permission(&store,session,"request-helm","agent-001",RF_NOC_PROMPT));
     CHECK(sqlite3_exec(store.db, "CREATE TRIGGER reject_intent BEFORE INSERT ON noc_compose_actions "
                        "BEGIN SELECT raise(ABORT,'fixture failure'); END", NULL, NULL, NULL) == SQLITE_OK);
     CHECK(!rf_noc_queue_floor_action(&store, RF_NOC_PROMPT, session, NULL, NULL, "Not committed"));
     CHECK(sqlite3_exec(store.db, "DROP TRIGGER reject_intent", NULL, NULL, NULL) == SQLITE_OK);
     const RFNocCompose kinds[] = { RF_NOC_REPLY, RF_NOC_STEER, RF_NOC_PROMPT };
     for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; ++i) {
+      CHECK(fixture_permission(&store,session,"request-helm","agent-001",kinds[i]));
       CHECK(rf_noc_queue_floor_action(&store, kinds[i], session, "request-helm", "agent-001", text));
       /* The job must survive relaunch before its first dispatch. */
       rf_store_close(&store);

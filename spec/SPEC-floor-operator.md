@@ -1,0 +1,10 @@
+# FLOOR operator controls (HELM)
+
+Extend the shared iOS/WASM client, not NOC or the coordinator. Use existing NOC grants and routes. No live writes in tests.
+
+1. Commands: give cancellation and wrap-up distinct operation IDs. Gate replies, unmanaged prompts and addressed steering separately. Steering needs a current matching running request, unfinished selected instance and server permission. Child selection cannot cancel or wrap the tree. A historical branch is read-only. Confirm destructive commands and bulk read.
+2. Monitoring: refresh selected request state, including pre-transcript jobs. Show budget, recovery, reasons, delivery, rollup, agent outcomes and linked delegations. Never use a title for addressing.
+3. Inspection: persist branch and filter choices together with the transcript head. Continue paging and fetching document pieces with the same scope. Changing scope must not show another branch's documents. Keep the previous view on failure. Expose per-card usage, aggregate breakdowns and response pages from Stats.
+4. Catalog: expose read-only coordinator state and resolved agent, model, grant, tool and skill information with explicit refresh. Never fetch workspace files or expose credentials.
+
+Use source/native for network and JSON, committed SQLite projections for source/shared, and bounded row windows for rendering. Check with `make -j4 test analyze`, synthetic command and projection tests, and pinned compose iOS and WASM builds. Review with the existing list, conversation, agent and statistics controls at narrow and wide widths.

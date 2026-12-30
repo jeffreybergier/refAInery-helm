@@ -271,6 +271,8 @@ static int migrate_floor(RFStore *store)
     FLOOR_MODULE(entries) FLOOR_MODULE(entry_meta) FLOOR_MODULE(documents)
     FLOOR_MODULE(threads) FLOOR_MODULE(thread_replies) FLOOR_MODULE(noc_targets)
     FLOOR_CHANGES(sessions,"","","") FLOOR_CHANGES(requests,"","","")
+    FLOOR_CHANGES(floor_view,"","","")
+    FLOOR_CHANGES(floor_live,"","WHEN old.steer!=new.steer OR old.wrap!=new.wrap OR old.run!=new.run","")
     FLOOR_SCOPED(outbox)
     FLOOR_CROSS_REPLACE(outbox,FLOOR_ROWID(outbox) " OR " FLOOR_OUTBOX_KEY,
       FLOOR_ROWID_UPDATE(outbox) " OR (old.operation IS NOT new.operation AND " FLOOR_OUTBOX_KEY ")")
@@ -284,6 +286,14 @@ static int migrate_floor(RFStore *store)
     "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
     "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
+    "CREATE TABLE IF NOT EXISTS floor_view(id TEXT PRIMARY KEY,tip INTEGER,hide_errors INTEGER,usage INTEGER,reply INTEGER,prompt INTEGER);"
+    "CREATE TABLE IF NOT EXISTS floor_live(id TEXT PRIMARY KEY,run TEXT,steer INTEGER,wrap INTEGER,checked INTEGER);"
+    "CREATE TABLE IF NOT EXISTS floor_lines(owner TEXT,section INTEGER,n INTEGER,title TEXT,detail TEXT,"
+    "action INTEGER,value INTEGER,target TEXT,PRIMARY KEY(owner,section,n));"
+    "CREATE TRIGGER IF NOT EXISTS floor_card_remove AFTER DELETE ON entries WHEN old.module=2 AND old.card IN ('usage','spawn') BEGIN "
+    "DELETE FROM floor_lines WHERE owner=old.thread||':'||old.id; END;"
+    "CREATE TRIGGER IF NOT EXISTS floor_remove AFTER DELETE ON noc_transcripts BEGIN "
+    "DELETE FROM floor_view WHERE id=old.id; DELETE FROM floor_lines WHERE owner=old.id; END;"
     "CREATE TABLE IF NOT EXISTS floor_generation(singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
     "generation INTEGER NOT NULL);"
     "INSERT OR IGNORE INTO floor_generation VALUES(1,0);");
@@ -1674,6 +1684,7 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
   return finish(stmt, rc);
 }
 
+#include "floor_store.h"
 #include "group_history.h"
 
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)

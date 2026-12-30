@@ -178,6 +178,7 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
     "(2,'rev-child','card',2,'Child','child fallback','thinking',2000);"
     "INSERT INTO noc_transcripts VALUES('rev-fixture','',0,4),('rev-child','',0,4);"
     "INSERT INTO noc_targets VALUES(2,'rev-fixture','','',1);"
+    "INSERT INTO floor_view VALUES('rev-fixture',0,0,0,1,0);"
     "INSERT INTO documents VALUES(2,'rev-fixture','card','',0,'rf-md-1','desc:4',1,'',7,'**Doc**','[]','',''),"
     "(2,'rev-child','card','',0,'rf-md-1','desc:4',1,'',9,'**Child**','[]','','');",
     NULL,NULL,NULL));
@@ -211,11 +212,26 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
 
   /* A committed tier/permission change is visible before any notification. */
   assert(!sqlite3_exec(a->store.db,"BEGIN; UPDATE noc_transcripts SET tier=1 WHERE id='rev-fixture';"
+    "UPDATE floor_view SET reply=0 WHERE id='rev-fixture';"
     "UPDATE noc_targets SET enabled=0 WHERE id='rev-fixture'; COMMIT",NULL,NULL,NULL));
   a->dirty=1;
   assert(advance(a,0));
   assert(p->tier==1 && !p->can_queue && !p->reader.text && p->count==1 &&
     p->win_entries[0].doc_state==RF_DOC_STALE && !p->win_entries[0].origin[0]);
+  assert(!sqlite3_exec(a->store.db,
+    "UPDATE sessions SET m_agent='agent-002',m_request='request-op',m_status='running',is_root=0 WHERE key='rev-fixture';"
+    "INSERT INTO requests(id,status,run) VALUES('request-op','running','fixture-run');"
+    "INSERT INTO floor_live VALUES('request-op','fixture-run',1,1,strftime('%s','now'));",NULL,NULL,NULL));
+  refresh_visible_detail(a);
+  SDL_Rect b;
+  activate_control(a,ELEM_MORE);
+  assert(box_for(a,ELEM_TOOL0+4,&b) && !box_for(a,ELEM_TOOL0+2,&b) && !box_for(a,ELEM_TOOL0+1,&b));
+  activate_control(a,ELEM_TOOL0+4);
+  assert(p->steer && p->can_queue && !strcmp(p->request_id,"request-op"));
+  strcpy(p->draft,"instruction"); assert(compose_ready(a));
+  assert(!sqlite3_exec(a->store.db,"UPDATE floor_live SET steer=0",NULL,NULL,NULL));
+  refresh_visible_detail(a);
+  assert(!compose_ready(a));
   chat_clear(p);
   rf_session_clear(&list->smodel);
   rf_store_close(&a->store);

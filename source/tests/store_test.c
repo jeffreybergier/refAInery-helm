@@ -866,8 +866,93 @@ static void test_floor_migration(void)
   assert(unlink(path)==0);
 }
 
+// @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_start, role=Test)
+static void test_floor_stream(void)
+{
+  RFStore db={0};
+  OK(rf_store_open(&db,":memory:"));
+  OK(sqlite3_exec(db.db,"BEGIN; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<89) "
+    "INSERT INTO sessions(key,title,modified,m_request,m_run,is_root,m_agent,m_parent) "
+    "SELECT printf('s%03d',i),'Shared Name',1,'job','run',i=1,printf('agent-%03d',i),"
+    "CASE i WHEN 1 THEN '' WHEN 89 THEN 's002' ELSE 's001' END FROM n;"
+    "INSERT INTO floor_view SELECT key,0,0,0,0,0 FROM sessions;"
+    "INSERT INTO floor_lines SELECT m_parent,9,rowid,title,'',1,0,key FROM sessions WHERE NOT is_root;"
+    "INSERT INTO noc_transcripts SELECT key,'head',0,1 FROM sessions;"
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
+    "SELECT 2,key,'assignment',1,'User','Delegated prompt','goal',1 FROM sessions WHERE NOT is_root;"
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,agent_ref) "
+    "SELECT 2,m_parent,'receipt/'||key,100000+rowid,'Delivered','Receipt','report',50000,m_agent FROM sessions WHERE NOT is_root;"
+    "COMMIT",NULL,NULL,NULL));
+  RFFloorTimeline t={0};
+  RFEntry *window=calloc(RF_PAGE_MAX,sizeof *window);
+  assert(window);
+  const int sizes[]={0,178,609,19704,24933};
+  for (int tier=1;tier<=4;tier++) {
+    char *setup=sqlite3_mprintf("BEGIN; UPDATE noc_transcripts SET tier=%d;"
+      "WITH RECURSIVE n(i) AS (VALUES(%d) UNION ALL SELECT i+1 FROM n WHERE i<%d) "
+      "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
+      "SELECT 2,printf('s%%03d',CASE WHEN i<=89 THEN 1 ELSE (i-1)%%89+1 END),printf('e%%05d',i),i,'Fixture','Same text',"
+      "CASE WHEN i=1 THEN 'goal' WHEN i<=89 THEN 'spawn' WHEN i<=178 THEN 'report' WHEN i<=609 THEN 'answer' "
+      "WHEN i<=19704 THEN 'call' ELSE 'thinking' END,1000+(i-1)/2 FROM n; COMMIT",tier,sizes[tier-1]+1,sizes[tier]);
+    OK(sqlite3_exec(db.db,setup,NULL,NULL,NULL)); sqlite3_free(setup);
+    for (int newest=0;newest<=1;newest++) {
+      OK(rf_group_index(&db,"s001",tier,1,newest,&t));
+      assert(t.count==sizes[tier] && !t.pending);
+      int sum=0;
+      for (int i=0;i<RF_TIME_BINS;i++) sum+=t.bins[i];
+      assert(sum==sizes[tier]);
+      assert(t.keys[rf_group_seek(&t,0)].stamp==1000);
+      assert(t.keys[rf_group_seek(&t,99999999)].stamp==t.end);
+      int last=0;
+      for (long offset=0;offset<t.count;offset+=RF_PAGE_MAX) {
+        size_t got=0;
+        OK(rf_group_window(&db,&t,"s001",offset,window,RF_PAGE_MAX,&got));
+        assert(got>0);
+        for (size_t j=0;j<got;j++) {
+          const RFEntry *e=window+j;
+          int index=(int)(newest ? offset+(long)j : t.count-1-offset-(long)j);
+          assert(e->occurred_ms==1000+index/2);
+          /* Within a tie, order by stable member key, not insertion or prose. */
+          int line=(int)e->key.time;
+          assert((line-1)/2==index/2 && last!=line);
+          last=line;
+        }
+      }
+    }
+  }
+  /* A real second user message is not the delegated assignment. Error
+   * and usage overrides already admitted by the server must survive too. */
+  OK(sqlite3_exec(db.db,"UPDATE noc_transcripts SET tier=2 WHERE id IN ('s001','s002');"
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) VALUES"
+    "(2,'s002','followup',90001,'Operator','Update','prompt',51000),"
+    "(2,'s002','error',90002,'Tool','Failed','error',52000),"
+    "(2,'s002','usage',90003,'Usage','Metrics','usage',53000)",NULL,NULL,NULL));
+  OK(rf_group_index(&db,"s001",2,1,0,&t));
+  assert(t.pending==87 && rf_group_position(&db,&t,"s001","s002/assignment")==-1);
+  assert(rf_group_position(&db,&t,"s001","s002/followup")>=0);
+  assert(rf_group_position(&db,&t,"s001","s002/error")>=0);
+  assert(rf_group_position(&db,&t,"s001","s002/usage")>=0);
+  /* Do not mix cached children from a different filter projection. */
+  OK(sqlite3_exec(db.db,"UPDATE floor_view SET hide_errors=1,usage=1 WHERE id='s001'",NULL,NULL,NULL));
+  OK(rf_group_index(&db,"s001",2,1,0,&t));
+  assert(t.pending==88 && rf_group_position(&db,&t,"s001","s002/followup")==-1);
+  OK(sqlite3_exec(db.db,"UPDATE floor_view SET hide_errors=1,usage=1 WHERE id='s002'",NULL,NULL,NULL));
+  OK(rf_group_index(&db,"s001",2,1,0,&t));
+  assert(t.pending==87 && rf_group_position(&db,&t,"s001","s002/followup")>=0);
+  RFStoreVersion before=rf_store_floor_version(&db);
+  OK(sqlite3_exec(db.db,"DELETE FROM floor_lines WHERE target='s002'",NULL,NULL,NULL));
+  assert(!rf_store_same_version(before,rf_store_floor_version(&db)));
+  assert(!rf_group_contains(&db,"s001","s089"));
+  OK(rf_group_index(&db,"s001",4,1,0,&t));
+  assert(rf_group_position(&db,&t,"s001","s089/e00178")==-1);
+  free(t.keys); free(window);
+  rf_store_close(&db);
+}
+// @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_end)
+
 int main(void)
 {
+  test_floor_stream();
   char path[] = "/tmp/refainery-store-test-XXXXXX";
   int fd = mkstemp(path);
   assert(fd >= 0);

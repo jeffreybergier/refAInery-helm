@@ -495,14 +495,14 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
 });
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);
-  assert.ok(control(s,'Chat').y >= control(s,'Send').y + control(s,'Send').h);
-  for (const t of ['Chat','Agents','Stats','More','Write a reply','Send']) {
+  assert.ok(control(s,'Timeline').y + control(s,'Timeline').h <= control(s,'Send').y);
+  for (const t of ['1 Goal','2 Chat','3 Activity','4 Thinking','Timeline','Agents','Stats','More','Write a reply','Send']) {
     const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
   }
 });
 add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f,capture})=>{
-  await transcript(d); await d.click('Chat'); await d.click('4 · Thinking');
-  await d.wait(s=>has(s,'Thinking') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
+  await transcript(d); await d.click('4 Thinking');
+  await d.wait(s=>has(s,'4 Thinking') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
   await d.click('More'); await d.label('Oldest first'); await capture('actions');
   await d.click('Oldest first'); await d.click('More'); await d.label('Newest first');
   await d.click('Cancel'); await d.wait(s=>!control(s,'Newest first'),'dismiss conversation actions');

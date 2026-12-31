@@ -206,9 +206,22 @@ static int chat_keep_overlap(Pane *p, int first, int n)
 
 static int floor_mine(const RFEntry *e)
 {
-  return !strcmp(e->card, "goal") || !strcmp(e->card, "prompt") ||
-    (!strcmp(e->card, "steering") && !strcmp(e->author, "Operator steering"));
+  if (*e->actor) return !strcmp(e->actor,"user") || !strcmp(e->actor,"harness");
+  return !strcmp(e->card,"goal") || !strcmp(e->card,"prompt") || !strcmp(e->card,"spawn");
 }
+
+// @relation(RF-SW-HELM-022, scope=range_start, role=Implementation)
+static SDL_Rect floor_badge(SDL_Rect bubble,int mine)
+{
+  return (SDL_Rect){mine ? bubble.x-42 : bubble.x+bubble.w+6,bubble.y+3,36,30};
+}
+
+static const char *badge_text(const RFEntry *e,int mine)
+{
+  if (mine) return e && (!strcmp(e->actor,"harness") || !strcmp(e->card,"spawn")) ? "HRN" : "YOU";
+  return !strncmp(e->agent_ref,"agent-",6) ? e->agent_ref+6 : "—";
+}
+// @relation(RF-SW-HELM-022, scope=range_end)
 
 static int compact_card(const RFEntry *e)
 {
@@ -454,9 +467,15 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   RFMarkdown *doc=e && !rc->outgoing && app->pane->documents[k].serial ? app->pane->documents+k : NULL;
   if (send && !rc->outgoing && p->pending_docs[send-p->win_pending].serial)
     doc=p->pending_docs+(send-p->win_pending);
+  int managed=floor && p->session_managed;
+  if (managed) {
+    SDL_Rect badge=floor_badge(bubble,mine);
+    badge.x+=dx;
+    rf_round_fill(&app->ui,badge,theme->plate,6,0);
+    rf_center_label(&app->ui,badge,badge_text(e,mine),12,mine ? theme->brass : theme->signal);
+  }
   if (floor && compact_card(e) && !doc) {
-    int spawn = !strcmp(e->card, "spawn");
-    int left = dx + (spawn ? 36 : 22), span = width - (spawn ? 72 : 44);
+    int left = managed ? x : dx+22, span = managed ? w : width-44;
     rf_fill(app->renderer, (SDL_Rect){left, y+1, span, 45}, theme->dark);
     rf_fill(app->renderer, (SDL_Rect){left, y+4, 3, 38}, e->failed ? theme->brass : theme->signal);
     char caption[RF_TITLE_SIZE * 3];
@@ -490,7 +509,13 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     const char *who = e->author;
     char caption[RF_TITLE_SIZE * 2 + 8];
     if (floor) {
-      if (*e->speaker) {
+      if (managed && !strcmp(e->card,"report") && *e->agent_ref) {
+        snprintf(caption,sizeof caption,"%s · Report",e->agent_ref);
+        who=caption;
+      } else if (managed && !strcmp(e->actor,"harness")) {
+        snprintf(caption,sizeof caption,"%s · %s",e->author,e->agent_ref);
+        who=caption;
+      } else if (*e->speaker) {
         snprintf(caption,sizeof caption,"%s%s%s",e->speaker,!strcmp(e->card,"answer") ? "" : " · ",
                  !strcmp(e->card,"answer") ? "" : e->author);
         who = caption;
@@ -532,7 +557,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (floor) {
     if (doc) doc->bubble=(SDL_Rect){0};
     label[0] = 0;
-    if (send || e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
+    if (send || e->occurred_ms) strftime(label, sizeof label, managed ? "%H:%M:%S" : "%H:%M", &tm);
     if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
       size_t used = strlen(label);
       snprintf(label+used, sizeof label-used, "%sRead more", used ? "   ·   " : "");

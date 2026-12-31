@@ -40,7 +40,7 @@ static int request_id_ok(const char *id)
   return 1;
 }
 
-static int lower_contains(const char *hay, const char *needle)
+int rf_session_contains(const char *hay, const char *needle)
 {
   if (!needle || !*needle) return 1;
   if (!hay) return 0;
@@ -72,9 +72,9 @@ static int match_session(const RFCatalogSession *s, const char *q)
 {
   if (!s) return 0;
   if (!q || !*q) return 1;
-  return lower_contains(s->title, q) || lower_contains(s->cwd, q) ||
-         lower_contains(s->prompt, q) || lower_contains(s->answer, q) ||
-         lower_contains(s->goal, q) || lower_contains(s->m_kind, q);
+  return rf_session_contains(s->title, q) || rf_session_contains(s->cwd, q) ||
+         rf_session_contains(s->prompt, q) || rf_session_contains(s->answer, q) ||
+         rf_session_contains(s->goal, q) || rf_session_contains(s->m_kind, q);
 }
 
 /* Standalone Pi rows can lack both job and digest. Match NOC's fallback
@@ -276,7 +276,7 @@ static int build_catalog(const RFCatalogSession *sessions, size_t ns,
     Item *it = &items[i];
     if (!in_scope(it, q->scope) || (q->unread && !it->unread)) continue;
     if (query && !it->child_count && !match_session(it->session, query) &&
-        !lower_contains(it->request ? it->request->goal : NULL, query)) continue;
+        !rf_session_contains(it->request ? it->request->goal : NULL, query)) continue;
     int64_t created = creation_time(it);
     order[visible] = (Ordered){it, created, sort_time_ms(created, it->session)};
     if (sorted && visible && compare_order(&order[visible-1], &order[visible], oldest) > 0) sorted = 0;

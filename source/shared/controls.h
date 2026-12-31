@@ -113,7 +113,8 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     }
     return;
   }
-  if (tools_visible(app)) {
+  if (floor_controls(app)) floor_timeline(app,pass);
+  else if (tools_visible(app)) {
     static const char *const tiers[]={"View","Goal","Chat","Activity","Thinking"};
     const char *view=p->tier_pending ? "View…" : p->access.tip ? "Pinned" : tiers[p->tier>=1 && p->tier<=4 ? p->tier : 0];
     const char *labels[] = {view, "Agents", "Stats", "More"};
@@ -147,8 +148,18 @@ static void player_rate_menu(App *app,RFControls *pass,double rate)
 }
 #endif
 
+static SDL_Rect agent_search_box(const App *app)
+{
+  SDL_Rect s=sheet_bounds(app);
+  return (SDL_Rect){s.x+10,s.y+58,s.w-20,36};
+}
 static int agent_capacity(const App *app)
-{ return (int)fmax(1,(sheet_bounds(app).h-78-(app->pane->session_managed ? 44 : 0))/RF_CELL_HEIGHT); }
+{ return (int)fmax(1,(sheet_bounds(app).h-78-(app->pane->session_managed ? 78 : 0))/RF_CELL_HEIGHT); }
+static int agent_member(const Pane *p,int slot)
+{
+  if (!slot || !p->search[0]) return slot;
+  return p->smodel.children[p->agent_begin+slot-1].roster_index;
+}
 
 static void session_menu(App *app, RFControls *pass)
 {
@@ -156,26 +167,37 @@ static void session_menu(App *app, RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   if (p->agents_open) {
     sheet_header(app,pass,"Agents",ELEM_MENU_CLOSE);
-    if (p->session_managed) rf_button(pass,ELEM_F_AGENT,(SDL_Rect){s.x+12,s.y+s.h-46,s.w-24,38},"Selected agent progress");
+    if (p->session_managed) {
+      rf_control(pass,(RFControl){.id=ELEM_SEARCH,.frame=agent_search_box(app),.style=RF_SEARCH,
+        .title=*p->search ? p->search : "Name, Number or Assignment",.placeholder=!*p->search});
+      rf_control(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,38},.title="All Agents",.style=RF_COMPACT});
+      rf_control(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,38},.title="Selected Agent Progress",.style=RF_COMPACT});
+    }
     int cap=agent_capacity(app),shift=p->presentation.touch.shift;
-    if (!body_begin(app,pass,(SDL_Rect){s.x,s.y+68,s.w,cap*RF_CELL_HEIGHT})) return;
-    if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,s.y+80-shift,s.w-32,1,RF_DETAIL);
-    for (int i=0;i<cap+(shift>0) && i+p->agent_first<p->agent_count;++i) {
-      int n = i+p->agent_first;
+    int top=s.y+(p->session_managed ? 100 : 68);
+    if (!body_begin(app,pass,(SDL_Rect){s.x,top,s.w,cap*RF_CELL_HEIGHT})) return;
+    if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,top+12-shift,s.w-32,1,RF_DETAIL);
+    if (p->agent_count==1 && *p->search && pass->paint) rf_label(&app->ui,"No Matching Delegates",s.x+16,top+64,s.w-32,1,RF_CAPTION);
+    for (int i=cap+(shift>0)-1;i>=0;i--) {
+      int slot=i ? i+p->agent_first : 0;
+      if (slot>=p->agent_count) continue;
+      int n=agent_member(p,slot);
       const RFUnit *root = &p->smodel.units[p->agent_root];
       const RFUnitChild *child = n ? &p->smodel.children[p->agent_begin+n-1] : NULL;
       int indent = child ? (int)fmin(3,child->depth)*12 : 0;
       const char *key = child ? child->key : root->session_key;
-      int selected = !strcmp(key,p->thread);
-      SDL_Rect box = {s.x+indent,s.y+68+i*RF_CELL_HEIGHT-shift,s.w-indent,RF_CELL_HEIGHT};
+      int selected = !strcmp(key,p->thread) && (!p->session_managed || p->lead_only);
+      SDL_Rect box = {s.x+indent,top+i*RF_CELL_HEIGHT-(i ? shift : 0),s.w-indent,RF_CELL_HEIGHT};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
       const char *name = child ? child->participant : root->participant;
       char label[196];
       const char *status=child ? child->status : root->status;
       snprintf(label,sizeof label,"%.62s · %.60s · %.60s",*name ? name : "Agent",status,child ? child->agent : "Lead");
+      char assignment[RF_TITLE_SIZE];
+      floor_task_title(assignment,child ? child->title : root->title);
       rf_cell_draw(pass->paint,box,(RFCell){.style=RF_CELL_SUBTITLE,.image=CELL_AGENT,
-        .title=label,.subtitle=child ? child->title : root->title,.selected=selected,
+        .title=label,.subtitle=assignment,.selected=selected,
         .accessory=selected ? CELL_CHECK : CELL_PLAIN},state);
     }
     body_end(app,pass);
@@ -184,7 +206,7 @@ static void session_menu(App *app, RFControls *pass)
 
 static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 {
-  static const char *const tiers[]={"1 · Goal & reports","2 · Conversation","3 · Activity","4 · Thinking"};
+  static const char *const tiers[]={"1 · Goal","2 · Chat","3 · Activity","4 · Thinking"};
   int scope=p->list_menu==ELEM_SCOPE;
   int current=p->tier_open ? p->tier-1 : scope ? (int)p->q.scope : (int)p->q.sort;
   const char *const *names=p->tier_open ? tiers : scope ? scope_titles : sort_titles;

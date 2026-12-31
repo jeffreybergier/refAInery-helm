@@ -204,6 +204,8 @@ static int migrate(RFStore *store)
   static const char *const entry_cols[][2] = {
     { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
     { "occurred_ms", "INTEGER NOT NULL DEFAULT 0" }, { "failed", "INTEGER NOT NULL DEFAULT 0" },
+    { "actor", "TEXT NOT NULL DEFAULT ''" }, { "agent_ref", "TEXT NOT NULL DEFAULT ''" },
+    { "source_part", "TEXT NOT NULL DEFAULT ''" },
     { "edited", "INTEGER NOT NULL DEFAULT 0" },
     { "redacted", "INTEGER NOT NULL DEFAULT 0" },
     { "thread_root", "TEXT NOT NULL DEFAULT ''" },
@@ -224,6 +226,8 @@ static int migrate(RFStore *store)
     rc = add_column(store, "entries", entry_cols[i][0], entry_cols[i][1]);
   for (size_t i = 0; rc == SQLITE_OK && i < sizeof meta_cols / sizeof meta_cols[0]; ++i)
     rc = add_column(store, "entry_meta", meta_cols[i][0], meta_cols[i][1]);
+  if (rc==SQLITE_OK) rc=exec(store,"CREATE INDEX IF NOT EXISTS floor_event_time ON entries("
+    "thread,(occurred_ms=0 AND time>=0),occurred_ms,time,id,card,agent_ref,actor) WHERE module=2;");
   if (rc == SQLITE_OK) rc = add_column(store, "noc_packs", "status", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "drafts", "sticker", "TEXT NOT NULL DEFAULT ''");
   if (rc == SQLITE_OK) rc = add_column(store, "drafts", "bindings", "TEXT NOT NULL DEFAULT ''");
@@ -276,6 +280,7 @@ static int migrate_floor(RFStore *store)
     FLOOR_MODULE(threads) FLOOR_MODULE(thread_replies) FLOOR_MODULE(noc_targets)
     FLOOR_CHANGES(sessions,"","","") FLOOR_CHANGES(requests,"","","")
     FLOOR_CHANGES(floor_view,"","","")
+    FLOOR_CHANGES(floor_lines,"WHEN new.section=9","WHEN old.section=9 OR new.section=9","WHEN old.section=9")
     FLOOR_CHANGES(floor_live,"","WHEN old.steer!=new.steer OR old.wrap!=new.wrap OR old.run!=new.run","")
     FLOOR_SCOPED(outbox)
     FLOOR_CROSS_REPLACE(outbox,FLOOR_ROWID(outbox) " OR " FLOOR_OUTBOX_KEY,
@@ -1774,7 +1779,7 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
 
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
 {
-  row->origin[0] = row->speaker[0] = 0;
+  row->origin[0] = row->speaker[0] = row->actor[0] = row->agent_ref[0] = row->part[0] = 0;
   row->from_me = sqlite3_column_int(stmt, 12);
   row->occurred_ms = sqlite3_column_int64(stmt, 15);
   row->failed = sqlite3_column_int(stmt, 16);

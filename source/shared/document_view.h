@@ -185,6 +185,18 @@ static int entry_document_finish(RFMarkdown *d,const RFEntry *e,const char *body
     return 1;
   rf_markdown_clear(d);
   const char *fallback=compact ? (*e->preview ? e->preview : "Open full document") : "Document unavailable";
+  /* A large authorized first piece is already bounded in the page. Show its
+   * opening paragraph as inert text, not an empty card or a parsed fragment
+   * with a potentially truncated link. Copy still requires the full reader. */
+  char lead[RF_TITLE_SIZE];
+  if (floor && compact && e->doc_state==RF_DOC_READY && !e->redacted && *e->text) {
+    const char *src=e->text;
+    size_t hashes=strspn(src,"#");
+    if (hashes && hashes<=6 && src[hashes]==' ') src+=hashes+1;
+    size_t len=SDL_min(sizeof lead-1,strcspn(src,"\r\n"));
+    while (len && ((unsigned char)src[len]&0xc0)==0x80) --len;
+    if (len) { memcpy(lead,src,len); lead[len]=0; fallback=lead; }
+  }
   if (!rf_md_literal(d,fallback,width)) return 0;
   d->incomplete=1;
   return 1;
@@ -261,7 +273,7 @@ static int document_revalidate(App *a)
         char key[RF_ID_SIZE];
         int n=snprintf(key,sizeof key,"%s/%s",r->source,r->selection);
         valid=group_view(p) && n>=0 && n<(int)sizeof key &&
-          rf_group_position(&a->store,p->thread,p->tier,key,p->newest)>=0;
+          rf_group_position(&a->store,&p->timeline,p->thread,key)>=0;
       }
     }
     if (valid && (r->state!=item.doc_state || strcmp(body,r->text) || item.parts[0] ||

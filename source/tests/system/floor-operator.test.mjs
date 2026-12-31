@@ -3,8 +3,62 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withBrowser, match } from './browser.mjs';
 import { floorSample } from './floor-sample.mjs';
+import { sampleCards, sampleStats } from './sample-cards.mjs';
 
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
+
+// @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
+test('89 agents: inspect the whole job and return to a ranked delegate without sending', {timeout:150000}, async()=>{
+  const sample=floorSample();
+  const {rows,requests}=sample('floor.sessionSnapshot').result;
+  const root=rows.find(r=>r.session.managed?.requestId==='request-demo-0' && r.session.managed.isRoot).session;
+  const members=new Map([[root.key,root]]);
+  for (let n=2;n<=89;n++) {
+    const key=n.toString(16).padStart(64,'0'), title=`review main for HELM ${n}`;
+    members.set(key,{...root,key,title,promptPreview:title,answerPreview:`Station ${n} ready`,
+      managed:{...root.managed,agentId:`agent-${String(n).padStart(3,'0')}`,kind:'worker',title,
+        parentKey:root.key,isRoot:false,depth:1,status:'complete'}});
+  }
+  const floor=(method,input)=>{
+    if (method==='floor.sessionSnapshot') return {result:{requests,rows:[...members.values()].map(session=>({session,revision:session.key}))}};
+    const s=members.get(input?.key);
+    if (method!=='floor.sessionOperation' || !s) return sample(method,input);
+    if (input.op==='statistics') {
+      const result=sampleStats(s,members);
+      for (const [i,a] of result.rollup.agents.entries()) Object.assign(a,{toolErrors:i,toolCalls:i+10,spanMs:5000});
+      Object.assign(result.rollup,{toolErrors:1});
+      for (const t of result.rollup.byTool) t.errors=Number(t.name==='bash');
+      return {result};
+    }
+    if (input.op==='detail') {
+      const result=sampleCards(s,new URLSearchParams(input.query));
+      if (s===root) result.delegations=[...members.values()].slice(1).map(c=>({title:c.title,id:c.managed.agentId,transcript:{key:c.key}}));
+      return {result};
+    }
+    return {status:403};
+  };
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.click('Hide Controls');
+    const folded=await d.label('Stats');
+    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'More'));
+    await d.click('Show Controls'); await d.click('4 Thinking');
+    await d.wait(s=>enabled(s,'4 Thinking') && f.events.some(e=>e.key===root.key && e.tier==='4'),'thinking loaded');
+    await d.click('Stats'); await d.click('Tools'); await d.click('Most Errors');
+    await d.label('bash'); await d.label('0');
+    await d.click('Agents'); await d.label(/^89 Agents/);
+    for (const sort of ['Tokens','Duration','Tool Calls','Timeline','Cost','Errors']) await d.click(sort);
+    await d.click('Review main for HELM 89');
+    const last=[...members.keys()].at(-1);
+    await d.wait(s=>!enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
+      f.events.some(e=>e.key===last && e.tier==='4'),'last agent in Thinking');
+    await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details');
+    await d.label('Total'); await d.click('Done'); await d.click('Agents'); await d.label(/^89 Agents/);
+    assert.deepEqual(f.events.filter(e=>e.op==='statistics').map(e=>e.key),[root.key,root.key]);
+    assert.ok(!f.events.some(e=>['steer','reply','prompt','cancel','wrap'].includes(e.op)));
+  },{floor});
+});
+// @relation(RF-SYST-HELM-009, scope=range_end)
 
 test('running root can steer but cannot reply; a historical tip is read-only', {timeout:60000}, async()=>{
   const sample=floorSample();
@@ -33,9 +87,9 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
     const history=await d.label('Details & filters');
     for (const label of ['Steer agent','Wrap up','Cancel goal','Write a reply']) assert.ok(!enabled(history,label),label);
     await d.click('Details & filters'); await d.click('Branches'); await d.click('Latest branch');
-    await d.label('Chat'); await d.click('Agents'); await d.click('Selected agent progress');
+    await d.label('2 Chat'); await d.click('Agents'); await d.click('Selected Agent Progress');
     await d.label('Objective'); await d.resize(1100,640); await d.label('Agent progress');
-    await d.click('Done'); await d.click('Stats'); await d.click('Usage details'); await d.label('Total');
+    await d.click('Done'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
   },{floor});
 });
 
@@ -48,7 +102,7 @@ test('Manage confirms bulk read; response details open from Stats', {timeout:450
     await d.click('Mark all read'); await d.click('Mark all read');
     await d.wait(()=>reads().length===1,'one confirmed read');
     assert.ok(!reads()[0].key);
-    await d.click('Fixture FLOOR'); await d.click('Stats'); await d.click('Responses');
+    await d.click('Fixture FLOOR'); await d.click('Stats'); await d.click('Usage'); await d.click('Responses');
     await d.label('Response 1 · line 1'); await d.label('Not recorded');
     assert.equal(reads().length,1);
   });

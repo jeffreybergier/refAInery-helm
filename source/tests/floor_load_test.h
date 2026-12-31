@@ -24,7 +24,7 @@ static int floor_trace(unsigned event, void *context, void *stmt, void *sql)
   ++work->statements;
   if (strstr(query,"FROM sessions ORDER BY modified DESC")) ++work->sessions;
   if (strstr(query,"LEFT JOIN entry_meta m ON m.module=e.module") &&
-      (strstr(query,"LIMIT ?4 OFFSET ?3") || strstr(query,"FROM page p JOIN entries"))) ++work->pages;
+      (strstr(query,"LIMIT ?4 OFFSET ?3") || strstr(query,"FROM page p CROSS JOIN entries"))) ++work->pages;
   if (strstr(query,"FROM documents WHERE module=") || strstr(query,"CROSS JOIN documents d")) {
     ++work->documents;
     if (work->redact_during_refill && strstr(query,"d.slot BETWEEN")) {
@@ -150,6 +150,7 @@ static void floor_scroll_profile(App *app, FloorWork *work, int profile, const c
     CHECK(restore_reading(app,&saved));
     printf("%s saved anchor lookup and prepare: %.3f ms\n",label,floor_elapsed(start));
   } else {
+    if (work->pages-pages>7) fprintf(stderr,"%s: %u pages, %d refills\n",label,work->pages-pages,refills);
     CHECK(work->pages-pages<=7); /* Sustained older scroll followed by reversal. */
     FloorWork before=*work;
     int slot=floor_doc_slot(pane,saved.id);

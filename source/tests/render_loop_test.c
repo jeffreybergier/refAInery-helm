@@ -1678,7 +1678,12 @@ int main(int argc, char **argv)
   CHECK(!strcmp(app->pane->thread, "root"));
   activate_control(app, ELEM_AGENTS);
   CHECK(app->pane->agent_count == 2);
+  activate_control(app,ELEM_SEARCH);
+  CHECK(editor_visible(app) && editor_input(app,"absent",6,0));
+  CHECK(app->pane->agent_count==1 && !box_for(app,ELEM_AGENT+1,&frame));
+  CHECK(editor_input(app,"002",3,0) && app->pane->agent_count==2);
   activate_control(app, ELEM_AGENT + 1);
+  CHECK(!editor_visible(app) && !app->pane->search_on);
   CHECK(!strcmp(app->pane->thread, "child") && app->pane->session_managed && !app->pane->can_cancel);
   activate_control(app, ELEM_AGENTS);
   activate_control(app, ELEM_AGENT);
@@ -1700,6 +1705,18 @@ int main(int argc, char **argv)
   activate_control(app,ELEM_F_DONE);
   activate_control(app,ELEM_TOOL0+3);
   app->pane->stats_ready=1;
+  CHECK(box_for(app,ELEM_STATS_TAB+3,&frame) && !box_for(app,ELEM_F_RESPONSES,&frame));
+  CHECK(!box_for(app,ELEM_COMBINED,&frame) && !box_for(app,ELEM_SINGLE,&frame));
+  activate_control(app,ELEM_STATS_TAB+2);
+  CHECK(box_for(app,ELEM_STATS_SORT,&frame) && !box_for(app,ELEM_F_TOTALS,&frame));
+  activate_control(app,ELEM_STATS_TAB+3);
+  CHECK(app->pane->stats_tab==3);
+  for (int sort=0;sort<6;sort++) {
+    CHECK(box_for(app,ELEM_STATS_SORT+sort,&frame));
+    activate_control(app,ELEM_STATS_SORT+sort);
+    CHECK(app->pane->agent_order==sort);
+  }
+  activate_control(app,ELEM_STATS_TAB+1);
   CHECK(box_for(app,ELEM_F_RESPONSES,&frame) && box_for(app,ELEM_F_TOTALS,&frame));
   activate_control(app,ELEM_F_TOTALS);
   CHECK(app->pane->panel.section==FLOOR_USAGE);
@@ -1716,16 +1733,72 @@ int main(int argc, char **argv)
   CHECK(rf_store_floor_card(&app->store,"child","a","answer","",2000,0) == SQLITE_OK);
   CHECK(rf_store_entry(&app->store,RF_FLOOR,"child","b",2,"Thinking","private tier") == SQLITE_OK);
   CHECK(rf_store_floor_card(&app->store,"child","b","thinking","",2500,0) == SQLITE_OK);
+  // @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_start, role=Test)
+  app->pane->tier = 2;
+  CHECK(app->pane->lead_only);
+  activate_control(app,ELEM_AGENTS);
+  activate_control(app,ELEM_ALL_AGENTS);
+  CHECK(!app->pane->lead_only);
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  CHECK(app->pane->count == 4);
+  CHECK(!strcmp(app->pane->win_entries[2].origin,"child"));
+  CHECK(reading_position(app,"child/a")==1);
+  CHECK(app->pane->timeline.bins[0]==1 && app->pane->timeline.bins[79]==2);
+  int writes=sqlite3_total_changes(app->store.db);
+  refresh_visible_detail(app);
+  CHECK(sqlite3_total_changes(app->store.db)==writes);
+  CHECK(rf_group_seek(&app->pane->timeline,1500)==1 && rf_group_seek(&app->pane->timeline,3000)==2);
+  char displayed[RF_TITLE_SIZE];
+  floor_task_title(displayed,"review main and iOS for refAInery on HELM");
+  CHECK(!strcmp(displayed,"Review main and iOS for refAInery on HELM"));
+  RFEntry sender={.actor="agent",.author="Operator steering",.card="steering"};
+  CHECK(!floor_mine(&sender));
+  strcpy(sender.actor,"harness");
+  CHECK(floor_mine(&sender));
+  for (int theme=0;theme<2;theme++) {
+    const RFTheme *saved_theme=app->theme;
+    app->theme=theme ? &rf_cleanroom : &rf_after_hours;
+    int saved=app->width;
+    const int sizes[]={320,360,375,440};
+    for (int j=0;j<4;j++) {
+      app->width=sizes[j];
+      CHECK(box_for(app,ELEM_TIMELINE,&frame) && frame.w>160);
+      int top=detail_top(app);
+      int animate=app->animate_feedback;
+      app->animate_feedback=1;
+      floor_travel(app,13);
+      CHECK(!app->pane->folded);
+      floor_travel(app,2);
+      CHECK(app->pane->folded && app->pane->fold_moving);
+      floor_fold_tick(app,app->pane->fold_start+40);
+      CHECK(!box_for(app,ELEM_AGENTS,&frame) && box_for(app,ELEM_TIER1,&frame));
+      CHECK(box_for(app,ELEM_TOOL0+3,&frame) && frame.x+frame.w<=app->width);
+      floor_fold_tick(app,SDL_GetTicks()+200);
+      CHECK(detail_top(app)<top && !box_for(app,ELEM_TIER1,&frame));
+      app->animate_feedback=0;
+      floor_travel(app,-15);
+      CHECK(!app->pane->folded && !app->pane->fold_moving && detail_top(app)==top);
+      app->animate_feedback=animate;
+    }
+    app->width=saved; app->theme=saved_theme;
+  }
   app->pane->tier = 3;
   refresh_visible_detail(app);
   prepare_rows(app);
   CHECK(app->pane->count == 4);
+  // @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_end)
   activate_control(app,ELEM_ROWS+1);
   CHECK(app->pane->reader.text && !strcmp(app->pane->reader.text,"child response"));
   activate_control(app,ELEM_CLOSE_TEXT);
   app->pane->tier = 4;
   refresh_visible_detail(app);
   CHECK(app->pane->count == 5);
+  prepare_rows(app);
+  int hidden=floor_doc_slot(app->pane,"child/b");
+  CHECK(hidden>=0 && !strstr(app->pane->win_entries[hidden].text,"private tier"));
+  activate_control(app,ELEM_ROWS+2);
+  CHECK(!app->pane->reader.text);
   app->pane->tier = 2;
   refresh_visible_detail(app);
   prepare_rows(app);

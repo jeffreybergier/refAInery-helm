@@ -1,0 +1,139 @@
+#ifndef RF_FLOOR_TIMELINE_H
+#define RF_FLOOR_TIMELINE_H
+/* Only display copies of assignments change. Match the prototype's ASCII
+ * word boundaries; preserve identifiers, mixed case and the branch main. */
+static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw)
+{
+  const char *const small[]={"a","an","and","as","at","but","by","for","in","of","on","or","the","to","with"};
+  snprintf(out,RF_TITLE_SIZE,"%s",raw);
+  for (char *p=out;*p;) {
+    char *begin=p;
+    while ((*p>='A' && *p<='Z') || (*p>='a' && *p<='z') || (*p>='0' && *p<='9') || *p=='_') ++p;
+    if (begin==p) { ++p; continue; }
+    size_t length=(size_t)(p-begin);
+    if (strspn(begin,"abcdefghijklmnopqrstuvwxyz")!=length || (length==4 && !strncmp(begin,"main",4))) continue;
+    int minor=0;
+    if (begin!=out && *p) for (size_t i=0;i<SDL_arraysize(small);i++)
+      if (strlen(small[i])==length && !strncmp(begin,small[i],length)) { minor=1; break; }
+    if (!minor) *begin=(char)(*begin-'a'+'A');
+  }
+}
+
+// @relation(RF-SW-HELM-023, scope=range_start, role=Implementation)
+static SDL_Rect timeline_box(const App *a)
+{ return (SDL_Rect){42,detail_top(a)-48,a->width-108,46}; }
+
+static void floor_fold_tick(App *a,Uint32 now)
+{
+  Pane *p=a->pane;
+  if (!p->fold_moving) return;
+  double t=SDL_min(1.,(now-p->fold_start)/170.);
+  int target=p->folded ? FLOOR_OPTIONS : 0;
+  p->fold_offset=target+(int)round((p->fold_from-target)*(1-t)*(1-t));
+  p->fold_moving=t<1;
+  a->dirty=1;
+}
+
+static void floor_fold(App *a,int hide)
+{
+  Pane *p=a->pane;
+  p->fold_travel=0;
+  if (p->folded==hide) return;
+  p->folded=hide; p->fold_from=p->fold_offset;
+  p->fold_moving=1; p->fold_start=SDL_GetTicks();
+  if (!a->animate_feedback) floor_fold_tick(a,p->fold_start+170);
+  a->dirty=1;
+}
+
+static void floor_travel(App *a,int delta)
+{
+  Pane *p=a->pane;
+  if (!floor_controls(a) || p->scrubbing || !delta) return;
+  if ((delta>0)!=(p->fold_travel>0)) p->fold_travel=0;
+  p->fold_travel+=delta;
+  if (abs(p->fold_travel)>=14) floor_fold(a,delta>0);
+}
+
+static void floor_seek(App *a,int x)
+{
+  Pane *p=a->pane;
+  SDL_Rect b=timeline_box(a);
+  RFFloorTimeline *r=&p->timeline;
+  if (!r->peak || b.w<2) return;
+  double fraction=SDL_max(0.,SDL_min(1.,(x-b.x)/(double)(b.w-1)));
+  long row=rf_group_seek(r,r->start+(int64_t)((r->end-r->start)*fraction));
+  if (row>=0 && row<r->count) {
+    RowCtx ctx={.app=a};
+    RFListModel model=make_model(&ctx);
+    rf_list_scroll_to(&p->lv,&model,area_height(a),rf_list_y(&p->lv,row,CHAT_ESTIMATE));
+    a->dirty=1;
+  }
+}
+
+static void floor_timeline(App *a,RFControls *pass)
+{
+  static const char *const tiers[]={"1 Goal","2 Chat","3 Activity","4 Thinking"};
+  Pane *p=a->pane;
+  int w=a->width,dx=pass->dx,top=NAV_BAR_H-p->fold_offset;
+  const RFTheme *theme=a->theme;
+  SDL_Rect box=timeline_box(a);
+  if (pass->paint && top>=NAV_BAR_H-4) {
+    char title[RF_TITLE_SIZE];
+    floor_task_title(title,p->title);
+    rf_label(&a->ui,title,dx+10,top+2,w-20,1,RF_DETAIL_TITLE);
+  }
+  int y=top+24;
+  if (y>=NAV_BAR_H) {
+    const char *number=!strncmp(p->agent_id,"agent-",6) ? p->agent_id+6 : p->agent_id;
+    char participant[2*RF_SMALL_SIZE+8];
+    snprintf(participant,sizeof participant,"%s %s",*p->participant ? p->participant : "Agent",number);
+    const char *who=p->access.tip ? "Pinned" : p->lead_only ? participant : "All Agents";
+    if (pass->paint) rf_label(&a->ui,who,dx+10,y+7,w-156,1,RF_DETAIL);
+    rf_control(pass,(RFControl){.id=ELEM_AGENTS,.frame={w-144,y,74,34},.title="Agents",.style=RF_COMPACT});
+    rf_control(pass,(RFControl){.id=ELEM_MORE,.frame={w-66,y,60,34},.title="More",.style=RF_COMPACT});
+  }
+  y+=36;
+  if (y>=NAV_BAR_H) for (int i=0;i<4;i++) {
+    SDL_Rect b={4+i*(w-8)/4,y,(w-8)/4-1,36};
+    int active=p->tier==i+1;
+    RFState state=rf_control(pass,(RFControl){.id=ELEM_TIER1+i,.frame=b,.title=tiers[i],
+      .style=RF_CUSTOM,.selected=active,.disabled=p->tier_pending!=0});
+    if (pass->paint) {
+      b.x+=dx;
+      rf_round_fill(&a->ui,b,state==RF_STATE_NORMAL ? theme->dark : theme->plate,6,0);
+      rf_center_label(&a->ui,b,p->tier_pending==i+1 ? "Loading…" : tiers[i],w<360 ? 12 : 13,active ? theme->brass : theme->ink);
+    }
+  }
+  rf_control(pass,(RFControl){.id=ELEM_FOLD,.frame={2,box.y,38,44},.style=RF_CUSTOM,
+    .title=p->folded ? "Show Controls" : "Hide Controls"});
+  rf_control(pass,(RFControl){.id=ELEM_TIMELINE,.frame=box,.title="Timeline",.style=RF_CUSTOM});
+  rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={w-62,box.y+3,58,38},.title="Stats",.style=RF_COMPACT});
+  if (!pass->paint) return;
+  rf_center_label(&a->ui,(SDL_Rect){dx+2,box.y,38,44},p->folded ? "+" : "−",20,theme->brass);
+  box.x+=dx;
+  const RFFloorTimeline *r=&p->timeline;
+  int row=rf_list_index(&p->lv,(int)p->lv.pos,CHAT_ESTIMATE);
+  long slot=p->count-1-row-p->win_first;
+  int64_t stamp=slot>=0 && slot<p->win_n ? p->win_entries[slot].occurred_ms : 0;
+  int marker=stamp && r->start ? (int)(RF_TIME_BINS*((double)stamp-r->start)/((double)r->end-r->start+1)) : -1;
+  char label[128],begin[12]="",end[24]="";
+  if (r->peak) {
+    struct tm left=chat_time(r->start),right=chat_time(r->end);
+    strftime(begin,sizeof begin,"%H:%M",&left);
+    strftime(end,sizeof end,"%H:%M %Z",&right);
+  }
+  snprintf(label,sizeof label,"%s%s%s  ·  %ld%s",begin,r->peak ? "–" : "",end,r->count,r->pending ? " · Partial" : "");
+  if (p->can_queue && (p->writing || *p->draft || p->steer))
+    snprintf(label,sizeof label,"%s · %s",p->steer ? "Steer" : "Reply To",*p->agent_id ? p->agent_id : "This Session");
+  else if (p->folded && p->tier>=1 && p->tier<=4)
+    snprintf(label,sizeof label,"%s · %s · %ld%s",p->lead_only ? p->agent_id : "All Agents",tiers[p->tier-1],r->count,r->pending ? " · Partial" : "");
+  rf_center_label(&a->ui,(SDL_Rect){box.x,box.y,box.w,17},label,11,theme->dim);
+  for (int i=0;i<RF_TIME_BINS;i++) {
+    int x=box.x+i*box.w/RF_TIME_BINS;
+    int h=i==marker ? 26 : r->bins[i] ? 2+(int)(21*sqrt((double)r->bins[i]/r->peak)) : 1;
+    int width=box.x+(i+1)*box.w/RF_TIME_BINS-x-1;
+    rf_fill(a->renderer,(SDL_Rect){x,box.y+44-h,SDL_max(1,width),h},i==marker ? theme->brass : i<marker ? theme->signal : theme->dim);
+  }
+}
+// @relation(RF-SW-HELM-023, scope=range_end)
+#endif

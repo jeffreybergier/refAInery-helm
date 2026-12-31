@@ -480,10 +480,60 @@ int main(void)
   assert(rf_noc_dashboard(&db, KEY, &stats));
   assert(stats.combined && stats.scope[1].records == 55 && stats.scope[0].activity[0].calls == 4);
   assert(stats.scope[0].tokens[0] == 210 && stats.scope[0].partial[0] && stats.scope[0].cost < 0);
+  // @relation(RF-SWT-HELM-014, scope=range_start, role=Test)
+  assert(sqlite3_exec(db.db,"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<89) "
+    "UPDATE noc_statistics SET body=(SELECT json_object('rollup',json_object("
+    "'agents',json_group_array(json_object('id',printf('agent-%03d',i),'toolCalls',i,'toolErrors',i%2,'spanMs',i*1000)),"
+    "'activity',json_object('delegations',json_group_array(json_object('title','Assignment','startMs',i))),"
+    "'byTool',json_group_array(json_object('name',printf('tool-%d',i),'calls',i,'errors',0)),"
+    "'baseline',json_object('value',0.0,'priced',9,'totalRecords',11))) FROM n)",NULL,NULL,NULL)==SQLITE_OK);
+  RFStatistics large;
+  assert(rf_noc_dashboard(&db,KEY,&large));
+  assert(large.agents==89 && large.scope[1].spans==89 && large.scope[1].tools==89);
+  assert(large.agent[88].errors==1 && large.agent[88].duration==89000 && large.agent[88].cost<0);
+  assert(large.scope[1].tool[88].errors==0 && large.scope[1].tool[88].calls==89);
+  assert(large.scope[1].baseline==0 && large.scope[1].priced==9 && large.scope[1].prices==11);
+  rf_statistics_clear(&large);
+  assert(!sqlite3_exec(db.db,"UPDATE noc_statistics SET body='{\"rollup\":{\"agents\":[{\"id\":\"agent-089\",\"toolCalls\":5300000000}],"
+    "\"byTool\":[{\"name\":\"read\",\"calls\":5300000000},{\"name\":\"edit\",\"calls\":1.25}]}}'",NULL,NULL,NULL));
+  assert(rf_noc_dashboard(&db,KEY,&large));
+  assert(large.agent[0].badge==89 && large.agent[0].calls==5300000000LL);
+  assert(large.scope[1].tool[0].calls==5300000000LL && large.scope[1].tool[0].errors<0);
+  assert(large.scope[1].tool[1].calls<0);
+  rf_statistics_clear(&large);
+  rf_statistics_clear(&stats);
+  // @relation(RF-SWT-HELM-014, scope=range_end)
   assert(rf_noc_tier(&db, KEY) == 2);
   assert(rf_noc_change_tier(&noc, &db, KEY, 4));
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 1);
   assert(count("SELECT count(*) FROM entries WHERE card='thinking' AND occurred_ms=1767225600123") == 1);
+  assert(!sqlite3_exec(db.db,"INSERT OR REPLACE INTO sessions(key,m_request,m_run,is_root,modified,title) VALUES"
+    "('" KEY "','job','run',1,1,'Lead'),('member','job','run',0,1,'Member'),('old','job','other',0,1,'Old');"
+    "INSERT OR REPLACE INTO noc_history_jobs(module,id,stamp,due) VALUES(2,'member',1,-1),(2,'old',1,-1);"
+    "INSERT OR REPLACE INTO floor_lines(owner,section,n,title,detail,action,value,target) VALUES"
+    "('" KEY "',9,1,'Member','',1,0,'member')",NULL,NULL,NULL));
+  assert(rf_noc_schedule_group(&db,KEY));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='member' AND due=0")==1);
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='old' AND due=-1")==1);
+  assert(!sqlite3_exec(db.db,"UPDATE noc_history_jobs SET due=-1 WHERE id='member';"
+    "INSERT INTO noc_transcripts VALUES('member','same-tier',0,4);"
+    "INSERT INTO floor_view VALUES('member',0,1,1,0,0)",NULL,NULL,NULL));
+  assert(rf_noc_schedule_group(&db,KEY));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='member' AND due=0")==1);
+  /* A child's cached links cannot authorize work after its parent left
+   * the current branch. Relinking the parent should wake the subtree. */
+  assert(!sqlite3_exec(db.db,"INSERT INTO sessions(key,m_request,m_run,m_parent,is_root,modified,title) "
+    "VALUES('nested','job','run','member',0,1,'Nested');"
+    "INSERT INTO noc_history_jobs(module,id,stamp,due) VALUES(2,'nested',1,-1);"
+    "INSERT INTO floor_lines VALUES('member',9,1,'Nested','',1,0,'nested');"
+    "DELETE FROM floor_lines WHERE target='member'",NULL,NULL,NULL));
+  assert(rf_noc_schedule_group(&db,KEY));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='nested' AND due=-1")==1);
+  assert(!sqlite3_exec(db.db,"INSERT INTO floor_lines VALUES('" KEY "',9,1,'Member','',1,0,'member')",NULL,NULL,NULL));
+  assert(rf_noc_schedule_group(&db,KEY));
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='nested' AND due=0")==1);
+  assert(!sqlite3_exec(db.db,"DELETE FROM floor_view WHERE id='member'; DELETE FROM noc_transcripts WHERE id='member';"
+    "DELETE FROM noc_history_jobs WHERE id IN ('old','member','nested');DELETE FROM sessions WHERE m_request='job'",NULL,NULL,NULL));
   assert(!rf_noc_change_tier(&noc, &db, KEY, 3));
   assert(rf_noc_tier(&db, KEY) == 4 && rf_noc_refresh_head(&noc, &db, RF_FLOOR, KEY));
   calls = prior_calls;

@@ -927,7 +927,12 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       char kind[24] = "", context[RF_TITLE_SIZE] = "";
       (void)utf8_copy(kind, sizeof kind, str(item, "kind"));
       (void)utf8_copy(context, sizeof context, str(item, "context"));
-      ok = floor_card_info(db,thread,id,item,document) &&
+      const char *ref=str_or(item,!strcmp(kind,"report") ? "returnedBy" : "delegationId");
+      const char *actor=str_or(item,"actor"),*part=str_or(item,"partKey");
+      ok = strlen(actor)<12 && strlen(ref)<RF_SMALL_SIZE && strlen(part)<48 &&
+           mail_sql(db,"UPDATE entries SET actor=%Q,agent_ref=%Q,source_part=%Q WHERE module=2 AND thread=%Q AND id=%Q "
+             "AND (actor!=%Q OR agent_ref!=%Q OR source_part!=%Q)",actor,ref,part,thread,id,actor,ref,part) &&
+           floor_card_info(db,thread,id,item,document) &&
            rf_store_floor_card(db, thread, id, kind, context, rf_iso_ms(str(item, "timestamp")),
                                cJSON_IsTrue(get(item, "failed"))) == SQLITE_OK;
     }
@@ -1532,7 +1537,17 @@ int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continua
 
 // @relation(RF-SW-HELM-018, scope=range_end)
 
+/* Wake only the current branch's linked transcripts. Do not restart failed
+ * jobs in backoff or use another run's participant as a fetch target. */
+int rf_noc_schedule_group(RFStore *db,const char *root)
+{
+  return rf_group_schedule(db,root)==SQLITE_OK;
+}
+
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change)
+{ return rf_noc_backfill_selected(noc,db,now,change,""); }
+
+int rf_noc_backfill_selected(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change,const char *root)
 {
   *change = (RFHistoryChange){0};
   HistoryJob job = { .now = now };
@@ -1554,7 +1569,22 @@ int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange 
     utf8_copy(job.head, sizeof job.head, (const char *)sqlite3_column_text(q, 4)) &&
     utf8_copy(job.newest, sizeof job.newest, (const char *)sqlite3_column_text(q, 5));
   sqlite3_finalize(q);
-  if (!valid || !history(noc, db, module, id, &job, 1, 0, NULL)) (void)checkpoint(db, &job, 1);
+  int requested=0;
+  RFFloorAccess view={0};
+  if (valid && module==RF_FLOOR && *root && strcmp(id,root) && rf_group_contains(db,root,id)) {
+    int tier=rf_noc_tier(db,root);
+    RFFloorAccess group=rf_floor_access(db,root);
+    view=rf_floor_access(db,id);
+    if (!group.tip && !view.tip && (tier!=rf_noc_tier(db,id) ||
+        group.hide_errors!=view.hide_errors || group.usage!=view.usage)) {
+      /* Copy only display filters, never the lead's action authority. */
+      requested=tier;
+      view.hide_errors=group.hide_errors;
+      view.usage=group.usage;
+    }
+  }
+  if (!valid || !history_view(noc,db,module,id,&job,1,requested,NULL,requested ? &view : NULL))
+    (void)checkpoint(db,&job,1);
   else {
     change->module = module;
     change->more = job.more;

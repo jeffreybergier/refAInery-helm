@@ -36,9 +36,37 @@ static void load_agents(App *app)
   }
 }
 
-static void select_agent(App *app, int n, int show_stats)
+static void filter_agents(Pane *p)
+{
+  p->agent_first=0;
+  p->presentation.touch=(RFTouch){0};
+  if (!p->agent_count) return;
+  p->agent_count=1;
+  for (size_t i=(size_t)p->agent_begin;i<p->smodel.children_count;i++) {
+    const RFUnitChild *c=p->smodel.children+i;
+    if (c->unit!=p->agent_root) continue;
+    if (!rf_session_contains(c->participant,p->search) && !rf_session_contains(c->agent,p->search) &&
+        !rf_session_contains(c->title,p->search)) continue;
+    p->smodel.children[p->agent_begin+p->agent_count-1].roster_index=(int)i-p->agent_begin+1;
+    ++p->agent_count;
+  }
+}
+
+static void stop_agent_search(App *app)
+{
+  Pane *p=app->pane;
+  if (p->agents_open && p->search_on) {
+    if (app->text_pane==p) stop_text(app);
+    p->search_on=0;
+    p->search[0]=0;
+    filter_agents(p);
+  }
+}
+
+static void select_agent(App *app, int n, int lead_only)
 {
   Pane *p = app->pane;
+  stop_agent_search(app);
   if (n<0 || n>=p->agent_count) return;
   RFUnit unit = p->smodel.units[p->agent_root];
   if (n) {
@@ -49,6 +77,7 @@ static void select_agent(App *app, int n, int show_stats)
     snprintf(unit.agent,sizeof unit.agent,"%s",child->agent);
     unit.has_request = 0; /* Root-only actions do not follow the selection. */
   }
+  int tier=p->tier;
   p->agents_open = 0;
   rf_session_clear(&p->smodel);
   if (strcmp(p->thread,unit.session_key)) {
@@ -62,32 +91,74 @@ static void select_agent(App *app, int n, int show_stats)
     if (unit.has_request) snprintf(p->request_id,sizeof p->request_id,"%s",unit.key);
     p->session_detail = 1;
     p->session_managed = unit.managed;
+    p->lead_only=lead_only;
     open_detail(app);
+#ifdef RF_NOC_CLIENT
+    if (app->noc && tier>=1 && tier<=4 && p->tier!=tier) {
+      char value[]={(char)('0'+tier),0};
+      if (rf_noc_worker_action(app->noc,"tier",p->thread,value)) p->tier_pending=tier;
+    }
+#else
+    (void)tier;
+#endif
+  } else if (p->lead_only!=lead_only) {
+    p->lead_only=lead_only;
+    refresh_visible_detail(app);
   }
-  if (show_stats) activate_control(app,ELEM_TOOL0+3);
+}
+
+static int floor_badge_select(App *a,int row,int x,int y)
+{
+  Pane *p=a->pane;
+  long k=p->count-row-1-p->win_first;
+  int i=row-(int)p->lv.first;
+  if (k<0 || k>=p->win_n || i<0 || i>=p->lv.measured) return 0;
+  const RFEntry *e=p->win_entries+k;
+  int top=list_top(a)+rf_list_y(&p->lv,row,CHAT_ESTIMATE)-(int)p->lv.pos;
+  SDL_Rect bubble=chat_bubble(&p->lv,i,floor_mine(e),a->width,top);
+  SDL_Rect badge=floor_badge(bubble,floor_mine(e));
+  SDL_Point point={x,y};
+  if (!SDL_PointInRect(&point,&badge) && (!p->lv.name[i] || y<bubble.y || y>bubble.y+23 || x<bubble.x || x>=bubble.x+bubble.w)) return 0;
+  if (!*e->agent_ref || !strcmp(e->actor,"user")) return 0;
+  p->tap.serial=0;
+  load_agents(a);
+  for (int n=0;n<p->agent_count;n++) {
+    const char *id=n ? p->smodel.children[p->agent_begin+n-1].agent : p->smodel.units[p->agent_root].agent;
+    if (!strcmp(id,e->agent_ref)) { select_agent(a,n,1); return 1; }
+  }
+  rf_session_clear(&p->smodel);
+  return 0;
 }
 
 static void dashboard_action(App *app, int id)
 {
   Pane *p = app->pane;
   app->dirty = 1;
-  if (id == ELEM_STATCLOSE) p->stats_open = 0;
-  else if (id == ELEM_SINGLE || id == ELEM_COMBINED) {
-    p->stats_scope = id == ELEM_COMBINED && p->stats.combined;
-    p->bucket = p->span = -1;
-    p->stats_scroll = 0;
-  } else if (id>=ELEM_BUCKET && id<ELEM_BUCKET+RF_BUCKETS)
+  if (id==ELEM_STATCLOSE) {
+    p->stats_open=p->stats_loading=0;
+  } else if (id>=ELEM_STATS_TAB && id<ELEM_STATS_TAB+4) {
+    p->stats_tab=id-ELEM_STATS_TAB;
+    p->stats_scroll=0;
+    p->presentation.touch=(RFTouch){0};
+  } else if (id>=ELEM_STATS_SORT && id<ELEM_STATS_SORT+6) {
+    if (p->stats_tab==3) p->agent_order=id-ELEM_STATS_SORT;
+    else p->tool_order=id-ELEM_STATS_SORT;
+    stats_sort(p);
+    p->stats_scroll=0;
+  } else if (id==ELEM_COVERAGE) p->stats_coverage=!p->stats_coverage;
+  else if (id>=ELEM_BUCKET && id<ELEM_BUCKET+RF_BUCKETS)
     p->bucket = p->bucket == id-ELEM_BUCKET ? -1 : id-ELEM_BUCKET;
-  else if (id>=ELEM_SPAN && id<ELEM_SPAN+RF_SPANS)
-    p->span = p->span == id-ELEM_SPAN ? -1 : id-ELEM_SPAN;
-  else if (id>=ELEM_MEMBER && id<ELEM_MEMBER+p->stats.agents) {
-    const char *key = p->stats.agent[id-ELEM_MEMBER].key;
+  else if (id>=ELEM_ROWS && p->stats_tab==0) p->span=p->span==id-ELEM_ROWS ? -1 : id-ELEM_ROWS;
+  else if (id>=ELEM_ROWS && p->stats_tab==1) p->stats_model=p->stats_model==id-ELEM_ROWS ? -1 : id-ELEM_ROWS;
+  else if (p->stats_tab==3 && id>=ELEM_ROWS && id<ELEM_ROWS+p->stats.agents) {
+    const char *key = p->stats.agent[id-ELEM_ROWS].key;
+    if (!*key) return;
     load_agents(app);
     for (int i=0;i<p->agent_count;++i) {
       const char *target = i ? p->smodel.children[p->agent_begin+i-1].key : p->smodel.units[p->agent_root].session_key;
       if (strcmp(key,target)) continue;
-      if (!strcmp(key,p->thread)) { p->stats_scope = p->stats_scroll = 0; rf_session_clear(&p->smodel); }
-      else { p->stats_open = 0; select_agent(app,i,1); }
+      p->stats_open=0;
+      select_agent(app,i,1);
       return;
     }
     rf_session_clear(&p->smodel);

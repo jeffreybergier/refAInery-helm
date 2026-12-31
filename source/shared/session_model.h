@@ -36,7 +36,9 @@ typedef struct {
   char key[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   int depth;
+  int roster_index; /* Visible slot -> unfiltered member in this roster. */
 } RFUnitChild;
+int rf_session_contains(const char *text,const char *query);
 
 typedef struct {
   RFUnit *units;

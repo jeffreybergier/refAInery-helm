@@ -23,7 +23,8 @@ static void floor_reload(App *app)
   Pane *p=app->pane;
   RFFloorPanel *panel=&p->panel;
   const char *owner=*p->card_owner ? p->card_owner : panel->section==FLOOR_CONFIG ? "" :
-    panel->section==FLOOR_LIVE ? p->request_id : p->thread;
+    panel->section==FLOOR_LIVE ? p->request_id :
+    p->stats_open && *p->stats_key && (panel->section==FLOOR_COMBINED || panel->section==FLOOR_USAGE) ? p->stats_key : p->thread;
   rf_floor_lines(&app->store,owner,panel);
   int end=SDL_max(0,panel->total-floor_capacity(app));
   if (panel->first>end) { panel->first=end; rf_floor_lines(&app->store,owner,panel); }

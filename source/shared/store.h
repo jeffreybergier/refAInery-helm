@@ -82,6 +82,7 @@ typedef struct {
   int64_t occurred_ms; /* FLOOR chronology is still keyed by line and ordinal. */
   char card[24], context[RF_TITLE_SIZE];
   char origin[RF_SMALL_SIZE], speaker[2*RF_SMALL_SIZE+4];
+  char actor[12], agent_ref[RF_SMALL_SIZE], part[48];
   int failed;
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
@@ -239,9 +240,22 @@ int rf_store_entry(RFStore *store, RFModule module, const char *thread,
 int rf_store_thread_count(RFStore *store, RFModule module, long *count);
 int rf_store_room(RFStore *store,const char *id,RFThread *room);
 int rf_group_contains(RFStore *store, const char *thread, const char *child);
-int rf_group_count(RFStore *store, const char *thread, int tier, long *out);
-long rf_group_position(RFStore *store, const char *thread, int tier, const char *id, int newest);
-int rf_group_window(RFStore *store, const char *thread, int tier, int newest,
+int rf_group_schedule(RFStore *store,const char *root);
+enum { RF_TIME_BINS=80 };
+typedef struct { int64_t stamp,rowid; } RFEventRef;
+typedef struct {
+  RFEventRef *keys;
+  long dated_start,dated_end;
+  int newest;
+  int64_t start,end;
+  int bins[RF_TIME_BINS], peak, pending;
+  long count;
+} RFFloorTimeline;
+int rf_group_index(RFStore *,const char *thread,int tier,int all,int newest,RFFloorTimeline *);
+long rf_group_seek(const RFFloorTimeline *,int64_t stamp);
+long rf_group_part(RFStore *,const RFFloorTimeline *,const char *owner,int64_t line,const char *part);
+long rf_group_position(RFStore *,const RFFloorTimeline *,const char *thread,const char *id);
+int rf_group_window(RFStore *,const RFFloorTimeline *,const char *thread,
                     long offset, RFEntry *rows, size_t limit, size_t *count);
 int rf_store_entry_count(RFStore *store, RFModule module, const char *thread,
                          long *count);

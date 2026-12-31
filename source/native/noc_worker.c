@@ -401,7 +401,11 @@ static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistor
    * after the page returns; rollback may cause harmless revalidation. */
   int retired = 0;
   sqlite3_update_hook(db->db, backfill_asset_change, &retired);
-  int backlog = rf_noc_backfill(noc, db, (int64_t)time(NULL), change);
+  char root[RF_ID_SIZE];
+  SDL_LockMutex(w->lock);
+  snprintf(root,sizeof root,"%s",w->module==RF_FLOOR ? w->selected : "");
+  SDL_UnlockMutex(w->lock);
+  int backlog = rf_noc_backfill_selected(noc,db,(int64_t)time(NULL),change,root);
   sqlite3_update_hook(db->db, NULL, NULL);
   /* Recheck selection after I/O. Only a committed page starts the public
    * backfill indicator, and an empty work queue clears it. */
@@ -414,7 +418,7 @@ static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistor
   snprintf(current,sizeof current,"%s",w->selected);
   SDL_UnlockMutex(w->lock);
   if (relevant && (!strcmp(change->id,current) || (change->module == RF_FLOOR &&
-      rf_noc_tier(db,current) >= 3 && rf_group_contains(db,current,change->id)))) publish_revision(w);
+      rf_group_contains(db,current,change->id)))) publish_revision(w);
   else {
     if (retired) SDL_AtomicIncRef(&w->photo_revision);
     if (activity_changed || retired) wake_ui(w);
@@ -500,6 +504,7 @@ static int work(void *opaque)
       int job=module==RF_FLOOR && !strncmp(selected,"request-",8);
       int result = job ? RF_CURRENT : rf_noc_poll(&noc,&db,module,selected);
       if (module==RF_FLOOR && !SDL_AtomicGet(&w->stop)) {
+        if (!job && result==RF_CURRENT) (void)rf_noc_schedule_group(&db,selected);
         int live=rf_floor_live(&noc,&db,selected);
         if (job && !live) result=RF_STALE;
       }
@@ -571,11 +576,13 @@ static int work(void *opaque)
         int tip,hide,usage;
         int ok=sscanf(body,"%d:%d:%d",&tip,&hide,&usage)==3 && rf_floor_view(&noc,&db,path,tip,hide,usage);
         snprintf(report->session,sizeof report->session,"%s",path);
+        if (ok) (void)rf_noc_schedule_group(&db,path);
         snprintf(result,sizeof result,"%s",ok ? "TIER UPDATED" : "TIER FAILED");
         projection_changed=ok;
       } else if (!strcmp(kind, "tier")) {
         snprintf(report->session, sizeof report->session, "%s", path);
         int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
+        if (ok) (void)rf_noc_schedule_group(&db,path);
         snprintf(result, sizeof result, "%s", ok ? "TIER UPDATED" : "TIER FAILED");
         if (ok) publish_revision(w);
       } else if (!strcmp(kind, "statistics")) {
@@ -616,7 +623,9 @@ static int work(void *opaque)
       }
       SDL_LockMutex(w->lock);
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
+      rf_statistics_clear(&w->report.stats);
       w->report = *report;
+      report->stats=(RFStatistics){0};
       w->a_running = 0;
       SDL_UnlockMutex(w->lock);
       if (projection_changed) publish_revision(w);
@@ -866,6 +875,7 @@ int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size, RFNocReport *r
   if (w->outcome[0]) {
     (void)snprintf(out, size, "%s", w->outcome);
     *report = w->report;
+    w->report.stats=(RFStatistics){0};
     w->mail_job=NULL;
     w->outcome[0] = '\0';
     has = 1;
@@ -1019,6 +1029,7 @@ void rf_noc_worker_close(RFNocWorker *w)
   SDL_DestroySemaphore(w->startup_wake);
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);
+  rf_statistics_clear(&w->report.stats);
   free(w->mail_job);
   free(w);
 }

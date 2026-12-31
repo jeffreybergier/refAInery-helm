@@ -54,7 +54,7 @@ static void floor_link(App *app,const char *key)
     const char *session=i ? p->smodel.children[p->agent_begin+i-1].key : p->smodel.units[p->agent_root].session_key;
     if (strcmp(key,session)) continue;
     floor_close(app);
-    select_agent(app,i,0);
+    select_agent(app,i,1);
     return;
   }
   rf_session_clear(&p->smodel);
@@ -77,6 +77,7 @@ static int floor_action(App *app,int id)
     floor_close(app);
   } else if (id==ELEM_F_DETAILS) floor_open(app,p->request_only ? FLOOR_LIVE : FLOOR_INFO,0);
   else if (id==ELEM_F_AGENT) {
+    stop_agent_search(app);
     p->agents_open=0;
     rf_session_clear(&p->smodel);
     floor_open(app,FLOOR_RUN,0);

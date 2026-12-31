@@ -318,7 +318,8 @@ static int modal_controls(App *app, RFControls *pass)
       int shift=p->presentation.touch.shift;
       frame.y=NAV_BAR_H-shift; frame.h-=NAV_BAR_H+6;
       int loaded=chat_image(app,p->thread,p->photo,-1,frame);
-      if (loaded<=0) rf_label(&app->ui,loaded ? "Image unavailable" : "Loading image…",24,app->height/2-shift,260,1,RF_NOTE);
+      if (!loaded) chat_image_loading(app,frame);
+      else if (loaded<0) rf_label(&app->ui,"Image unavailable",24,app->height/2-shift,260,1,RF_NOTE);
       body_end(app,pass);
     }
   } else if (p->list_menu || p->tier_open) {

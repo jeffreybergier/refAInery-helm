@@ -1,6 +1,6 @@
 /* Font Awesome 7 Free Solid, copyright 2026 Fonticons, Inc.
- * U+F252 hourglass-half, extracted with stbtt_GetCodepointShape.
- * See LICENSE-Font-Awesome.txt. */
+ * Glyph outline extracted with stbtt_GetCodepointShape.
+ * See LICENSE-Font-Awesome.txt. U+F252 hourglass-half. */
 static stbtt_vertex fa_hourglass_half[] = {
   {32,448,0,0,0,0,STBTT_vmove,0},
   {0,416,14,448,0,434,STBTT_vcubic,0},

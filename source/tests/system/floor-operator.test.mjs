@@ -8,6 +8,48 @@ import { sampleCards, sampleStats } from './sample-cards.mjs';
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
 
 // @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
+test('FLOOR keeps the tier labels while the loading toast is visible', async()=>{
+  const sample=floorSample(), gate=Promise.withResolvers();
+  const floor=async(method,input)=>{
+    if (input?.op==='detail' && new URLSearchParams(input.query).get('tier')==='4') await gate.promise;
+    return sample(method,input);
+  };
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    try {
+      await d.click('4 Thinking');
+      const busy=await d.label('Loading transcript…');
+      for (const name of ['1 Goal','2 Chat','3 Activity','4 Thinking']) {
+        assert.ok(match(busy,name),`missing painted ${name}`);
+        assert.ok(match(busy,name,'controls').disabled);
+      }
+      assert.ok(!match(busy,'Loading…'));
+    } finally { gate.resolve(); }
+    await d.wait(s=>enabled(s,'4 Thinking') && match(s,'4 Thinking','controls').selected,'tier committed');
+  },{floor});
+});
+
+test('FLOOR header and Stats use rounded buttons with centered labels', async()=>{
+  await withBrowser(async ({driver:d})=>{
+    async function check(names) {
+      const s=await d.label(names[0]);
+      for (const name of names) {
+        const box=match(s,name,'controls'), label=match(s,name);
+        assert.ok(Math.abs(label.x+label.w/2-box.x-box.w/2)<=2,`${name} horizontal center`);
+        assert.ok(Math.abs(label.y+label.h/2-box.y-box.h/2)<=2,`${name} vertical center`);
+      }
+      const {x,y,w}=match(s,names[0],'controls');
+      const soot=[25,25,44]; // After Hours: the canvas shows through only at the corner.
+      assert.ok(await d.count(soot,{x,y,w:2,h:2}),`${names[0]} rounded corner`);
+      assert.equal(await d.count(soot,{x:x+Math.floor(w/2),y,w:2,h:2}),0);
+    }
+    await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await check(['Agents','More','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
+    await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
+    await check(['Cost','Errors','Timeline','Overview','Usage','Tools','Agents']);
+  },{floor:floorSample()});
+});
+
 test('89 agents: inspect the whole job and return to a ranked delegate without sending', {timeout:150000}, async()=>{
   const sample=floorSample();
   const {rows,requests}=sample('floor.sessionSnapshot').result;

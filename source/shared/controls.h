@@ -170,8 +170,10 @@ static void session_menu(App *app, RFControls *pass)
     if (p->session_managed) {
       rf_control(pass,(RFControl){.id=ELEM_SEARCH,.frame=agent_search_box(app),.style=RF_SEARCH,
         .title=*p->search ? p->search : "Name, Number or Assignment",.placeholder=!*p->search});
-      rf_control(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,38},.title="All Agents",.style=RF_COMPACT});
-      rf_control(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,38},.title="Selected Agent Progress",.style=RF_COMPACT});
+      floor_chip(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,38},
+        .title="All Agents"},12,CHIP_ACTION);
+      floor_chip(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,38},
+        .title="Selected Agent Progress"},12,CHIP_ACTION);
     }
     int cap=agent_capacity(app),shift=p->presentation.touch.shift;
     int top=s.y+(p->session_managed ? 100 : 68);

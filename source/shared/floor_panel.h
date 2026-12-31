@@ -31,8 +31,8 @@ static void floor_reload(App *app)
 }
 static void floor_tab(RFControls *pass,int id,int x,int y,int width,const char *title,int selected,int disabled)
 {
-  rf_control(pass,(RFControl){.id=id,.frame={x+2,y,width-4,38},.title=title,.style=RF_COMPACT,
-    .selected=selected,.disabled=disabled});
+  floor_chip(pass,(RFControl){.id=id,.frame={x+2,y,width-4,38},.title=title,
+    .selected=selected,.disabled=disabled},12,CHIP_TAB);
 }
 static void floor_panel(App *app,RFControls *pass)
 {

@@ -70,6 +70,25 @@ static void floor_seek(App *a,int x)
   }
 }
 
+/* Use the same bounds for the hit target, rounded plate and ink center.
+ * A pending tier locks input without changing the committed selection. */
+typedef enum { CHIP_ACTION, CHIP_TAB, CHIP_TIER } FloorChip;
+static void floor_chip(RFControls *pass,RFControl c,int size,FloorChip kind)
+{
+  c.style=RF_CUSTOM;
+  RFState state=rf_control(pass,c);
+  RFUIContext *ui=pass->paint;
+  if (!ui) return;
+  SDL_Rect b=c.frame;
+  b.x+=pass->dx;
+  const RFTheme *t=ui->theme;
+  SDL_Color fill=c.selected || state!=RF_STATE_NORMAL ? t->edge : t->plate;
+  SDL_Color ink=kind==CHIP_ACTION || c.selected ? t->brass : t->ink;
+  if (c.disabled && kind!=CHIP_TIER) ink=t->dim;
+  rf_round_fill(ui,b,fill,7,0);
+  rf_center_label(ui,b,c.title,size,ink);
+}
+
 static void floor_timeline(App *a,RFControls *pass)
 {
   static const char *const tiers[]={"1 Goal","2 Chat","3 Activity","4 Thinking"};
@@ -89,27 +108,23 @@ static void floor_timeline(App *a,RFControls *pass)
     snprintf(participant,sizeof participant,"%s %s",*p->participant ? p->participant : "Agent",number);
     const char *who=p->access.tip ? "Pinned" : p->lead_only ? participant : "All Agents";
     if (pass->paint) rf_label(&a->ui,who,dx+10,y+7,w-156,1,RF_DETAIL);
-    rf_control(pass,(RFControl){.id=ELEM_AGENTS,.frame={w-144,y,74,34},.title="Agents",.style=RF_COMPACT});
-    rf_control(pass,(RFControl){.id=ELEM_MORE,.frame={w-66,y,60,34},.title="More",.style=RF_COMPACT});
+    floor_chip(pass,(RFControl){.id=ELEM_AGENTS,.frame={w-144,y,74,34},.title="Agents"},12,CHIP_ACTION);
+    floor_chip(pass,(RFControl){.id=ELEM_MORE,.frame={w-66,y,60,34},.title="More"},12,CHIP_ACTION);
   }
   y+=36;
   if (y>=NAV_BAR_H) for (int i=0;i<4;i++) {
-    SDL_Rect b={4+i*(w-8)/4,y,(w-8)/4-1,36};
-    int active=p->tier==i+1;
-    RFState state=rf_control(pass,(RFControl){.id=ELEM_TIER1+i,.frame=b,.title=tiers[i],
-      .style=RF_CUSTOM,.selected=active,.disabled=p->tier_pending!=0});
-    if (pass->paint) {
-      b.x+=dx;
-      rf_round_fill(&a->ui,b,state==RF_STATE_NORMAL ? theme->dark : theme->plate,6,0);
-      rf_center_label(&a->ui,b,p->tier_pending==i+1 ? "Loading…" : tiers[i],w<360 ? 12 : 13,active ? theme->brass : theme->ink);
-    }
+    int left=i*(w-8)/4,right=(i+1)*(w-8)/4;
+    floor_chip(pass,(RFControl){.id=ELEM_TIER1+i,.frame={left+6,y,right-left-4,36},
+      .title=tiers[i],.selected=p->tier==i+1,.disabled=p->tier_pending!=0},w<360 ? 12 : 13,CHIP_TIER);
   }
-  rf_control(pass,(RFControl){.id=ELEM_FOLD,.frame={2,box.y,38,44},.style=RF_CUSTOM,
+  RFState fold=rf_control(pass,(RFControl){.id=ELEM_FOLD,.frame={2,box.y,38,44},.style=RF_CUSTOM,
     .title=p->folded ? "Show Controls" : "Hide Controls"});
   rf_control(pass,(RFControl){.id=ELEM_TIMELINE,.frame=box,.title="Timeline",.style=RF_CUSTOM});
-  rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={w-62,box.y+3,58,38},.title="Stats",.style=RF_COMPACT});
+  floor_chip(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={w-62,box.y+3,56,38},.title="Stats"},12,CHIP_ACTION);
   if (!pass->paint) return;
-  rf_center_label(&a->ui,(SDL_Rect){dx+2,box.y,38,44},p->folded ? "+" : "−",20,theme->brass);
+  SDL_Rect disclosure={dx+6,box.y+3,32,38};
+  rf_round_fill(&a->ui,disclosure,fold==RF_STATE_NORMAL ? theme->plate : theme->edge,7,0);
+  rf_center_label(&a->ui,disclosure,p->folded ? "+" : "−",20,theme->brass);
   box.x+=dx;
   const RFFloorTimeline *r=&p->timeline;
   int row=rf_list_index(&p->lv,(int)p->lv.pos,CHAT_ESTIMATE);

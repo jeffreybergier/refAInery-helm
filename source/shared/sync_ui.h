@@ -216,10 +216,11 @@ static void sync_count(SyncReport *r,const char *name,int n,int unavailable)
 static void sync_downloads(SyncReport *r,const char *name,RFArtworkCounts a,int missing)
 {
   char text[64];
-  int total=a.cached+a.pending+a.deferred;
+  int total=a.cached+a.pending+a.deferred+a.unavailable;
   if (a.deferred) snprintf(text,sizeof text,"%d / %d · %d retrying",a.cached,total,a.deferred);
   else snprintf(text,sizeof text,"%d / %d",a.cached,total);
   sync_value(r,name,missing ? "Unavailable" : text);
+  if (!missing && a.unavailable) sync_count(r,"Unavailable",a.unavailable,0);
 }
 
 static void sync_report(SyncReport *r)

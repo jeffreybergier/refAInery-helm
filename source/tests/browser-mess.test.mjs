@@ -101,8 +101,9 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
         return {result: {status: 'matrix-accepted', operationId: params.operationId, id: room, eventId: '$sent'}};
       }
       if (method === 'mess.media') {
+        assert.equal(params.rendition,'helm-v1');
         seen.media.push([params.id, params.event, params.part]);
-        return { result: { data: artwork, mime: 'image/png', kind: 'emoji', name: 'fixture artwork' } };
+        return { result: { data: artwork, mime: 'image/png', kind: params.part == null ? 'image' : 'sticker', name: 'fixture artwork' } };
       }
       return { status: 404 };
     },

@@ -1,0 +1,4 @@
+- [x] Diagnose LINE and cached Messages payloads without persisting private media.
+- [x] Test and implement versioned, authorized MESS preparation and NOC routing.
+- [x] Test and implement shared HELM validation, migration, retries and status.
+- [x] Check host, services, integration, browser and iOS 6 VM. Verified synthetic HEIC and AVIF renditions in previously unopened chats after disconnecting the isolated fixture.

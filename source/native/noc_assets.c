@@ -20,7 +20,8 @@ int rf_assets_upgrade(RFStore *db)
     "CREATE INDEX IF NOT EXISTS asset_owned ON noc_assets(event,part) WHERE kind=2 AND size>0;"
     "CREATE INDEX IF NOT EXISTS asset_media_work ON noc_assets(part,due) WHERE part=-4 AND due>=0;"
     "CREATE INDEX IF NOT EXISTS asset_chat_work ON noc_assets(kind,due) WHERE part<>-4 AND due>=0;"
-    "CREATE INDEX IF NOT EXISTS asset_chat_cached ON noc_assets(kind) WHERE part<>-4 AND size>0;"
+    "CREATE INDEX IF NOT EXISTS asset_chat_ready ON noc_assets(kind) WHERE part<>-4 AND size>0 AND due=-1;"
+    "CREATE INDEX IF NOT EXISTS asset_chat_missing ON noc_assets(kind) WHERE part<>-4 AND due=-2;"
     "CREATE INDEX IF NOT EXISTS asset_lru ON noc_assets(kind,used) WHERE size>0;"
     "CREATE TABLE IF NOT EXISTS noc_bytes(id INTEGER PRIMARY KEY,body BLOB NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_photo_sources("
@@ -43,7 +44,23 @@ int rf_assets_upgrade(RFStore *db)
     "UPDATE noc_usage SET total=total-old.size WHERE kind=old.kind;"
     "DELETE FROM noc_bytes WHERE id=old.content AND NOT EXISTS(SELECT 1 FROM noc_assets "
     "WHERE content=old.content); END;", NULL, NULL, NULL);
-  return rc == SQLITE_OK ? photo_upgrade(db) : rc;
+  if (rc == SQLITE_OK) rc = photo_upgrade(db);
+  if (rc != SQLITE_OK || sqlite3_table_column_metadata(db->db, NULL, "noc_assets", "failures",
+      NULL, NULL, NULL, NULL, NULL) == SQLITE_OK) return rc;
+  /* Previous clients accepted a header alone, even for a 12 MP original.
+   * Queue local checks without reading or discarding blobs at startup. Give
+   * previously deferred downloads one immediate try at the new rendition. */
+  rc = rf_store_begin(db);
+  if (rc != SQLITE_OK) return rc;
+  rc = sqlite3_exec(db->db,
+    "ALTER TABLE noc_assets ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE noc_assets ADD COLUMN issue INTEGER NOT NULL DEFAULT 0;"
+    "DROP INDEX IF EXISTS asset_chat_cached;"
+    "UPDATE noc_assets SET due=0 WHERE (kind=5 AND size>0) OR "
+    "(part<>-4 AND kind IN (0,2,5) AND due>0)", NULL, NULL, NULL);
+  if (rc == SQLITE_OK) rc = rf_store_commit(db);
+  if (rc != SQLITE_OK && !sqlite3_get_autocommit(db->db)) (void)rf_store_rollback(db);
+  return rc;
 }
 
 static int bind(sqlite3_stmt *s, const char *room, const char *event, int part)
@@ -224,7 +241,7 @@ int rf_asset_share(RFStore *db, const RFAsset *key)
     "JOIN noc_targets t ON t.module=1 AND t.id=a.room "
     "JOIN noc_targets r ON r.module=1 AND r.id=?1 AND r.provider=t.provider AND r.account=t.account "
     "WHERE a.event=?2 AND a.part=?3 AND a.kind=2 AND a.size>0 AND t.account!='' LIMIT 1) "
-    "UPDATE noc_assets SET (content,size)=(SELECT content,size FROM src),due=-1 "
+    "UPDATE noc_assets SET (content,size)=(SELECT content,size FROM src),due=-1,failures=0,issue=0 "
     "WHERE room=?1 AND event=?2 AND part=?3 AND kind=2 AND size=0 AND EXISTS(SELECT 1 FROM src)",
     -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) &&
     sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db->db) == 1;
@@ -260,7 +277,7 @@ int rf_art_counts(RFStore *db, RFArtworkCounts *counts)
   int ok = sqlite3_prepare_v2(db->db,
     "SELECT sum(size>0),sum(due=0),sum(due>0) FROM noc_assets WHERE room='' AND part=-4",
     -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW;
-  if (ok) *counts = (RFArtworkCounts){sqlite3_column_int(s,0),sqlite3_column_int(s,1),sqlite3_column_int(s,2)};
+  if (ok) *counts = (RFArtworkCounts){sqlite3_column_int(s,0),sqlite3_column_int(s,1),sqlite3_column_int(s,2),0};
   sqlite3_finalize(s);
   return ok;
 }
@@ -272,8 +289,9 @@ int rf_chat_counts(RFStore *db, int64_t now, RFChatAssetCounts *counts)
   RFChatAssetCounts result = {0};
   sqlite3_stmt *s = NULL;
   int rc = sqlite3_prepare_v2(db->db,
-    "SELECT kind,count(*),0,0 FROM noc_assets WHERE part<>-4 AND size>0 GROUP BY kind "
-    "UNION ALL SELECT kind,0,sum(due<=?1),sum(due>?1) FROM noc_assets "
+    "SELECT kind,count(*),0,0,0 FROM noc_assets WHERE part<>-4 AND size>0 AND due=-1 GROUP BY kind "
+    "UNION ALL SELECT kind,0,0,0,count(*) FROM noc_assets WHERE part<>-4 AND due=-2 GROUP BY kind "
+    "UNION ALL SELECT kind,0,sum(due<=?1),sum(due>?1),0 FROM noc_assets "
     "WHERE part<>-4 AND due>=0 GROUP BY kind", -1, &s, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(s, 1, now);
   if (rc == SQLITE_OK) while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
@@ -284,6 +302,7 @@ int rf_chat_counts(RFStore *db, int64_t now, RFChatAssetCounts *counts)
     row->cached += sqlite3_column_int(s, 1);
     row->pending += sqlite3_column_int(s, 2);
     row->deferred += sqlite3_column_int(s, 3);
+    row->unavailable += sqlite3_column_int(s, 4);
   }
   sqlite3_finalize(s);
   if (rc == SQLITE_DONE) *counts = result;
@@ -302,7 +321,7 @@ static int asset_next(RFStore *db, int64_t now, RFAsset *out, int media)
   int ok = sqlite3_prepare_v2(db->db, media ?
     "SELECT room,event,part,kind FROM noc_assets WHERE part=-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1" :
     /* Recent photos, received artwork, catalog/manifest discovery, owned packs. */
-    "SELECT room,event,part,kind FROM noc_assets WHERE id=coalesce("
+    "SELECT room,event,part,kind,size>0 AND due=0 FROM noc_assets WHERE id=coalesce("
     NEXT_CHAT(5) "," NEXT_CHAT(0) "," NEXT_CHAT(3) "," NEXT_CHAT(4) "," NEXT_CHAT(2) ")",
     -1, &s, NULL) == SQLITE_OK && sqlite3_bind_int64(s, 1, now) == SQLITE_OK &&
     sqlite3_step(s) == SQLITE_ROW;
@@ -313,6 +332,7 @@ static int asset_next(RFStore *db, int64_t now, RFAsset *out, int media)
     if (ok) {
       strcpy(out->room, room); strcpy(out->event, event);
       out->part = sqlite3_column_int(s, 2); out->kind = sqlite3_column_int(s, 3);
+      out->check_cached = !media && sqlite3_column_int(s, 4);
     }
   }
   sqlite3_finalize(s);
@@ -340,6 +360,23 @@ int rf_asset_defer(RFStore *db, const RFAsset *key, int64_t until)
   return update(db, key, "UPDATE noc_assets SET due=?4 WHERE room=?1 AND event=?2 AND part=?3", until);
 }
 
+/* As in REC, only failures attributable to this image spend its budget.
+ * due=-2 retires the identity; -1 is still an ordinary unscheduled row. */
+int rf_asset_fail(RFStore *db, const RFAsset *key, int64_t now, int issue)
+{
+  int image = issue == 404 || issue == 413 || issue == 422 || issue == RF_IMAGE_DECODE;
+  sqlite3_stmt *s = NULL;
+  int ok = sqlite3_prepare_v2(db->db,
+    "UPDATE noc_assets SET issue=?5,failures=failures+?6,due=CASE "
+    "WHEN NOT ?6 THEN ?4+300 WHEN failures>=3 THEN -2 ELSE ?4+300*(failures+1) END "
+    "WHERE room=?1 AND event=?2 AND part=?3 AND part<>-4 AND kind IN (0,2,5) AND due>=0",
+    -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) &&
+    sqlite3_bind_int64(s,4,now) == SQLITE_OK && sqlite3_bind_int(s,5,issue) == SQLITE_OK &&
+    sqlite3_bind_int(s,6,image) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
+  sqlite3_finalize(s);
+  return ok;
+}
+
 char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size)
 {
   sqlite3_stmt *s = NULL;
@@ -355,7 +392,7 @@ char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size)
     }
   }
   sqlite3_finalize(s);
-  if (result) (void)update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 "
+  if (result && now) (void)update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 "
                            "AND part=?3 AND kind IN (0,1,5) AND used!=?4", now);
   return result;
 }
@@ -430,7 +467,7 @@ static int asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_bytes(body) VALUES(?1)", -1, &s, NULL) == SQLITE_OK &&
     sqlite3_bind_blob(s, 1, bytes, (int)size, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
   sqlite3_finalize(s);
-  ok = ok && update(db, key, "UPDATE noc_assets SET content=last_insert_rowid(),size=?4,due=-1 WHERE room=?1 AND event=?2 AND part=?3", (int64_t)size) &&
+  ok = ok && update(db, key, "UPDATE noc_assets SET content=last_insert_rowid(),size=?4,due=-1,failures=0,issue=0 WHERE room=?1 AND event=?2 AND part=?3", (int64_t)size) &&
     update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 AND part=?3", now) &&
     trim(db, key->kind, limit);
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
@@ -448,6 +485,6 @@ int rf_asset_photo_save(RFStore *db, const RFAsset *key, const char *bytes, size
 
 int rf_assets_clear(RFStore *db)
 {
-  return sqlite3_exec(db->db, "UPDATE noc_assets SET size=0,content=NULL WHERE kind IN (0,1,5) AND size>0",
+  return sqlite3_exec(db->db, "UPDATE noc_assets SET size=0,content=NULL,due=-1,failures=0,issue=0 WHERE kind IN (0,1,5) AND size>0",
                       NULL, NULL, NULL) == SQLITE_OK;
 }

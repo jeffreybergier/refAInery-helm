@@ -140,13 +140,27 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
     return n>0 && (size_t)n<cap ? (size_t)n : 0;
   }
   // @relation(RF-SW-HELM-POD-001, scope=range_end)
-  if (rf_pack_media_event_is(event))
-    return rf_pack_media_path(out, cap, thread, event);
-  return rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;
+  size_t n = rf_pack_media_event_is(event) ? rf_pack_media_path(out, cap, thread, event) :
+    rf_media_path(out, cap, thread, event, part) ? strlen(out) : 0;
+  static const char suffix[] = "&rendition=helm-v1";
+  if (!n || sizeof suffix > cap - n) return 0;
+  memcpy(out + n, suffix, sizeof suffix);
+  return n + sizeof suffix - 1;
 }
 
-/* Enrichment stores original compressed bytes. Only the visible-window path
- * below allocates pixels. Reading a catalog never provisions a pack. */
+/* A successful header probe does not prove that a photo fits or decodes.
+ * Validate one bounded frame on the worker, keeping only compressed bytes. */
+static int displayable(const char *bytes, size_t length)
+{
+  unsigned char *rgba = NULL;
+  int width, height;
+  int ok = rf_media_decode((const unsigned char *)bytes, length, RF_DECODE_BYTES / 4,
+                           &rgba, &width, &height);
+  free(rgba);
+  return ok;
+}
+
+/* Reading a catalog never provisions a pack. */
 static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
 {
   RFAsset key;
@@ -159,15 +173,29 @@ static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
     char path[4096];
     RFResponse response = {0};
     int64_t source = key.part == -1 ? rf_asset_photo_acquire(db, &key) : 0;
+    if (source && key.check_cached) {
+      size_t size;
+      char *old = rf_asset_read(db, &key, 0, &size);
+      int valid = displayable(old, size);
+      free(old);
+      if (valid) return rf_asset_defer(db, &key, -1);
+    }
+    int issue = 0;
     if ((source || key.part != -1) &&
         rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
-        rf_noc_request(noc, path, NULL, &response) && response.status == 200 &&
-        rf_media_pixels((const unsigned char *)response.data, response.length)) {
-      ok = source ? rf_asset_photo_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES, source) :
-        rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+        rf_noc_request(noc, path, NULL, &response)) {
+      issue = (int)response.status;
+      if (issue == 200) {
+        issue = RF_IMAGE_DECODE;
+        if (displayable(response.data, response.length)) {
+          issue = RF_IMAGE_WRITE;
+          ok = source ? rf_asset_photo_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES, source) :
+            rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+        }
+      }
     }
     rf_noc_response_free(&response);
-    if (ok) return 1;
+    return ok || rf_asset_fail(db, &key, now, issue);
   }
   int account = rf_pack_scope_valid(key.room);
   /* A grouped sheet can already be visible when a legacy room manifest
@@ -631,22 +659,26 @@ static int work(void *opaque)
           if (rf_asset_share(&db, &key))
             response.data = rf_asset_read(&db, &key, now, &response.length);
         }
-        int cached = response.data != NULL;
         unsigned char *rgba = NULL;
         int rw = 0, rh = 0;
-        if (cached || (rf_noc_request(&noc, path, NULL, &response) &&
-                       response.status == 200 && response.data)) {
-          if (rf_media_decode((const unsigned char *)response.data, response.length,
-                              RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
-            if (rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
-            if (!cached) {
-              int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
-              if (photo_source)
-                (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
-              else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
-            }
-          }
+        if (response.data && !rf_media_decode((const unsigned char *)response.data, response.length,
+                                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh) && !rec && !podcast) {
+          /* A legacy original can be too large. Keep it on disk until a
+           * replacement has decoded and committed under the same grant. */
+          rf_noc_response_free(&response);
+          key.kind = rf_asset_kind(&db, &key);
         }
+        int64_t due = -1;
+        if (!response.data && !rec && !podcast) (void)rf_art_due(&db, &key, &due);
+        if (!response.data && due != -2 && due <= now && rf_noc_request(&noc, path, NULL, &response) &&
+            response.status == 200 && rf_media_decode((const unsigned char *)response.data, response.length,
+                                                       RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
+          int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
+          if (photo_source)
+            (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
+          else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
+        }
+        if (rgba && rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
         rf_noc_response_free(&response);
         /* A failed photo must leave the loading state too. The worker only
          * starts a fetch with an empty ready ring; it is the sole producer. */

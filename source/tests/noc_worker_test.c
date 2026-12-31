@@ -168,21 +168,21 @@ int main(int argc, char **argv)
   assert(rf_media_request_path(path, sizeof path, "!helm:fixture.test",
                                "$helm-multi", 1) > 0);
   assert(!strcmp(path, "/api/mess/media?id=%21helm%3Afixture.test"
-                          "&event=%24helm-multi&part=1"));
+                          "&event=%24helm-multi&part=1&rendition=helm-v1"));
 
   /* A standalone attachment (part < 0) carries no part index. */
   assert(rf_media_request_path(path, sizeof path, "!helm:fixture.test",
                                "$helm-denied", -1) > 0);
   assert(!strcmp(path, "/api/mess/media?id=%21helm%3Afixture.test"
-                          "&event=%24helm-denied"));
+                          "&event=%24helm-denied&rendition=helm-v1"));
 
   /* Part 0 is a valid index and must survive the append. */
   assert(rf_media_request_path(path, sizeof path, "t", "$e", 0) > 0);
-  assert(!strcmp(path, "/api/mess/media?id=t&event=%24e&part=0"));
+  assert(!strcmp(path, "/api/mess/media?id=t&event=%24e&part=0&rendition=helm-v1"));
 
   /* Reserved characters in the event are percent-encoded, not passed raw. */
   assert(rf_media_request_path(path, sizeof path, "t", "$a b/c", 3) > 0);
-  assert(!strcmp(path, "/api/mess/media?id=t&event=%24a%20b%2Fc&part=3"));
+  assert(!strcmp(path, "/api/mess/media?id=t&event=%24a%20b%2Fc&part=3&rendition=helm-v1"));
 
   /* Truncated output reports failure and stays NUL-terminated. */
   assert(rf_media_request_path(path, 12, "!helm:fixture.test", "$helm-multi",
@@ -203,12 +203,12 @@ int main(int argc, char **argv)
   assert(rf_media_request_path(path, sizeof path, "!helm:fixture.test",
                                "pack:sticker-42/sticker_heart", 0) > 0);
   assert(!strcmp(path, "/api/mess/line-packs/media?id=%21helm%3Afixture.test"
-                          "&pack=sticker-42&asset=sticker_heart"));
+                          "&pack=sticker-42&asset=sticker_heart&rendition=helm-v1"));
   assert(rf_media_request_path(path, sizeof path, "t", "pack:emoji-1/a", -1) > 0);
-  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=emoji-1&asset=a"));
+  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=emoji-1&asset=a&rendition=helm-v1"));
   /* Reserved characters in pack and asset ids are percent-encoded. */
   assert(rf_media_request_path(path, sizeof path, "t", "pack:p/x y", 0) > 0);
-  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=p&asset=x%20y"));
+  assert(!strcmp(path, "/api/mess/line-packs/media?id=t&pack=p&asset=x%20y&rendition=helm-v1"));
   /* Malformed pack events fail like truncation and never reach the wire. */
   assert(rf_media_request_path(path, sizeof path, "t", "pack:", 0) == 0);
   assert(rf_media_request_path(path, sizeof path, "t", "pack:/a", 0) == 0);

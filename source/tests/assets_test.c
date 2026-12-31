@@ -114,8 +114,44 @@ static void download_priority(void)
   rf_store_close(&db);
 }
 
+static void display_upgrade(void)
+{
+  int64_t now = time(NULL);
+  assert(rf_store_open(&db, ":memory:") == SQLITE_OK && rf_assets_init(&db));
+  photo("$legacy", now, 1);
+  assert(rf_asset_schedule_photo(&db,"A","$legacy",now,now));
+  RFAsset work;
+  assert(rf_asset_next(&db,now,&work));
+  int64_t source = rf_asset_photo_acquire(&db,&work);
+  assert(rf_asset_photo_save(&db,&work,bytes,4,now,10,source));
+  assert(!sqlite3_exec(db.db,"ALTER TABLE noc_assets DROP COLUMN failures; ALTER TABLE noc_assets DROP COLUMN issue",NULL,NULL,NULL));
+  assert(rf_assets_init(&db) && rf_asset_next(&db,now,&work));
+  RFChatAssetCounts counts;
+  assert(rf_chat_counts(&db,now,&counts) && counts.photos.pending==1 && !counts.photos.cached);
+  assert(hit("$legacy",1) && rf_asset_photo_acquire(&db,&work)==source);
+  assert(rf_asset_defer(&db,&work,-1) && rf_assets_init(&db) && !rf_asset_next(&db,now,&work));
+  assert(rf_chat_counts(&db,now,&counts) && counts.photos.cached==1 && !counts.photos.pending);
+  assert(rf_asset_schedule(&db,"A","pack:p/missing",0,RF_OWNED));
+  assert(rf_asset_next(&db,now,&work) && work.kind==RF_OWNED);
+  int reasons[]={404,503,403,RF_IMAGE_WRITE,413,RF_IMAGE_DECODE,422};
+  int delays[]={300,300,300,300,600,900,0};
+  for (int i=0;i<7;++i) {
+    assert(rf_asset_fail(&db,&work,now,reasons[i]) && rf_assets_init(&db));
+    assert(rf_asset_schedule(&db,"A","pack:p/missing",0,RF_OWNED));
+    now+=delays[i];
+    assert(!rf_asset_next(&db,now-1,&work));
+    if (delays[i]) assert(rf_asset_next(&db,now,&work));
+  }
+  assert(!rf_asset_next(&db,now+86400,&work));
+  assert(rf_chat_counts(&db,now,&counts) && counts.packs.unavailable==1 && !counts.packs.deferred);
+  assert(rf_asset_schedule(&db,"A","pack:p/replacement",0,RF_OWNED));
+  assert(rf_asset_next(&db,now,&work) && !strcmp(work.event,"pack:p/replacement"));
+  rf_store_close(&db);
+}
+
 int main(void)
 {
+  display_upgrade();
   download_priority();
   recent_photos();
   assert(RF_ORIGINAL_BYTES == 2147483648LL && RF_VISUAL_BYTES == 536870912LL);

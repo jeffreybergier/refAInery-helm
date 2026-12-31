@@ -7,7 +7,7 @@
 enum { RF_VISUAL, RF_ORIGINAL, RF_OWNED, RF_CATALOG, RF_PACK, RF_RECENT_PHOTO };
 typedef struct {
   char room[RF_ID_SIZE], event[512];
-  int part, kind;
+  int part, kind, check_cached;
 } RFAsset;
 
 /* Worker only. Schedule inside the enclosing projection transaction. */
@@ -22,7 +22,7 @@ int rf_asset_next(RFStore *db, int64_t now, RFAsset *out);
  * dispatch it. The empty room and reserved part cannot name a chat part. */
 #define RF_ART_PART (-4)
 #define RF_ART_STAGE "temp.rec_art_stage"
-typedef struct { int cached, pending, deferred; } RFArtworkCounts;
+typedef struct { int cached, pending, deferred, unavailable; } RFArtworkCounts;
 typedef struct { RFArtworkCounts photos, received, packs; } RFChatAssetCounts;
 int rf_chat_counts(RFStore *db, int64_t now, RFChatAssetCounts *counts);
 int rf_art_publish(sqlite3 *db); /* inside the catalog transaction */
@@ -32,7 +32,10 @@ int rf_art_counts(RFStore *db, RFArtworkCounts *counts);
 int rf_asset_kind(RFStore *db, const RFAsset *key);
 int rf_asset_share(RFStore *db, const RFAsset *key);
 int rf_asset_defer(RFStore *db, const RFAsset *key, int64_t until);
-/* Caller owns the returned compressed bytes. */
+/* Non-HTTP issues. A transport failure is 0. */
+enum { RF_IMAGE_WRITE = -1, RF_IMAGE_DECODE = -2 };
+int rf_asset_fail(RFStore *db, const RFAsset *key, int64_t now, int issue);
+/* Caller owns the returned compressed bytes. now=0 checks without touching LRU. */
 char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size);
 int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                   int64_t now, int64_t limit);

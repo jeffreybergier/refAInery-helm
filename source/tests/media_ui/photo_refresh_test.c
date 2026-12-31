@@ -13,7 +13,7 @@ static const char image[]="P6\n1 1\n255\n\326\135\071";
 static const char replacement[]="P6\n1 1\n255\n\103\171\337";
 enum { OLD_PIXEL=0xd65d39, NEW_PIXEL=0x4379df };
 
-static int downloads;
+static int downloads,oversized;
 static RFNocWorker *interrupt_after_one;
 
 int __wrap_rf_noc_request(const RFNoc *noc,const char *path,const char *body,RFResponse *response)
@@ -23,8 +23,9 @@ int __wrap_rf_noc_request(const RFNoc *noc,const char *path,const char *body,RFR
     ++downloads;
     if (interrupt_after_one) interrupt_after_one->m_req_n=1;
     response->status=200;
-    response->data=strdup(image);
-    response->length=sizeof image-1;
+    assert(strstr(path,"&rendition=helm-v1"));
+    response->data=strdup(oversized ? "P6\n4000 3000\n255\nabc" : image);
+    response->length=strlen(response->data);
     return 1;
   }
   assert(!strcmp(noc->origin,"photo-denied-fixture") && !body);
@@ -46,6 +47,27 @@ static void download_burst(RFNocWorker *w,RFStore *db)
   SDL_AtomicSet(&w->bunk_revoked,BUNK_HIDDEN);
   w->sync.bunk_disabled=1; /* A profile without BUNK can still download chat media. */
   assert(!enrich_burst(w,&noc,db,0,"") && downloads==12);
+  assert(rf_asset_schedule(db,room,event,12,RF_VISUAL));
+  oversized=1;
+  int64_t now=time(NULL);
+  assert(enrich(w,&noc,db,now));
+  RFChatAssetCounts counts;
+  assert(rf_chat_counts(db,now,&counts) && counts.received.cached==12 && counts.received.deferred==1);
+  oversized=0;
+  assert(enrich(w,&noc,db,now+300));
+  assert(rf_chat_counts(db,now+300,&counts) && counts.received.cached==13 && !counts.received.deferred);
+  /* A legacy recent photo is validated locally before requesting a replacement. */
+  assert(rf_store_entry(db,RF_MESS,room,event,now,"Fixture","")==SQLITE_OK);
+  assert(rf_store_entry_meta(db,RF_MESS,room,event,0,0,"","image","fixture",1,"","")==SQLITE_OK);
+  assert(rf_asset_schedule_photo(db,room,event,now,now));
+  RFAsset legacy;
+  assert(rf_asset_next(db,now,&legacy));
+  int64_t source=rf_asset_photo_acquire(db,&legacy);
+  assert(rf_asset_photo_save(db,&legacy,image,sizeof image-1,now,10,source));
+  assert(rf_asset_defer(db,&legacy,0) && enrich(w,&noc,db,now) && downloads==14);
+  assert(rf_asset_photo_save(db,&legacy,"bad",3,now,10,source));
+  assert(rf_asset_defer(db,&legacy,0) && enrich(w,&noc,db,now) && downloads==15);
+  assert(rf_chat_counts(db,now,&counts) && counts.photos.cached==1 && !counts.photos.pending);
   SDL_AtomicSet(&w->bunk_revoked,0);
   w->sync.bunk_disabled=0;
   assert(sqlite3_exec(db->db,"DELETE FROM noc_assets",NULL,NULL,NULL)==SQLITE_OK);

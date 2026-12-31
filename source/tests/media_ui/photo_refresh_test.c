@@ -1,12 +1,15 @@
 #define SDL_MAIN_HANDLED
-/* The worker is never started. Publish the same revision notification a
- * committed worker refresh would deliver, without opening any transport. */
+/* The stalled-sync scenario uses real threads with a gated fake transport.
+ * Other scenarios publish revisions directly without starting a worker. */
 #include "../../native/noc_worker.c"
 #define main helm_main
 #include "../../shared/main.c"
 #undef main
 
 #include <assert.h>
+#include <unistd.h>
+
+static SDL_sem *blocked, *resume_sync;
 
 static const char room[]="!photo:fixture.test", event[]="$photo";
 static const char image[]="P6\n1 1\n255\n\326\135\071";
@@ -18,6 +21,18 @@ static RFNocWorker *interrupt_after_one;
 
 int __wrap_rf_noc_request(const RFNoc *noc,const char *path,const char *body,RFResponse *response)
 {
+  if (blocked) {
+    static int started;
+    if (!started) {
+      started=1;
+      SDL_SemPost(blocked);
+      assert(!SDL_SemWaitTimeout(resume_sync,5000));
+    }
+    if (strncmp(path,"/api/mess/media?",16) || strstr(path,"&part=")) return 0;
+    assert(strstr(path,"missing") && strstr(path,"rendition=helm-v1"));
+    *response=(RFResponse){200,strdup(replacement),sizeof replacement-1};
+    return 1;
+  }
   if (!strcmp(noc->origin,"burst-fixture")) {
     assert(!strncmp(path,"/api/mess/media?",16) && !body);
     ++downloads;
@@ -188,6 +203,91 @@ static void adjacent_photos(App *a)
   assert(media_cache_find(a,full)<0 && media_cache_find(a,keys[0])<0);
 }
 
+static void stalled_sync(RFNocWorker *w)
+{
+  char file[]="/tmp/helm-photo-XXXXXX";
+  int fd=mkstemp(file);
+  assert(fd>=0);
+  close(fd);
+  RFStore db={0};
+  assert(rf_store_open(&db,file)==SQLITE_OK && rf_noc_outbox_init(&db));
+  assert(rf_store_thread(&db,RF_MESS,room,1,"Fixture")==SQLITE_OK);
+  RFAsset key={.part=-1,.kind=RF_ORIGINAL};
+  strcpy(key.room,room);
+  strcpy(key.event,event);
+  assert(rf_store_entry(&db,RF_MESS,room,event,1,"Fixture","")==SQLITE_OK);
+  assert(rf_store_entry_meta(&db,RF_MESS,room,event,0,0,"","image","",1,"","")==SQLITE_OK);
+  int64_t source=rf_asset_photo_acquire(&db,&key);
+  assert(source && rf_asset_photo_save(&db,&key,image,sizeof image-1,1,RF_ORIGINAL_BYTES,source));
+  strcpy(w->profile.db,file);
+  strcpy(w->profile.origin,"https://fixture.invalid");
+  blocked=SDL_CreateSemaphore(0);
+  resume_sync=SDL_CreateSemaphore(0);
+  w->startup_wake=SDL_CreateSemaphore(0);
+  assert(blocked && resume_sync && w->startup_wake && rf_noc_worker_start(w));
+  assert(!SDL_SemWaitTimeout(blocked,3000));
+  /* A real cache miss ahead of two hits must not serialize them on HTTP. */
+  assert(rf_store_entry(&db,RF_MESS,room,"$missing",1,"Fixture","")==SQLITE_OK);
+  assert(rf_store_entry_meta(&db,RF_MESS,room,"$missing",0,0,"","image","",1,"","")==SQLITE_OK);
+  /* WAL readers must not queue behind a writer just to touch the LRU. */
+  assert(sqlite3_exec(db.db,"BEGIN IMMEDIATE",NULL,NULL,NULL)==SQLITE_OK);
+  assert(rf_noc_worker_media_request(w,room,"$missing",-1));
+  for (int i=0;i<10;++i) assert(rf_noc_worker_media_request(w,room,event,-1));
+  assert(rf_noc_worker_media_request(w,room,event,RF_PHOTO_FULL));
+  int ready=0;
+  for (int i=0;i<200 && ready<2;++i) {
+    SDL_Delay(5);
+    SDL_LockMutex(w->lock);
+    ready=w->m_ready_n;
+    SDL_UnlockMutex(w->lock);
+  }
+  assert(ready==2); /* Both decodes finished before the first UI upload. */
+  int seen=0;
+  for (int i=0;i<2;++i) {
+    int part,width,height;
+    unsigned char *rgba=NULL;
+    int64_t grant=0;
+    RFPhotoTiming timing={0};
+    assert(rf_noc_worker_media_take(w,NULL,NULL,&part,&rgba,&width,&height,&grant,&timing));
+    assert(timing.cached && timing.ready-timing.queued<2000);
+    assert(grant==source && width==1 && height==1 && rgba && rgba[0]==0xd6);
+    seen|=part==-1 ? 1 : part==RF_PHOTO_FULL ? 2 : 0;
+    free(rgba);
+  }
+  assert(seen==3);
+  /* Even a queue filled by speculative artwork cannot block a disk hit. */
+  for (int i=0;i<(int)SDL_arraysize(w->m_req)-1;++i)
+    assert(rf_noc_worker_media_request(w,room,event,i));
+  assert(rf_noc_worker_media_request(w,room,event,-1));
+  unsigned char *preview=NULL;
+  for (int i=0;i<200;++i) {
+    if (rf_noc_worker_media_take(w,NULL,NULL,NULL,&preview,NULL,NULL,NULL,NULL)) break;
+    SDL_Delay(5);
+  }
+  assert(preview && preview[0]==0xd6);
+  free(preview);
+  assert(rf_store_rollback(&db)==SQLITE_OK);
+  SDL_SemPost(resume_sync);
+  /* Only the miss takes the transport path. Reopening it is a local hit. */
+  for (int cached=0;cached<=1;++cached) {
+    if (cached) assert(rf_noc_worker_media_request(w,room,"$missing",-1));
+    unsigned char *rgba=NULL;
+    int64_t grant=0;
+    RFPhotoTiming timing={0};
+    for (int i=0;i<400;++i) {
+      if (rf_noc_worker_media_take(w,NULL,NULL,NULL,&rgba,NULL,NULL,&grant,&timing)) break;
+      SDL_Delay(5);
+    }
+    assert(rgba && rgba[0]==0x43 && grant && grant!=source && timing.cached==cached);
+    free(rgba);
+  }
+  rf_noc_worker_close(w);
+  SDL_DestroySemaphore(blocked);
+  SDL_DestroySemaphore(resume_sync);
+  rf_store_close(&db);
+  unlink(file);
+}
+
 static int count_sql(unsigned type,void *ctx,void *stmt,void *sql)
 {
   (void)type; (void)stmt; (void)sql;
@@ -226,6 +326,11 @@ int main(int argc,char **argv)
   a->noc->wake_event=SDL_RegisterEvents(1);
   assert(a->noc->wake_event!=(Uint32)-1);
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  if (!strcmp(scenario,"stalled-sync")) {
+    stalled_sync(a->noc);
+    a->noc=NULL;
+    goto finish;
+  }
   if (!strcmp(scenario,"open")) download_burst(a->noc,&a->store);
   assert(rf_store_thread(&a->store,RF_MESS,room,1,"Synthetic photos")==SQLITE_OK);
   if (!strcmp(scenario,"adjacent")) {

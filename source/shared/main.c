@@ -390,6 +390,7 @@ typedef struct {
   unsigned media_tick[MEDIA_CACHE];
   unsigned media_clock;
   size_t preview_budget;
+  unsigned photo_samples;
   char failed_media[FAILED_MEDIA_CACHE][MEDIA_KEY_SIZE];
   unsigned failed_next;
 #ifdef RF_NOC_CLIENT
@@ -794,8 +795,10 @@ static void reap_media(App *app)
   int part, w, h;
   unsigned char *rgba = NULL;
   int64_t photo_source;
+  RFPhotoTiming timing;
   while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
-                                  &w, &h, &photo_source)) {
+                                  &w, &h, &photo_source, &timing)) {
+    Uint32 taken=SDL_GetTicks();
     if (part == RF_PHOTO_FULL) {
       /* The previous viewer may have closed or changed while decoding. */
       Pane *viewer = &app->panes[app->leaf];
@@ -826,9 +829,20 @@ static void reap_media(App *app)
     if (!rgba) media_note_failure(app, key, photo_source);
     else if (media_cache_find(app, key) >= 0) free(rgba);
     else {
+      Uint32 upload=SDL_GetTicks();
       int slot = part == RF_PHOTO_FULL ? media_upload(app,key,rgba,w,h,MEDIA_PREVIEWS) :
         media_cache_put(app,key,rgba,w,h);
       if (slot >= 0 && photo_source) {
+        /* A bounded, identifier-free startup sample. SDL upload is submission,
+         * not a GPU fence; never stall the renderer for diagnostics. */
+        if (timing.cached && app->photo_samples<32) {
+          Uint32 done=SDL_GetTicks();
+          ++app->photo_samples;
+          boot("photo-ms: %s queue=%u read=%u decode=%u resize=%u handoff=%u check=%u upload=%u total=%u\n",
+               part==RF_PHOTO_FULL ? "viewer" : "preview",timing.started-timing.queued,
+               timing.read-timing.started,timing.decoded-timing.read,timing.ready-timing.decoded,
+               taken-timing.ready,upload-taken,done-upload,done-timing.queued);
+        }
         app->media_photo_source[slot] = photo_source;
         for (int i = LIST; i <= app->leaf; ++i) {
           Pane *p = &app->panes[i];

@@ -374,6 +374,7 @@ int rf_store_thread_send_state(RFStore *store, RFModule module,
                                const char *thread, int64_t since,
                                int *urgent, RFSendState *state);
 int rf_store_outbox_counts(RFStore *store, int *queued, int *unknown, int *failed);
+int rf_store_mess_echo(RFStore *store,const char *thread,const char *operation,char echo[RF_ID_SIZE]);
 int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
                     RFSend *rows, size_t limit, size_t *count);
 /* Reply inspector lookup: one committed entry by primary key

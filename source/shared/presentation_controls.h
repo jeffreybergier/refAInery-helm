@@ -139,6 +139,24 @@ static void conversation_actions(App *app,RFControls *pass)
   action_row(app,pass,cancel,ELEM_MENU_CLOSE,"Cancel",0,0);
 }
 
+static void failed_confirmation(App *app,RFControls *pass)
+{
+  int w=SDL_min(336,app->width-32),h=230;
+  SDL_Rect box={(app->width-w)/2,(app->height-h)/2,w,h};
+  if (pass->paint) {
+    surface(app,box,6,0);
+    rf_label(&app->ui,"Message Not Sent",box.x+16,box.y+14,w-32,1,RF_NAV_TITLE);
+    rf_label(&app->ui,"Retry sending or delete the local copy?",box.x+16,box.y+44,w-32,2,RF_DETAIL);
+    for (int i=0;i<3;i++) rf_fill(app->renderer,(SDL_Rect){box.x,box.y+86+46*i,w,1},app->theme->edge);
+  }
+  SDL_Rect row={box.x+4,box.y+87,w-8,45};
+  action_row(app,pass,row,ELEM_SEND_RETRY,"Retry",0,!app->networked);
+  row.y+=46;
+  action_row(app,pass,row,ELEM_SEND_DELETE,"Delete",1,0);
+  row.y+=46;
+  action_row(app,pass,row,ELEM_SEND_CANCEL,"Cancel",0,0);
+}
+
 static int trash_allowed(App *app)
 {
   Pane *p=app->pane;

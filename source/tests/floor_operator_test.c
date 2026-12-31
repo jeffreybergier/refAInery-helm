@@ -48,8 +48,25 @@ int main(void)
   detail="{\"entries\":[],\"cursor\":\"a\",\"followup\":\"idle\"}";
   assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
   assert(rf_noc_can_queue(&db,RF_FLOOR,KEY));
+  /* An explicit rejection can be retried; a lost prompt ACK never can. */
+  assert(rf_noc_queue_floor_action(&db,RF_NOC_PROMPT,KEY,NULL,NULL,"test prompt"));
+  RFSend pending;
+  size_t count;
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,&pending,1,&count) && count==1);
+  sql("UPDATE outbox SET state=2");
+  assert(!rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,0));
+  assert(!rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,1));
+  sql("UPDATE outbox SET state=4");
+  assert(rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,0));
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,&pending,1,&count) && count==1 && pending.status==RF_QUEUED);
+  sql("UPDATE outbox SET state=4");
   detail="{\"entries\":[],\"cursor\":\"b\",\"followup\":\"running\"}";
   assert(rf_noc_history(&n,&db,RF_FLOOR,KEY) && !rf_noc_can_queue(&db,RF_FLOOR,KEY));
+  assert(!rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,0));
+  assert(rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,1));
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,&pending,1,&count) && !count);
+  sql("CREATE TEMP TABLE no_orphans(n INTEGER CHECK(n=0));"
+      "INSERT INTO no_orphans SELECT count(*) FROM noc_compose_actions");
   sql("UPDATE sessions SET m_request='" JOB "',m_run='run',m_status='running',m_agent='agent-002';"
       "INSERT INTO requests(id,status,run) VALUES('" JOB "','running','run')");
   detail="{\"entries\":[],\"cursor\":\"c\",\"canReply\":false,\"tips\":[{\"line\":23}],\"outcome\":{\"title\":\"example outcome\"}}";

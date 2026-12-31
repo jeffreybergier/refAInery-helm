@@ -113,6 +113,7 @@ typedef struct {
 #define CHAT_ESTIMATE 86
 #define OUTBOX_MAX RF_PENDING_ROWS
 #define CTRL_H 34
+#include "chat_motion.h"
 
 
 #ifdef RF_HELM_MEDIA
@@ -198,6 +199,9 @@ typedef struct {
   RFStoreVersion chat_version;
   RFReading reading;
   RFSend win_pending[OUTBOX_MAX];
+  char failed_operation[RF_OPERATION_SIZE];
+  ChatMotion motion;
+  RFMarkdown pending_docs[OUTBOX_MAX];
   char thread[RF_ID_SIZE], read_target[RF_ID_SIZE];
   char title[RF_TITLE_SIZE];
   char draft[RF_GOAL_LIMIT+1];
@@ -1003,9 +1007,11 @@ static const RFListView *list_presented(const App *a,RFListView *scratch)
 {
   const RFListView *view=&a->pane->lv;
   double pos=list_display_pos(a);
-  if (pos==view->pos) return view;
+  const ChatMotion *m=&a->pane->motion;
+  if (pos==view->pos && !m->shift && !m->gap && !m->closing) return view;
   *scratch=*view;
   scratch->pos=pos;
+  if (m->active) chat_present(m,scratch,area_height(a));
   return scratch;
 }
 
@@ -1085,6 +1091,7 @@ typedef enum {
   ELEM_MORE, ELEM_AGENTS, ELEM_MENU_CLOSE, ELEM_SINGLE, ELEM_COMBINED,
   ELEM_GRAB, ELEM_KEEP, ELEM_CANCEL_GOAL, ELEM_PHOTO_DONE,
   ELEM_QUOTE_TEXT, ELEM_MAIL_THREAD, ELEM_MAIL_PREV, ELEM_MAIL_NEXT,
+  ELEM_SEND_RETRY, ELEM_SEND_DELETE, ELEM_SEND_CANCEL,
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_ACCOUNT,
@@ -1373,9 +1380,12 @@ refill:
   }
 }
 
+#include "chat_transitions.h"
+
 static void prepare_rows(App *app)
 {
   prepare_window(app);
+  chat_motion_prepare(app);
   app->pane->lv.continuous=0;
 #ifdef RF_NOC_CLIENT
   if (app->pane->screen == DETAIL && app->pane->module == RF_MESS)
@@ -1835,14 +1845,22 @@ static int hit(App *app, int x, int y)
     RowCtx rc = { .app = app };
     RFListModel model = make_model(&rc);
     RFListView shown;
-    int i = rf_list_row_at(list_presented(app,&shown), &model, list_top(app), y, list_height(app));
+    const RFListView *visible=list_presented(app,&shown);
+    int i = rf_list_row_at(visible, &model, list_top(app), y, list_height(app));
     if (p->module==RF_BUNK && bunk_agenda(&p->bunk) && p->lv.measured && i==p->lv.first)
       return ELEM_NONE;
     if (p->module==RF_BUNK && bunk_detail(&p->bunk) &&
         (p->bunk.kind!=LINK_CONTACT || x<app->width-78 || i<0 || i>=p->bunk.length ||
          !p->bunk.lines[i].label)) return ELEM_NONE;
-    if (i>=0 && p->module==RF_MESS && row_source(app).kind==RF_ROWS_ENTRIES &&
-        !chat_bubble_hit(app,i,x,y)) return ELEM_NONE;
+    if (i>=0 && row_source(app).kind==RF_ROWS_ENTRIES) {
+      if ((p->module==RF_MESS || i>=p->count) && !chat_bubble_hit(app,visible,i,x,y)) return ELEM_NONE;
+      /* A transient gap beside an agent card is not part of its hit target. */
+      if (p->motion.gap || p->motion.closing) {
+        int top=list_top(app)+rf_list_y(visible,i,CHAT_ESTIMATE)-(int)visible->pos;
+        int h=rf_list_y(&p->lv,i+1,CHAT_ESTIMATE)-rf_list_y(&p->lv,i,CHAT_ESTIMATE);
+        if (y<top || y>=top+h) return ELEM_NONE;
+      }
+    }
     if (i >= 0) return ELEM_ROWS + i;
   }
   return ELEM_NONE;
@@ -2071,6 +2089,7 @@ static void select_screen(App *app)
 static void refresh_pending(App *app)
 {
   Pane *p = app->pane;
+  p->motion.changed=1;
   p->pending_n = 0;
   if (p->view_root[0] || p->access.tip) return; /* No live outbox inside a pinned branch. */
   size_t n = 0;
@@ -2154,6 +2173,7 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 
 static void refresh_detail(App *app)
 {
+  app->pane->motion=(ChatMotion){0};
   refresh_detail_at(app,floor_chat(app->pane) ? rf_store_floor_version(&app->store) : (RFStoreVersion){0});
 }
 
@@ -2204,7 +2224,13 @@ static void refresh_visible_detail(App *app)
   char neighbor[RF_ID_SIZE] = "";
   if (index >= 0 && index < p->win_n && p->win_n > 1)
     snprintf(neighbor, sizeof neighbor, "%s", p->win_entries[index ? index - 1 : 1].id);
+  long old_count=p->count;
   refresh_detail_at(app,version);
+  /* Never turn a press on an old slot into actions for another operation. */
+  if (p->down && p->pressed>=ELEM_ROWS && p->pressed-ELEM_ROWS>=SDL_min(old_count,p->count))
+    p->pressed=ELEM_NONE;
+  if (tier!=p->tier || tip!=p->access.tip) p->motion=(ChatMotion){.changed=1};
+  p->motion.follow=pinned;
   document_revalidate(app);
   if (floor_chat(p)) refresh_floor_literal(p,p->chat_version);
   if (tier!=p->tier || tip!=p->access.tip) rf_list_reset(&p->lv);
@@ -2344,6 +2370,7 @@ static void remember_reading(App *app)
 
 static void open_detail(App *app)
 {
+  app->pane->motion=(ChatMotion){0};
   select_screen(app);
   draft_load(app);
   refresh_visible_detail(app);
@@ -2634,6 +2661,21 @@ static void activate_control(App *app, int id)
     return;
   }
 #endif
+  if (app->pane->failed_operation[0]) {
+    Pane *p=app->pane;
+#ifdef RF_NOC_CLIENT
+    if (id==ELEM_SEND_RETRY || id==ELEM_SEND_DELETE) {
+      int discard=id==ELEM_SEND_DELETE;
+      int ok=(discard || app->networked) && rf_noc_failed_send(&app->store,p->module,p->thread,p->failed_operation,discard);
+      if (ok && discard) chat_removed(app,p->failed_operation);
+      p->notice=ok ? NULL : "Message changed or action unavailable";
+      refresh_visible_detail(app);
+    }
+#endif
+    p->failed_operation[0]=0;
+    app->dirty=1;
+    return;
+  }
   if (app->pane->cancel_armed) {
     Pane *p=app->pane;
     p->cancel_armed=0;
@@ -2870,6 +2912,7 @@ static void activate_control(App *app, int id)
       } else if (id == ELEM_ORDER) {
         detail->more_open=0;
         detail->newest = !detail->newest;
+        detail->motion=(ChatMotion){0};
         detail->win_n = 0;
         rf_list_reset(&detail->lv);
         refresh_visible_detail(app);
@@ -2937,13 +2980,7 @@ static void activate_control(App *app, int id)
           app->pane->roots.count=0;
           app->pane->notice = "Goal queued locally";
         }
-        else { refresh_pending(app); app->pane->chat_width = 0; }
-        if (app->pane->module == RF_MESS) {
-          app->pane->win_n = app->pane->chat_width = 0;
-          RowCtx context = {.app = app};
-          RFListModel model = make_model(&context);
-          rf_list_scroll_to(&app->pane->lv, &model, area_height(app), INT_MAX);
-        }
+        else refresh_visible_detail(app);
         /* A standalone sticker never consumes the text/inline emoji draft. */
         if (!app->pane->artwork[0]) {
           app->pane->draft[0] = '\0';
@@ -2963,29 +3000,6 @@ static void activate_control(App *app, int id)
     /* A timeline preview opens the full committed body on demand. */
     int i = id - ELEM_ROWS;
     if (i >= 0) {
-      /* Retry affordance on a FAILED outbox entry: the tap only flips the
-       * guarded store transition FAILED -> UNKNOWN on the same persisted
-       * row. The worker's existing dispatch machinery then runs the SPEC
-       * status lookup and re-dispatches the SAME operationId and payload
-       * only if the lookup says it never landed; the UI thread performs no
-       * network I/O and never creates a second operation. */
-      if (app->pane->can_queue && app->pane->module == RF_MESS && (long)i >= app->pane->count) {
-        long q = (long)i - app->pane->count;
-        if (q >= 0 && (size_t)q < app->pane->pending_n) {
-          const RFSend *item = &app->pane->win_pending[app->pane->pending_n - (size_t)q - 1];
-          if (item->status == RF_FAILED) {
-            if (rf_store_send_state(&app->store, item->operation,
-                                    RF_FAILED, RF_UNKNOWN) == SQLITE_OK) {
-              refresh_pending(app);
-              app->pane->notice = "Retry queued; status lookup first";
-            } else {
-              app->pane->notice = "Could not retry send";
-            }
-            app->dirty = 1;
-          }
-          return;
-        }
-      }
       Pane *p = app->pane;
       int floor=p->module==RF_FLOOR;
       RFStoreVersion version=floor ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
@@ -2993,10 +3007,17 @@ static void activate_control(App *app, int id)
         app->dirty=1;
         return;
       }
-      if (floor && (long)i >= p->count) {
+      if ((long)i >= p->count) {
         size_t q = (size_t)(i-p->count);
         if (q < p->pending_n) {
           const RFSend *send=&p->win_pending[p->pending_n-1-q];
+          if (send->status==RF_FAILED && app->networked) {
+            suspend_editor(app);
+            strcpy(p->failed_operation,send->operation);
+            app->dirty=1;
+            return;
+          }
+          if (!floor) return;
           suspend_editor(app);
           reader->text = sqlite3_mprintf("%s",send->text);
           if (reader->text) {
@@ -3796,6 +3817,10 @@ static void advance_effects(App *app, Uint32 now)
   }
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     Pane *pane = &app->panes[i];
+    if (pane->motion.active) {
+      chat_motion_tick(&pane->motion,now);
+      app->dirty=1;
+    }
     if (pane->pop_id != ELEM_NONE) {
       int age = (int)rf_motion_phase(now - pane->pop_started, RF_RING_PHASES);
       if (pane->pop_age != age) app->dirty = 1;
@@ -3851,7 +3876,7 @@ static int animating(const App *app)
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
+    if (pane->motion.active || pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
         pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }

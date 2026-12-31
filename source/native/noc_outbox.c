@@ -157,6 +157,54 @@ static int floor_target(RFStore *db,const char *session,const char *kind,const c
   return a.steer && path && !strcmp(path,expected);
 }
 
+int rf_noc_failed_send(RFStore *db, RFModule module, const char *thread,
+                       const char *operation, int discard)
+{
+  if ((module!=RF_MESS && module!=RF_FLOOR) || !*thread || rf_store_begin(db)!=SQLITE_OK) return 0;
+  sqlite3_stmt *q=NULL;
+  int ok=sqlite3_prepare_v2(db->db,
+    "SELECT a.kind,a.path,EXISTS(SELECT 1 FROM noc_targets t JOIN noc_intents n "
+    "ON n.operation=o.operation AND n.account=t.account AND n.provider=t.provider "
+    "WHERE t.module=o.module AND t.id=o.thread AND t.enabled=1) "
+    "FROM outbox o LEFT JOIN noc_compose_actions a USING(operation) "
+    "WHERE o.operation=?1 AND o.module=?2 AND o.thread=?3 AND o.state=?4",-1,&q,NULL)==SQLITE_OK &&
+    sqlite3_bind_text(q,1,operation,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+    sqlite3_bind_int(q,2,module)==SQLITE_OK && sqlite3_bind_text(q,3,thread,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+    sqlite3_bind_int(q,4,RF_FAILED)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW;
+  int prompt=0;
+  if (ok && !discard) {
+    const char *kind=(const char *)sqlite3_column_text(q,0);
+    const char *path=(const char *)sqlite3_column_text(q,1);
+    prompt=module==RF_FLOOR && kind && !strcmp(kind,"prompt");
+    ok=module==RF_FLOOR ? floor_target(db,thread,kind,path) : sqlite3_column_int(q,2);
+  }
+  sqlite3_finalize(q);
+  /* The dispatcher must look up a MESS receipt before retrying. A standalone
+   * prompt has no replay key: only an explicitly rejected prompt may go back
+   * to queued. An uncertain prompt is never selected above. */
+  if (ok && !discard && !prompt) ok=rf_store_send_state(db,operation,RF_FAILED,RF_UNKNOWN)==SQLITE_OK;
+  else if (ok) {
+    const char *sql=discard ? "DELETE FROM outbox WHERE operation=?1 AND state=?2" :
+      "UPDATE outbox SET state=?3 WHERE operation=?1 AND state=?2";
+    ok=sqlite3_prepare_v2(db->db,sql,-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_bind_text(q,1,operation,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_bind_int(q,2,RF_FAILED)==SQLITE_OK &&
+      (discard || sqlite3_bind_int(q,3,RF_QUEUED)==SQLITE_OK) && sqlite3_step(q)==SQLITE_DONE && sqlite3_changes(db->db)==1;
+    sqlite3_finalize(q);
+  }
+  /* Not all SQLite connections enforce foreign keys. Remove the dependent
+   * action explicitly before deleting the local intent. */
+  const char *cleanup[]={"DELETE FROM noc_compose_actions WHERE operation=?1",
+                         "DELETE FROM noc_intents WHERE operation=?1"};
+  for (int i=0;ok && discard && i<2;i++) {
+    ok=sqlite3_prepare_v2(db->db,cleanup[i],-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_bind_text(q,1,operation,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+    sqlite3_finalize(q);
+  }
+  if (ok && rf_store_commit(db)==SQLITE_OK) return 1;
+  (void)rf_store_rollback(db);
+  return 0;
+}
+
 static cJSON *goal_settings(const RFRoots *r,int submitting)
 {
   if (!r || r->selected<0 || r->selected>=r->count || r->count>RF_ROOT_LIMIT ||

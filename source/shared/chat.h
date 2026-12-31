@@ -179,6 +179,7 @@ static int chat_day(int64_t stamp)
 
 static void chat_clear(Pane *p)
 {
+  for (int i=0;i<OUTBOX_MAX;i++) rf_markdown_clear(p->pending_docs+i);
   for (size_t i = 0; i < WIN_ROWS; ++i) {
     rf_markdown_clear(p->documents+i);
   }
@@ -292,7 +293,17 @@ static void chat_measure(App *app, int area, int kept)
     int art = chat_art_height(e, send);
     RFMarkdown *doc=chat_has_document(e,art) ? p->documents+k : NULL;
     ChatFlow f = {.limit = limit, .max_lines = floor ? 4 : 8};
-    if (doc && !doc->serial) {
+    /* Use the same compact line metrics as the eventual echo. Outbox text
+     * is literal, not an authorized document or a source of link targets. */
+    if (send && !send->artwork[0] && *text) {
+      doc=p->pending_docs+(send-p->win_pending);
+      doc->compact=1;
+      if (!doc->serial && (!rf_md_piece(doc,text,0,0) || !rf_md_preview(doc,limit+40,f.max_lines+1))) {
+        rf_markdown_clear(doc);
+        doc=NULL;
+        chat_flow(&f,e,send,text);
+      }
+    } else if (doc && !doc->serial) {
       char *full=NULL;
       int truncated=strlen(text)>=RF_TEXT_SIZE-4;
       int grouped=group_view(p);
@@ -373,8 +384,32 @@ static SDL_Rect chat_bubble(const RFListView *v,int i,int mine,int width,int y)
   return (SDL_Rect){mine ? width-14-w : 14,y+date,w,v->offset[i+1]-v->offset[i]-4-date};
 }
 
+static SDL_Color chat_mix(SDL_Color a,SDL_Color b,double t)
+{
+  return (SDL_Color){(Uint8)round(a.r+(b.r-a.r)*t),(Uint8)round(a.g+(b.g-a.g)*t),
+                     (Uint8)round(a.b+(b.b-a.b)*t),255};
+}
+
+static ChatDelivery chat_style(const Pane *p,const RFSend *s,const RFEntry *e)
+{
+  ChatDelivery d={0};
+  if (s) {
+    if (p) {
+      const ChatSend *current=p->motion.sends+(s-p->win_pending);
+      if (!strcmp(current->operation,s->operation) && current->delivery.state==s->status) return current->delivery;
+    }
+    chat_delivery(&d,s->status,0,0);
+  } else if (p && e && p->module==RF_MESS && p->motion.active) {
+    for (int j=0;j<OUTBOX_MAX;j++) {
+      const ChatEcho *echo=p->motion.echoes+j;
+      if (echo->delivery.moving && !strcmp(echo->id,e->id)) return echo->delivery;
+    }
+  }
+  return d;
+}
+
 /* The row still accepts scroll gestures, but only its bubble activates. */
-static int chat_bubble_hit(App *app,int row,int x,int y)
+static int chat_bubble_hit(App *app,const RFListView *shown,int row,int x,int y)
 {
   Pane *p=app->pane;
   const RFListView *v=&p->lv;
@@ -382,9 +417,13 @@ static int chat_bubble_hit(App *app,int row,int x,int y)
   if (i<0 || i>=v->measured) return 0;
   int k=rf_rows_slot(row_source(app),p->count-1-row);
   if (row<p->count && k<0) return 0;
-  int mine=row>=p->count || p->win_entries[k].from_me;
-  int top=list_top(app)+rf_list_y(v,row,row_height(app))-(int)v->pos;
-  SDL_Rect box=chat_bubble(v,i,mine,app->width,top);
+  const RFEntry *e=row<p->count ? p->win_entries+k : NULL;
+  const RFSend *send=e ? NULL : &p->win_pending[p->pending_n-1-(row-p->count)];
+  ChatDelivery d=chat_style(p,send,e);
+  int top=list_top(app)+rf_list_y(shown,row,row_height(app))-(int)shown->pos;
+  SDL_Rect box=chat_bubble(v,i,!e || e->from_me,app->width,top);
+  box.x-=(int)round(d.left*CHAT_GUTTER);
+  if (send && send->status==RF_FAILED) box.w=app->width-box.x;
   return x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h;
 }
 
@@ -402,7 +441,9 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   int floor = view->module == RF_FLOOR;
   int mine = !e || (floor ? floor_mine(e) : e->from_me), art = chat_art_height(e, send);
   SDL_Rect bubble=chat_bubble(v,i,mine,width,y);
-  int x=dx+bubble.x,w=bubble.w,bottom=bubble.y+bubble.h;
+  Pane *p=app->pane;
+  ChatDelivery d=chat_style(rc->outgoing ? NULL : p,send,e);
+  int x=dx+bubble.x-(int)round(d.left*CHAT_GUTTER),w=bubble.w,bottom=bubble.y+bubble.h;
   struct tm tm = chat_time(e ? (floor ? e->occurred_ms : e->key.time) : send->created);
   char label[128] = "";
   if (v->date[i]) {
@@ -411,6 +452,8 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   }
   y=bubble.y;
   RFMarkdown *doc=e && !rc->outgoing && app->pane->documents[k].serial ? app->pane->documents+k : NULL;
+  if (send && !rc->outgoing && p->pending_docs[send-p->win_pending].serial)
+    doc=p->pending_docs+(send-p->win_pending);
   if (floor && compact_card(e) && !doc) {
     int spawn = !strcmp(e->card, "spawn");
     int left = dx + (spawn ? 36 : 22), span = width - (spawn ? 72 : 44);
@@ -424,12 +467,20 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     return;
   }
   int thinking = floor && e && !strcmp(e->card,"thinking");
+  SDL_Color warning=theme==&rf_cleanroom ? (SDL_Color){182,36,56,255} : (SDL_Color){255,133,139,255};
+  if (d.left>0) {
+    int unknown=send && send->status==RF_UNKNOWN && !d.moving;
+    RFIcon icon=unknown || d.red>=.5 ? RF_ICON_WARNING : RF_ICON_HOURGLASS;
+    Uint8 fade=app->ui.texture_fade;
+    app->ui.texture_fade=255-(Uint8)round((255-fade)*d.left);
+    rf_icon(&app->ui,icon,dx+width-21,y+bubble.h/2,unknown ? theme->brass : chat_mix(theme->dim,warning,d.red));
+    app->ui.texture_fade=fade;
+  }
   if (art != 132) {
     SDL_Color tint = thinking ? theme->dark : theme->plate;
     if (mine) {
-      tint.r = (3*tint.r + theme->brass.r)/4;
-      tint.g = (3*tint.g + theme->brass.g)/4;
-      tint.b = (3*tint.b + theme->brass.b)/4;
+      tint=chat_mix(tint,theme->brass,.25-.14*d.left);
+      tint=chat_mix(tint,warning,.30*d.red);
     }
     rf_round_fill(&app->ui,(SDL_Rect){x,y,w,bottom-y},tint,7,0);
   }
@@ -469,7 +520,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (doc) {
     int rows=SDL_min(doc->rows,floor ? 4 : 8);
     for (int j=0;j<rows;j++)
-      document_row(app,doc,j,x,y+j*RF_MD_LINE,w-24,view->thread,e->id);
+      document_row(app,doc,j,x,y+j*RF_MD_LINE,w-24,view->thread,e ? e->id : "");
     doc->box.h=rows*RF_MD_LINE;
     /* Keep the image itself available to the photo viewer. */
     if (!floor && art) { doc->bubble.y=y; doc->bubble.h=bottom-y; }
@@ -481,18 +532,18 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (floor) {
     if (doc) doc->bubble=(SDL_Rect){0};
     label[0] = 0;
-    if (send) snprintf(label, sizeof label, "%s", send->status == RF_UNKNOWN ? "Unknown · check before retry" : outbox_label(send->status));
-    else if (e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
+    if (send || e->occurred_ms) strftime(label, sizeof label, "%H:%M", &tm);
     if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
       size_t used = strlen(label);
       snprintf(label+used, sizeof label-used, "%sRead more", used ? "   ·   " : "");
       more=1;
       if (doc) doc->bubble=(SDL_Rect){x,bottom-19,w-24,19};
     }
-  } else if (send) snprintf(label, sizeof label, "%s", send->status == RF_FAILED ? "Failed · Retry" : outbox_label(send->status));
+  } else if (send) strftime(label, sizeof label, "%H:%M", &tm);
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
-  if (doc && !floor && flow.clipped) { strcpy(label,"Read more"); more=1; }
-  else if (doc && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped) {
+  if (send && send->status==RF_UNKNOWN && !d.moving) { strcpy(label,"Status unknown"); more=0; }
+  else if (e && doc && !floor && flow.clipped) { strcpy(label,"Read more"); more=1; }
+  else if (doc && e && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped) {
     strcpy(label,"Offline copy · Not refreshed");
     more=0;
   }

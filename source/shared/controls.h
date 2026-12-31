@@ -306,6 +306,8 @@ static int modal_controls(App *app, RFControls *pass)
 #endif
   if (p->goal_open) {
     goal_controls(app,pass);
+  } else if (p->failed_operation[0]) {
+    failed_confirmation(app,pass);
   } else if (p->cancel_armed || p->mail.confirming) {
     confirmation(app,pass);
   } else if (p->photo[0]) {

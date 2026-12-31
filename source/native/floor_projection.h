@@ -60,20 +60,20 @@ static int floor_run(RFStore *db,const char *key,const cJSON *s)
   FloorRows rows={db,key,FLOOR_RUN,0,0};
   if (job) {
     floor_line(&rows,"Goal","%s · %s · %s",str_or(job,"rootAgent"),str_or(job,"priority"),str_or(job,"status"));
-    if (str(job,"error")) floor_line(&rows,"Request error","%s",str(job,"error"));
-    floor_line(&rows,"Received / updated","%s · %s",str_or(job,"receivedAt"),str_or(job,"updatedAt"));
+    if (str(job,"error")) floor_line(&rows,"Request Error","%s",str(job,"error"));
+    floor_line(&rows,"Received / Updated","%s · %s",str_or(job,"receivedAt"),str_or(job,"updatedAt"));
   }
   if (run) {
     floor_line(&rows,"Objective","%s",str_or(run,"objective"));
     floor_line(&rows,"Delegations","%lld spawned · %lld active · %lld done",number(run,"spawned"),number(run,"active"),number(run,"done"));
-    floor_line(&rows,"Other outcomes","%lld failed · %lld blocked · %lld interrupted · %lld skipped",
+    floor_line(&rows,"Other Outcomes","%lld failed · %lld blocked · %lld interrupted · %lld skipped",
       number(run,"failed"),number(run,"blocked"),number(run,"interrupted"),number(run,"skipped"));
   }
   if (m) {
     floor_line(&rows,str_or(m,"agentId"),"%s · %s · %s",str_or(m,"kind"),str_or(m,"status"),str_or(m,"title"));
     if (str(m,"report")) floor_line(&rows,"Report","%s",str(m,"report"));
   }
-  if (str(s,"readAt")) floor_line(&rows,"Read at","%s",str(s,"readAt"));
+  if (str(s,"readAt")) floor_line(&rows,"Read At","%s",str(s,"readAt"));
   return floor_end(&rows);
 }
 
@@ -89,22 +89,22 @@ static int floor_detail(RFStore *db,const char *key,const cJSON *doc,RFFloorAcce
         "reply!=excluded.reply OR prompt!=excluded.prompt",key,view.tip,view.hide_errors,view.usage,reply,prompt)) return 0;
   FloorRows info={db,key,FLOOR_INFO,0,0},branches={db,key,FLOOR_BRANCHES,0,0},links={db,key,FLOOR_DELEGATES,0,0};
   const cJSON *outcome=get(doc,"outcome"),*item;
-  if (*follow) floor_line(&info,"Follow-up","%s",follow);
+  if (*follow) floor_line(&info,"Follow-Up","%s",follow);
   if (outcome) floor_line(&info,str_or(outcome,"title"),"%s",str_or(outcome,"reason"));
-  if (number(doc,"unreadable")) floor_line(&info,"Unreadable records","%lld",number(doc,"unreadable"));
-  floor_row(&branches,"Latest branch",view.tip ? "Return to live history" : "Selected",FLOOR_PIN,0,NULL);
+  if (number(doc,"unreadable")) floor_line(&info,"Unreadable Records","%lld",number(doc,"unreadable"));
+  floor_row(&branches,"Latest Branch",view.tip ? "Return to live history" : "Selected",FLOOR_PIN,0,NULL);
   cJSON_ArrayForEach(item,get(doc,"tips")) {
     int64_t line=number(item,"line");
     if (line<=0 || line>999999999) continue;
     char title[80];
-    snprintf(title,sizeof title,"Line %d%s%s",(int)line,line==view.tip ? " · pinned" : "",line==number(doc,"latest") ? " · latest" : "");
+    snprintf(title,sizeof title,"Line %d%s%s",(int)line,line==view.tip ? " · Pinned" : "",line==number(doc,"latest") ? " · Latest" : "");
     floor_row(&branches,title,str_or(item,"timestamp"),FLOOR_PIN,(int)line,NULL);
   }
   cJSON_ArrayForEach(item,get(doc,"delegations")) {
     const char *child=str(get(item,"transcript"),"key");
     char title[192];
     snprintf(title,sizeof title,"%.64s · %.64s",str_or(item,"id"),str_or(item,"status"));
-    floor_row(&links,title,key_ok(child) ? "Open transcript" : "No transcript",key_ok(child) ? FLOOR_OPEN_AGENT : 0,0,key_ok(child) ? child : NULL);
+    floor_row(&links,title,key_ok(child) ? "Open Transcript" : "No Transcript",key_ok(child) ? FLOOR_OPEN_AGENT : 0,0,key_ok(child) ? child : NULL);
     if (str(item,"preview")) floor_line(&links,"Report","%s",str(item,"preview"));
   }
   return floor_end(&info) && floor_end(&branches) && floor_end(&links);
@@ -129,7 +129,7 @@ int rf_floor_live(const RFNoc *noc,RFStore *db,const char *selection)
   if (rf_store_begin(db)!=SQLITE_OK) { cJSON_Delete(doc); return 0; }
   FloorRows rows={db,id,FLOOR_LIVE,0,0};
   if (!ok) {
-    floor_line(&rows,"Request state unavailable","Live controls disabled");
+    floor_line(&rows,"Request State Unavailable","Live controls disabled");
     finish(db,by_id(db,"DELETE FROM floor_live WHERE id=?1",id) && floor_end(&rows));
     cJSON_Delete(doc); return 0;
   }
@@ -138,18 +138,18 @@ int rf_floor_live(const RFNoc *noc,RFStore *db,const char *selection)
     "run=excluded.run,steer=excluded.steer,wrap=excluded.wrap,checked=excluded.checked",id,str_or(doc,"runId"),
     running && cJSON_IsTrue(get(doc,"canSteer")),running && cJSON_IsTrue(get(doc,"canWrapUp")));
   floor_line(&rows,"Request", "%s · %s",id,str_or(doc,"status"));
-  floor_line(&rows,"Run permissions","Steer: %s · Wrap up: %s",floor_yes(doc,"canSteer"),floor_yes(doc,"canWrapUp"));
+  floor_line(&rows,"Run Permissions","Steer: %s · Wrap Up: %s",floor_yes(doc,"canSteer"),floor_yes(doc,"canWrapUp"));
   const char *limit=str_or(doc,"timeBound"),*stage=str_or(doc,"timeBoundStage");
-  if (*limit || *stage) floor_line(&rows,"Time limit","%s%s%s",!strcmp(limit,"unbound") ? "Unlimited" : limit,
+  if (*limit || *stage) floor_line(&rows,"Time Limit","%s%s%s",!strcmp(limit,"unbound") ? "Unlimited" : limit,
     *limit && *stage ? " · " : "",stage);
   floor_timer(&rows,doc,"timeBoundRemainingMs","Remaining");
-  floor_timer(&rows,doc,"timeBoundCancelRemainingMs","Cancellation in");
-  if (cJSON_IsTrue(get(doc,"timeBoundTriggered"))) floor_line(&rows,"Automatic wrap-up","Time limit reached");
+  floor_timer(&rows,doc,"timeBoundCancelRemainingMs","Cancellation In");
+  if (cJSON_IsTrue(get(doc,"timeBoundTriggered"))) floor_line(&rows,"Automatic Wrap-Up","Time limit reached");
   if (cJSON_IsTrue(get(doc,"cancelRequested")) || str(doc,"cancellationReason"))
     floor_line(&rows,"Cancellation","%s",str(doc,"cancellationReason") ? str(doc,"cancellationReason") : "Requested");
   const cJSON *recovery=get(doc,"piAbortRecovery"),*op,*target;
   if (recovery) {
-    floor_line(&rows,"Pi recovery","%s · attempt %lld of %lld",str_or(recovery,"reason"),number(recovery,"attempt"),number(recovery,"limit"));
+    floor_line(&rows,"Pi Recovery","%s · attempt %lld of %lld",str_or(recovery,"reason"),number(recovery,"attempt"),number(recovery,"limit"));
     floor_array(&rows,"Recovering",get(recovery,"agents"));
   }
   cJSON_ArrayForEach(op,get(doc,"steering")) {
@@ -170,15 +170,15 @@ int rf_floor_config(const RFNoc *noc,RFStore *db)
     FloorRows rows={db,"",FLOOR_CONFIG,0,0};
     floor_line(&rows,"Coordinator",status ? "Enabled: %s · Busy: %s · Halted: %s" : "Unavailable",
       floor_yes(status,"enabled"),floor_yes(status,"busy"),floor_yes(status,"halted"));
-    if (!config) floor_line(&rows,"Catalog unavailable","Check server status");
+    if (!config) floor_line(&rows,"Catalog Unavailable","Check server status");
     else {
-      floor_line(&rows,"Pi / default agent","%s · %s",str_or(pi,"version"),str_or(config,"rootAgent"));
-      floor_line(&rows,"Tool catalog","%s · %s",str_or(config,"toolCatalogVersion"),str_or(get(pi,"catalog"),"probedAt"));
-      if (!cJSON_IsArray(get(config,"tools"))) floor_line(&rows,"Tool probe unavailable","Check server status");
+      floor_line(&rows,"Pi / Default Agent","%s · %s",str_or(pi,"version"),str_or(config,"rootAgent"));
+      floor_line(&rows,"Tool Catalog","%s · %s",str_or(config,"toolCatalogVersion"),str_or(get(pi,"catalog"),"probedAt"));
+      if (!cJSON_IsArray(get(config,"tools"))) floor_line(&rows,"Tool Probe Unavailable","Check server status");
     }
     cJSON_ArrayForEach(item,get(config,"agents")) {
       floor_line(&rows,str_or(item,"name"),"%s · %s · %s",str_or(item,"id"),cJSON_IsTrue(get(item,"root")) ? "Root" : "Worker",str_or(item,"model"));
-      floor_array(&rows,"May delegate to",get(item,"allowedAgents"));
+      floor_array(&rows,"May Delegate To",get(item,"allowedAgents"));
       floor_array(&rows,"Tool",get(item,"availableTools"));
       floor_array(&rows,"Skill",get(item,"skills"));
     }
@@ -186,7 +186,7 @@ int rf_floor_config(const RFNoc *noc,RFStore *db)
       floor_line(&rows,i ? "Skills" : "Tools","%d entries",cJSON_GetArraySize(get(config,i ? "skills" : "tools")));
       cJSON_ArrayForEach(item,get(config,i ? "skills" : "tools")) {
         floor_line(&rows,str_or(item,"name"),"%s %s",str_or(item,"invocation"),str_or(item,"description"));
-        floor_array(&rows,"Granted to",get(item,"grantedBy"));
+        floor_array(&rows,"Granted To",get(item,"grantedBy"));
       }
     }
     ok=finish(db,floor_end(&rows));

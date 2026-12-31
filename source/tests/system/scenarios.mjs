@@ -496,25 +496,29 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);
   assert.ok(control(s,'Timeline').y + control(s,'Timeline').h <= control(s,'Send').y);
-  for (const t of ['1 Goal','2 Chat','3 Activity','4 Thinking','Timeline','Agents','Stats','More','Write a reply','Send']) {
+  for (const t of ['1 Goal','2 Chat','3 Activity','4 Thinking','Timeline','All Agents','Stats','Oldest First','Write a Reply','Send']) {
     const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
   }
 });
 add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('4 Thinking');
   await d.wait(s=>has(s,'4 Thinking') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
-  await d.click('More'); await d.label('Oldest first'); await capture('actions');
-  await d.click('Oldest first'); await d.click('More'); await d.label('Newest first');
-  await d.click('Cancel'); await d.wait(s=>!control(s,'Newest first'),'dismiss conversation actions');
+  await d.click('Oldest First'); const menu=await d.label('Newest First'); await capture('actions');
+  assert.ok(control(menu,'Oldest First').selected && !control(menu,'Newest First').selected);
+  await d.click('Newest First'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'newest selected');
+  await d.click('Newest First'); assert.ok(control(await d.label('Oldest First'),'Newest First').selected);
+  await d.click('Cancel'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'cancel preserves order');
+  await d.click('Newest First'); await d.click('Oldest First');
+  await d.wait(s=>control(s,'Oldest First') && !control(s,'Newest First'),'oldest restored');
 });
 add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');
-  assert.ok(has(stats,'5s') && has(stats,'Cost: not recorded'));
+  assert.ok(has(stats,'5s') && has(stats,'Cost: Not Recorded'));
   await capture('stats'); await d.click('Done'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
   assert.deepEqual(f.events.filter(e=>e.op && e.op!=='detail').map(e=>e.op),['statistics']);
 });
 add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic session',detail,async ({driver:d,fixture:f})=>{
-  await transcript(d); await d.click('Write a reply'); await d.fill('Synthetic reply'); await d.click('Send');
+  await transcript(d); await d.click('Write a Reply'); await d.fill('Synthetic reply'); await d.click('Send');
   await d.wait(s=>!s.editor && f.events.some(e=>e.op==='reply'),'reply reaches synthetic FLOOR');
   const actions=f.events.filter(e=>e.op && e.op!=='detail'); assert.equal(actions.length,1);
   assert.equal(actions[0].key,f.session); assert.equal(actions[0].message,'Synthetic reply');

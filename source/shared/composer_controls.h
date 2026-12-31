@@ -51,7 +51,7 @@ static void composer_controls(App *app,RFControls *pass,RFModule module,int live
   ComposerLayout c=composer_layout(app);
   int attached=live && p->artwork[0],ready=live && compose_ready(app);
   const char *prompt=module==RF_MESS ? "Write a message" :
-    p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
+    p->steer ? "Steer Instruction" : p->session_managed ? "Write a Reply" : "Write a Follow-Up";
   if (attached) prompt="Sticker attached";
 #ifdef RF_PLATFORM_EDITOR
   else if (live && p->writing) prompt="";

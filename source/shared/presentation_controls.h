@@ -91,12 +91,19 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
 
 static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *title,int danger,int disabled)
 {
-  RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=b,.style=RF_CUSTOM,.disabled=disabled});
+  int checked=id==ELEM_ORDER_CURRENT;
+  RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=b,.style=RF_CUSTOM,
+    .disabled=disabled,.selected=checked});
   if (!pass->paint) return;
   if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
   SDL_Color color=app->theme->brass;
   if (danger) color=app->theme==&rf_cleanroom ? (SDL_Color){182,36,56,255} : (SDL_Color){255,133,139,255};
   if (disabled) color=app->theme->dim;
+  if (app->pane->more_open) {
+    if (checked) rf_icon(&app->ui,RF_ICON_CHECK,b.x+b.w-18,b.y+b.h/2,color);
+    rf_center_label(&app->ui,b,title,15,color);
+    return;
+  }
   int inset=(int)fmax(6,(b.w-(int)strlen(title)*8)/2);
   rf_text_draw(&app->ui,title,b.x+inset,b.y+(b.h-20)/2,b.w-inset-3,15,1,1,color);
 }
@@ -104,8 +111,11 @@ static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *t
 static void conversation_actions(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
-  int ids[6],n=0;
-  if (!p->request_only) ids[n++]=ELEM_ORDER;
+  int dropdown=floor_controls(app),ids[7],n=0;
+  if (dropdown) {
+    /* Fixed visual order. Only the alternate choice changes the timeline. */
+    for (int i=0;i<2;i++) ids[n++]=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER;
+  } else if (!p->request_only) ids[n++]=ELEM_ORDER;
   ids[n++]=ELEM_F_DETAILS;
   if (app->networked) {
     if (!p->request_only) ids[n++]=ELEM_TOOL0;
@@ -113,12 +123,13 @@ static void conversation_actions(App *app,RFControls *pass)
     if (!p->request_only && (p->steer || p->access.steer)) ids[n++]=ELEM_TOOL0+4;
     if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
   }
-  const char *titles[]={"Mark as read","Wrap up","Cancel goal","",p->steer ? "Exit steering" : "Steer agent"};
+  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","",p->steer ? "Exit Steering" : "Steer Agent"};
   int columns=app->height<110+n*46 && app->width>=420 ? 2 : 1;
   int rows=(n+columns-1)/columns;
   int stride=SDL_max(28,SDL_min(46,(app->height-106)/rows));
   int h=44+rows*stride, w=(int)fmin(380*columns,app->width-24);
   int bottom=app->multi ? chip_box(app,3).y-6 : app->height-12;
+  if (dropdown) bottom=SDL_min(app->height-6,NAV_BAR_H+24+34+6+h+54);
   if (bottom<h+60) bottom=app->height-6;
   SDL_Rect body={app->width-w-12,bottom-h-54,w,h};
   SDL_Rect cancel={body.x,bottom-46,w,46};
@@ -126,12 +137,12 @@ static void conversation_actions(App *app,RFControls *pass)
   if (pass->paint) {
     surface(app,body,4,0);
     surface(app,cancel,4,0);
-    rf_label(&app->ui,"Conversation",body.x+w/2-48,body.y+12,140,1,RF_DETAIL);
+    rf_center_label(&app->ui,(SDL_Rect){body.x,body.y,w,42},"Conversation",14,app->theme->ink);
   }
   for (int i=0;i<n;++i) {
     int id=ids[i];
-    const char *title=id==ELEM_ORDER ? (p->newest ? "Newest first" : "Oldest first") :
-      id==ELEM_F_DETAILS ? (p->request_only ? "Request state" : "Details & filters") : titles[id-ELEM_TOOL0];
+    const char *title=id==ELEM_ORDER || id==ELEM_ORDER_CURRENT ? floor_orders[dropdown ? i : !!p->newest] :
+      id==ELEM_F_DETAILS ? (p->request_only ? "Request State" : "Details & Filters") : titles[id-ELEM_TOOL0];
     SDL_Rect row={body.x+3+i/rows*(w/columns),body.y+43+i%rows*stride,w/columns-6,stride-2};
     if (pass->paint) rf_fill(app->renderer,(SDL_Rect){row.x,row.y-1,row.w,1},app->theme->edge);
     action_row(app,pass,row,id,title,id==ELEM_TOOL0+2,0);

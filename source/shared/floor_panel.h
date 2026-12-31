@@ -40,15 +40,15 @@ static void floor_panel(App *app,RFControls *pass)
   RFFloorPanel *panel=&p->panel;
   int s=panel->section,w=app->width,h=app->height;
   const RFTheme *theme=app->theme;
-  static const char *const names[]={"","Session details","Request state","Agent progress","Manage FLOOR",
-    "Agent usage","Combined usage","Agent responses","Branches","Delegations"};
+  static const char *const names[]={"","Session Details","Request State","Agent Progress","Manage FLOOR",
+    "Agent Usage","Combined Usage","Agent Responses","Branches","Delegations"};
   if (pass->paint) rf_fill(app->renderer,(SDL_Rect){0,0,w,h},theme->soot);
-  modal_header(app,pass,(SDL_Rect){0,0,w,h},*p->card_owner ? "Event details" : names[s],ELEM_F_DONE,0,0);
+  modal_header(app,pass,(SDL_Rect){0,0,w,h},*p->card_owner ? "Event Details" : names[s],ELEM_F_DONE,0,0);
   if (panel->confirm) {
     if (pass->paint) rf_label(&app->ui,"Mark every FLOOR session as read? This includes hidden goals, subagents and Pi sessions.",
       18,NAV_BAR_H+22,w-36,5,RF_DETAIL);
     floor_tab(pass,ELEM_F_KEEP,8,h-54,w/2-8,"Cancel",0,0);
-    floor_tab(pass,ELEM_F_CONFIRM,w/2,h-54,w/2-8,"Mark all read",0,0);
+    floor_tab(pass,ELEM_F_CONFIRM,w/2,h-54,w/2-8,"Mark All Read",0,0);
     return;
   }
   if (floor_tabs(p)) {
@@ -59,10 +59,10 @@ static void floor_panel(App *app,RFControls *pass)
       labels[i],s==sections[i],i==2 && !p->request_id[0]);
   }
   if (s==FLOOR_CONFIG) {
-    floor_tab(pass,ELEM_F_READ,6,h-44,w-12,"Mark all read",0,panel->pending);
+    floor_tab(pass,ELEM_F_READ,6,h-44,w-12,"Mark All Read",0,panel->pending);
   } else if (s==FLOOR_INFO && !*p->card_owner) {
-    floor_tab(pass,ELEM_F_ERRORS,0,h-44,w/3,p->access.hide_errors ? "Errors off" : "Errors on",!p->access.hide_errors,p->tier_pending);
-    floor_tab(pass,ELEM_F_USAGE,w/3,h-44,w/3,p->access.usage ? "All usage" : "Auto usage",p->access.usage,p->tier_pending);
+    floor_tab(pass,ELEM_F_ERRORS,0,h-44,w/3,p->access.hide_errors ? "Errors Off" : "Errors On",!p->access.hide_errors,p->tier_pending);
+    floor_tab(pass,ELEM_F_USAGE,w/3,h-44,w/3,p->access.usage ? "All Usage" : "Auto Usage",p->access.usage,p->tier_pending);
     floor_tab(pass,ELEM_F_TAB+FLOOR_BRANCHES,2*w/3,h-44,w/3,"Branches",p->access.tip!=0,p->tier_pending);
   }
   SDL_Rect area=floor_body(app);

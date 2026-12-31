@@ -44,7 +44,8 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
       assert.equal(await d.count(soot,{x:x+Math.floor(w/2),y,w:2,h:2}),0);
     }
     await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
-    await check(['Agents','More','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
+    assert.ok(!enabled(await d.state(),'More'));
+    await check(['All Agents','Oldest First','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
     await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
     await check(['Cost','Errors','Timeline','Overview','Usage','Tools','Agents']);
   },{floor:floorSample()});
@@ -81,9 +82,11 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
   };
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    const header=await d.label('All Agents');
+    assert.ok(enabled(header,'All Agents') && enabled(header,'Oldest First') && !enabled(header,'Agents'));
     await d.click('Hide Controls');
     const folded=await d.label('Stats');
-    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'More'));
+    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'Oldest First') && !enabled(folded,'All Agents'));
     await d.click('Show Controls'); await d.click('4 Thinking');
     await d.wait(s=>enabled(s,'4 Thinking') && f.events.some(e=>e.key===root.key && e.tier==='4'),'thinking loaded');
     await d.click('Stats'); await d.click('Tools'); await d.click('Most Errors');
@@ -94,8 +97,13 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
     const last=[...members.keys()].at(-1);
     await d.wait(s=>!enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
       f.events.some(e=>e.key===last && e.tier==='4'),'last agent in Thinking');
+    assert.ok(enabled(await d.state(),'Worker 089'));
     await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details');
     await d.label('Total'); await d.click('Done'); await d.click('Agents'); await d.label(/^89 Agents/);
+    await d.click('Done'); await d.click('Worker 089'); await d.label('Selected Agent Progress');
+    await d.click('All Agents');
+    await d.wait(s=>enabled(s,'All Agents') && !enabled(s,'Done') && match(s,'4 Thinking','controls')?.selected,
+      'participant button returns to All Agents without changing tier');
     assert.deepEqual(f.events.filter(e=>e.op==='statistics').map(e=>e.key),[root.key,root.key]);
     assert.ok(!f.events.some(e=>['steer','reply','prompt','cancel','wrap'].includes(e.op)));
   },{floor});
@@ -117,20 +125,21 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
   await withBrowser(async ({driver:d})=>{
     await d.resize(320,640);
     await d.click('FLOOR'); await d.click(/^Restore offline/);
-    await d.click('More');
-    const actions=await d.label('Steer agent');
-    assert.ok(!match(actions,'Write a reply','controls') && enabled(actions,'Wrap up') && enabled(actions,'Cancel goal'));
-    await d.click('Steer agent'); await d.label('Steer instruction');
-    await d.click('More'); await d.click('Exit steering');
-    await d.click('More'); await d.click('Details & filters');
-    await d.click('Live'); await d.label('Run permissions');
+    assert.ok(enabled(await d.state(),'Oldest First'));
+    await d.click('Oldest First');
+    const actions=await d.label('Steer Agent');
+    assert.ok(!match(actions,'Write a Reply','controls') && enabled(actions,'Wrap Up') && enabled(actions,'Cancel Goal'));
+    await d.click('Steer Agent'); await d.label('Steer Instruction');
+    await d.click('Oldest First'); await d.click('Exit Steering');
+    await d.click('Oldest First'); await d.click('Details & Filters');
+    await d.click('Live'); await d.label('Run Permissions');
     await d.click('View'); await d.click('Branches'); await d.click('Line 23');
-    await d.label('Pinned'); await d.click('More');
-    const history=await d.label('Details & filters');
-    for (const label of ['Steer agent','Wrap up','Cancel goal','Write a reply']) assert.ok(!enabled(history,label),label);
-    await d.click('Details & filters'); await d.click('Branches'); await d.click('Latest branch');
-    await d.label('2 Chat'); await d.click('Agents'); await d.click('Selected Agent Progress');
-    await d.label('Objective'); await d.resize(1100,640); await d.label('Agent progress');
+    await d.label('Pinned'); await d.click('Oldest First');
+    const history=await d.label('Details & Filters');
+    for (const label of ['Steer Agent','Wrap Up','Cancel Goal','Write a Reply']) assert.ok(!enabled(history,label),label);
+    await d.click('Details & Filters'); await d.click('Branches'); await d.click('Latest Branch');
+    await d.label('2 Chat'); await d.click('All Agents'); await d.click('Selected Agent Progress');
+    await d.label('Objective'); await d.resize(1100,640); await d.label('Agent Progress');
     await d.click('Done'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
   },{floor});
 });
@@ -139,13 +148,13 @@ test('Manage confirms bulk read; response details open from Stats', {timeout:450
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(375,640); await d.click('FLOOR'); await d.click('Manage'); await d.label('Coordinator');
     const reads=()=>f.events.filter(e=>e.op==='read');
-    await d.click('Mark all read'); await d.press('Enter'); await d.click('Cancel');
+    await d.click('Mark All Read'); await d.press('Enter'); await d.click('Cancel');
     assert.equal(reads().length,0);
-    await d.click('Mark all read'); await d.click('Mark all read');
+    await d.click('Mark All Read'); await d.click('Mark All Read');
     await d.wait(()=>reads().length===1,'one confirmed read');
     assert.ok(!reads()[0].key);
     await d.click('Fixture FLOOR'); await d.click('Stats'); await d.click('Usage'); await d.click('Responses');
-    await d.label('Response 1 · line 1'); await d.label('Not recorded');
+    await d.label('Response 1 · Line 1'); await d.label('Not Recorded');
     assert.equal(reads().length,1);
   });
 });

@@ -192,9 +192,9 @@ static void session_menu(App *app, RFControls *pass)
       SDL_Rect box = {s.x+indent,top+i*RF_CELL_HEIGHT-(i ? shift : 0),s.w-indent,RF_CELL_HEIGHT};
       RFState state = rf_control(pass,(RFControl){.id=ELEM_AGENT+i,.frame=box,.style=RF_CUSTOM,.selected=selected});
       if (!pass->paint) continue;
-      const char *name = child ? child->participant : root->participant;
-      char label[196];
-      const char *status=child ? child->status : root->status;
+      char name[RF_TITLE_SIZE],status[RF_TITLE_SIZE],label[196];
+      floor_task_title(name,child ? child->participant : root->participant);
+      floor_task_title(status,child ? child->status : root->status);
       snprintf(label,sizeof label,"%.62s · %.60s · %.60s",*name ? name : "Agent",status,child ? child->agent : "Lead");
       char assignment[RF_TITLE_SIZE];
       floor_task_title(assignment,child ? child->title : root->title);

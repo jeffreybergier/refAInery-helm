@@ -146,7 +146,7 @@ static void stats_models(App *a,RFControls *pass,const RFSummary *s,int y,int de
       stat_number(value,m->cost,1);
       stat_pair(a,y,*m->name ? m->name : "Unattributed",value);
       stat_number(value,m->tokens[5],0);
-      snprintf(buf,sizeof buf,"%s  ·  %s tokens",*m->provider ? m->provider : "Unknown provider",value);
+      snprintf(buf,sizeof buf,"%s  ·  %s tokens",*m->provider ? m->provider : "Unknown Provider",value);
       stat_label(a,buf,16,y+22,w-32,RF_CAPTION);
       if (m->cost>0 && s->cost>0) rf_fill(a->renderer,(SDL_Rect){16,y+46,(int)((w-32)*fmin(1,m->cost/s->cost)),3},a->theme->signal);
     }
@@ -168,7 +168,7 @@ static void stats_overview(App *a,RFControls *pass,const RFSummary *s,int y)
     stat_label(a,!s->provider_costs ? "Estimated Cost" : s->provider_costs==s->cost_records ? "Reported Cost" : "Mixed Cost",20,y+8,w/2-22,RF_CAPTION);
     stat_label(a,"OpenRouter Baseline",w/2,y+8,w/2-12,RF_CAPTION);
     stat_number(v,s->cost,1); stat_number(b,s->baseline,1);
-    stat_label(a,s->cost<0 ? "Cost: not recorded" : v,20,y+30,w/2-22,s->cost<0 ? RF_CAPTION : RF_HEADLINE);
+    stat_label(a,s->cost<0 ? "Cost: Not Recorded" : v,20,y+30,w/2-22,s->cost<0 ? RF_CAPTION : RF_HEADLINE);
     stat_label(a,b,w/2,y+30,w/2-15,RF_HEADLINE);
     snprintf(buf,sizeof buf,"Records: %d%s",s->records,s->cost_partial && s->cost_records ? " · partial" : "");
     stat_label(a,buf,20,y+60,w/2-20,RF_CAPTION);
@@ -208,7 +208,7 @@ static void stats_overview(App *a,RFControls *pass,const RFSummary *s,int y)
   y+=104;
   activity_plot(a,pass,s,y); y+=202;
   if (pass->paint) {
-    snprintf(buf,sizeof buf,"Delegations · %d returned · Peak %d",s->returned,s->peak);
+    snprintf(buf,sizeof buf,"Delegations · %d Returned · Peak %d",s->returned,s->peak);
     stat_label(a,buf,16,y,w-30,RF_DETAIL_TITLE);
   }
   y+=28;
@@ -297,7 +297,9 @@ static void stats_agents(App *a,RFControls *pass,const RFSummary *s,int y)
     if (!pass->paint) continue;
     rf_round_fill(&a->ui,box,a->theme->plate,8,0);
     char buf[240],v[48],cost[48],tokens[48],duration[48];
-    snprintf(buf,sizeof buf,"%03d  %s%s",r->badge,*r->kind ? r->kind : r->id,r->badge==1 ? " · Lead" : "");
+    char kind[RF_TITLE_SIZE];
+    floor_task_title(kind,r->kind);
+    snprintf(buf,sizeof buf,"%03d  %s%s",r->badge,*kind ? kind : r->id,r->badge==1 ? " · Lead" : "");
     stat_label(a,buf,18,pos+7,w-146,RF_SIGNAL);
     if (p->agent_order==5) chart_time(v,sizeof v,r->start);
     else if (p->agent_order==2) duration_text(v,sizeof v,r->duration);

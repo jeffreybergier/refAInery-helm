@@ -72,7 +72,8 @@ static void floor_seek(App *a,int x)
 
 /* Use the same bounds for the hit target, rounded plate and ink center.
  * A pending tier locks input without changing the committed selection. */
-typedef enum { CHIP_ACTION, CHIP_TAB, CHIP_TIER } FloorChip;
+typedef enum { CHIP_ACTION, CHIP_TAB, CHIP_TIER, CHIP_PICKER } FloorChip;
+static const char *const floor_orders[]={"Oldest First","Newest First"};
 static void floor_chip(RFControls *pass,RFControl c,int size,FloorChip kind)
 {
   c.style=RF_CUSTOM;
@@ -83,9 +84,13 @@ static void floor_chip(RFControls *pass,RFControl c,int size,FloorChip kind)
   b.x+=pass->dx;
   const RFTheme *t=ui->theme;
   SDL_Color fill=c.selected || state!=RF_STATE_NORMAL ? t->edge : t->plate;
-  SDL_Color ink=kind==CHIP_ACTION || c.selected ? t->brass : t->ink;
+  SDL_Color ink=kind==CHIP_ACTION || kind==CHIP_PICKER || c.selected ? t->brass : t->ink;
   if (c.disabled && kind!=CHIP_TIER) ink=t->dim;
   rf_round_fill(ui,b,fill,7,0);
+  if (kind==CHIP_PICKER) {
+    rf_icon(ui,RF_ICON_CARET,b.x+b.w-12,b.y+b.h/2,ink);
+    b.x+=20; b.w-=40; /* Ellipsize symmetrically, clear of the caret. */
+  }
   rf_center_label(ui,b,c.title,size,ink);
 }
 
@@ -104,12 +109,14 @@ static void floor_timeline(App *a,RFControls *pass)
   int y=top+24;
   if (y>=NAV_BAR_H) {
     const char *number=!strncmp(p->agent_id,"agent-",6) ? p->agent_id+6 : p->agent_id;
-    char participant[2*RF_SMALL_SIZE+8];
-    snprintf(participant,sizeof participant,"%s %s",*p->participant ? p->participant : "Agent",number);
+    char name[RF_TITLE_SIZE],participant[RF_TITLE_SIZE+RF_SMALL_SIZE+2];
+    floor_task_title(name,*p->participant ? p->participant : "Agent");
+    snprintf(participant,sizeof participant,"%s%s%s",name,*number ? " " : "",number);
     const char *who=p->access.tip ? "Pinned" : p->lead_only ? participant : "All Agents";
-    if (pass->paint) rf_label(&a->ui,who,dx+10,y+7,w-156,1,RF_DETAIL);
-    floor_chip(pass,(RFControl){.id=ELEM_AGENTS,.frame={w-144,y,74,34},.title="Agents"},12,CHIP_ACTION);
-    floor_chip(pass,(RFControl){.id=ELEM_MORE,.frame={w-66,y,60,34},.title="More"},12,CHIP_ACTION);
+    int order_width=(w-16)*3/7;
+    floor_chip(pass,(RFControl){.id=ELEM_AGENTS,.frame={6,y,w-16-order_width,34},.title=who},12,CHIP_PICKER);
+    floor_chip(pass,(RFControl){.id=ELEM_MORE,.frame={w-6-order_width,y,order_width,34},
+      .title=floor_orders[!!p->newest]},12,CHIP_PICKER);
   }
   y+=36;
   if (y>=NAV_BAR_H) for (int i=0;i<4;i++) {

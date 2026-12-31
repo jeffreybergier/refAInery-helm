@@ -366,7 +366,7 @@ for (const [module,path,handled] of [
     await d.resize(320);
     for (const name of path) await d.click(name);
     if (module==='FLOOR') {
-      await d.click(more);
+      await d.click(/Read More/);
       await d.label('Done');
     }
     assert.equal((await show(d,'Heading one')).width,320);
@@ -383,7 +383,7 @@ for (const [module,path,handled] of [
       await show(d,'Heading one');
       await d.wheel(40000);
       await show(d,'End of example.');
-    } else await d.label(more);
+    } else await d.label(/Read More/);
     noMutation(f);
   },{markdown,rec:module==='REC' ? articlePeer(reading(markdown)) : undefined,documentProbe:true});
 });

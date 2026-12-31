@@ -478,8 +478,10 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     int left = managed ? x : dx+22, span = managed ? w : width-44;
     rf_fill(app->renderer, (SDL_Rect){left, y+1, span, 45}, theme->dark);
     rf_fill(app->renderer, (SDL_Rect){left, y+4, 3, 38}, e->failed ? theme->brass : theme->signal);
-    char caption[RF_TITLE_SIZE * 3];
-    snprintf(caption, sizeof caption, "%s%s%s%s%s",e->speaker,*e->speaker ? " · " : "", e->author, *e->context ? " · " : "", e->context);
+    char caption[RF_TITLE_SIZE * 3],role[RF_TITLE_SIZE],kind[RF_TITLE_SIZE];
+    floor_task_title(role,e->speaker);
+    floor_task_title(kind,e->author);
+    snprintf(caption, sizeof caption, "%s%s%s%s%s",role,*role ? " · " : "",kind,*e->context ? " · " : "",e->context);
     rf_label(&app->ui, caption, left+11, y+5, span-34, 1, e->failed ? RF_ACCENT : RF_SIGNAL);
     rf_label(&app->ui, *e->preview ? e->preview : "No additional details", left+11, y+24, span-34, 1, RF_CAPTION);
     rf_icon(&app->ui,RF_ICON_NEXT,left+span-13,y+23,theme->brass);
@@ -507,21 +509,23 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   x += 12; y += 6;
   if (v->name[i]) {
     const char *who = e->author;
-    char caption[RF_TITLE_SIZE * 2 + 8];
+    char caption[RF_TITLE_SIZE * 2 + 8],role[RF_TITLE_SIZE],kind[RF_TITLE_SIZE];
     if (floor) {
+      floor_task_title(kind,e->author);
+      floor_task_title(role,*e->speaker ? e->speaker : p->participant);
+      who=kind;
       if (managed && !strcmp(e->card,"report") && *e->agent_ref) {
         snprintf(caption,sizeof caption,"%s · Report",e->agent_ref);
         who=caption;
       } else if (managed && !strcmp(e->actor,"harness")) {
-        snprintf(caption,sizeof caption,"%s · %s",e->author,e->agent_ref);
+        snprintf(caption,sizeof caption,"%s · %s",kind,e->agent_ref);
         who=caption;
-      } else if (*e->speaker) {
-        snprintf(caption,sizeof caption,"%s%s%s",e->speaker,!strcmp(e->card,"answer") ? "" : " · ",
-                 !strcmp(e->card,"answer") ? "" : e->author);
-        who = caption;
-      } else if (!strcmp(e->card,"answer")) who = *app->pane->participant ? app->pane->participant : "Agent";
-      else if (*e->context) {
-        snprintf(caption, sizeof caption, "%s · %s", e->author, e->context);
+      } else if (!strcmp(e->card,"answer")) who=*role ? role : "Agent";
+      else if (*e->speaker) {
+        snprintf(caption,sizeof caption,"%s · %s",role,kind);
+        who=caption;
+      } else if (*e->context) {
+        snprintf(caption, sizeof caption, "%s · %s", kind, e->context);
         who = !strcmp(e->card,"report") && !strcmp(e->author,"Agent returned") ? e->context : caption;
       }
     }
@@ -560,7 +564,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     if (send || e->occurred_ms) strftime(label, sizeof label, managed ? "%H:%M:%S" : "%H:%M", &tm);
     if (flow.clipped || (e && strlen(text) >= RF_TEXT_SIZE - 4)) {
       size_t used = strlen(label);
-      snprintf(label+used, sizeof label-used, "%sRead more", used ? "   ·   " : "");
+      snprintf(label+used, sizeof label-used, "%sRead More", used ? "   ·   " : "");
       more=1;
       if (doc) doc->bubble=(SDL_Rect){x,bottom-19,w-24,19};
     }

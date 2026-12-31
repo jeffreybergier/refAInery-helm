@@ -1173,7 +1173,7 @@ typedef enum {
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_ACCOUNT,
-  ELEM_TIMELINE=1096,ELEM_FOLD,ELEM_ALL_AGENTS,
+  ELEM_TIMELINE=1096,ELEM_FOLD,ELEM_ALL_AGENTS,ELEM_ORDER_CURRENT,
   ELEM_BUCKET = 1100, ELEM_STATS_TAB=1120, ELEM_STATS_SORT=1124, ELEM_COVERAGE=1130,
   ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL, ELEM_REC_UNREAD,
@@ -1495,6 +1495,7 @@ static const char *outbox_label(RFSendState status)
   return "QUEUED";
 }
 
+static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw);
 #include "chat.h"
 #include "cell.h"
 #include "roster.h"
@@ -2859,7 +2860,7 @@ static void activate_control(App *app, int id)
     return;
   }
   if (detail->stats_open) { dashboard_action(app,id); return; }
-  if (id == ELEM_MENU_CLOSE) {
+  if (id == ELEM_MENU_CLOSE || id == ELEM_ORDER_CURRENT) {
     stop_agent_search(app);
     detail->more_open = detail->agents_open = detail->cancel_armed = 0;
     rf_session_clear(&detail->smodel);

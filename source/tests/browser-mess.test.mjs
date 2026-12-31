@@ -159,8 +159,14 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     'the shared visual pipeline did not request the photo');
   await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
-  for (const key of ['Tab', 'h', 'i']) await pw('press', tab, key);
-  await waitFor(async () => (await pw('evaljs', tab, '({ active: document.activeElement.tagName })')).active === 'TEXTAREA', 'no input adapter');
+  // Tab activates the editor on the next SDL frame. Do not send keystrokes
+  // to the canvas, or read selectionStart, before the input adapter owns focus.
+  const openEditor = async () => {
+    await pw('press', tab, 'Tab');
+    await waitFor(async () => (await pw('evaljs', tab, '({ active: document.activeElement.tagName })')).active === 'TEXTAREA', 'no input adapter');
+  };
+  await openEditor();
+  for (const key of ['h', 'i']) await pw('press', tab, key);
   const editor = () => pw('evaljs', tab, `(() => {
     const f = document.activeElement;
     return {value: f.value, selected: f.value.slice(f.selectionStart, f.selectionEnd),
@@ -202,7 +208,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture MESS'), 'cached thread unavailable');
   cachedOnly = false;
-  await pw('press', tab, 'Tab');
+  await openEditor();
   await waitFor(async () => (await editor()).value === 'hi雪日本語', 'draft not restored in textarea');
   await pw('press', tab, trustedLocal ? 'Control+Enter' : 'Meta+Enter');
   await waitFor(() => seen.sent.length, 'the restored draft did not send');

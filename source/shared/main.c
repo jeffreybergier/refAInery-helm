@@ -1652,8 +1652,19 @@ static void tool_action(App *app, int tool)
     app->pane->notice = "Action in flight";
     return;
   }
-  const char *kind = NULL;
+  const char *kind = NULL, *json = NULL;
   switch (tool) {
+    // @relation(RF-SW-HELM-025, scope=range_start, role=Implementation)
+    case 5:
+      if (!current.retention || current.keep!=p->access.keep) {
+        p->notice="Session changed — action not sent";
+        return;
+      }
+      snprintf(path,sizeof path,"/api/pi-sessions/%s/retention",p->thread);
+      kind="retention";
+      json=current.keep ? "{\"keepForever\":false}" : "{\"keepForever\":true}";
+      break;
+    // @relation(RF-SW-HELM-025, scope=range_end)
     case 0:
       (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/read", app->pane->thread);
       kind = "read";
@@ -1677,7 +1688,7 @@ static void tool_action(App *app, int tool)
       break;
     default: return;
   }
-  if (!rf_noc_worker_action(app->noc, kind, path, NULL))
+  if (!rf_noc_worker_action(app->noc, kind, path, json))
     app->pane->notice = "Could not queue action";
   app->dirty = 1;
 }
@@ -2212,6 +2223,12 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 #endif
   if (p->session_detail) {
     p->access=rf_floor_access(&app->store,p->thread);
+    if (p->access.removed && !p->request_only && app->networked) {
+      reader_close(&p->reader);
+      p->panel.section=p->stats_open=p->agents_open=p->more_open=p->reply_open=0;
+      p->title[0]=p->participant[0]=0;
+      p->notice="Session no longer available";
+    }
     p->can_cancel=p->access.cancel;
     p->can_wrap=p->access.wrap;
     if (!p->can_cancel) p->cancel_armed=0;
@@ -3054,7 +3071,7 @@ static void activate_control(App *app, int id)
       app->dirty = 1;
       return;
     }
-    if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 5) {
+    if (id >= ELEM_TOOL0 && id < ELEM_TOOL0 + 6) {
       detail->more_open=0;
       if (id==ELEM_TOOL0+2) {
         if (detail->can_cancel && detail->request_id[0]) {

@@ -166,6 +166,14 @@ static void check_floor_preview(App *a)
   assert(!rf_store_session(&a->store,&s));
   assert(!rf_session_refresh(&a->store,&q,&model) && model.count==1);
   assert(!strcmp(session_subtitle(model.units),s.answer));
+  assert(!sqlite3_exec(a->store.db,"UPDATE sessions SET deadline=1700864000,keep=0 WHERE key='session'",NULL,NULL,NULL));
+  assert(!rf_session_refresh(&a->store,&q,&model));
+  assert(model.units->deadline==1700864000);
+  RFFloorAccess state=rf_floor_access(&a->store,s.key);
+  assert(state.retention && !state.keep && state.deadline==1700864000);
+  assert(!sqlite3_exec(a->store.db,"UPDATE sessions SET deadline=0,keep=1 WHERE key='session'",NULL,NULL,NULL));
+  state=rf_floor_access(&a->store,s.key);
+  assert(state.keep && !state.deadline);
   rf_session_clear(&model);
   assert(!rf_store_rollback(&a->store));
 }

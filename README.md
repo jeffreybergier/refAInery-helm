@@ -18,6 +18,17 @@ rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
 
 Give each control a distinct positive ID below `ELEM_ROWS` and handle its ID in `activate_control()` in `main.c`. The same declarations run for drawing, hit testing and feedback, so keep them side-effect free. Omit hidden controls; disabled controls paint but cannot activate. Modal declarations block underlying controls. Titles are borrowed only during the call. `views.h` composes the screens; `ui.h` and `ui.c` provide app-independent controls, semantic label styles and a bounded text cache shared across panes. Editing, IME and draft persistence remain application responsibilities.
 
+### FLOOR history retention
+
+FLOOR marks an inactive Pi session or managed goal **Expiring** after 20 days.
+The date shown in the list and conversation is the earliest permanent deletion
+date, 10 days after marking. To protect it, open the conversation's **More**
+menu (the order button on a managed timeline) and choose **Keep Forever**.
+This applies to all agents in the goal. Wait for confirmation before disconnecting.
+**Stop Keeping Forever** returns it to normal retention with no old deadline.
+New activity, including a direct Pi write, clears the warning; reading does not.
+Only FLOOR deletes history. Offline clients reconcile on their next successful sync.
+
 ## Builds and standalone previews
 
 On a connected client, tap the header circle (current), static green arrows (connecting or syncing), triangle (degraded) or stop sign (sync unavailable) for **Sync Status**. HELM automatically checks NOC for changes. Times show this device’s last successful check during this run, not how old the newest item is. Tap YouTube to distinguish the device’s catalog from REC’s last provider check. Expand Offline content, Downloads or Outbox for local progress. These disclosures never request a provider check or submit sends. Done or Escape returns to the same screen.

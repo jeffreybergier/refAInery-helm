@@ -7,6 +7,35 @@ import { sampleCards, sampleStats } from './sample-cards.mjs';
 
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
 
+// @relation(RF-SYST-HELM-010, scope=range_start, role=Test)
+test('FLOOR retention: a confirmed Keep Forever change updates the entire conversation', {timeout:90000}, async()=>{
+  const sample=floorSample(), calls=[];
+  const fixture=sample('floor.sessionSnapshot').result;
+  const members=fixture.rows.filter(r=>r.session.managed?.requestId==='request-demo-1');
+  const since=Date.now()-86400000;
+  const floor=(method,input)=>{
+    if (method==='floor.sessionOperation' && input.op==='retention') {
+      assert.ok(members.some(r=>r.session.key===input.key));
+      calls.push(input.keepForever);
+      return {result:{keepForever:input.keepForever}};
+    }
+    if (method!=='floor.sessionSnapshot') return sample(method,input);
+    return {result:{...fixture,rows:fixture.rows.map(r=>!members.includes(r) ? r : {
+      revision:`${r.revision}-${calls.length}`,session:{...r.session,keepForever:calls.at(-1)??false,
+        expiringSince:calls.length ? null : since,deleteAt:calls.length ? null : since+864000000}})}};
+  };
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(375,640); await d.click('FLOOR'); await d.label(/^Expiring /);
+    await d.click(/^Choose a retention/); await d.label(/^Expiring /);
+    await d.click('Oldest First'); await d.click('Keep Forever');
+    await d.wait(s=>calls.length===1 && !match(s,/^Expiring /),'confirmed protection',15000);
+    await d.click('Oldest First'); await d.click('Stop Keeping Forever');
+    await d.wait(()=>calls.length===2,'confirmed release',15000);
+    assert.deepEqual(calls,[true,false]);
+  },{floor});
+});
+// @relation(RF-SYST-HELM-010, scope=range_end)
+
 // @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
 test('FLOOR timeline releases clicks and drags back to scrolling and buttons', async()=>{
   await withBrowser(async ({driver:d})=>{

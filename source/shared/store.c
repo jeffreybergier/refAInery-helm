@@ -298,6 +298,7 @@ static int migrate_floor(RFStore *store)
     "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
     "CREATE TABLE IF NOT EXISTS floor_view(id TEXT PRIMARY KEY,tip INTEGER,hide_errors INTEGER,usage INTEGER,reply INTEGER,prompt INTEGER);"
     "CREATE TABLE IF NOT EXISTS floor_live(id TEXT PRIMARY KEY,run TEXT,steer INTEGER,wrap INTEGER,checked INTEGER);"
+    "CREATE TABLE IF NOT EXISTS noc_statistics(session TEXT PRIMARY KEY,body TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS floor_lines(owner TEXT,section INTEGER,n INTEGER,title TEXT,detail TEXT,"
     "action INTEGER,value INTEGER,target TEXT,PRIMARY KEY(owner,section,n));"
     "CREATE TRIGGER IF NOT EXISTS floor_card_remove AFTER DELETE ON entries WHEN old.module=2 AND old.card IN ('usage','spawn') BEGIN "
@@ -309,6 +310,8 @@ static int migrate_floor(RFStore *store)
     "INSERT OR IGNORE INTO floor_generation VALUES(1,0);");
   /* Previous transcript projections and cursors were always tier 1. */
   if (rc==SQLITE_OK) rc=add_column(store,"noc_transcripts","tier","INTEGER NOT NULL DEFAULT 1");
+  if (rc==SQLITE_OK) rc=add_column(store,"sessions","deadline","INTEGER NOT NULL DEFAULT 0");
+  if (rc==SQLITE_OK) rc=add_column(store,"sessions","keep","INTEGER");
   sqlite3_stmt *q=NULL;
   if (rc==SQLITE_OK) rc=sqlite3_prepare_v2(store->db,"SELECT sql FROM main.sqlite_master "
     "WHERE type='trigger' AND name=?1",-1,&q,NULL);
@@ -890,10 +893,11 @@ static int catalog_session(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
   CATALOG_TEXT(RFSession, j_received, 15);
   CATALOG_TEXT(RFSession, d_first, 16);
   row->has_entries = sqlite3_column_int(stmt, 17);
+  row->deadline = sqlite3_column_int64(stmt, 18);
   row->cwd = row->goal = "";
   if (searching) {
-    CATALOG_TEXT(RFSession, cwd, 18);
-    CATALOG_TEXT(RFSession, goal, 19);
+    CATALOG_TEXT(RFSession, cwd, 19);
+    CATALOG_TEXT(RFSession, goal, 20);
   }
   return SQLITE_OK;
 }
@@ -916,7 +920,7 @@ static int catalog_request(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
 
 #define CATALOG_SESSIONS "SELECT key,title,modified,unread,prompt,answer,m_status,m_kind," \
   "m_agent,m_run,m_request,is_root,depth,j_status,j_root,j_received,d_first," \
-  "EXISTS(SELECT 1 FROM entries WHERE module=2 AND thread=sessions.key)"
+  "EXISTS(SELECT 1 FROM entries WHERE module=2 AND thread=sessions.key),deadline"
 #define CATALOG_ORDER " FROM sessions ORDER BY modified DESC,key"
 
 static int catalog_read(RFStore *store, int searching, int request_details, RFSessionCatalog *catalog)

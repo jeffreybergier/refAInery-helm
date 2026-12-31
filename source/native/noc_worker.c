@@ -474,14 +474,17 @@ static int work(void *opaque)
     if (poll) (void)rf_assets_age_photos(&db, time(NULL), RF_ORIGINAL_BYTES);
     int before = sqlite3_total_changes(db.db);
     if (poll) {
-      if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
+      /* Reconcile removals before dispatching pending prompts/replies, including
+       * on the first poll after returning from offline use. */
+      int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
+      if (SDL_AtomicGet(&w->stop)) break;
+      if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w, floor==RF_CURRENT);
       count_queues(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
       if (manual || SDL_GetTicks()-roots_poll>=60000u) {
         if (rf_noc_roots(&noc,&db)) roots_poll=SDL_GetTicks();
         else roots_poll=SDL_GetTicks()-50000u; /* Retry after ten seconds. */
       }
-      int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
       if (SDL_AtomicGet(&w->stop)) break;
       int mess = rf_noc_poll(&noc, &db, RF_MESS, "");
       backlog = floor > 0 || mess > 0;

@@ -111,7 +111,7 @@ static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *t
 static void conversation_actions(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
-  int dropdown=floor_controls(app),ids[7],n=0;
+  int dropdown=floor_controls(app),ids[8],n=0;
   if (dropdown) {
     /* Fixed visual order. Only the alternate choice changes the timeline. */
     for (int i=0;i<2;i++) ids[n++]=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER;
@@ -119,11 +119,13 @@ static void conversation_actions(App *app,RFControls *pass)
   ids[n++]=ELEM_F_DETAILS;
   if (app->networked) {
     if (!p->request_only) ids[n++]=ELEM_TOOL0;
+    if (!p->request_only && p->access.retention) ids[n++]=ELEM_TOOL0+5;
     if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
     if (!p->request_only && (p->steer || p->access.steer)) ids[n++]=ELEM_TOOL0+4;
     if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
   }
-  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","",p->steer ? "Exit Steering" : "Steer Agent"};
+  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","",p->steer ? "Exit Steering" : "Steer Agent",
+    p->access.keep ? "Stop Keeping Forever" : "Keep Forever"};
   int columns=app->height<110+n*46 && app->width>=420 ? 2 : 1;
   int rows=(n+columns-1)/columns;
   int stride=SDL_max(28,SDL_min(46,(app->height-106)/rows));
@@ -137,7 +139,10 @@ static void conversation_actions(App *app,RFControls *pass)
   if (pass->paint) {
     surface(app,body,4,0);
     surface(app,cancel,4,0);
-    rf_center_label(&app->ui,(SDL_Rect){body.x,body.y,w,42},"Conversation",14,app->theme->ink);
+    char expiry[40];
+    const char *heading=p->access.deadline ? expiration_label(expiry,p->access.deadline) :
+      p->access.keep ? "Kept Forever" : "Conversation";
+    rf_center_label(&app->ui,(SDL_Rect){body.x,body.y,w,42},heading,14,app->theme->ink);
   }
   for (int i=0;i<n;++i) {
     int id=ids[i];

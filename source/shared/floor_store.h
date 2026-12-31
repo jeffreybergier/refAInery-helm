@@ -8,7 +8,7 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
    * the same request. A missing state response grants no live commands. */
   const char *sql="SELECT v.tip,v.hide_errors,v.usage,s.m_request,s.m_agent,s.is_root,"
     "s.m_status,r.status,r.j_cancel OR coalesce(s.j_cancel,0),l.steer,l.wrap,v.reply,v.prompt,t.enabled,"
-    "EXISTS(SELECT 1 FROM requests WHERE id=s.m_request) "
+    "EXISTS(SELECT 1 FROM requests WHERE id=s.m_request),s.keep,s.deadline,s.key IS NULL "
     "FROM (SELECT ?1 AS id) x LEFT JOIN sessions s ON s.key=x.id "
     "LEFT JOIN floor_view v ON v.id=x.id LEFT JOIN noc_targets t ON t.module=2 AND t.id=x.id "
     "LEFT JOIN requests r ON r.id=coalesce(s.m_request,x.id) AND (s.key IS NULL OR r.run=s.m_run) "
@@ -29,6 +29,10 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     a.steer=running && sqlite3_column_int(q,9) && agent && state &&
       (!strcmp(state,"staged") || !strcmp(state,"ready") || !strcmp(state,"running") || !strcmp(state,"waiting"));
     int writable=!a.tip && sqlite3_column_int(q,13) && !sqlite3_column_int(q,14);
+    a.retention=sqlite3_column_type(q,15)!=SQLITE_NULL;
+    a.keep=sqlite3_column_int(q,15);
+    a.deadline=sqlite3_column_int64(q,16);
+    a.removed=!job && sqlite3_column_int(q,17);
     a.reply=writable && sqlite3_column_int(q,11);
     a.prompt=writable && !*a.request && sqlite3_column_int(q,12);
   }

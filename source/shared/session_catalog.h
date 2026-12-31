@@ -12,6 +12,7 @@ typedef struct {
   const char *j_status, *j_root, *j_received, *d_first;
   int64_t modified;
   int unread, is_root, depth, has_entries;
+  int64_t deadline;
 } RFCatalogSession;
 
 typedef struct {

@@ -157,7 +157,13 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
   if (!live && v->module==RF_BUNK && v->depth<app->leaf)
     bunk_controls(app,&pass,&app->panes[v->depth],v->top,v->height);
 #endif
-  if (v->screen == DETAIL && !floor_controls(app)) rf_label(&app->ui, v->title ? v->title : "", 16 + dx, NAV_BAR_H + 11, app->width - 32, 1, RF_DETAIL_TITLE);
+  if (v->screen == DETAIL && !floor_controls(app)) {
+    char expiry[40];
+    const char *title=v->title ? v->title : "";
+    if (v->module==RF_FLOOR && app->pane->access.deadline)
+      title=expiration_label(expiry,app->pane->access.deadline);
+    rf_label(&app->ui,title,16+dx,NAV_BAR_H+11,app->width-32,1,RF_DETAIL_TITLE);
+  }
   if (v->empty_message) {
     rf_empty_state(&app->ui,(SDL_Rect){dx,v->top-(int)v->lv->pos,app->width,v->height},v->empty_icon,v->empty_message);
     return;

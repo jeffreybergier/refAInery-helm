@@ -104,7 +104,9 @@ static void floor_timeline(App *a,RFControls *pass)
   if (pass->paint && top>=NAV_BAR_H-4) {
     char title[RF_TITLE_SIZE];
     floor_task_title(title,p->title);
-    rf_label(&a->ui,title,dx+10,top+2,w-20,1,RF_DETAIL_TITLE);
+    char expiry[40];
+    rf_label(&a->ui,p->access.deadline ? expiration_label(expiry,p->access.deadline) : title,
+      dx+10,top+2,w-20,1,RF_DETAIL_TITLE);
   }
   int y=top+24;
   if (y>=NAV_BAR_H) {

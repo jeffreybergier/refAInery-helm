@@ -177,6 +177,7 @@ static void write_unit(RFUnit *u, const Ordered *order)
   if (it->run) copy_text(u->run_id, sizeof u->run_id, it->run);
   if (r || s) copy_text(u->request_id, sizeof u->request_id, r ? r->id : s->m_request);
   if (s) {
+    u->deadline = s->deadline;
     update_preview(u, s);
     copy_text(u->session_key, sizeof u->session_key, s->key);
     copy_text(u->participant, sizeof u->participant, *s->m_kind ? s->m_kind : *s->j_root ? s->j_root : "Pi");
@@ -337,6 +338,7 @@ static int session_view(const RFSession *s, RFCatalogSession *out, int searching
   out->is_root = s->is_root;
   out->depth = s->depth;
   out->has_entries = s->has_entries;
+  out->deadline = 0;
   return SQLITE_OK;
 }
 

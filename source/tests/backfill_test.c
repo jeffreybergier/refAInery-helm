@@ -98,7 +98,11 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       empty == 2 ? "{\"conversations\":[]}" : changed ? "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"historyRevision\":2}]}" :
       "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001}]}";
   } else if (!strcmp(path, "/api/sync")) {
-    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"managed\":{\"depth\":1}}}]}\n\n";
+    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"keepForever\":false,\"expiringSince\":1700000000000,\"deleteAt\":1700864000000,\"managed\":{\"depth\":1}}}]}\n\n";
+  } else if (!strcmp(path, "/api/sync?cursor=b")) {
+    json = removed==4 ? "event: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[],\"requests\":[],\"more\":true}\n\n" :
+      removed==2 ? "event: reset\ndata: {}\n\nevent: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[]}\n\n" :
+      "event: reset\ndata: {}\n\nevent: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[],\"requests\":[]}\n\n";
   } else if (!strcmp(path, "/api/sync?cursor=a") && removed) {
     json = "event: change\ndata: {\"cursor\":\"b\",\"requests\":[],\"upserts\":[],\"removals\":[\"" KEY "\"]}\n\n";
   } else {
@@ -454,6 +458,7 @@ int main(void)
   rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_mess(&noc, &db) && rf_noc_floor(&noc, &db));
+  assert(count("SELECT count(*) FROM sessions WHERE key='" KEY "' AND deadline=1700864000 AND keep=0")==1);
   fail = 1;
   assert(rf_noc_backfill(&noc, &db, 101, &change));
   assert(change.module == RF_FLOOR && !strcmp(change.id, KEY));
@@ -537,8 +542,41 @@ int main(void)
   assert(!rf_noc_change_tier(&noc, &db, KEY, 3));
   assert(rf_noc_tier(&db, KEY) == 4 && rf_noc_refresh_head(&noc, &db, RF_FLOOR, KEY));
   calls = prior_calls;
+  // @relation(RF-SWT-HELM-015, scope=range_start, role=Test)
+  assert(!sqlite3_exec(db.db,"INSERT OR REPLACE INTO noc_statistics VALUES('" KEY "','private');"
+    "INSERT INTO reading VALUES(2,'" KEY "','old',0);"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('expired',2,'" KEY "','private',1,0);"
+    "INSERT INTO noc_intents(operation,provider,account) VALUES('expired','','');"
+    "CREATE TRIGGER reject_retirement BEFORE DELETE ON noc_statistics BEGIN SELECT raise(ABORT,'interrupted'); END;",NULL,NULL,NULL));
   removed = 1;
+  assert(!rf_noc_floor(&noc,&db));
+  assert(count("SELECT count(*) FROM entries WHERE module=2")==1);
+  /* A failed list refresh cannot authorize a queued reply to the old target. */
+  assert(!rf_noc_dispatch_notify(&noc,&db,NULL,NULL,0));
+  assert(count("SELECT count(*) FROM outbox WHERE operation='expired' AND state=0")==1);
+  assert(!sqlite3_exec(db.db,"DROP TRIGGER reject_retirement",NULL,NULL,NULL));
   assert(rf_noc_floor(&noc, &db));
+  assert(!count("SELECT count(*) FROM sessions WHERE key='" KEY "'"));
+  assert(!count("SELECT count(*) FROM noc_statistics"));
+  assert(!count("SELECT count(*) FROM reading WHERE module=2"));
+  assert(!count("SELECT count(*) FROM outbox WHERE operation='expired'"));
+  assert(!count("SELECT count(*) FROM noc_intents WHERE operation='expired'"));
+  assert(!rf_noc_statistics(&noc,&db,KEY)); /* A late reply cannot refill a removed session. */
+  assert(!sqlite3_exec(db.db,"INSERT INTO sessions(key,title,modified) VALUES('old','Old',1);"
+    "INSERT INTO noc_statistics VALUES('old','stats');INSERT INTO floor_live VALUES('request-old','run',0,0,1);"
+    "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES('submitted',2,'','private',1,3);"
+    "INSERT INTO noc_intents(operation,provider,account,receipt) VALUES('submitted','','','{\"requestId\":\"request-old\"}');",NULL,NULL,NULL));
+  removed=4;
+  assert(!rf_noc_floor(&noc,&db));
+  removed=2;
+  assert(!rf_noc_floor(&noc,&db));
+  assert(count("SELECT count(*) FROM noc_statistics")==1);
+  removed=3;
+  assert(rf_noc_floor(&noc,&db));
+  assert(!count("SELECT count(*) FROM noc_statistics"));
+  assert(!count("SELECT count(*) FROM floor_live"));
+  assert(!count("SELECT count(*) FROM outbox WHERE operation='submitted'"));
+  // @relation(RF-SWT-HELM-015, scope=range_end)
   assert(count("SELECT count(*) FROM entries WHERE module=2") == 0);
   assert(count("SELECT count(*) FROM requests") == 0);
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE module=2") == 0);

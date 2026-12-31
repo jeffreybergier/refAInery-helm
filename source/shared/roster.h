@@ -37,6 +37,16 @@ static const Pane *cell_destination(const App *app, const Pane *parent)
   return app->multi && next<=app->leaf ? &app->panes[next] : NULL;
 }
 
+// @relation(RF-SW-HELM-025, scope=range_start, role=Implementation)
+static const char *expiration_label(char label[40],int64_t deadline)
+{
+  time_t when=(time_t)deadline;
+  struct tm local;
+  if ((int64_t)when!=deadline || !localtime_r(&when,&local) ||
+      !strftime(label,40,"Expiring %Y-%m-%d",&local)) return "Expiring";
+  return label;
+}
+
 static const char *session_subtitle(const RFUnit *u)
 {
   if (*u->preview) return u->preview;
@@ -46,18 +56,19 @@ static const char *session_subtitle(const RFUnit *u)
 
 static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
 {
-  char age[32]="";
+  char age[32]="", expiry[40];
   if (u->updated) fmt_age(age,sizeof age,u->updated);
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
     .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .value=age,
-    .subtitle=session_subtitle(u),
+    .subtitle=u->deadline ? expiration_label(expiry,u->deadline) : session_subtitle(u),
     .detail=*u->status ? u->status : "Pi", .unread=u->unread,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,
     .selected=child && !strcmp(child->group,u->key)
   },state);
 }
 
+// @relation(RF-SW-HELM-025, scope=range_end)
 static void conversation_cell(App *app, SDL_Rect box, const RFThread *item, const Pane *list,
                               const Pane *child, RFState state)
 {

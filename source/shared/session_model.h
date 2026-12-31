@@ -27,7 +27,7 @@ typedef struct {
   int has_entries;
   int has_request;
   int64_t created_ms; /* Goal receipt or first Pi activity; zero if unknown. */
-  int64_t updated;
+  int64_t updated, deadline;
 } RFUnit;
 
 typedef struct {

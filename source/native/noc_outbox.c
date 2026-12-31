@@ -479,10 +479,10 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
 
 int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
 {
-  return rf_noc_dispatch_notify(noc, db, NULL, NULL);
+  return rf_noc_dispatch_notify(noc, db, NULL, NULL, 1);
 }
 
-int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context)
+int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context, int floor_current)
 {
   sqlite3_stmt *q = NULL;
   char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "", action[16]="";
@@ -494,11 +494,13 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
       "AND ((o.module=3 AND NOT EXISTS (SELECT 1 FROM outbox prev WHERE prev.module=3 "
-      "AND prev.state IN(0,1,2) AND prev.rowid<o.rowid)) OR o.module=2 OR (o.module=1 AND a.kind IS NULL AND EXISTS "
+      "AND prev.state IN(0,1,2) AND prev.rowid<o.rowid)) OR (o.module=2 AND (o.thread='' OR ?2)) "
+      "OR (o.module=1 AND a.kind IS NULL AND EXISTS "
       "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
       "AND t.provider=n.provider AND t.account=n.account))) "
       "ORDER BY checked,created,o.rowid LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
-      sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
+      sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK &&
+      sqlite3_bind_int(q, 2, floor_current) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
     module = (RFModule)sqlite3_column_int(q, 1);

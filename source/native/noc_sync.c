@@ -262,16 +262,72 @@ static int schedule_history(RFStore *db, RFModule module, const char *id, int64_
   return ok;
 }
 
+// @relation(RF-SW-HELM-025, scope=range_start, role=Implementation)
+static int save_retention(RFStore *db,const char *key,const cJSON *session)
+{
+  const cJSON *keep=get(session,"keepForever");
+  if (!keep) return by_id(db,"UPDATE sessions SET deadline=0,keep=NULL WHERE key=?1 AND keep IS NOT NULL",key);
+  if (!cJSON_IsBool(keep)) return 0;
+  sqlite3_stmt *q=NULL;
+  int ok=sqlite3_prepare_v2(db->db,"UPDATE sessions SET deadline=?2,keep=?3 "
+    "WHERE key=?1 AND (deadline!=?2 OR keep IS NOT ?3)",
+    -1,&q,NULL)==SQLITE_OK && sqlite3_bind_text(q,1,key,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
+    sqlite3_bind_int64(q,2,number(session,"deleteAt")/1000)==SQLITE_OK &&
+    sqlite3_bind_int(q,3,!!cJSON_IsTrue(keep))==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+  sqlite3_finalize(q);
+  return ok;
+}
+// @relation(RF-SW-HELM-025, scope=range_end)
+
+// @relation(RF-SW-HELM-026, scope=range_start, role=Implementation)
+/* Keep the old membership until the replacement is complete. In particular,
+ * dropping all sessions to load a snapshot must not discard surviving drafts. */
+static int floor_retire(RFStore *db)
+{
+  return sql(db,
+    "DELETE FROM floor_gone WHERE id IN (SELECT key FROM sessions);"
+    "DELETE FROM noc_statistics WHERE session IN (SELECT id FROM floor_gone);"
+    "DELETE FROM floor_view WHERE id IN (SELECT id FROM floor_gone);"
+    "DELETE FROM floor_live WHERE NOT EXISTS(SELECT 1 FROM requests WHERE id=floor_live.id);"
+    "DELETE FROM floor_lines WHERE section=2 AND NOT EXISTS(SELECT 1 FROM requests WHERE id=floor_lines.owner);"
+    "DELETE FROM floor_lines WHERE owner IN (SELECT id FROM floor_gone UNION SELECT job FROM floor_gone) "
+      "OR (substr(owner,65,1)=':' AND substr(owner,1,64) IN (SELECT id FROM floor_gone));"
+    "DELETE FROM reading WHERE module=2 AND thread IN (SELECT id FROM floor_gone);"
+    "DELETE FROM documents WHERE module=2 AND owner IN (SELECT id FROM floor_gone);"
+    "DELETE FROM drafts WHERE module=2 AND thread IN (SELECT id FROM floor_gone UNION SELECT 'steer:'||id FROM floor_gone);"
+    "CREATE TEMP TABLE IF NOT EXISTS floor_discard(op TEXT PRIMARY KEY);"
+    "INSERT INTO floor_discard SELECT o.operation FROM outbox o LEFT JOIN noc_intents n USING(operation) "
+      "WHERE o.module=2 AND (o.thread IN (SELECT id FROM floor_gone) OR (o.thread='' AND o.state=3 AND "
+      "CASE WHEN json_valid(n.receipt) THEN json_extract(n.receipt,'$.requestId') END NOT IN "
+      "(SELECT id FROM requests UNION SELECT m_request FROM sessions WHERE m_request IS NOT NULL)));"
+    "DELETE FROM noc_compose_actions WHERE operation IN (SELECT op FROM floor_discard);"
+    "DELETE FROM noc_intents WHERE operation IN (SELECT op FROM floor_discard);"
+    "DELETE FROM outbox WHERE operation IN (SELECT op FROM floor_discard);"
+    "DELETE FROM floor_discard; DELETE FROM floor_gone;");
+}
+// @relation(RF-SW-HELM-026, scope=range_end)
+
 static int floor_run(RFStore *,const char *,const cJSON *);
 static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
 {
   const cJSON *rows = get(value, snapshot ? "sessions" : "upserts");
   const cJSON *removed = get(value, "removals");
   const char *cursor = str(value, "cursor");
-  if (!cJSON_IsArray(rows) || (!snapshot && !cJSON_IsArray(removed)) ||
+  if (cJSON_IsTrue(get(value,"more")) || cJSON_IsTrue(get(value,"filtered")) ||
+      cJSON_IsTrue(get(value,"partial")) || cJSON_IsFalse(get(value,"complete")) ||
+      !cJSON_IsArray(rows) || (snapshot ? !cJSON_IsArray(get(value,"requests")) : !cJSON_IsArray(removed)) ||
       !cursor || !*cursor || strlen(cursor) >= RF_CURSOR_SIZE ||
       rf_store_begin(db) != SQLITE_OK) return 0;
-  int ok = !snapshot || sql(db, "DELETE FROM threads WHERE module=2");
+  int reconcile=snapshot || cJSON_GetArraySize(removed)>0 || get(value,"requests")!=NULL;
+  int ok=!reconcile || sql(db,"CREATE TEMP TABLE IF NOT EXISTS floor_gone(id TEXT PRIMARY KEY,job TEXT)");
+  if (ok && snapshot) ok=sql(db,"INSERT INTO floor_gone SELECT key,m_request FROM sessions;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT session FROM noc_statistics;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT id FROM floor_view;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT id FROM threads WHERE module=2;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT thread FROM outbox WHERE module=2 AND thread!='';"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT thread FROM reading WHERE module=2;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT DISTINCT owner FROM documents WHERE module=2;"
+    "DELETE FROM threads WHERE module=2");
   if (ok && snapshot) ok = sql(db, "DELETE FROM sessions");
   ok = ok && save_requests(db, get(value, "requests"));
   const cJSON *row;
@@ -285,13 +341,14 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     RFSession full;
     fill_session(&full, session);
     ok = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title) == SQLITE_OK &&
-      rf_store_session(db, &full) == SQLITE_OK && floor_run(db,key,session) &&
+      rf_store_session(db, &full) == SQLITE_OK && save_retention(db,key,session) && floor_run(db,key,session) &&
       schedule_history(db, RF_FLOOR, key, number(session, "modified"));
   }
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
     const char *key = cJSON_GetStringValue(row);
     if (!ok || !key_ok(key)) { ok = 0; break; }
-    ok = by_id(db, "DELETE FROM threads WHERE module=2 AND id=?1", key) &&
+    ok = by_id(db,"INSERT OR IGNORE INTO floor_gone VALUES(?1,(SELECT m_request FROM sessions WHERE key=?1))",key) &&
+      by_id(db, "DELETE FROM threads WHERE module=2 AND id=?1", key) &&
       by_id(db, "DELETE FROM sessions WHERE key=?1", key) &&
       by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", key) &&
       by_id(db, "DELETE FROM noc_targets WHERE module=2 AND id=?1", key) &&
@@ -307,6 +364,7 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
             "(SELECT 1 FROM threads WHERE module=2 AND id=noc_transcripts.id)") &&
     sql(db, "DELETE FROM noc_history_jobs WHERE module=2 AND NOT EXISTS "
             "(SELECT 1 FROM threads WHERE module=2 AND id=noc_history_jobs.id)");
+  if (ok && reconcile) ok=floor_retire(db);
   ok = ok && rf_store_cursor_set(db, RF_FLOOR, cursor) == SQLITE_OK;
   return finish(db, ok);
 }
@@ -799,6 +857,19 @@ static int checkpoint(RFStore *db, const HistoryJob *job, int failed)
   return ok;
 }
 
+/* Check inside the write transaction: a selection or a stale response is not
+ * authority to recreate a thread removed by a newer list commit. */
+static int floor_present(RFStore *db,const char *id)
+{
+  sqlite3_stmt *q=NULL;
+  int ok=sqlite3_prepare_v2(db->db,"SELECT 1 FROM sessions WHERE key=?1 UNION ALL "
+    "SELECT 1 FROM threads WHERE module=2 AND id=?1 UNION ALL "
+    "SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM cursors WHERE module=2) LIMIT 1",-1,&q,NULL)==SQLITE_OK &&
+    sqlite3_bind_text(q,1,id,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW;
+  sqlite3_finalize(q);
+  return ok;
+}
+
 static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                         const char *thread, const cJSON *document,
                         int replace, long long older, HistoryJob *job, int tier,long *status,
@@ -896,7 +967,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
     }
   }
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
-  int ok = !replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread);
+  int ok = (module!=RF_FLOOR || floor_present(db,thread)) &&
+    (!replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread));
   if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view);
   const cJSON *item;
   int64_t last_line = 0;
@@ -1026,17 +1098,15 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
 int rf_noc_statistics(const RFNoc *noc, RFStore *db, const char *key)
 {
   char target[3 * RF_ID_SIZE], path[4096];
-  if (!key_ok(key) || !encode(target, sizeof target, key)) return 0;
+  if (!key_ok(key) || !encode(target, sizeof target, key) || !floor_present(db,key)) return 0;
   int n = snprintf(path, sizeof path, "/api/pi-sessions/%s/statistics", target);
   if (n < 0 || (size_t)n >= sizeof path) return 0;
   cJSON *value = json_get(noc, path);
   if (!value) return 0;
   char *body = cJSON_PrintUnformatted(value);
   if (!body || rf_store_begin(db)!=SQLITE_OK) { cJSON_free(body); cJSON_Delete(value); return 0; }
-  int lines=floor_breakdown(db,key,value,0) && floor_breakdown(db,key,get(value,"rollup"),1);
+  int lines=floor_present(db,key) && floor_breakdown(db,key,value,0) && floor_breakdown(db,key,get(value,"rollup"),1);
   cJSON_Delete(value);
-  sqlite3_exec(db->db, "CREATE TABLE IF NOT EXISTS noc_statistics("
-    "session TEXT PRIMARY KEY,body TEXT NOT NULL);", NULL, NULL, NULL);
   sqlite3_stmt *q = NULL;
   int ok = sqlite3_prepare_v2(db->db,
     "INSERT INTO noc_statistics VALUES(?1,?2) ON CONFLICT(session) "

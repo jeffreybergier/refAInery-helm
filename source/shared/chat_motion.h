@@ -19,7 +19,7 @@ typedef struct {
   ChatEcho echoes[OUTBOX_MAX];
   int n,next_echo;
   Uint32 entered,deleted;
-  int push,space,shift,gap,entering;
+  int push,space,shift,gap,entering,with_keyboard;
   RFSend removed;
   int removed_width,removed_height,removed_date,closing;
   long removed_row;
@@ -45,11 +45,11 @@ static void chat_delivery(ChatDelivery *d,RFSendState state,Uint32 now,int anima
   d->state=state;
 }
 
-static void chat_motion_tick(ChatMotion *m,Uint32 now)
+static void chat_motion_tick(ChatMotion *m,Uint32 now,double keyboard_phase)
 {
   m->active=0;
   if (m->entering) {
-    double r=chat_remaining(now,m->entered,CHAT_ENTER_MS);
+    double r=m->with_keyboard ? 1.-keyboard_phase : chat_remaining(now,m->entered,CHAT_ENTER_MS);
     m->shift=(int)round(m->push*r);
     m->gap=(int)round(m->space*r);
     m->active=m->entering=r>0;

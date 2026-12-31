@@ -12,6 +12,8 @@ void rf_ios_editor_close(void);
 int rf_ios_copy(const char *text);
 int rf_ios_open_external(const char *url);
 int rf_ios_edit(void *context, const char *text, size_t bytes, int marked);
-void rf_ios_keyboard(void *context, double fraction, double editor);
+/* A nonzero return asks UIKit to supply timing samples for this transition. */
+int rf_ios_keyboard(void *context, double fraction, double editor, Uint32 duration);
+double rf_ios_keyboard_phase(void);
 
 #endif

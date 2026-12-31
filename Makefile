@@ -90,7 +90,7 @@ build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(
 build/render-loop-test: source/tests/render_loop_test.c source/tests/reader_benchmark.h \
   source/tests/reader_layout_test.h source/tests/reader_modal_test.h source/tests/task_marker_test.h \
   source/tests/floor_load_test.h source/tests/floor_churn_test.h source/tests/floor_anchor_test.h \
-  source/tests/bench_floor_fixture.h source/tests/mess_load_test.h $(GUI) $(HEADERS) | build
+  source/tests/bench_floor_fixture.h source/tests/mess_load_test.h source/tests/keyboard_motion_test.h $(GUI) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -Wl,--wrap=md_parse -lm -o $@
 
 build/screen-rows-test: source/tests/screen_rows_test.c $(HEADERS) | build

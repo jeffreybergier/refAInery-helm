@@ -274,6 +274,12 @@ typedef struct {
   Uint32 toast_until;
 } Pane;
 
+typedef struct {
+  Pane *owner;
+  Uint32 started,duration,last_elapsed;
+  double from,to,from_editor,to_editor,phase,last_sample;
+} RFKeyboardMotion;
+
 #ifdef RF_NOC_CLIENT
 typedef enum { CACHE_READY, CACHE_PRESENT, CACHE_WAIT, CACHE_BLOCKED } RFCacheBoot;
 #endif
@@ -366,6 +372,7 @@ typedef struct {
   int viewport_w, viewport_h, viewport_top, width, height, multi, offset;
   /* Fractions of full viewport height, independent of Retina backing scale. */
   double keyboard_fraction, editor_fraction;
+  RFKeyboardMotion keyboard;
   int mouse_x, mouse_y, down_x, down_offset, gesture;
   SDL_FingerID finger;
   int finger_active, sync_overflow;
@@ -897,7 +904,8 @@ static int recipient_height(const App *app)
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
-  if (p->goal_open || !has_composer(p) || !p->writing) return 0;
+  /* Resigning the native editor must not collapse its SDL plate early. */
+  if (p->goal_open || !has_composer(p) || (!p->writing && app->keyboard.owner!=p)) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h - app->viewport_top) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
     return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - recipient_height(app) - toolbar_height(app) - 48));
@@ -1540,6 +1548,8 @@ static RFListModel make_model(RowCtx *ctx)
   model.draw_row = draw_row;
   return model;
 }
+
+#include "keyboard_motion.h"
 
 #ifdef RF_NOC_CLIENT
 static void draft_load(App *app);
@@ -2486,6 +2496,7 @@ static int go(App *app, int next)
   else if (!app->multi && app->animate_feedback) freeze_outgoing(app);
   app->resume_editor=NULL;
   stop_text(app);
+  if (app->keyboard.owner) keyboard_tick(app,app->keyboard.started+app->keyboard.duration,1.);
   origin->hover = origin->pressed = ELEM_NONE;
   app->hovered = NULL;
   app->leaf = next;
@@ -3467,6 +3478,12 @@ static void layout_surface(App *app, int w, int h, int top)
   double scale = shorter < 320 ? 320.0 / shorter : 1.0;
   int width = (int)(w * scale + 0.5), full = (int)(h * scale + 0.5);
   top = (int)(top * scale + 0.5);
+  if (app->keyboard.owner && (width!=app->viewport_w || full!=app->viewport_h || top!=app->viewport_top)) {
+    /* A rotation invalidates the old keyboard's coordinate system. */
+    app->keyboard_fraction=app->keyboard.to;
+    app->editor_fraction=app->keyboard.to_editor;
+    app->keyboard.owner=NULL;
+  }
   int height = full - top - (int)(full * app->keyboard_fraction + 0.5);
   int multi = w >= 2 * MIN_PANE;
   /* A temporary window size during suspension can leave SDL inset even
@@ -3779,6 +3796,18 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 
 static void advance_effects(App *app, Uint32 now)
 {
+  if (app->keyboard.owner) {
+    double phase=-1.;
+#ifdef __IPHONEOS__
+    phase=rf_ios_keyboard_phase();
+#endif
+    keyboard_tick(app,now,phase);
+#ifdef RF_TRACE_FRAMES
+    boot("keyboard: elapsed=%u/%u native=%.3f phase=%.3f height=%d\n",
+         (unsigned)(now-app->keyboard.started),(unsigned)app->keyboard.duration,
+         phase,app->keyboard.phase,app->height);
+#endif
+  }
   if (app->factory_moving) {
     if (app->background || (!app->multi && app->leaf != HOME && !app->slide) ||
         now - app->factory_start >= RF_FACTORY_ACTIVE_MS) app->factory_moving = 0;
@@ -3818,7 +3847,7 @@ static void advance_effects(App *app, Uint32 now)
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     Pane *pane = &app->panes[i];
     if (pane->motion.active) {
-      chat_motion_tick(&pane->motion,now);
+      chat_motion_tick(&pane->motion,now,keyboard_send_phase(app,pane));
       app->dirty=1;
     }
     if (pane->pop_id != ELEM_NONE) {
@@ -3872,7 +3901,7 @@ static int animating(const App *app)
 #ifdef RF_HELM_MEDIA
   if (player_fading(app)) return 1;
 #endif
-  if (app->entering || app->fade || app->overlay.moving || app->overlay.touch.view.fling ||
+  if (app->keyboard.owner || app->entering || app->fade || app->overlay.moving || app->overlay.touch.view.fling ||
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
@@ -4325,15 +4354,12 @@ int rf_ios_edit(void *context, const char *text, size_t bytes, int marked)
   return ok;
 }
 
-void rf_ios_keyboard(void *context, double fraction, double editor)
+int rf_ios_keyboard(void *context,double fraction,double editor,Uint32 duration)
 {
-  App *app = context;
-  if (fraction < 0 || fraction >= 1 ||
-      (app->keyboard_fraction == fraction && app->editor_fraction == editor)) return;
-  app->keyboard_fraction = fraction;
-  app->editor_fraction = editor;
-  app->dirty = 1;
+  App *app=context;
+  int moving=keyboard_target(app,fraction,editor,SDL_GetTicks(),duration);
   ios_wake(app);
+  return moving;
 }
 #endif
 

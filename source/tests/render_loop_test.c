@@ -315,9 +315,14 @@ int __wrap_md_parse(const MD_CHAR *text,MD_SIZE len,const MD_PARSER *parser,void
 #include "floor_load_test.h"
 #include "floor_anchor_test.h"
 #include "mess_load_test.h"
+#include "keyboard_motion_test.h"
 
 int main(int argc, char **argv)
 {
+  if (argc==2 && !strcmp(argv[1],"--keyboard-motion")) {
+    CHECK(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER));
+    check_keyboard_motion(); SDL_Quit(); return 0;
+  }
   if (argc==2 && !strcmp(argv[1],"--mess-only")) { check_mess_load(); return 0; }
   if (argc==1) check_mess_load();
   int profile=argc==2 && !strcmp(argv[1],"--floor-profile");
@@ -359,6 +364,7 @@ int main(int argc, char **argv)
   CHECK(!rf_external_link("https://a\001b/") && !rf_external_link("http://user@evil.test/"));
   rf_markdown_clear(&doc);
   CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) == 0);
+  if (argc==1) check_keyboard_motion();
   for (int columns=1;columns<=3;columns++) check_panel_push(columns);
   App *app = calloc(1, sizeof *app);
   CHECK(app);

@@ -35,6 +35,14 @@ static int chat_sends(App *app,int live,Uint32 now)
   return added;
 }
 
+/* Only a send accompanying dismissal follows the moving bottom edge.
+ * Incoming bubbles and horizontal delivery feedback keep their own clocks. */
+static double keyboard_send_phase(const App *app,const Pane *p)
+{
+  const RFKeyboardMotion *k=&app->keyboard;
+  return k->owner==p && !k->to ? k->phase : 1.;
+}
+
 /* Sample once per committed refresh, not on each paint or history page. */
 static void chat_motion_prepare(App *app)
 {
@@ -88,9 +96,10 @@ static void chat_motion_prepare(App *app)
     m->push=SDL_min(area,SDL_min(SDL_max(0,end-area),inserted)+m->shift);
     m->space=SDL_max(0,area-top);
     m->entered=now;
+    m->with_keyboard=queued && keyboard_send_phase(app,p)<1.;
     m->entering=1;
   }
-  chat_motion_tick(m,now);
+  chat_motion_tick(m,now,keyboard_send_phase(app,p));
 }
 
 #ifdef RF_NOC_CLIENT

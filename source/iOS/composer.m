@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include "composer.h"
 #include "window.h"
 
@@ -18,6 +19,35 @@ int rf_ios_open_external(const char *url)
   return target && [[UIApplication sharedApplication] openURL:target];
 }
 
+/* Let UIKit evaluate the keyboard's actual curve, including system curves
+ * without a public UIViewAnimationCurve name. The transparent, noninteractive
+ * marker outlives a resigning editor. No block retains an App or RFComposer. */
+static UIView *keyboardClock; /* Borrowed from the host until completion. */
+
+double rf_ios_keyboard_phase(void)
+{
+  CALayer *layer = [[keyboardClock layer] presentationLayer];
+  return layer ? [layer position].y / 100.0 : -1.;
+}
+
+static void track_keyboard(UIView *host, NSTimeInterval duration, NSUInteger curve)
+{
+  UIView *marker = [[UIView alloc] initWithFrame:CGRectMake(-2, 0, 1, 1)];
+  [marker setUserInteractionEnabled:NO];
+  [marker setCenter:CGPointMake(-2, 0)];
+  [host addSubview:marker];
+  keyboardClock = marker;
+  [UIView animateWithDuration:duration delay:0
+    options:(curve << 16) | UIViewAnimationOptionAllowUserInteraction
+    animations:^{ [marker setCenter:CGPointMake(-2, 100)]; }
+    completion:^(BOOL finished) {
+      (void)finished;
+      if (keyboardClock == marker) keyboardClock = nil;
+      [marker removeFromSuperview];
+    }];
+  [marker release];
+}
+
 /* The SDL window retains its normal bounds. Only the usable content area
  * shrinks, so both UIKit selection handles and SDL buttons stay hittable. */
 @interface RFComposer : NSObject <UITextViewDelegate> {
@@ -26,7 +56,9 @@ int rf_ios_open_external(const char *url)
   UITextView *composer_; /* Non-owning aliases; field_ owns the active view. */
   UITextField *search_;
   NSString *committed_;
-  BOOL marked_;
+  BOOL marked_, covered_;
+  NSTimeInterval keyboardDuration_;
+  NSUInteger keyboardCurve_;
 }
 - (id)initWithHost:(UIView *)host context:(void *)context ink:(SDL_Color)ink
             search:(BOOL)search;
@@ -76,6 +108,20 @@ int rf_ios_open_external(const char *url)
   return self;
 }
 
+- (void)keyboard:(NSNotification *)note covered:(double)fraction editor:(double)editor
+{
+  NSDictionary *info = [note userInfo];
+  NSNumber *duration = [info objectForKey:UIKeyboardAnimationDurationUserInfoKey];
+  NSNumber *curve = [info objectForKey:UIKeyboardAnimationCurveUserInfoKey];
+  if (duration) keyboardDuration_ = [duration doubleValue];
+  if (curve) keyboardCurve_ = [curve unsignedIntegerValue];
+  covered_ = fraction > 0;
+  NSTimeInterval seconds = [UIView areAnimationsEnabled] ? keyboardDuration_ : 0;
+  Uint32 ms = seconds > 0 && seconds < 5 ? (Uint32)(seconds * 1000 + .5) : 0;
+  if (rf_ios_keyboard(context_, fraction, editor, ms))
+    track_keyboard([field_ superview], seconds, keyboardCurve_);
+}
+
 - (void)keyboardFrame:(NSNotification *)note
 {
   UIView *host = [field_ superview];
@@ -90,13 +136,12 @@ int rf_ios_open_external(const char *url)
   double covered = CGRectIsNull(overlap) ? 0 : CGRectGetHeight(overlap);
   /* Three lines plus the native text container padding and SDL border. */
   CGFloat preferred = search_ ? 0 : 3 * [[composer_ font] lineHeight] + 20;
-  rf_ios_keyboard(context_, covered / height, preferred / height);
+  [self keyboard:note covered:covered / height editor:preferred / height];
 }
 
 - (void)keyboardHidden:(NSNotification *)note
 {
-  (void)note;
-  rf_ios_keyboard(context_, 0, 0);
+  [self keyboard:note covered:0 editor:0];
 }
 
 - (BOOL)place:(CGRect)frame draft:(const char *)draft
@@ -156,13 +201,15 @@ int rf_ios_open_external(const char *url)
 
 - (void)close
 {
-  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [composer_ setDelegate:nil];
   [search_ removeTarget:self action:@selector(searchChanged:)
        forControlEvents:UIControlEventEditingChanged];
+  /* Capture WillHide before detaching. Some keyboards defer it until after
+   * close, in which case reuse the last timing without borrowing context_. */
   [field_ resignFirstResponder];
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+  if (covered_) [self keyboardHidden:nil];
   [field_ removeFromSuperview];
-  rf_ios_keyboard(context_, 0, 0);
 }
 
 - (void)dealloc

@@ -167,7 +167,7 @@ const failPrefix = '!fail ';
 let serial = 0;
 const outbox = openOutbox(resolve(directory, 'mess-fixture.sqlite'), {
   session: 'helm-test', user: '@fixture:fixture.test',
-  getTarget: id => id === room || (browser && id === lineRoom) ? { id } : null,
+  getTarget: id => id === room || (browser && (id === lineRoom || id === imessageRoom)) ? { id } : null,
   dispatch: async (target, text, op) => {
     // --- send-status fixture: the rejected-send case ---
     if (typeof text === 'string' && text.startsWith(failPrefix)) {
@@ -294,7 +294,8 @@ const hub = {
       { id: lineRoom, title: 'Fixture LINE', provider: 'line', account: 'fixture',
         sendText: true, sendArtwork: true, timestamp: 800, ...(autoScope && { packScope: autoScope }) },
       { id: imessageRoom, title: 'Fixture iMessage', provider: 'imessage',
-        account: 'fixture', sendText: true, timestamp: 700 },
+        account: 'fixture', sendText: true, timestamp: 700,
+        ...(autoScope && { sendArtwork:true, packScope:autoScope, artworkMode:'image' }) },
       // --- end service-filter fixture ---
     ], next: null } };
     // --- service-filter fixture: histories for the extra provider rooms ---

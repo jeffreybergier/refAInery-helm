@@ -199,6 +199,7 @@ static int migrate(RFStore *store)
     { "receipt_event", "TEXT NOT NULL DEFAULT ''" },
     { "synced_event", "TEXT NOT NULL DEFAULT ''" },
     { "pack_scope", "TEXT NOT NULL DEFAULT ''" },
+    { "artwork_mode", "INTEGER NOT NULL DEFAULT 0" },
   };
   static const char *const entry_cols[][2] = {
     { "card", "TEXT NOT NULL DEFAULT ''" }, { "context", "TEXT NOT NULL DEFAULT ''" },
@@ -1174,25 +1175,61 @@ int rf_pack_scope_valid(const char *scope)
   return scope && strlen(scope)==69 && !strncmp(scope,"line-",5) && strspn(scope+5,"0123456789abcdef")==64;
 }
 
-int rf_store_pack_scope_set(RFStore *store, const char *room, const char *scope)
+int rf_store_pack_scope_set(RFStore *store, const char *room, const char *scope, int mode)
 {
   if (*scope && !rf_pack_scope_valid(scope)) return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    "UPDATE threads SET pack_scope=?2 WHERE module=1 AND id=?1 AND pack_scope<>?2", -1, &stmt, NULL);
+    "UPDATE threads SET pack_scope=?2, artwork_mode=?3 WHERE module=1 AND id=?1 AND (pack_scope<>?2 OR artwork_mode<>?3)", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, room);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, scope);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, mode);
   return write_and_finish(stmt, rc);
 }
 
-void rf_store_pack_scope(RFStore *store, const char *room, char *scope)
+int rf_store_pack_scope(RFStore *store, const char *room, char *scope)
 {
   sqlite3_stmt *s = NULL;
   scope[0] = 0;
-  if (sqlite3_prepare_v2(store->db, "SELECT pack_scope FROM threads WHERE module=1 AND id=?1",-1,&s,NULL)==SQLITE_OK &&
-      BIND_TEXT(s,1,room)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW)
+  int mode = -1;
+  if (sqlite3_prepare_v2(store->db, "SELECT pack_scope,artwork_mode FROM threads WHERE module=1 AND id=?1",-1,&s,NULL)==SQLITE_OK &&
+      BIND_TEXT(s,1,room)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW) {
     (void)copy_opt_column(s,0,scope,RF_ID_SIZE);
+    mode = sqlite3_column_int(s,1);
+  }
   sqlite3_finalize(s);
+  return mode;
+}
+
+int rf_store_sections(RFStore *store, const char *room, const char *kind, int cols,
+                      int first, int units, RFPack *packs, RFSection *sections, int *total)
+{
+  sqlite3_stmt *s = NULL;
+  int n=0, pos=0;
+  int rc=sqlite3_prepare_v2(store->db,
+    "SELECT pack,name,imported,status,(SELECT COUNT(*) FROM noc_pack_assets a "
+    "WHERE a.room=p.room AND a.pack=p.pack) FROM noc_packs p "
+    "WHERE room=?1 AND kind=?2 ORDER BY name,pack",-1,&s,NULL);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(s,1,room);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(s,2,kind);
+  while (rc==SQLITE_OK && (rc=sqlite3_step(s))==SQLITE_ROW) {
+    int ready=sqlite3_column_int(s,2), count=ready ? sqlite3_column_int(s,4) : 0;
+    int end=pos+1+2*((count+cols-1)/cols);
+    rc=SQLITE_OK;
+    if (end>first && pos<first+units && n<RF_PAGE_MAX) {
+      RFPack *p=&packs[n];
+      sections[n++]=(RFSection){pos,count};
+      p->imported=ready;
+      snprintf(p->kind,sizeof p->kind,"%s",kind);
+      rc=copy_column(s,0,p->id,sizeof p->id);
+      if (rc==SQLITE_OK) rc=copy_column(s,1,p->name,sizeof p->name);
+      if (rc==SQLITE_OK) rc=copy_column(s,3,p->status,sizeof p->status);
+    }
+    pos=end;
+  }
+  sqlite3_finalize(s);
+  *total=rc==SQLITE_DONE ? pos : 0;
+  return rc==SQLITE_DONE ? n : 0;
 }
 
 int rf_store_pack(RFStore *store, const char *room, const RFPack *pack)

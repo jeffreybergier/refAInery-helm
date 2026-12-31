@@ -421,8 +421,11 @@ static int stage_pack_scope(RFStore *db, const char *room, const cJSON *row)
         !by_id(db,"DELETE FROM noc_packs WHERE room=?1",room) ||
         !by_id(db,"DELETE FROM noc_pack_assets WHERE room=?1",room))) return 0;
   }
-  return rf_store_pack_scope_set(db, room, scope)==SQLITE_OK &&
-    (!cJSON_IsTrue(get(row, "sendArtwork")) || rf_asset_schedule(db, *scope ? scope : room, "", -2, RF_CATALOG));
+  const char *mode=str_or(row,"artworkMode");
+  int delivery=!cJSON_IsTrue(get(row,"sendArtwork")) ? -1 :
+    !strcmp(mode,"image") ? 1 : !*mode || !strcmp(mode,"line") ? 0 : -1;
+  return rf_store_pack_scope_set(db, room, scope, delivery)==SQLITE_OK &&
+    (delivery<0 || rf_asset_schedule(db, *scope ? scope : room, "", -2, RF_CATALOG));
 }
 
 // @relation(RF-SW-HELM-008, scope=line, role=Implementation)

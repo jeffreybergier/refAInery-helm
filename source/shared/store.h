@@ -127,14 +127,20 @@ typedef struct {
   char status[RF_SMALL_SIZE]; /* account provisioning status, blank for older servers */
 } RFPack;
 int rf_pack_scope_valid(const char *scope);
-int rf_store_pack_scope_set(RFStore *, const char *room, const char *scope);
-void rf_store_pack_scope(RFStore *, const char *room, char *scope); /* RF_ID_SIZE */
+int rf_store_pack_scope_set(RFStore *, const char *room, const char *scope, int mode);
+/* Returns -1 for disabled artwork, 0 for LINE and 1 for standalone images. */
+int rf_store_pack_scope(RFStore *, const char *room, char *scope); /* RF_ID_SIZE */
 /* One asset (a single sticker or emoji) within a pack (NOC mess.packs,
  * action 'assets'). */
 typedef struct {
   char id[RF_ASSET_ID_SIZE];  /* asset id, [A-Za-z0-9_-]{1,128} */
   char name[RF_TITLE_SIZE];   /* human-readable asset name */
 } RFPackAsset;
+
+/* One header unit, two units per grid row. Only materialize intersecting sections. */
+typedef struct { int start, count; } RFSection;
+int rf_store_sections(RFStore *, const char *room, const char *kind, int cols,
+                      int first, int units, RFPack *, RFSection *, int *total);
 /* FLOOR session projection row (NOC sessions feed object). */
 typedef struct {
   char key[RF_ID_SIZE];

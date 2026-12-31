@@ -6,6 +6,30 @@
 #include <limits.h>
 #include <stdint.h>
 
+void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
+{
+  int w=*width, h=*height, longest=w>h ? w : h;
+  if (longest<=128) return;
+  int tw=(int)(((int64_t)w*128+longest-1)/longest);
+  int th=(int)(((int64_t)h*128+longest-1)/longest);
+  /* Alpha-weighted box filter; destination never overtakes the source. */
+  for (int y=0;y<th;y++) for (int x=0;x<tw;x++) {
+    uint64_t sum[4]={0};
+    int n=0;
+    for (int j=y*h/th;j<(y+1)*h/th;j++) for (int i=x*w/tw;i<(x+1)*w/tw;i++) {
+      const unsigned char *pixel=rgba+4*(j*w+i);
+      for (int c=0;c<3;c++) sum[c]+=pixel[c]*pixel[3];
+      sum[3]+=pixel[3];
+      n++;
+    }
+    unsigned char *dst=rgba+4*(y*tw+x);
+    for (int c=0;c<3;c++) dst[c]=sum[3] ? (unsigned char)(sum[c]/sum[3]) : 0;
+    dst[3]=(unsigned char)(sum[3]/n);
+  }
+  *width=tw;
+  *height=th;
+}
+
 size_t rf_media_pixels(const unsigned char *bytes, size_t length)
 {
   int w, h, channels;

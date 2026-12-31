@@ -26,7 +26,7 @@ void rf_noc_project_art(RFSend *send)
     if (!pack || !asset || !rf_art_pack_ok(pack, strlen(pack)) ||
         !rf_art_asset_ok(asset, strlen(asset))) goto done;
     RFSendArt *art = &send->art[n];
-    art->sticker = !strncmp(pack, "sticker-", 8);
+    art->sticker = !at || !strncmp(pack, "sticker-", 8); /* standalone image or sticker */
     art->byte = 0;
     if (art->sticker) {
       if (count != 1 || len || at) goto done;

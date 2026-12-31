@@ -457,8 +457,8 @@ static inline int rf_artwork_validate(const char *flat, const char *text,
   for (unsigned i = 0; i < n; ++i)
     if (!rf_art_pack_ok(got.parts[i].pack, got.parts[i].plen) ||
         !rf_art_asset_ok(got.parts[i].asset, got.parts[i].alen)) return -1;
-  if (rf_art_is_sticker(&got.parts[0])) {
-    /* A sticker is sent alone: one entry, empty text, no offset. */
+  if (!got.parts[0].has_at || rf_art_is_sticker(&got.parts[0])) {
+    /* Standalone sticker or emoji image: one entry, empty text, no offset. */
     if (n != 1 || text_len != 0 || got.parts[0].has_at) return -1;
     return 0;
   }
@@ -529,11 +529,10 @@ static inline int rf_artwork_json(char *out, size_t cap, const char *flat)
 }
 
 /* ---- Inline-emoji placeholder resolution (rich compose) ------------------
- * The composer inserts a "[LINE emoji N]" placeholder for each inline emoji
- * and records the pack/asset it stands for; the placeholders are resolved into
- * the send payload at queue time, exactly like the NOC web composer's
- * parseDraft. tokens[i] is the choice for placeholder N = i+1. */
-typedef struct { const char *pack; const char *asset; } RFArtChoice;
+ * Bind only inserted diamonds. One-based byte positions distinguish them
+ * from literal diamonds; zero denotes a legacy numbered draft token. */
+#define RF_DIAMOND "◆"
+typedef struct { const char *pack; const char *asset; size_t marker; } RFArtChoice;
 
 /* Match a "[LINE emoji <n>]" placeholder at p; return its byte length, or 0
  * when p does not start one. n is stored in *number (always >= 1). */
@@ -571,6 +570,14 @@ static inline void rf_compose_resolve(const char *draft, const RFArtChoice *toke
   while (*p && used + 1 < text_cap) {
     unsigned number = 0;
     size_t tok = rf_art_token_match(p, &number);
+    if (tok && number<=token_n && tokens[number-1].marker) tok=0;
+    if (!strncmp(p,RF_DIAMOND,sizeof RF_DIAMOND-1)) {
+      for (size_t i=0;i<token_n;i++) if (tokens[i].marker==(size_t)(p-draft)+1) {
+        number=(unsigned)i+1;
+        tok=sizeof RF_DIAMOND-1;
+        break;
+      }
+    }
     if (tok && number >= 1 && number <= (unsigned)token_n) {
       size_t u16 = rf_utf16_len(text, used);
       unsigned at = u16 == (size_t)-1 ? 0u : (unsigned)u16;

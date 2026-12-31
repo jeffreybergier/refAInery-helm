@@ -43,11 +43,9 @@ static int surface_rows(App *a,int kind,int *first,int *stride)
       *first=p->agent_first; *stride=RF_CELL_HEIGHT;
       return SDL_max(0,p->agent_count-agent_capacity(a));
     case PRESENT_PACKS: {
-      int cols=picker_columns(a),assets=p->picker_view==2;
-      long count=assets ? p->picker_asset_total : p->picker_pack_total;
       *stride=picker_stride(a);
-      *first=(int)((assets ? p->asset_first : p->pack_first)/cols);
-      return (int)fmax(0,ceil((double)count/cols)-picker_row_cap(a)/cols);
+      *first=p->pack_first;
+      return SDL_max(0,p->picker_total-picker_units(a));
     }
     case PRESENT_SYNC: return a->sync_overflow;
     default: return 0;
@@ -75,8 +73,7 @@ static void surface_apply(App *a,RFPresentation *layer)
   else if (t->kind==PRESENT_GOAL) p->goal_first=row;
   else if (t->kind==PRESENT_AGENTS) p->agent_first=row;
   else if (t->kind==PRESENT_PACKS && row!=first) {
-    long *index=p->picker_view==2 ? &p->asset_first : &p->pack_first;
-    *index=(long)row*picker_columns(a);
+    p->pack_first=row;
     picker_refresh(a);
   }
   a->dirty=1;

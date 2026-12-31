@@ -170,7 +170,9 @@ static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
     if (ok) return 1;
   }
   int account = rf_pack_scope_valid(key.room);
-  if (ok && account) {
+  /* A grouped sheet can already be visible when a legacy room manifest
+   * arrives after import. Wake it just as for an account-scoped pack. */
+  if (ok) {
     SDL_AtomicIncRef(&w->pack_revision);
     wake_ui(w);
   }
@@ -609,6 +611,7 @@ static int work(void *opaque)
                        response.status == 200 && response.data)) {
           if (rf_media_decode((const unsigned char *)response.data, response.length,
                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
+            if (rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
             if (!cached) {
               int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
               if (photo_source)

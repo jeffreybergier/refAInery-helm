@@ -33,6 +33,7 @@ probe() { build/noc-probe "$origin" "$work/cert.pem" < "$work/pat"; }
 sync() { build/noc-sync-test "$origin" "$work/cert.pem" "$work/client.sqlite" "$1" < "$work/pat"; }
 start
 if [[ ${HELM_FIXTURE_AUTO_PACKS:-0} == 1 ]]; then
+  build/noc-sync-test "$origin" "$work/cert.pem" "$work/images.sqlite" image-packs < "$work/pat"
   cp "$work/cert.pem" "$work/fixture-ca.pem"
   { printf '%s\n' "$origin"; tr -d '\r\n' < "$work/pat"; printf '\n'; } > "$work/noc.profile"
   build/noc-worker-test "$work/"

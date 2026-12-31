@@ -51,7 +51,7 @@ static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now
     app->dirty=1;
     if (t>=1.) {
       layer->moving=layer->resizing=0;
-      if (kind==PRESENT_PACKS) picker_prefetch(app);
+      if (kind==PRESENT_PACKS) picker_refresh(app);
     }
     return;
   }
@@ -100,7 +100,7 @@ static void sheet_resize(App *app,int distance)
       layer->start=SDL_GetTicks();
       layer->moving=layer->resizing=1;
       layer->resize_remaining=1.;
-    } else if (p->picker_view) picker_prefetch(app);
+    } else if (p->picker_view) picker_refresh(app);
   }
   app->dirty=1;
 }

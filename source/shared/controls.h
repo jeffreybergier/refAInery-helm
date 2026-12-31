@@ -144,8 +144,9 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     read.x += read.w - SEND_WIDTH;
     read.w = SEND_WIDTH;
     packs.w -= SEND_WIDTH + SEND_GAP;
-    rf_button(pass, p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
-              packs, p->artwork[0] ? "CLEAR" : "PACKS");
+    rf_control(pass,(RFControl){.id=p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
+      .frame=packs,.style=RF_BUTTON,.title=p->artwork[0] ? "CLEAR" : "PACKS",
+      .disabled=!p->artwork[0] && app->networked && p->image_mode<0});
     int disabled = !p->read_target[0];
 #ifdef RF_NOC_CLIENT
     disabled |= app->noc && rf_noc_worker_busy(app->noc);

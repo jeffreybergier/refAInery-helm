@@ -25,6 +25,13 @@ int main(void)
   assert(w == 4 && h == 4 && rgba);
   assert(rgba[0] == 0xd6 && rgba[1] == 0x89 && rgba[2] == 0x3e && rgba[3] == 0xff);
   free(rgba);
+  w=256; h=512;
+  rgba=malloc((size_t)w*h*4);
+  assert(rgba);
+  memset(rgba,127,(size_t)w*h*4);
+  rf_pack_thumbnail(rgba,&w,&h);
+  assert(w==64 && h==128 && rgba[4*w*h-1]==127);
+  free(rgba);
 
   /* Read dimensions without allocating pixels, including on 32-bit builds. */
   assert(rf_media_pixels(png, sizeof png) == 16);

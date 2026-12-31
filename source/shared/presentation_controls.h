@@ -175,7 +175,7 @@ static void sheet_header(App *app,RFControls *pass,const char *title,int done)
   if (pass->paint) {
     surface(app,s,6,1);
     rf_fill(app->renderer,(SDL_Rect){s.x+s.w/2-20,s.y+7,40,4},app->theme->dim);
-    int left=app->pane->picker_view==2 ? 92 : 16;
+    int left=16;
     rf_label(&app->ui,title,s.x+left,s.y+27,s.w-left-84,1,RF_PANEL_TITLE);
     rf_fill(app->renderer,(SDL_Rect){s.x,s.y+62,s.w,1},app->theme->edge);
   }
@@ -186,47 +186,52 @@ static void sheet_header(App *app,RFControls *pass,const char *title,int done)
 static void pack_sheet(App *app,RFControls *pass)
 {
   Pane *p=app->pane;
-  int assets=p->picker_view==2;
   SDL_Rect s=sheet_bounds(app);
-  sheet_header(app,pass,assets ? p->picker_kind : "LINE PACKS",ELEM_PICKERCLOSE);
-  if (assets) {
-    rf_header_link(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"Packs",0,1);
-    if (!p->pack_scope[0] && !picker_pack_imported(app))
-      rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
-  }
-  int shift=p->presentation.touch.shift;
-  int cap=picker_row_cap(app), cols=picker_columns(app);
-  if (!body_begin(app,pass,(SDL_Rect){s.x,s.y+66,s.w,cap/cols*picker_stride(app)})) return;
-  size_t count=assets ? p->picker_assets_n : p->picker_packs_n;
-  if (!count && pass->paint) {
-    long total=assets ? p->picker_asset_total : p->picker_pack_total;
-    rf_label(&app->ui,p->notice ? p->notice : total ? "Loading…" : assets ? "No assets" : "No packs available",
-             s.x+16,s.y+80-shift,s.w-32,2,RF_NOTE_MUTED);
-  }
-  for (int i=0;i<cap+(shift>0 ? cols : 0) && (size_t)i<count;++i) {
-    SDL_Rect b=picker_row_box(app,i);
-    b.y-=shift;
-    const char *name=assets ? p->picker_assets[i].name : p->picker_packs[i].name;
-    RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+i,.frame=b,.style=RF_CUSTOM,.title=name});
+  sheet_header(app,pass,"LINE PACKS",ELEM_PICKERCLOSE);
+  int half=(s.w-24)/2;
+  for (int i=0;i<2;i++)
+    rf_control(pass,(RFControl){.id=i ? ELEM_EMOJI_TAB : ELEM_STICKER_TAB,
+      .frame={s.x+12+i*half,s.y+64,half-2,44},.style=RF_BUTTON,
+      .title=i ? "Emoji" : "Stickers",.selected=p->picker_view==i+1});
+  SDL_Rect body={s.x,s.y+PICKER_TOP,s.w,s.h-PICKER_TOP};
+  if (!body_begin(app,pass,body)) return;
+  int stride=picker_stride(app),cols=picker_columns(app),w=(s.w-24)/cols;
+  int origin=body.y-p->presentation.touch.shift;
+  if (!p->picker_packs_n && pass->paint)
+    rf_label(&app->ui,p->notice ? p->notice : "No packs available",s.x+16,origin+12,s.w-32,2,RF_NOTE_MUTED);
+  for (int i=0;i<p->picker_packs_n;i++) {
+    const RFPack *pack=&p->picker_packs[i];
+    int y=origin+(p->sections[i].start-p->pack_first)*stride;
+    if (y+stride<=body.y || y>=body.y+body.h) continue;
+    int manual=!pack->imported && !p->pack_scope[0];
+    if (manual) rf_button(pass,ELEM_ROWS+RF_PAGE_MAX+i,(SDL_Rect){s.x+s.w-94,y,80,stride},"Import");
     if (!pass->paint) continue;
-    if (!assets) {
-      const RFPack *pack=&p->picker_packs[i];
-      const char *subtitle=pack->imported ? pack->kind : !p->pack_scope[0] ? "Not imported" :
-        !strcmp(pack->status,"retrying") ? "Retrying import" :
-        !strcmp(pack->status,"unavailable") ? "Unavailable" : "Waiting for import";
-      rf_cell_draw(pass->paint,b,(RFCell){.style=RF_CELL_SUBTITLE,.title=name,
-        .accessory=(pack->imported || !p->pack_scope[0]) ? CELL_DISCLOSE : 0,.subtitle=subtitle},state);
-      continue;
-    }
+    rf_fill(app->renderer,(SDL_Rect){s.x+12,y,s.w-24,1},app->theme->edge);
+    const char *status=pack->imported ? (p->sections[i].count ? NULL : "Loading…") :
+      manual ? NULL : !strcmp(pack->status,"retrying") ? "Retrying" :
+      !strcmp(pack->status,"unavailable") ? "Unavailable" : "Waiting";
+    rf_label(&app->ui,pack->name,s.x+16,y+stride/2-8,s.w-32-(manual || status ? 100 : 0),1,RF_NOTE_MUTED);
+    if (status) rf_label(&app->ui,status,s.x+s.w-108,y+stride/2-8,96,1,RF_FOOTNOTE);
+  }
+  for (size_t i=0;i<p->picker_assets_n;i++) {
+    int section=p->asset_section[i], index=p->asset_index[i];
+    int row=p->sections[section].start+1+2*(index/cols)-p->pack_first;
+    SDL_Rect b={s.x+12+index%cols*w,origin+row*stride,w,2*stride};
+    if (b.y+b.h<=body.y || b.y>=body.y+body.h) continue;
+    const char *name=p->picker_assets[i].name;
+    RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+(int)i,.frame=b,.style=RF_CUSTOM,.title=name});
+    if (!pass->paint) continue;
     if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
 #ifdef RF_NOC_CLIENT
-    int thumb=pack_texture(app,p->thread,p->picker_pack,p->picker_assets[i].id,0);
+    int thumb=pack_texture(app,p->thread,p->picker_packs[section].id,p->picker_assets[i].id,0);
     if (thumb>=0) {
-      SDL_Rect dst=chat_fit((SDL_Rect){b.x+4,b.y,b.w-8,56},app->picker_w[thumb],app->picker_h[thumb]);
+      SDL_Rect dst=chat_fit((SDL_Rect){b.x+4,b.y+4,b.w-8,b.h-8},app->picker_w[thumb],app->picker_h[thumb]);
+      app->picker_tick[thumb]=++app->picker_clock;
       SDL_RenderCopy(app->renderer,app->picker_tex[thumb],NULL,&dst);
+      continue;
     }
 #endif
-    rf_label(&app->ui,name,b.x+4,b.y+58,b.w-8,1,RF_FOOTNOTE);
+    rf_label(&app->ui,name,b.x+4,b.y+stride-8,b.w-8,1,RF_FOOTNOTE);
   }
   body_end(app,pass);
 }

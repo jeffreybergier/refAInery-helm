@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 
+/* Downsample decoded pack previews in place, not the compressed cache. */
+void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height);
+
 #ifndef RF_DECODE_BYTES
 #define RF_DECODE_BYTES (4u * 1024 * 1024)
 #endif

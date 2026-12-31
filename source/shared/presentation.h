@@ -64,21 +64,22 @@ static SDL_Rect sheet_bounds(const App *app)
   return (SDL_Rect){inset,h-height,w-2*inset,height};
 }
 
-static int picker_columns(const App *app) { return app->pane->picker_view==2 ? 3 : 1; }
-static int picker_stride(const App *app) { return app->pane->picker_view==2 ? 82 : RF_CELL_HEIGHT; }
-static int picker_row_cap(const App *app)
+enum { PICKER_TOP=114 };
+static int picker_columns(const App *app)
 {
-  SDL_Rect s=sheet_bounds(app);
-  int rows=(s.h-70-(app->pane->picker_view==2 ? 58 : 8))/picker_stride(app);
-  int cols=picker_columns(app);
-  return cols*(int)fmin(RF_PAGE_MAX/cols,fmax(1,rows));
+  int width=sheet_bounds(app).w-24;
+  return SDL_max(1,SDL_min(8,width/(app->pane->picker_view==2 ? 54 : 94)));
 }
-static SDL_Rect picker_row_box(const App *app,int i)
+/* One unit per header, two per asset row. Leave two spare grid rows in
+ * the bounded window for partial rows at either edge. */
+static int picker_stride(const App *app)
 {
-  SDL_Rect s=sheet_bounds(app);
-  int cols=picker_columns(app), w=(s.w-24)/cols, h=picker_stride(app);
-  if (cols==1) return (SDL_Rect){s.x,s.y+66+i*h,s.w,h};
-  return (SDL_Rect){s.x+12+i%cols*w,s.y+66+i/cols*h,w-2,h-2};
+  int rows=RF_PAGE_MAX/picker_columns(app)-2;
+  return SDL_max(app->pane->picker_view==2 ? 28 : 42,(app->height+2*rows-1)/(2*rows));
+}
+static int picker_units(const App *app)
+{
+  return SDL_max(1,(sheet_bounds(app).h-PICKER_TOP)/picker_stride(app));
 }
 
 /* Small corner cuts, matching the two HELM palettes. */

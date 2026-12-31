@@ -344,6 +344,29 @@ int main(int argc, char **argv)
     CHECK(matches == 1);
     puts("FLOOR composer preserves 3,000 bytes, persists intents, and does not replay uncertain prompts");
   }
+  if (!strcmp(argv[4], "image-packs")) {
+    const char *apple="!helm-imessage:fixture.test";
+    char scope[RF_ID_SIZE], line[RF_ID_SIZE], flat[256];
+    CHECK(rf_noc_mess(&noc,&store));
+    CHECK(rf_store_pack_scope(&store,apple,scope)==1 && rf_pack_scope_valid(scope));
+    CHECK(rf_store_pack_scope(&store,"!helm-line:fixture.test",line)==0 && !strcmp(line,scope));
+    CHECK(rf_noc_packs(&noc,&store,scope));
+    CHECK(rf_noc_pack_assets(&noc,&store,scope,"emoji-helmtest"));
+    RFPack packs[RF_PAGE_MAX]; RFSection sections[RF_PAGE_MAX]; int total=0;
+    CHECK(rf_store_sections(&store,scope,"emoji",5,0,12,packs,sections,&total)==1);
+    CHECK(sections[0].count>0 && total>=3);
+    RFArtworkOut out;
+    rf_artwork_init(&out,flat,sizeof flat);
+    CHECK(!rf_artwork_add_sticker(&out,packs[0].id,"emoji_grin"));
+    CHECK(rf_noc_queue(&store,RF_MESS,apple,"",flat));
+    RFSend row; size_t count=0;
+    CHECK(rf_store_outbox(&store,RF_MESS,apple,&row,1,&count)==SQLITE_OK && count==1);
+    CHECK(!strcmp(row.artwork,"[{\"pack\":\"emoji-helmtest\",\"asset\":\"emoji_grin\"}]"));
+    rf_store_close(&store);
+    curl_global_cleanup();
+    puts("Shared account picker and standalone iMessage emoji queued without an offset");
+    return 0;
+  }
   // --- compose rich: LINE pack catalog / assets / gated import ---
   if (!strcmp(argv[4], "packs")) {
     /* The catalog and a pack's assets are fetched and staged on the worker;

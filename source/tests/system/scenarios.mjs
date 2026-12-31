@@ -154,8 +154,8 @@ async function painted(d,rgb,area,box) {
   return d.wait(async s=>(await d.count(rgb,box)) >= area*s.ratio*s.ratio, `painted RGB ${rgb}, area >= ${area}`);
 }
 const sticker = async d => {
-  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await d.click('Import');
-  await d.wait(s=>!has(s,'Import') && has(s,'Heart'),'private import reflected in picker'); await d.click('Heart');
+  await d.click('PACKS'); await d.label(/^Fixture Hearts/); await d.click('Import');
+  await d.wait(s=>!has(s,'Import') && control(s,'Heart'),'private import reflected in picker'); await d.click('Heart');
   await d.label(/^Sticker attached/); await d.click('Send'); await d.label('SENT');
 };
 const packRequest = e => e.kind==='mess.packs' && e.action==='media' && e.asset==='emoji_grin';
@@ -201,13 +201,13 @@ for (const reload of [false,true]) mess(reload?26:24,reload?'Restore outgoing ar
     assert.deepEqual(send.artwork,[{pack:'sticker-42',asset:'sticker_heart'}]);
   });
 mess(25,'Insert a pack emoji between mixed-script text at a UTF-16 boundary',rich,async ({driver:d,fixture:f})=>{
-  await d.open(line); await compose(d,'雪🎉'); await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.click('Grin');
+  await d.open(line); await compose(d,'雪🎉'); await d.click('PACKS'); await d.click('Emoji'); await d.click('Grin');
   if (!(await d.state()).editor) await d.edit();
-  await d.wait(s=>s.editor?.value==='雪🎉 [LINE emoji 1]','inline binding');
+  await d.wait(s=>s.editor?.value==='雪🎉◆','inline binding');
   await d.press('Control+End'); await d.press('x'); await d.press('Control+Enter'); await d.label('SENT');
-  const send=oneEffect(f.events,'雪🎉 x');
-  assert.deepEqual(send.artwork,[{pack:'emoji-helmtest',asset:'emoji_grin',at:4}]);
-  const s=await d.label('雪🎉 '), left=labels(s,'雪🎉 ')[0], right=labels(s,'x')[0];
+  const send=oneEffect(f.events,'雪🎉x');
+  assert.deepEqual(send.artwork,[{pack:'emoji-helmtest',asset:'emoji_grin',at:3}]);
+  const s=await d.label('雪🎉'), left=labels(s,'雪🎉')[0], right=labels(s,'x')[0];
   assert.ok(right.x>left.x+23 && right.y===left.y);
   await painted(d,green,250,{x:right.x-24,y:right.y,w:24,h:right.h});
 });
@@ -219,9 +219,19 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
       await d.reload(); await d.open(line); await d.label(/^A cached message/);
       await f.offline(); await checkSync(d,/^Offline ·/);
     } else await d.open(line);
-    await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
+    await d.click('PACKS'); await d.click('Emoji'); await d.label(/^Fixture Emoji/); await painted(d,green,500);
     assert.equal(f.events.filter(packRequest).length,1);
   });
+mess(50,'Send a pack emoji alone in iMessage without consuming text',rich,async ({driver:d,fixture:f})=>{
+  await d.open('Fixture iMessage'); await compose(d,'Keep me');
+  await d.click('PACKS'); await d.click('Emoji'); await painted(d,green,500); await d.click('Grin');
+  assert.ok(!f.events.some(e=>e.kind==='send'));
+  await d.click('Send'); await d.label('SENT');
+  const send=oneEffect(f.events,'');
+  assert.equal(send.room,'!helm-imessage:fixture.test');
+  assert.deepEqual(send.artwork,[{pack:'emoji-helmtest',asset:'emoji_grin'}]);
+  assert.equal((await d.edit()).editor.value,'Keep me');
+},{autoPacks:true});
 mess(49,'Sync both LINE pack types from Home and use them offline',rich,async ({driver:d,fixture:f})=>{
   const media = (pack, asset) => f.events.filter(e=>e.kind==='mess.packs' && e.action==='media' && e.pack===pack && e.asset===asset);
   await d.wait(s=>s.leaf===0 && media('sticker-42','sticker_heart').length && media('emoji-helmtest','emoji_grin').length,
@@ -231,9 +241,9 @@ mess(49,'Sync both LINE pack types from Home and use them offline',rich,async ({
   assert.equal(media('sticker-42','sticker_heart')[0].id,scope);
   await d.open(line); await d.label(/^A cached message/);
   await f.offline(); await checkSync(d,/^Offline ·/);
-  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await painted(d,red,500);
+  await d.click('PACKS'); await d.label(/^Fixture Hearts/); await painted(d,red,500);
   assert.ok(!has(await d.state(),'Import'));
-  await d.click('Packs'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
+  await d.click('Emoji'); await d.label(/^Fixture Emoji/); await painted(d,green,500);
   assert.ok(!has(await d.state(),'Packs unavailable'));
   assert.equal(media('sticker-42','sticker_heart').length,1);
   assert.equal(media('emoji-helmtest','emoji_grin').length,1);

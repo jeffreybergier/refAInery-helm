@@ -159,6 +159,22 @@ int main(void)
   }
   assert(rf_artwork_walk(NULL, art_walk, &ag) == -1);
 
+  {
+    char flat[256]; RFArtworkOut out;
+    rf_artwork_init(&out,flat,sizeof flat);
+    assert(!rf_artwork_add_sticker(&out,"emoji-abc","bear"));
+    assert(!rf_artwork_validate(flat,"",0));
+    assert(rf_artwork_validate(flat,"x",1)==-1);
+  }
+  {
+    RFArtChoice tokens[]={{"emoji-a","grin",8},{"emoji-a","bear",11}};
+    char flat[256], text[128], json[256]; RFArtworkOut out;
+    rf_artwork_init(&out,flat,sizeof flat);
+    rf_compose_resolve("◆🎉◆◆雪",tokens,2,text,sizeof text,&out);
+    assert(!strcmp(text,"◆🎉雪"));
+    assert(!rf_artwork_json(json,sizeof json,flat));
+    assert(!strcmp(json,"[{\"pack\":\"emoji-a\",\"asset\":\"grin\",\"at\":3},{\"pack\":\"emoji-a\",\"asset\":\"bear\",\"at\":3}]"));
+  }
   /* rf_artwork_validate mirrors the NOC send contract. */
   {
     char s[128];
@@ -260,7 +276,7 @@ int main(void)
    * far. The result must satisfy the send-contract validator. */
   {
     char text[64], art[128];
-    RFArtChoice choices[1] = { { "emoji-helm", "grin" } };
+    RFArtChoice choices[1] = { { "emoji-helm", "grin", 0 } };
     RFArtworkOut ao;
     rf_artwork_init(&ao, art, sizeof art);
     rf_compose_resolve("Hi [LINE emoji 1]!", choices, 1, text, sizeof text, &ao);
@@ -281,7 +297,7 @@ int main(void)
    * no artwork. */
   {
     char text[64], art[128];
-    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtChoice choices[1] = { { "emoji-1", "a", 0 } };
     RFArtworkOut ao;
     rf_artwork_init(&ao, art, sizeof art);
     rf_compose_resolve("A[LINE emoji 9]B", choices, 1, text, sizeof text, &ao);
@@ -293,7 +309,7 @@ int main(void)
    * selection validates. */
   {
     char text[64], art[256];
-    RFArtChoice choices[2] = { { "emoji-1", "a" }, { "emoji-2", "b" } };
+    RFArtChoice choices[2] = { { "emoji-1", "a", 0 }, { "emoji-2", "b", 0 } };
     RFArtworkOut ao;
     rf_artwork_init(&ao, art, sizeof art);
     rf_compose_resolve("x [LINE emoji 1] y [LINE emoji 2] z", choices, 2,
@@ -311,7 +327,7 @@ int main(void)
    * not four bytes. */
   {
     char text[64], art[128];
-    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtChoice choices[1] = { { "emoji-1", "a", 0 } };
     RFArtworkOut ao;
     rf_artwork_init(&ao, art, sizeof art);
     rf_compose_resolve("\xf0\x9f\x8e\x89[LINE emoji 1]", choices, 1, text,
@@ -326,7 +342,7 @@ int main(void)
   /* A draft with no placeholders resolves to itself and no artwork. */
   {
     char text[64], art[128];
-    RFArtChoice choices[1] = { { "emoji-1", "a" } };
+    RFArtChoice choices[1] = { { "emoji-1", "a", 0 } };
     RFArtworkOut ao;
     rf_artwork_init(&ao, art, sizeof art);
     rf_compose_resolve("plain text", choices, 1, text, sizeof text, &ao);

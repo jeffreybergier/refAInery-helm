@@ -1,4 +1,5 @@
 #include "noc_assets.h"
+#include "noc_media.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -6,6 +7,7 @@
 _Static_assert(RF_ORIGINAL == 1 && RF_RECENT_PHOTO == 5, "Photo storage identifiers");
 enum { PHOTO_WINDOW = 60 * 86400 };
 static int photo_upgrade(RFStore *db);
+static int thumbnail_upgrade(RFStore *db);
 
 /* Separate the payload so touching LRU metadata never rewrites a large blob.
  * A zero-sized, unscheduled row remembers eviction: replaying a history page
@@ -45,6 +47,7 @@ int rf_assets_upgrade(RFStore *db)
     "DELETE FROM noc_bytes WHERE id=old.content AND NOT EXISTS(SELECT 1 FROM noc_assets "
     "WHERE content=old.content); END;", NULL, NULL, NULL);
   if (rc == SQLITE_OK) rc = photo_upgrade(db);
+  if (rc == SQLITE_OK) rc = thumbnail_upgrade(db);
   if (rc != SQLITE_OK || sqlite3_table_column_metadata(db->db, NULL, "noc_assets", "failures",
       NULL, NULL, NULL, NULL, NULL) == SQLITE_OK) return rc;
   /* Previous clients accepted a header alone, even for a 12 MP original.
@@ -377,6 +380,12 @@ int rf_asset_fail(RFStore *db, const RFAsset *key, int64_t now, int issue)
   return ok;
 }
 
+static void asset_touch(RFStore *db, const RFAsset *key, int64_t now)
+{
+  (void)update(db,key,"UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 "
+               "AND part=?3 AND kind IN (0,1,5) AND used!=?4",now);
+}
+
 char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size)
 {
   sqlite3_stmt *s = NULL;
@@ -392,8 +401,7 @@ char *rf_asset_read(RFStore *db, const RFAsset *key, int64_t now, size_t *size)
     }
   }
   sqlite3_finalize(s);
-  if (result && now) (void)update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 "
-                           "AND part=?3 AND kind IN (0,1,5) AND used!=?4", now);
+  if (result && now) asset_touch(db,key,now);
   return result;
 }
 
@@ -455,19 +463,24 @@ int rf_assets_age_photos(RFStore *db, int64_t now, int64_t historical_limit)
   return 0;
 }
 
+#include "noc_thumbnails.inc"
+
 static int asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
-                      int64_t now, int64_t limit, int64_t photo_source)
+                      int64_t now, int64_t limit, int64_t photo_source,
+                      const unsigned char *thumbnail, size_t length)
 {
   int recent = key->kind == RF_RECENT_PHOTO && photo_source;
   if (!bytes || !size || size > 16 * 1024 * 1024 || key->kind < 0 || (key->kind > RF_OWNED && !recent) ||
-      (key->kind < RF_OWNED && (int64_t)size > limit) || rf_store_begin(db) != SQLITE_OK) return 0;
+      length>RF_THUMB_MAX || (length && !thumbnail) ||
+      (key->kind < RF_OWNED && (int64_t)(size+length) > limit) || rf_store_begin(db) != SQLITE_OK) return 0;
   sqlite3_stmt *s = NULL;
   int ok = (!photo_source || photo_generation(db, key) == photo_source) &&
     rf_asset_schedule(db, key->room, key->event, key->part, key->kind) &&
     sqlite3_prepare_v2(db->db, "INSERT INTO noc_bytes(body) VALUES(?1)", -1, &s, NULL) == SQLITE_OK &&
     sqlite3_bind_blob(s, 1, bytes, (int)size, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
   sqlite3_finalize(s);
-  ok = ok && update(db, key, "UPDATE noc_assets SET content=last_insert_rowid(),size=?4,due=-1,failures=0,issue=0 WHERE room=?1 AND event=?2 AND part=?3", (int64_t)size) &&
+  ok = ok && update(db, key, "UPDATE noc_assets SET content=last_insert_rowid(),size=?4,due=-1,failures=0,issue=0 WHERE room=?1 AND event=?2 AND part=?3", (int64_t)(size+length)) &&
+    (!thumbnail || thumbnail_put(db,0,thumbnail,length)) &&
     update(db, key, "UPDATE noc_assets SET used=?4 WHERE room=?1 AND event=?2 AND part=?3", now) &&
     trim(db, key->kind, limit);
   if (ok && rf_store_commit(db) == SQLITE_OK) return 1;
@@ -477,11 +490,21 @@ static int asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t
 
 int rf_asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                   int64_t now, int64_t limit)
-{ return asset_save(db, key, bytes, size, now, limit, 0); }
+{ return asset_save(db, key, bytes, size, now, limit, 0, NULL, 0); }
 
 int rf_asset_photo_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                         int64_t now, int64_t limit, int64_t source)
-{ return source > 0 && key->part == -1 && asset_save(db, key, bytes, size, now, limit, source); }
+{ return source > 0 && key->part == -1 && asset_save(db, key, bytes, size, now, limit, source, NULL, 0); }
+
+int rf_asset_photo_prepared(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                            int64_t now, int64_t limit, int64_t source,
+                            const unsigned char *thumbnail, size_t length)
+{
+  if (source<=0 || key->part!=-1) return 0;
+  if (thumbnail && asset_save(db,key,bytes,size,now,limit,source,thumbnail,length)) return 1;
+  /* The optional derivative must never cost us the original. */
+  return rf_asset_photo_save(db,key,bytes,size,now,limit,source);
+}
 
 int rf_assets_clear(RFStore *db)
 {

@@ -868,7 +868,8 @@ static void reap_media(App *app)
           Uint32 done=SDL_GetTicks();
           ++app->photo_samples;
           boot("photo-ms: %s queue=%u read=%u decode=%u resize=%u handoff=%u check=%u upload=%u total=%u\n",
-               part==RF_PHOTO_FULL ? "viewer" : "preview",timing.started-timing.queued,
+               part==RF_PHOTO_FULL ? "viewer" : timing.thumbnail ? "thumbnail" : "preview",
+               timing.started-timing.queued,
                timing.read-timing.started,timing.decoded-timing.read,timing.ready-timing.decoded,
                taken-timing.ready,upload-taken,done-upload,done-timing.queued);
         }

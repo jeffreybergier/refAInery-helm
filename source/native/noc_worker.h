@@ -75,7 +75,7 @@ int rf_noc_worker_pack_media_request(RFNocWorker *worker, const char *room,
 /* Millisecond timestamps for a local cache hit only, with no asset IDs. */
 typedef struct {
   uint32_t queued, started, read, decoded, ready;
-  int cached;
+  int cached, thumbnail;
 } RFPhotoTiming;
 
 /* Transfers the decoded buffer to the caller. A positive photo_source

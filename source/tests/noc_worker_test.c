@@ -9,18 +9,21 @@
 #include <stdio.h>
 #include <string.h>
 
-static int64_t photo_result(RFNocWorker *worker, const RFAsset *photo, int part, int side)
+static int64_t photo_result(RFNocWorker *worker, const RFAsset *photo, int part, int thumbnail)
 {
   assert(rf_noc_worker_media_request(worker,photo->room,photo->event,part));
   unsigned char *rgba=NULL;
   int w=0,h=0,received=0;
   int64_t source=0;
+  RFPhotoTiming timing={0};
   for (int i=0;i<150;++i) {
-    if (rf_noc_worker_media_take(worker,NULL,NULL,&received,&rgba,&w,&h,&source,NULL)) break;
+    if (rf_noc_worker_media_take(worker,NULL,NULL,&received,&rgba,&w,&h,&source,&timing)) break;
     SDL_Delay(50);
   }
+  int side=part==RF_PHOTO_FULL ? 1024 : 384;
   assert(rgba && source && received==part && w==side && h==side);
-  assert(rgba[0]==80 && rgba[1]==120 && rgba[2]==160 && rgba[3]==255);
+  assert(timing.cached && timing.thumbnail==thumbnail);
+  assert(abs(rgba[0]-80)<=2 && abs(rgba[1]-120)<=2 && abs(rgba[2]-160)<=2 && rgba[3]==255);
   free(rgba);
   return source;
 }
@@ -78,9 +81,23 @@ static void fixture(const char *prefs)
   assert(!rf_noc_status(worker).refreshing);
   status = rf_noc_status(worker);
   assert(status.chat.photos.cached == 2 && !status.chat.photos.pending && status.chat.packs.cached > 0);
-  int64_t source=photo_result(worker,&line,-1,384);
-  assert(photo_result(worker,&line,RF_PHOTO_FULL,1024)==source);
-  assert(photo_result(worker,&line,-1,384)==source);
+  int64_t source=photo_result(worker,&line,-1,1);
+  assert(photo_result(worker,&line,RF_PHOTO_FULL,0)==source);
+  assert(photo_result(worker,&line,-1,1)==source);
+  /* Corrupt one thumbnail, not the parent. Fall back locally and rebuild
+   * in the idle worker without changing the grant or downloading again. */
+  assert(!sqlite3_exec(db.db,"UPDATE noc_thumbnails SET body=zeroblob(length(body)) "
+    "WHERE content=(SELECT content FROM noc_assets WHERE room='!helm-line:fixture.test' AND part=-1 LIMIT 1)",NULL,NULL,NULL));
+  assert(photo_result(worker,&line,-1,0)==source);
+  int64_t ticket=0;
+  char *preview=NULL;
+  for (int i=0;i<100 && !preview;++i) {
+    SDL_Delay(50);
+    preview=rf_thumbnail_read(&db,&line,source,0,&n,&ticket);
+  }
+  assert(preview && n>2 && (unsigned char)preview[0]==0xff);
+  free(preview);
+  assert(photo_result(worker,&line,-1,1)==source);
   assert(rf_noc_worker_action(worker, "statistics", session, NULL));
   char outcome[96] = "";
   RFNocReport report = {0};

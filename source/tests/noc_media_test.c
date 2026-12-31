@@ -33,6 +33,23 @@ int main(void)
   assert(w==64 && h==128 && rgba[4*w*h-1]==127);
   free(rgba);
 
+  for (int alpha=0;alpha<=1;++alpha) {
+    w=1024; h=768;
+    rgba=malloc((size_t)w*h*4);
+    assert(rgba);
+    memset(rgba,125,(size_t)w*h*4);
+    for (int i=0;i<w*h;++i) rgba[i*4+3]=alpha ? 80 : 255;
+    rf_chat_thumbnail(rgba,&w,&h);
+    size_t n=0;
+    unsigned char *encoded=rf_thumbnail_encode(rgba,w,h,&n);
+    assert(encoded && n && n<=RF_THUMB_MAX && w==384 && h==288);
+    free(rgba);
+    assert(rf_media_decode(encoded,n,384*384,&rgba,&w,&h));
+    assert(w==384 && h==288 && abs(rgba[0]-125)<=2 && rgba[3]==(alpha ? 80 : 255));
+    free(encoded); free(rgba);
+    assert(!rf_thumbnail_encode(png,385,1,&n) && !n);
+  }
+
   /* Read dimensions without allocating pixels, including on 32-bit builds. */
   assert(rf_media_pixels(png, sizeof png) == 16);
   assert(!rf_media_pixels(png, 4));

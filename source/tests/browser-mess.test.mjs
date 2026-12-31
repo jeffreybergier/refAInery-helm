@@ -171,15 +171,20 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     const f = document.activeElement;
     return {value: f.value, selected: f.value.slice(f.selectionStart, f.selectionEnd),
       visible: getComputedStyle(f).opacity === '1' && f.clientWidth > 100,
-      scrollable: f.scrollHeight > f.clientHeight};
+      width: f.clientWidth, height: f.clientHeight, scrollable: f.scrollHeight > f.clientHeight};
   })()`);
   assert.equal((await editor()).value, 'hi');
-  assert.ok((await editor()).visible);
+  const compact = await editor();
+  assert.ok(compact.visible);
   await pw('press', tab, 'Shift+ArrowLeft');
   assert.equal((await editor()).selected, 'i');
-  for (const key of ['ArrowRight', 'Enter', 'a', 'Enter', 'b', 'Enter', 'c', 'ArrowUp', 'Shift+Home'])
-    await pw('press', tab, key);
-  assert.equal((await editor()).selected, 'b');
+  for (const key of ['ArrowRight', 'Enter', 'a', 'Enter', 'b', 'Enter', 'c']) await pw('press', tab, key);
+  await waitFor(async () => {
+    const expanded = await editor();
+    return expanded.width > compact.width + 60 && expanded.height > compact.height + 60;
+  }, 'the multiline composer did not reclaim the button row');
+  for (const key of ['Enter', 'd', 'Enter', 'e', 'ArrowUp', 'Shift+Home']) await pw('press', tab, key);
+  assert.equal((await editor()).selected, 'd');
   assert.ok((await editor()).scrollable);
   assert.equal(seen.sent.length, 0);
   await pw('press', tab, 'Control+a');

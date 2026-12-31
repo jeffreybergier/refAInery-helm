@@ -174,6 +174,11 @@ typedef struct {
   int video_dialog;
 #endif
   int can_queue, writing;
+  struct {
+    int measured_width,expanded,moving;
+    double phase,from;
+    Uint32 started;
+  } composer;
   int down, dragged, y_down, y_last, stop_coast;
   int pressed, hover, pop_id, pop_age;
   Uint32 pop_started, tick_last;
@@ -277,7 +282,7 @@ typedef struct {
 typedef struct {
   Pane *owner;
   Uint32 started,duration,last_elapsed;
-  double from,to,from_editor,to_editor,phase,last_sample;
+  double from,to,from_editor,to_editor,phase,last_sample,from_composer;
 } RFKeyboardMotion;
 
 #ifdef RF_NOC_CLIENT
@@ -505,6 +510,19 @@ static int mail_writable(const App *app,const Pane *p)
 static int has_composer(const Pane *p)
 { return p->mail.draft || p->screen == DETAIL || p->goal_open; }
 
+/* Read only the single standalone selection, never a previous picker cell. */
+static int compose_stamp(const Pane *p,RFSendArt *art)
+{
+  RFArtCollect items={0};
+  if (!p->artwork[0] || rf_artwork_walk(p->artwork,rf_art_collect,&items) || items.n!=1) return 0;
+  const RFArtworkPart *part=items.parts;
+  if (part->has_at || part->plen>=sizeof art->pack || part->alen>=sizeof art->asset ||
+      !rf_art_pack_ok(part->pack,part->plen) || !rf_art_asset_ok(part->asset,part->alen)) return 0;
+  memcpy(art->pack,part->pack,part->plen); art->pack[part->plen]=0;
+  memcpy(art->asset,part->asset,part->alen); art->asset[part->alen]=0;
+  return 1;
+}
+
 static void stop_text(App *app)
 {
 #ifdef __IPHONEOS__
@@ -544,6 +562,7 @@ static void start_text(App *app, SDL_Rect box)
   app->resume_editor=NULL;
   if (app->text_pane != app->pane) stop_text(app);
   app->text_pane = app->pane;
+  app->pane->composer.measured_width=-1;
 #ifdef RF_PLATFORM_EDITOR
   (void)box;
 #ifdef __IPHONEOS__
@@ -762,6 +781,9 @@ static void prefetch_entries(App *app, RFRange visible)
 {
   if (!app->networked || !app->noc) return;
   Pane *p = app->pane;
+  RFSendArt stamp;
+  if (p->can_queue && p->image_mode>=0 && compose_stamp(p,&stamp))
+    pack_texture(app,p->thread,stamp.pack,stamp.asset,1);
   for (size_t i = 0; i < p->pending_n; ++i) {
     size_t row = (size_t)p->count + p->pending_n - 1 - i;
     if (row < visible.first || row >= visible.end) continue;
@@ -893,11 +915,32 @@ static int detail_top(const App *app)
   return NAV_BAR_H + 44;
 }
 
-static int packs_toolbar(const App *app)
+static int chat_composer(const Pane *p)
 {
-  const Pane *p = app->pane;
-  return p->screen == DETAIL && p->module == RF_MESS && !p->view_root[0] &&
-    p->can_queue;
+  return p->screen==DETAIL && p->workspace==CHAT_LIST && !p->view_root[0] &&
+    !p->goal_open && (p->module==RF_MESS || p->module==RF_FLOOR);
+}
+
+static int mess_actions(const App *app)
+{
+  const Pane *p=app->pane;
+  return chat_composer(p) && p->module==RF_MESS && (!app->networked || p->can_queue);
+}
+
+enum { COMPOSE_GAP=4, COMPOSE_BUTTON=36, COMPOSE_PAIR=64,
+       COMPOSE_BAR=COMPOSE_BUTTON+2*COMPOSE_GAP, COMPOSE_GROW=COMPOSE_PAIR+COMPOSE_GAP };
+/* Match the native editing font, including the browser's .ime rule. */
+#ifdef __EMSCRIPTEN__
+#define COMPOSE_FONT 14
+#else
+#define COMPOSE_FONT 15
+#endif
+
+static int mess_grow(const App *app)
+{
+  /* Keep the full-size controls in a row when a short landscape viewport
+   * cannot accommodate the stack and the last line of conversation. */
+  return app->height-detail_top(app)>=COMPOSE_BAR+COMPOSE_GROW+28;
 }
 
 /* Additional actions below a composer, search field or mail thread button. */
@@ -906,7 +949,7 @@ static int toolbar_height(const App *app)
   const RFMailView *m=&app->pane->mail;
   if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
     return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 0;
-  return (floor_list(app->pane) && app->networked) || packs_toolbar(app) || tools_visible(app) ? CTRL_H : 0;
+  return (floor_list(app->pane) && app->networked) || tools_visible(app) ? CTRL_H : 0;
 }
 
 static int recipient_height(const App *app)
@@ -918,11 +961,13 @@ static int recipient_height(const App *app)
 static int composer_extra(const App *app)
 {
   const Pane *p = app->pane;
+  if (mess_actions(app)) return (int)round(p->composer.phase*COMPOSE_GROW);
   /* Resigning the native editor must not collapse its SDL plate early. */
   if (p->goal_open || !has_composer(p) || (!p->writing && app->keyboard.owner!=p)) return 0;
   if (app->editor_fraction > 0 && app->height < app->viewport_h - app->viewport_top) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
-    return (int)fmax(0, fmin(preferred - 35, app->height - FOOT - recipient_height(app) - toolbar_height(app) - 48));
+    int compact=chat_composer(p) ? COMPOSE_BUTTON : 35;
+    return (int)fmax(0, fmin(preferred - compact, app->height - FOOT - recipient_height(app) - toolbar_height(app) - 48));
   }
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
@@ -954,7 +999,8 @@ static int footer_top(const App *app)
       return app->height-(tools_visible(app) ? CTRL_H+8 : 0);
     if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS) return app->height;
   }
-  return app->height - FOOT - recipient_height(app) - toolbar_height(app) - composer_extra(app);
+  int foot=chat_composer(p) ? COMPOSE_BAR : FOOT;
+  return app->height - foot - recipient_height(app) - toolbar_height(app) - composer_extra(app);
 }
 
 static int area_height(const App *app)
@@ -980,7 +1026,7 @@ static int list_height(const App *app)
 {
   return (int)fmax(0, footer_top(app) - list_top(app));
 }
-/* Toolbar and composer share both outer edges, including on odd-width panes. */
+/* Non-chat toolbars share both outer edges, including on odd-width panes. */
 static SDL_Rect toolbar_box(const App *app)
 { return (SDL_Rect){ 15, app->height - CTRL_H - 4, app->width - 15 - 13, 30 }; }
 
@@ -1067,9 +1113,11 @@ enum { SEND_WIDTH = 83, SEND_GAP = 8 };
 enum { ELEM_NEW_GOAL=90, ELEM_GOAL_CANCEL, ELEM_GOAL_PREV, ELEM_GOAL_NEXT, ELEM_GOAL_DONE,
        ELEM_ROOT, ELEM_PRIORITY, ELEM_BOUND, ELEM_ROOT_OPTION=100, ELEM_LEVEL=150 };
 #include "goal_form.h"
+#include "composer_layout.h"
 static SDL_Rect composer_box(const App *app)
 {
   if (app->pane->goal_open) return goal_layout(app).field;
+  if (chat_composer(app->pane)) return composer_layout(app).field;
   SDL_Rect field = search_box(app);
   field.w -= SEND_WIDTH + SEND_GAP;
   field.h += composer_extra(app);
@@ -1078,6 +1126,7 @@ static SDL_Rect composer_box(const App *app)
 static SDL_Rect queue_box(const App *app)
 {
   if (app->pane->goal_open) return goal_layout(app).submit;
+  if (chat_composer(app->pane)) return composer_layout(app).send;
   SDL_Rect field=composer_box(app);
   int h = app->editor_fraction > 0 ? (int)fmax(35, field.h / 2) : 35;
   return (SDL_Rect){field.x+field.w+SEND_GAP,field.y+field.h-h,SEND_WIDTH,h};
@@ -2168,7 +2217,7 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
   if (p->module == RF_MESS) {
     p->image_mode=rf_store_pack_scope(&app->store,p->thread,p->pack_scope);
     char target[RF_ID_SIZE] = "";
-    if (packs_toolbar(app) && rf_store_mess_target(&app->store,p->thread,target) != SQLITE_OK)
+    if (mess_actions(app) && rf_store_mess_target(&app->store,p->thread,target) != SQLITE_OK)
       target[0] = 0;
     /* A refresh between press and release must not retarget a public receipt. */
     if (p->pressed == ELEM_MESS_READ && strcmp(p->read_target,target)) p->pressed = ELEM_NONE;
@@ -2334,6 +2383,7 @@ static int mail_save(App *app,Pane *p);
 static int draft_flush(App *app)
 {
   Pane *p = app->pane;
+  p->composer.measured_width=-1;
   if (p->workspace==MAIL_READ) return mail_save(app,p);
   if (p->screen != DETAIL && !(floor_list(p) && app->networked)) return 1;
   if (!p->draft[0]) p->emoji_n = 0;
@@ -2968,7 +3018,7 @@ static void activate_control(App *app, int id)
     }
     if (id == ELEM_MESS_READ) {
 #ifdef RF_NOC_CLIENT
-      if (packs_toolbar(app) && detail->read_target[0] && app->noc) {
+      if (mess_actions(app) && detail->read_target[0] && app->noc) {
         detail->notice = rf_noc_worker_action(app->noc,"mess-read",detail->thread,detail->read_target)
           ? "Sending public and private receipts…" : "Busy — tap Read to try again";
         app->dirty = 1;
@@ -3875,6 +3925,8 @@ static void advance_effects(App *app, Uint32 now)
       app->dirty=1;
     }
     app->pane=pane;
+    if (mess_actions(app)) composer_tick(app,now);
+    else if (pane->composer.moving || pane->composer.phase) memset(&pane->composer,0,sizeof pane->composer);
     /* A delayed tap can open the reader. Start its transition in this
      * frame, before native idle waits for another input event. */
 #ifdef RF_NOC_CLIENT
@@ -3919,7 +3971,7 @@ static int animating(const App *app)
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->motion.active || pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
+    if (pane->motion.active || pane->composer.moving || pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
         pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }

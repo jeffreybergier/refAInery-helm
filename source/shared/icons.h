@@ -23,6 +23,7 @@
 #include "video_icon_paths.h"
 #include "cloud_icon_paths.h"
 #include "hourglass_icon_paths.h"
+#include "composer_icon_paths.h"
 #include "player_icon_paths.h"
 #include "scale_icon_paths.h"
 #include "rec_icon_paths.h"
@@ -89,6 +90,8 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_CHAT] = GLYPH(comment_dots, 22, 255, 191, 514),
   [RF_ICON_DOWN] = GLYPH(arrow_down, 20, 192, 191, 515),
   [RF_ICON_CHECK] = GLYPH(check, 17, 224, 178, 455),
+  [RF_ICON_STAMPS] = GLYPH(face_smile, 20, 256, 192, 512),
+  [RF_ICON_SEND] = GLYPH(paper_plane, 19, 295, 199, 558),
   [RF_ICON_NORTH_EAST] = GLYPH(external_link, 11, 256, 192, 512),
   [RF_ICON_YOUTUBE] = GLYPH(youtube, 23, 288, 192, 546),
   [RF_ICON_DRIVE] = GLYPH(hard_drive, 21, 224, 192, 448),

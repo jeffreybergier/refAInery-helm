@@ -27,12 +27,24 @@ static UIWindow *native_window(SDL_Window *window)
   return info.info.uikit.window;
 }
 
+@protocol RFLegacyFullscreen
+- (void)setWantsFullScreenLayout:(BOOL)enabled;
+@end
+
 void rf_ios_prepare_view(SDL_Window *window)
 {
   /* HELM's native fields own keyboard geometry. SDL's observer otherwise
    * repositions its view and starts text input for someone else's editor. */
   UIViewController *controller = [native_window(window) rootViewController];
   if (!controller) return;
+  /* On iOS 5/6 the GL layer can retain its full-screen backing while UIKit
+   * insets the SDL view. Use one full-size host for GL and the native editor;
+   * rf_ios_view_points accounts for the status bar exactly once. */
+  if (![controller respondsToSelector:@selector(topLayoutGuide)] &&
+      [controller respondsToSelector:@selector(setWantsFullScreenLayout:)]) {
+    [(id<RFLegacyFullscreen>)controller setWantsFullScreenLayout:YES];
+    [[controller view] setFrame:[native_window(window) bounds]];
+  }
   NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
   [center removeObserver:controller name:UIKeyboardWillShowNotification object:nil];
   [center removeObserver:controller name:UIKeyboardDidShowNotification object:nil];

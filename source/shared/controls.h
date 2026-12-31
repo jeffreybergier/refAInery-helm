@@ -38,21 +38,7 @@ static void list_controls(App *app, RFControls *pass)
   }
 }
 
-static void composer_controls(App *app, RFControls *pass, RFModule module, int live)
-{
-  Pane *p = app->pane;
-  const char *prompt = module == RF_MESS ? "Write a message" :
-    p->steer ? "Steer instruction" : p->session_managed ? "Write a reply" : "Write a follow-up";
-  if (live && p->artwork[0]) prompt = "Sticker attached";
-#ifdef RF_PLATFORM_EDITOR
-  else if (live && p->writing) prompt = ""; /* Native text inside the SDL plate. */
-#endif
-  else if (live && p->draft[0]) prompt = p->draft;
-  rf_control(pass, (RFControl){ .id = ELEM_COMPOSER, .frame = composer_box(app),
-    .title = prompt, .style = RF_FIELD, .disabled = !!p->artwork[0] });
-  rf_control(pass, (RFControl){ .id = ELEM_QUEUE, .frame = queue_box(app),
-    .title = p->steer ? "Steer" : "Send", .disabled = !live || !compose_ready(app) });
-}
+#include "composer_controls.h"
 
 /* Keep a generous hit box and a semantic title even though only the icon
  * is painted. Rightmost slot is reserved for close on desktop panels. */
@@ -139,21 +125,6 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
   if (p->view_root[0]) return;
   if (composer_allowed(app, p))
     composer_controls(app, pass, module, 1);
-  if (packs_toolbar(app) && !p->picker_view) {
-    SDL_Rect packs = toolbar_box(app), read = packs;
-    read.x += read.w - SEND_WIDTH;
-    read.w = SEND_WIDTH;
-    packs.w -= SEND_WIDTH + SEND_GAP;
-    rf_control(pass,(RFControl){.id=p->artwork[0] ? ELEM_PICKERCLEAR : ELEM_PICKER,
-      .frame=packs,.style=RF_BUTTON,.title=p->artwork[0] ? "CLEAR" : "PACKS",
-      .disabled=!p->artwork[0] && app->networked && p->image_mode<0});
-    int disabled = !p->read_target[0];
-#ifdef RF_NOC_CLIENT
-    disabled |= app->noc && rf_noc_worker_busy(app->noc);
-#endif
-    rf_control(pass,(RFControl){.id=ELEM_MESS_READ,.frame=read,.style=RF_BUTTON,
-      .title="Read",.disabled=disabled});
-  }
 }
 
 #include "floor_panel.h"

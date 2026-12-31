@@ -63,12 +63,13 @@ On iOS, automatic and requested downloads can use **any network, including cellu
 
 Connected iOS sessions request a finite background task and register for legacy 600-second VoIP keep-alives in addition to normal background audio. This is best effort, not continuous execution: the OS may deny a task, suspend HELM or omit wakes. On expiry HELM ends the task and waits for another wake. A cold background launch waits for activation before accessing the account or starting graphics. To check without audio, lock the device and look for `HELM background:` registration, task, expiry and wake messages in the system log.
 
-The iOS preview, benchmarks and guest builds require Altivec's prebuilt SDL 2.32.10 and SDL2_gfx 1.0.4 phone SDK (`/altivec/libs/sdl2/build-phone`). Altivec v2.0.14 does **not** include it. Until a release does, `ios-preview` defaults to `localhost/altivec-intelligence:sdl2-preview`. Use a local AltivecIntelligence checkout with the SDL and audio/gfx changes (tested at `c2e0978`) to build that image with `ALTIVEC_IMAGE=localhost/altivec-intelligence:sdl2-preview podman compose build altivec` following Altivec's SDK setup, or set `ALTIVEC_IMAGE` to an equivalent image. There is no fallback to a private SDL build.
+Both Apple previews default to the prebuilt `ghcr.io/jeffreybergier/altivec-intelligence:latest` image. They link its SDL2 and SDL2_gfx archives; no local Altivec build or private SDL build is needed. iOS benchmarks and guest builds use the same phone libraries. Pull before building to refresh a cached `latest` tag. For testing another compatible image, set `ALTIVEC_IMAGE`.
 
 For the iOS IPA, seed the project's SDK volume once from the archives in
 `~/.altivec/.altivec-sdk` (same flow as the other Altivec apps), then build:
 
 ```sh
+podman compose pull ios-preview
 podman compose --profile tools run --rm -e ALTIVEC_SDK_ARCHIVE_DIR=/root/.altivec-sdk altivec-sdk install
 podman compose run --rm ios-preview
 ```
@@ -80,7 +81,7 @@ podman compose run --rm wasm-preview
 sh scripts/analyze_wasm_preview.sh
 ```
 
-WASM links the same SQLite source version as the pinned Altivec image. NOC hosts `/` with the cross-origin isolation headers the worker needs. The browser adapter uses PAT-backed sign-in on the protected listener and no PAT on the dedicated loopback listener. Both have the same access. `/api/context` supplies a cache scope only; media sync authenticates directly with the catalog. Offline work remains scoped to the original identity. The following test drives the SDL MESS workflow through both listeners with synthetic data and no deployed service or credentials:
+WASM builds from its own checksum-verified SQLite source archive, independently of the Apple image. NOC hosts `/` with the cross-origin isolation headers the worker needs. The browser adapter uses PAT-backed sign-in on the protected listener and no PAT on the dedicated loopback listener. Both have the same access. `/api/context` supplies a cache scope only; media sync authenticates directly with the catalog. Offline work remains scoped to the original identity. The following test drives the SDL MESS workflow through both listeners with synthetic data and no deployed service or credentials:
 
 ```sh
 node --test source/tests/browser-mess.test.mjs
@@ -99,11 +100,12 @@ NOC loads `build/noc-helm/` at startup. Update the NOC checkout and the HELM bun
 
 ## Native Mac preview
 
-Use the same SDL-equipped Altivec image as iOS (the local preview, not v2.0.14).
+The Mac preview uses the same published Altivec image as iOS.
 The SDK installer above also seeds the Mac OS X 10.5 and macOS 11.3 SDKs.
 Use the same `COMPOSE_PROJECT_NAME` for installation and builds.
 
 ```sh
+podman compose pull mac-preview
 podman compose run --rm mac-preview
 podman compose run --rm --entrypoint python3 mac-preview source/Mac/tests/check.py
 # Also build a native AppKit probe, to run in a logged-in Mac GUI session:

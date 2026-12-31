@@ -137,12 +137,12 @@ The 154-action v9 run adds the v8 photo leg to all 144 v7 actions, including the
 
 The fixed fixtures are a 32×32 H.264 pattern with no audio track and a silent AAC podcast, each 32 seconds and at most 32 KiB. They are generated with local `ffmpeg` (lavfi, libx264 and AAC); only `build/helmbench-player/fixtures.h` is retained. The app publishes exact copies into an isolated media namespace and uses the normal podcast cache, playlist loader, leases and shared session. iOS uses its own `helmbench-extras-player.sqlite` within the disposable HELMbench sandbox, not the normal app's database. No worker, credentials, transfer, progress outbox, background audio mode, or system Now Playing publication. The native adapter uses a mixing ambient audio session for this build. Linux uses the existing host adapter: it tests leases, app state and rendering, not decoding or device timing.
 
-Build offline from this worktree using the `ios-preview` Compose service, the already-local pinned Altivec image and read-only SDK volume:
+Build offline from this worktree using the `ios-preview` Compose service, the previously pulled Altivec image and read-only SDK volume:
 
 ```sh
 python3 -B scripts/prepare_bench_players.py
 export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-refainery-helm}
-export ALTIVEC_IMAGE=${ALTIVEC_IMAGE:-localhost/altivec-intelligence:sdl2-preview}
+export ALTIVEC_IMAGE=${ALTIVEC_IMAGE:-ghcr.io/jeffreybergier/altivec-intelligence:latest}
 podman image exists "$ALTIVEC_IMAGE" && podman volume exists "${COMPOSE_PROJECT_NAME}_altivec-sdk-modern" &&
   HELM_BENCH_EXTRAS=1 HELM_BENCH_PLAYERS=1 bash scripts/bench_kuromame.sh 3
 ```

@@ -20,25 +20,8 @@ services:
       - altivec-sdk-legacy:/osxcross/legacy/target/SDK
     entrypoint: altivec-sdk
 
-  altivec-intelligence:
-    image: ${ALTIVEC_IMAGE:-ghcr.io/jeffreybergier/altivec-intelligence:latest}
-    stdin_open: true
-    tty: true
-    environment:
-      - IS_SANDBOX=1
-      - TERM=xterm-256color
-      - COLORTERM=${COLORTERM:-}
-    working_dir: /repo/user
-    volumes:
-      - .:/repo/user
-      - ~/.altivec:/root
-      - cache:/cache
-      - altivec-sdk-modern:/osxcross/modern/SDK:ro
-    entrypoint: /bin/bash
-    command: -lc "altivec-chooser"
-
   mac-preview:
-    image: ${ALTIVEC_IMAGE:-localhost/altivec-intelligence:sdl2-preview}
+    image: ${ALTIVEC_IMAGE:-ghcr.io/jeffreybergier/altivec-intelligence:latest}
     working_dir: /repo/user
     volumes:
       - .:/repo/user
@@ -48,8 +31,7 @@ services:
     command: [release]
 
   ios-preview:
-    # Until a published Altivec image includes SDL2 + SDL2_gfx.
-    image: ${ALTIVEC_IMAGE:-localhost/altivec-intelligence:sdl2-preview}
+    image: ${ALTIVEC_IMAGE:-ghcr.io/jeffreybergier/altivec-intelligence:latest}
     working_dir: /repo/user
     volumes:
       - .:/repo/user

@@ -21,12 +21,13 @@ platform exception. Serve HELM directly at `/` without alternate application rou
 
 - `source/shared/` — portable C/SDL2 core (main, store, viewport, worker,
   theme, text backends for desktop/Pango and WASM/canvas)
-- `source/iOS/` — iOS-only text backend (Core Text)
+- `source/iOS/` — iOS adapters, including Core Text
+- `source/Mac/` — native Mac preview and AppKit text backend
 - `source/native/` — shared C NOC worker, protocol and media code (historical path), plus the native profile and HTTP adapters
 - `source/web/` — browser bootstrap, storage and HTTP adapters; do not add workflow or protocol interpretation here
 - `source/tests/` — unit tests (store keyset, viewport cursor, worker)
-- `scripts/` — iOS and WASM preview build scripts (run inside the pinned
-  Podman services from `compose.yml`)
+- `scripts/` — iOS and WASM preview build scripts (run through the Podman
+  services in `compose.yml`)
 - `docs/SPEC.md` — release contract and remaining work
 - `build/` — all build artifacts; gitignored, never committed
 
@@ -38,8 +39,8 @@ Host (Linux with Clang, SDL2, SQLite, PangoCairo headers):
 make -j4 test analyze
 ```
 
-iOS and WASM previews build through `podman compose` services only; see
-README.md. The iOS build treats compiler warnings as errors for our
+iOS, Mac and WASM previews build through `podman compose`; see README.md.
+The Apple builds use the prebuilt Altivec `latest` image by default. The iOS build treats compiler warnings as errors for our
 translation units.
 
 ## Conventions

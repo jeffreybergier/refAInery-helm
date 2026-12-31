@@ -61,9 +61,9 @@ void rf_noc_refresh(RFNocWorker *worker);
 enum { RF_PHOTO_FULL = -5 };
 
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
- * visible window (part < 0 is the whole-message attachment); the worker
- * fetches and decodes off-thread; the render loop reaps ready RGBA slots
- * and frees them after uploading. Duplicates and overflow are dropped. */
+ * visible window (part < 0 is the whole-message attachment). A dedicated
+ * decoder serves cached chat photos; sync owns misses and all HTTP. The
+ * render loop takes ownership of each returned RGBA buffer. */
 int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
                                 const char *event, int part);
 /* LINE pack preview variant: enqueues one (room, pack, asset) preview under
@@ -72,11 +72,17 @@ int rf_noc_worker_media_request(RFNocWorker *worker, const char *thread,
  * picker reaps the ready buffer into its own bounded texture cache. */
 int rf_noc_worker_pack_media_request(RFNocWorker *worker, const char *room,
                                      const char *pack, const char *asset);
+/* Millisecond timestamps for a local cache hit only, with no asset IDs. */
+typedef struct {
+  uint32_t queued, started, read, decoded, ready;
+  int cached;
+} RFPhotoTiming;
+
 /* Transfers the decoded buffer to the caller. A positive photo_source
  * identifies the committed MESS source even for a failed decode. */
 int rf_noc_worker_media_take(RFNocWorker *worker, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
-                             int *height, int64_t *photo_source);
+                             int *height, int64_t *photo_source, RFPhotoTiming *timing);
 /* Build the worker's artwork fetch path for one enqueued request; part < 0
  * omits the part index. An event with the "pack:" prefix (parts.h) builds
  * the LINE pack-media path instead, ignoring part. Returns the path length,

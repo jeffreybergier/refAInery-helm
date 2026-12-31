@@ -13,6 +13,21 @@
 #include <string.h>
 #include <time.h>
 
+enum { IMAGE_SYNC, IMAGE_LOCAL, IMAGE_READING, IMAGE_FETCHING };
+typedef struct {
+  char thread[RF_ID_SIZE], event[512];
+  int part, state;
+  Uint32 queued;
+} RFImageJob;
+typedef struct {
+  char thread[RF_ID_SIZE], event[512];
+  int part;
+  unsigned char *rgba;
+  int w, h;
+  int64_t photo_source;
+  RFPhotoTiming timing;
+} RFImageResult;
+
 struct RFNocWorker {
   RFNocProfile profile;
   RFRoute link;
@@ -33,14 +48,11 @@ struct RFNocWorker {
   char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
   RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
-  /* Bounded artwork rings: UI enqueues visible-window keys, the worker
-   * fetches and decodes, the render loop reaps ready RGBA buffers. */
-  struct { char thread[RF_ID_SIZE]; char event[512]; int part; } m_req[16];
-  struct {
-    char thread[RF_ID_SIZE]; char event[512]; int part;
-    unsigned char *rgba; int w, h;
-    int64_t photo_source;
-  } m_ready[4];
+  /* Allow a visible chat window alongside outstanding network requests. */
+  SDL_Thread *photo_thread;
+  SDL_cond *photo_wake;
+  RFImageJob m_req[32];
+  RFImageResult m_ready[4];
   int m_req_n, m_ready_n;
 };
 
@@ -77,6 +89,8 @@ static void wake_ui(RFNocWorker *w)
   SDL_Event event = { .type = w->wake_event };
   (void)SDL_PushEvent(&event);
 }
+
+#include "photo_worker.inc"
 
 static void publish_revision(void *context)
 {
@@ -223,7 +237,7 @@ static int enrich_burst(RFNocWorker *w, const RFNoc *noc, RFStore *db,
     if (SDL_AtomicGet(&w->stop) || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh)) break;
     if (rf_noc_bunk_revoked(w) && !w->sync.bunk_disabled) return 0;
     SDL_LockMutex(w->lock);
-    int busy = w->m_req_n || w->a_pending || w->link_pending ||
+    int busy = image_sync_pending(w) || w->a_pending || w->link_pending ||
       module != w->module || strcmp(selected, w->selected);
     SDL_UnlockMutex(w->lock);
     if (busy) break;
@@ -605,24 +619,17 @@ static int work(void *opaque)
       if (projection_changed) publish_revision(w);
       else wake_ui(w);
     }
-    /* One artwork fetch per iteration: the UI prefetched the visible window,
-     * the worker downloads and decodes off-thread, the render loop reaps. */
+    /* Only misses and non-photo artwork need the network worker. */
+    RFImageJob job;
     SDL_LockMutex(w->lock);
-    /* Do not start another full-sized decode while an upload is pending. */
-    int fetch = w->m_req_n > 0 && !w->m_ready_n;
-    char req_thread[RF_ID_SIZE], req_event[512];
-    int req_part = 0;
-    if (fetch) {
-      memcpy(req_thread, w->m_req[0].thread, sizeof req_thread);
-      memcpy(req_event, w->m_req[0].event, sizeof req_event);
-      req_part = w->m_req[0].part;
-      for (int i = 1; i < w->m_req_n; ++i) w->m_req[i - 1] = w->m_req[i];
-      w->m_req_n--;
-    }
+    int fetch=image_claim(w,0,&job);
     SDL_UnlockMutex(w->lock);
     if (fetch) {
-      int full = req_part == RF_PHOTO_FULL;
-      if (full) req_part = -1;
+      const char *req_thread=job.thread, *req_event=job.event;
+      int full=job.part==RF_PHOTO_FULL;
+      int req_part=full ? -1 : job.part;
+      RFImageResult result={0};
+      int publish=0;
       /* 4096 keeps every encoded room/pack/asset triple (worst case ~3.8 KB)
        * inside the buffer, matching the pack catalog paths in noc_sync.c. */
       char path[4096];
@@ -633,7 +640,7 @@ static int work(void *opaque)
           char ref[65];
           memcpy(ref,req_event+4,64);
           ref[64]=0;
-          if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) continue;
+          if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) goto image_done;
         }
         if (podcast) {
           /* Podcast artwork has its own item-scoped key, not a document
@@ -643,7 +650,7 @@ static int work(void *opaque)
             -1,&s,NULL)==SQLITE_OK && sqlite3_bind_text(s,1,req_thread,-1,SQLITE_STATIC)==SQLITE_OK &&
             sqlite3_bind_text(s,2,req_event+7,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW;
           sqlite3_finalize(s);
-          if (!allowed) continue;
+          if (!allowed) goto image_done;
         }
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);
@@ -651,7 +658,7 @@ static int work(void *opaque)
         int64_t photo_source = 0;
         if (req_part == -1 && !rec && !podcast && !rf_pack_media_event_is(req_event)) {
           photo_source = rf_asset_photo_acquire(&db, &key);
-          if (!photo_source) continue;
+          if (!photo_source) goto image_done;
         }
         RFResponse response = { 0 };
         int64_t now = (int64_t)time(NULL);
@@ -685,22 +692,15 @@ static int work(void *opaque)
           else rf_chat_thumbnail(rgba,&rw,&rh);
         }
         rf_noc_response_free(&response);
-        /* A failed photo must leave the loading state too. The worker only
-         * starts a fetch with an empty ready ring; it is the sole producer. */
-        if (rgba || req_part == -1) {
-          SDL_LockMutex(w->lock);
-          int i = w->m_ready_n++;
-          snprintf(w->m_ready[i].thread, sizeof w->m_ready[i].thread, "%s", req_thread);
-          snprintf(w->m_ready[i].event, sizeof w->m_ready[i].event, "%s", req_event);
-          w->m_ready[i].part = full ? RF_PHOTO_FULL : req_part;
-          w->m_ready[i].rgba = rgba;
-          w->m_ready[i].w = rw;
-          w->m_ready[i].h = rh;
-          w->m_ready[i].photo_source = photo_source;
-          SDL_UnlockMutex(w->lock);
-          wake_ui(w);
-        }
+        /* A failed photo must leave the loading state too. */
+        publish=rgba || req_part==-1;
+        result.rgba=rgba;
+        result.w=rw;
+        result.h=rh;
+        result.photo_source=photo_source;
       }
+image_done:
+      image_finish(w,&job,publish ? &result : NULL);
     }
     /* Keep mail and history moving independently of the artwork backlog. */
     ++turns;
@@ -772,7 +772,7 @@ static int work(void *opaque)
        * fetch so the picker and previews stay responsive instead of waiting
        * out the full inter-sync pause. */
       int changed = module != w->module || strcmp(selected, w->selected) ||
-                    w->link_pending || w->a_pending || w->m_req_n > 0;
+                    w->link_pending || w->a_pending || image_sync_pending(w);
       SDL_UnlockMutex(w->lock);
       if (changed || bunk.more || SDL_AtomicGet(&w->bunk_revoked)==BUNK_PURGE ||
           backlog || assets || mail_work || rec_more || rec_bodies || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh) || SDL_GetTicks() - last_poll >= 2000u) break;
@@ -792,6 +792,9 @@ int rf_noc_worker_start(RFNocWorker *w)
     return 0;
   w->thread = SDL_CreateThread(work, "NOC sync", w);
   if (!w->thread) rf_noc_platform_shutdown();
+  /* Thread/condition exhaustion degrades to the original sync path. */
+  else if ((w->photo_wake=SDL_CreateCond()))
+    w->photo_thread=SDL_CreateThread(photo_work,"HELM photos",w);
   return w->thread != NULL;
 }
 
@@ -925,18 +928,34 @@ int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
     if (!strcmp(w->m_ready[i].thread, thread) && !strcmp(w->m_ready[i].event, event) &&
         w->m_ready[i].part == part) rc = 1;
   int capacity = (int)SDL_arraysize(w->m_req);
-  if (!rc && (w->m_req_n < capacity || part == RF_PHOTO_FULL)) {
+  int local=w->photo_thread && (part==-1 || part==RF_PHOTO_FULL) &&
+    strncmp(event,"rec:",4) && strncmp(event,"podart:",7) && !rf_pack_media_event_is(event);
+  /* Never displace active work. A local lookup can supersede speculative
+   * network artwork; only a viewer tap can displace another local job. */
+  if (!rc && w->m_req_n==capacity && (local || part==RF_PHOTO_FULL)) {
+    for (int tail=capacity-1;tail>=0;--tail) {
+      RFImageJob *old=&w->m_req[tail];
+      if (old->state!=IMAGE_LOCAL && old->state!=IMAGE_SYNC) continue;
+      if (part!=RF_PHOTO_FULL && (old->state!=IMAGE_SYNC || old->part==RF_PHOTO_FULL)) continue;
+      image_remove(w,tail);
+      break;
+    }
+  }
+  if (!rc && w->m_req_n < capacity) {
     /* A tap takes precedence over speculative previews. The next window
      * pass can request the displaced tail again if it is still visible. */
     int i = w->m_req_n;
     if (part == RF_PHOTO_FULL) {
       i = 0;
-      memmove(w->m_req+1,w->m_req,(size_t)SDL_min(w->m_req_n,capacity-1)*sizeof w->m_req[0]);
+      memmove(w->m_req+1,w->m_req,(size_t)w->m_req_n*sizeof w->m_req[0]);
     }
     snprintf(w->m_req[i].thread, sizeof w->m_req[i].thread, "%s", thread);
     snprintf(w->m_req[i].event, sizeof w->m_req[i].event, "%s", event);
     w->m_req[i].part = part;
-    if (w->m_req_n < capacity) w->m_req_n++;
+    w->m_req[i].state=local ? IMAGE_LOCAL : IMAGE_SYNC;
+    w->m_req[i].queued=SDL_GetTicks();
+    ++w->m_req_n;
+    if (local) SDL_CondSignal(w->photo_wake);
     rc = 1;
   }
   SDL_UnlockMutex(w->lock);
@@ -955,7 +974,7 @@ int rf_noc_worker_pack_media_request(RFNocWorker *w, const char *room,
 
 int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
                              int *part, unsigned char **rgba, int *width,
-                             int *height, int64_t *photo_source)
+                             int *height, int64_t *photo_source, RFPhotoTiming *timing)
 {
   if (!w) return 0;
   SDL_LockMutex(w->lock);
@@ -968,8 +987,10 @@ int rf_noc_worker_media_take(RFNocWorker *w, char *thread, char *event,
     if (width) *width = w->m_ready[0].w;
     if (height) *height = w->m_ready[0].h;
     if (photo_source) *photo_source = w->m_ready[0].photo_source;
+    if (timing) *timing=w->m_ready[0].timing;
     for (int i = 1; i < w->m_ready_n; ++i) w->m_ready[i - 1] = w->m_ready[i];
     w->m_ready_n--;
+    if (w->photo_thread) SDL_CondSignal(w->photo_wake);
   }
   SDL_UnlockMutex(w->lock);
   return rc;
@@ -979,12 +1000,17 @@ void rf_noc_worker_close(RFNocWorker *w)
 {
   if (!w) return;
   if (w->thread) {
+    SDL_LockMutex(w->lock);
     SDL_AtomicSet(&w->stop, 1);
+    if (w->photo_thread) SDL_CondSignal(w->photo_wake);
+    SDL_UnlockMutex(w->lock);
     SDL_SemPost(w->startup_wake);
+    if (w->photo_thread) SDL_WaitThread(w->photo_thread,NULL);
     SDL_WaitThread(w->thread, NULL);
     rf_noc_platform_shutdown();
   }
   for (int i = 0; i < w->m_ready_n; ++i) free(w->m_ready[i].rgba);
+  if (w->photo_wake) SDL_DestroyCond(w->photo_wake);
   SDL_DestroySemaphore(w->startup_wake);
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);

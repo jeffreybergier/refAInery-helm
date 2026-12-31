@@ -16,7 +16,7 @@ static int64_t photo_result(RFNocWorker *worker, const RFAsset *photo, int part,
   int w=0,h=0,received=0;
   int64_t source=0;
   for (int i=0;i<150;++i) {
-    if (rf_noc_worker_media_take(worker,NULL,NULL,&received,&rgba,&w,&h,&source)) break;
+    if (rf_noc_worker_media_take(worker,NULL,NULL,&received,&rgba,&w,&h,&source,NULL)) break;
     SDL_Delay(50);
   }
   assert(rgba && source && received==part && w==side && h==side);

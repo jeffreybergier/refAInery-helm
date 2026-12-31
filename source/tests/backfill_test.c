@@ -339,6 +339,20 @@ int main(void)
   assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='preserve'")==1);
   assert(count("SELECT older FROM noc_transcripts WHERE cursor='saved'")==12);
   assert(!sqlite3_exec(db.db,"DELETE FROM noc_history_jobs",NULL,NULL,NULL));
+  /* Old LINE pages need one full ownership replay, not just the latest page. */
+  assert(!sqlite3_exec(db.db,"DELETE FROM noc_full_body_migration WHERE done=4;"
+    "INSERT INTO noc_targets VALUES(1,'line','line','test',1);"
+    "INSERT INTO noc_history_jobs(module,id,stamp,due,head) VALUES"
+    "(1,'line',1,-1,'$head'),(1,'room',1,-1,'$other'),(2,'line',1,-1,'floor')",NULL,NULL,NULL));
+  assert(rf_noc_outbox_init(&db));
+  assert(count("SELECT count(*) FROM noc_doc_refresh WHERE module=1 AND id='line'")==1);
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=0 AND head='$head'")==1);
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE due=-1")==2);
+  assert(!sqlite3_exec(db.db,"DELETE FROM noc_doc_refresh; UPDATE noc_history_jobs SET due=-1",NULL,NULL,NULL));
+  assert(rf_noc_outbox_init(&db));
+  assert(!count("SELECT count(*) FROM noc_doc_refresh"));
+  assert(!count("SELECT count(*) FROM noc_history_jobs WHERE due=0"));
+  assert(!sqlite3_exec(db.db,"DELETE FROM noc_history_jobs; DELETE FROM noc_targets WHERE id='line'",NULL,NULL,NULL));
   /* The random operation suffix must not order same-second submissions. */
   assert(sqlite3_exec(db.db,
     "INSERT INTO outbox(operation,module,thread,body,created,state) VALUES"

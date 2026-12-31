@@ -90,6 +90,15 @@ int rf_noc_outbox_upgrade(RFStore *db)
     "WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=3);"
     "UPDATE noc_history_jobs SET due=0 WHERE NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=3);"
     "INSERT OR IGNORE INTO noc_full_body_migration VALUES(3);"
+    /* Re-read LINE history once: older MESS versions classified the user's
+     * own bridged messages as incoming, including pages behind the head. */
+    "INSERT OR IGNORE INTO noc_doc_refresh SELECT j.module,j.id FROM noc_history_jobs j "
+    "JOIN noc_targets t ON t.module=j.module AND t.id=j.id WHERE j.module=1 AND t.provider='line' "
+    "AND NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=4);"
+    "UPDATE noc_history_jobs SET due=0 WHERE module=1 AND id IN "
+    "(SELECT id FROM noc_targets WHERE module=1 AND provider='line') "
+    "AND NOT EXISTS(SELECT 1 FROM noc_full_body_migration WHERE done=4);"
+    "INSERT OR IGNORE INTO noc_full_body_migration VALUES(4);"
     "CREATE TRIGGER IF NOT EXISTS doc_job_drop AFTER DELETE ON noc_history_jobs BEGIN "
     "DELETE FROM noc_doc_refresh WHERE module=old.module AND id=old.id; END;"
     "CREATE TRIGGER IF NOT EXISTS doc_owner_change AFTER UPDATE OF provider,account ON noc_targets "

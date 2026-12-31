@@ -162,8 +162,7 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
   return n + sizeof suffix - 1;
 }
 
-/* A successful header probe does not prove that a photo fits or decodes.
- * Validate one bounded frame on the worker, keeping only compressed bytes. */
+/* Legacy migration validates without replacing the original payload. */
 static int displayable(const char *bytes, size_t length)
 {
   unsigned char *rgba = NULL;
@@ -201,10 +200,14 @@ static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
       issue = (int)response.status;
       if (issue == 200) {
         issue = RF_IMAGE_DECODE;
-        if (displayable(response.data, response.length)) {
+        unsigned char *rgba=NULL;
+        int width,height;
+        if (rf_media_decode((const unsigned char *)response.data,response.length,
+                            RF_DECODE_BYTES/4,&rgba,&width,&height)) {
           issue = RF_IMAGE_WRITE;
-          ok = source ? rf_asset_photo_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES, source) :
+          ok = source ? save_photo_preview(db,&key,&response,now,RF_VISUAL_BYTES,source,rgba,&width,&height) :
             rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
+          free(rgba);
         }
       }
     }
@@ -683,7 +686,9 @@ static int work(void *opaque)
             response.status == 200 && rf_media_decode((const unsigned char *)response.data, response.length,
                                                        RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
           int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
-          if (photo_source)
+          if (photo_source && !full)
+            (void)save_photo_preview(&db,&key,&response,now,limit,photo_source,rgba,&rw,&rh);
+          else if (photo_source)
             (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
           else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
         }

@@ -110,6 +110,8 @@ Rows are 60 logical units high except in height-constrained popovers. An image s
 
 ## Chat download scheduling
 
+[Persistent 384-pixel thumbnails](SPEC-photo-thumbnails.md) share the parent payload’s retention, LRU timestamp and byte budget. Generate opaque JPEG or lossless alpha-preserving RLE TGA in HELM, not on the server. Prefer the derivative for bubbles only, never the viewer. Migration and repair work offline.
+
 Local photo loads take priority over network work by running independently. Never issue HTTP from the local decoder. Keep the same source generation for viewer and preview; recheck it before upload. Report up to 32 successful local loads per launch in the boot log, distinguishing preview/viewer and elapsed milliseconds for queueing, cache access, decoding, resizing, handoff, grant check and SDL upload submission. Do not log room, message, asset or account identifiers.
 
 Visible requests take precedence. Among eligible background downloads, fetch recent photos first, then received stickers and inline emoji, then LINE catalog and manifest updates and owned pack artwork. Keep due times and original queue order within each class. Do not reorder REC artwork into this queue. Use short bursts (up to eight requests, starting none after 750 ms) and recheck foreground demand between requests. Give mail and history their own opportunities even during large pack downloads. Native workers may reuse HTTPS connections for ordinary reads within a single profile, never for sends or event streams.

@@ -8,6 +8,10 @@ enum { RF_CHAT_EDGE = 384, RF_PACK_EDGE = 128 };
 void rf_chat_thumbnail(unsigned char *rgba, int *width, int *height);
 void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height);
 
+/* Encode only bounded, already resized pixels. Caller frees the result. */
+enum { RF_THUMB_MAX = 640 * 1024 };
+unsigned char *rf_thumbnail_encode(const unsigned char *rgba, int w, int h, size_t *size);
+
 #ifndef RF_DECODE_BYTES
 #define RF_DECODE_BYTES (4u * 1024 * 1024)
 #endif
@@ -15,8 +19,7 @@ size_t rf_media_pixels(const unsigned char *bytes, size_t length);
 
 /* Decode artwork on a worker. Only the render loop wraps the result in a
  * texture. Returns 1 and a caller-owned RGBA buffer (free() it) on success,
- * 0 when the bytes are
- * not a decodable image or exceed max_pixels (bounding memory on a 1 GB
+ * 0 for invalid images or inputs exceeding max_pixels (bounding memory on a 1 GB
  * guest). Width and height are output in pixels. */
 int rf_media_decode(const unsigned char *bytes, size_t length, size_t max_pixels,
                     unsigned char **rgba, int *width, int *height);

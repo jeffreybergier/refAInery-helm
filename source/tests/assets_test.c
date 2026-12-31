@@ -149,8 +149,98 @@ static void display_upgrade(void)
   rf_store_close(&db);
 }
 
+static int64_t scalar(const char *sql)
+{
+  sqlite3_stmt *s=NULL;
+  assert(sqlite3_prepare_v2(db.db,sql,-1,&s,NULL)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW);
+  int64_t result=sqlite3_column_int64(s,0);
+  sqlite3_finalize(s);
+  return result;
+}
+
+static void thumbnails(void)
+{
+  int64_t now=time(NULL), stamp=now-60*86400+1;
+  assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_assets_init(&db));
+  photo("$pair",stamp,1);
+  put("$pair",RF_ORIGINAL,1);
+  /* Existing bytes must become indexed local work, not a new download. */
+  assert(!sqlite3_exec(db.db,"DROP TRIGGER thumbnail_queue; DROP TRIGGER thumbnail_drop; DROP TABLE noc_thumbnails",NULL,NULL,NULL));
+  assert(rf_assets_init(&db) && rf_assets_init(&db));
+  size_t n=0;
+  int64_t ticket=0;
+  char *data=rf_thumbnail_next(&db,&ticket,&n);
+  assert(data && ticket && n==4 && !memcmp(data,bytes,n));
+  free(data);
+  assert(rf_thumbnail_finish(&db,ticket,"sm",2,10));
+  assert(!rf_thumbnail_next(&db,&ticket,&n));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=1")==6);
+  assert(rf_asset_schedule_photo(&db,"A","$pair",stamp,now));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=5")==6);
+  assert(rf_assets_age_photos(&db,now,1));
+  int64_t grant=rf_asset_photo_acquire(&db,&key);
+  assert(grant && !rf_thumbnail_read(&db,&key,grant+1,9,&n,&ticket));
+  data=rf_thumbnail_read(&db,&key,grant,9,&n,&ticket);
+  assert(data && n==2 && !memcmp(data,"sm",2));
+  free(data);
+  put("oldest",RF_ORIGINAL,2);
+  put("second",RF_ORIGINAL,3);
+  assert(rf_assets_age_photos(&db,now+1,12));
+  assert(!hit("oldest",10) && hit("$pair",10));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=1")==10);
+  assert(scalar("SELECT count(*) FROM noc_thumbnails WHERE body IS NOT NULL")==1);
+  /* Reading the preview updates the same LRU. Evict the pair in one trim. */
+  assert(hit("second",11));
+  put("new",RF_ORIGINAL,12);
+  assert(!hit("$pair",13) && !scalar("SELECT count(*) FROM noc_thumbnails WHERE body IS NOT NULL"));
+  assert(!rf_thumbnail_finish(&db,ticket,"late",4,10));
+  assert(rf_assets_clear(&db));
+  put("$pair",RF_ORIGINAL,1);
+  data=rf_thumbnail_next(&db,&ticket,&n); assert(data); free(data);
+  put("$pair",RF_ORIGINAL,2);
+  assert(!rf_thumbnail_finish(&db,ticket,"stale",5,10));
+  data=rf_thumbnail_next(&db,&ticket,&n); assert(data); free(data);
+  assert(rf_thumbnail_finish(&db,ticket,"ok",2,10));
+  assert(!sqlite3_exec(db.db,"BEGIN; DELETE FROM noc_assets; ROLLBACK",NULL,NULL,NULL));
+  assert(scalar("SELECT count(*) FROM noc_thumbnails WHERE body IS NOT NULL")==1);
+  /* Two grants can refer to the same immutable payload. */
+  photo("$shared",stamp,1);
+  assert(rf_asset_schedule(&db,"A","$shared",-1,RF_ORIGINAL));
+  assert(!sqlite3_exec(db.db,"UPDATE noc_assets SET content=(SELECT content FROM noc_assets WHERE event='$pair'),size=6 WHERE event='$shared'",NULL,NULL,NULL));
+  photo("$pair",stamp,0);
+  assert(!rf_thumbnail_read(&db,&key,grant,0,&n,&ticket));
+  assert(scalar("SELECT count(*) FROM noc_thumbnails WHERE body IS NOT NULL")==1);
+  photo("$shared",stamp,0);
+  assert(!scalar("SELECT count(*) FROM noc_thumbnails"));
+  photo("$pair",stamp,1);
+  put("$pair",RF_ORIGINAL,3);
+  data=rf_thumbnail_next(&db,&ticket,&n); assert(data); free(data);
+  assert(rf_thumbnail_finish(&db,ticket,"ok",2,10));
+  assert(rf_assets_clear(&db) && !scalar("SELECT count(*) FROM noc_thumbnails"));
+  assert(!scalar("SELECT total FROM noc_usage WHERE kind=1"));
+  /* Combined bytes must be charged on initial save as well as migration.
+   * A failed optional write rolls back the pair and saves just the photo. */
+  grant=rf_asset_photo_acquire(&db,&key);
+  const unsigned char thumb[]={1,2,3};
+  assert(rf_asset_photo_prepared(&db,&key,bytes,4,4,10,grant,thumb,sizeof thumb));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=1")==7);
+  assert(!sqlite3_exec(db.db,"UPDATE noc_thumbnails SET version=0",NULL,NULL,NULL));
+  assert(!rf_thumbnail_read(&db,&key,grant,5,&n,&ticket));
+  data=rf_thumbnail_next(&db,&ticket,&n); assert(data); free(data);
+  assert(rf_thumbnail_finish(&db,ticket,"v",1,10));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=1")==5);
+  assert(!sqlite3_exec(db.db,"CREATE TRIGGER fail_preview BEFORE UPDATE OF body ON noc_thumbnails "
+    "BEGIN SELECT RAISE(ABORT,'no space'); END",NULL,NULL,NULL));
+  assert(rf_asset_photo_prepared(&db,&key,bytes,4,5,10,grant,thumb,sizeof thumb));
+  assert(!rf_thumbnail_read(&db,&key,grant,0,&n,&ticket) && hit("$pair",6));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=1")==4);
+  assert(scalar("SELECT count(*) FROM noc_bytes")==1);
+  rf_store_close(&db);
+}
+
 int main(void)
 {
+  thumbnails();
   display_upgrade();
   download_priority();
   recent_photos();

@@ -47,6 +47,19 @@ int rf_assets_clear(RFStore *db);
 int64_t rf_asset_photo_acquire(RFStore *db, const RFAsset *key);
 int rf_asset_photo_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                         int64_t now, int64_t limit, int64_t source);
+/* Prepared bytes are optional; a non-NULL zero-length thumbnail means the
+ * original already fits. Both lengths are charged to the same LRU row. */
+int rf_asset_photo_prepared(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
+                            int64_t now, int64_t limit, int64_t source,
+                            const unsigned char *thumbnail, size_t length);
+/* Caller owns returned bytes. A ticket belongs to one immutable payload,
+ * unlike the authorization generation which survives byte replacement. */
+char *rf_thumbnail_read(RFStore *db, const RFAsset *key, int64_t source, int64_t now,
+                        size_t *size, int64_t *ticket);
+char *rf_thumbnail_next(RFStore *db, int64_t *ticket, size_t *size);
+int rf_thumbnail_finish(RFStore *db, int64_t ticket, const void *bytes,
+                        size_t size, int64_t historical_limit);
+void rf_thumbnail_repair(RFStore *db, int64_t ticket);
 int rf_asset_photo_allowed(RFStore *db, const char *room, const char *event);
 uint64_t rf_asset_photos_live(RFStore *db, const int64_t *sources, size_t count);
 #endif

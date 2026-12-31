@@ -2,6 +2,9 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../deps/stb/stb_image.h"
+#define STBI_WRITE_NO_STDIO
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../deps/stb/stb_image_write.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -35,6 +38,36 @@ void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
 
 void rf_chat_thumbnail(unsigned char *rgba, int *width, int *height)
 { thumbnail(rgba,width,height,RF_CHAT_EDGE); }
+
+typedef struct { unsigned char *bytes; size_t used; } ThumbBuffer;
+
+static void thumbnail_write(void *opaque, void *bytes, int n)
+{
+  ThumbBuffer *out=opaque;
+  if (n<0 || (size_t)n>RF_THUMB_MAX-out->used) {
+    out->used=RF_THUMB_MAX;
+    return;
+  }
+  memcpy(out->bytes+out->used,bytes,(size_t)n);
+  out->used+=(size_t)n;
+}
+
+unsigned char *rf_thumbnail_encode(const unsigned char *rgba, int w, int h, size_t *size)
+{
+  *size=0;
+  if (!rgba || w<1 || h<1 || w>RF_CHAT_EDGE || h>RF_CHAT_EDGE) return NULL;
+  ThumbBuffer out={malloc(RF_THUMB_MAX),0};
+  if (!out.bytes) return NULL;
+  int alpha=0;
+  for (int i=3;i<w*h*4 && !alpha;i+=4) alpha=rgba[i]!=255;
+  /* Use a bounded streaming writer, not a second full-size image. RLE TGA
+   * preserves transparency without a compressor workspace or a new codec. */
+  int ok=alpha ? stbi_write_tga_to_func(thumbnail_write,&out,w,h,4,rgba) :
+    stbi_write_jpg_to_func(thumbnail_write,&out,w,h,4,rgba,85);
+  if (!ok || !out.used || out.used>=RF_THUMB_MAX) { free(out.bytes); return NULL; }
+  *size=out.used;
+  return out.bytes;
+}
 
 size_t rf_media_pixels(const unsigned char *bytes, size_t length)
 {

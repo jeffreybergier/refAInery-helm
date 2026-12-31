@@ -42,9 +42,10 @@ PODCAST_BINS = $(addprefix build/podcast-,player-test cache-test platform-test)
 .PHONY: all test test-media analyze demo bench clean
 all: build/refainery-preview
 
-build/noc-media-test build/noc-sync-test build/noc-worker-test: source/deps/stb/stb_image.h
+STB_IMAGES = source/deps/stb/stb_image.h source/deps/stb/stb_image_write.h
+build/noc-media-test build/noc-sync-test build/noc-worker-test: $(STB_IMAGES)
 
-source/deps/stb/stb_image.h source/deps/stb/stb_truetype.h:
+$(STB_IMAGES) source/deps/stb/stb_truetype.h:
 	@test -f "$@" || { echo 'Missing stb: run git submodule update --init --recursive' >&2; exit 1; }
 
 build:
@@ -127,7 +128,7 @@ build/rec-view-test: source/tests/rec_view_test.c source/tests/chat_motion_test.
   source/tests/rec_original_test.h source/tests/bench_list_viewport.h source/tests/rec_news_scope_test.h \
   $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
-  source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
+  source/native/noc_platform.c source/native/noc_media.c $(STB_IMAGES) $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
 	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -Wl,--wrap=rf_text_measure,--wrap=rf_text_bake -pthread -lm -o $@
@@ -139,7 +140,8 @@ build/media-native-test: source/tests/media_native_test.c $(MEDIA_HOST) $(HEADER
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(filter %.c,$^) $(LDFLAGS) -pthread -o $@
 
 build/media-store-test: source/tests/media_store/media_store_test.c \
-  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) source/native/noc_assets.h $(HEADERS) | build
+  source/tests/media_store/media_open_bench.h $(MEDIA_STORE) source/native/noc_assets.h \
+  source/native/noc_media.h source/native/noc_thumbnails.inc $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(DB_LIBS) -o $@
 
 build/media-view-test: $(MEDIA_UI)/media_view_test.c $(HEADERS) | build
@@ -157,7 +159,7 @@ build/media-catalog-test: $(MEDIA_TEST)/media_catalog_test.c source/native/media
 build/media-roaming-test build/podcast-roaming-test: CPPFLAGS += -DRF_UNRESTRICTED_DOWNLOADS
 build/media-roaming-test build/media-lane-test: CPPFLAGS += $(MEDIA_FLAGS)
 build/media-roaming-test build/media-lane-test: $(MEDIA_TEST)/media_lane_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
-  source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
+  source/native/noc_media.c $(STB_IMAGES) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=rf_media_disk_stat,--wrap=rf_media_disk_discard $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
@@ -169,7 +171,7 @@ build/media-ios-sample-test: source/iOS/tests/playback_sample_test.c source/iOS/
 
 MEDIA_APP = $(GUI) $(NOC_CORE) $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) \
   source/native/noc_worker.c source/native/noc_platform.c source/native/noc_media.c \
-  source/deps/stb/stb_image.h $(GFX) $(HEADERS) $(NOC_HEADERS)
+  $(STB_IMAGES) $(GFX) $(HEADERS) $(NOC_HEADERS)
 
 build/media-flow-test: $(MEDIA_UI)/media_flow_test.c $(MEDIA_APP) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
@@ -183,7 +185,7 @@ build/podcast-player-test: $(MEDIA_UI)/podcast_player_test.c $(NOC_SYNC_CORE) \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) -ffunction-sections $(filter %.c,$^) $(LDFLAGS) -Wl,--gc-sections $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/podcast-roaming-test build/podcast-cache-test: $(MEDIA_TEST)/podcast_cache_test.c $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_DISK) \
-  source/native/noc_media.c source/deps/stb/stb_image.h $(HEADERS) $(NOC_HEADERS) | build
+  source/native/noc_media.c $(STB_IMAGES) $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) \
 	  -Wl,--wrap=gettimeofday,--wrap=rf_podcast_wifi,--wrap=rf_podcast_available,--wrap=rf_podcast_persist \
 	  $(NOC_LIBS) $(SDL_LIBS) $(DB_LIBS) -pthread -lm -o $@
@@ -342,7 +344,7 @@ test-bunk-sync: | build
 
 build/bunk-view-test: source/tests/bunk_view_test.c $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \
-  source/native/noc_platform.c source/native/noc_media.c source/deps/stb/stb_image.h $(GFX) | build
+  source/native/noc_platform.c source/native/noc_media.c $(STB_IMAGES) $(GFX) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter-out source/shared/main.c,$(filter %.c,$^)) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) \
 	  $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@

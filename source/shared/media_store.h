@@ -78,7 +78,8 @@ typedef struct {
 typedef struct { RFMediaTable table; RFMediaKey parent; } RFMediaQuery;
 typedef struct { uint64_t ordinal; int64_t time_ms; RFMediaKey key; } RFMediaCursor;
 typedef enum {
-  RF_MEDIA_REFRESH=0, RF_MEDIA_ACQUIRE, RF_MEDIA_ACQUIRE_PLAYLIST,
+  /* Persisted numbers and action bits: zero is decode-only for old journals. */
+  RF_MEDIA_RETIRED_REFRESH=0, RF_MEDIA_ACQUIRE, RF_MEDIA_ACQUIRE_PLAYLIST,
   RF_MEDIA_DEVICE_DOWNLOAD, RF_MEDIA_REC_PAUSE, RF_MEDIA_REC_RESUME,
   RF_MEDIA_REC_CANCEL, RF_MEDIA_REC_RETRY, RF_MEDIA_REC_REMOVE,
   RF_MEDIA_DEVICE_PAUSE, RF_MEDIA_DEVICE_RESUME, RF_MEDIA_DEVICE_CANCEL,
@@ -96,7 +97,8 @@ static inline int rf_media_local_action(RFMediaAction action)
 }
 static inline int rf_media_accepts(RFMediaAccess access,RFMediaAction action)
 {
-  return access==RF_ACCESS_CONFIRMED || rf_media_local_action(action);
+  return action>=RF_MEDIA_ACQUIRE && action<=RF_MEDIA_SEND_OBSERVATION &&
+    (access==RF_ACCESS_CONFIRMED || rf_media_local_action(action));
 }
 typedef struct {
   RFMediaAction action;

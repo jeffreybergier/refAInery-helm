@@ -690,7 +690,7 @@ static void offline_access(RFNocProfile *p)
     assert(status.connection==RF_MEDIA_STALE_REMOTE && status.device_ready && status.access==cases[i].expected);
     if (status.access!=RF_ACCESS_CONFIRMED) {
       uint64_t ticket=0;
-      assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+      assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=video},&ticket)==RF_MEDIA_DENIED && !ticket);
     }
     close_worker(w);
     if (status.access==RF_ACCESS_CONFIRMED) {
@@ -723,12 +723,12 @@ static void startup_recovers_after_writer_releases(RFNocProfile *p)
   assert(rf_media_worker_open(&w,p,"startup-fixture")==RF_MEDIA_OK);
   wait_startup_busy(w);
   uint64_t ticket=0;
-  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=video},&ticket)==RF_MEDIA_DENIED && !ticket);
   assert(sqlite3_exec(peer.db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK);
   for (int n=0;n<300 && !rf_media_worker_status(w).device_ready;++n) SDL_Delay(10);
   RFMediaWorkerStatus ready=rf_media_worker_status(w);
   assert(ready.catalog_ready && ready.device_ready && ready.access==RF_ACCESS_REJECTED);
-  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_REFRESH},&ticket)==RF_MEDIA_DENIED && !ticket);
+  assert(rf_media_worker_post(w,&(RFMediaRequest){.action=RF_MEDIA_ACQUIRE,.key=video},&ticket)==RF_MEDIA_DENIED && !ticket);
   RFMediaStore *read=NULL;
   assert(rf_media_store_open(&read,&peer,NULL)==RF_MEDIA_OK);
   RFMediaRow row;

@@ -132,8 +132,10 @@ const fixturePackAssets = {
 };
 // Packs the fixture account already owns; importing adds to this set so the
 // refreshed list reports the new imported flag.
-export async function syntheticHub({ noc, directory, slowAck = false, browser = false, record = () => {} }) {
-const fixtureImported = new Set(['emoji-helmtest']);
+export async function syntheticHub({ noc, directory, slowAck = false, browser = false, record = () => {},
+  autoPacks = process.env.HELM_FIXTURE_AUTO_PACKS === '1' }) {
+const autoScope = autoPacks ? `line-${'a'.repeat(64)}` : '';
+const fixtureImported = new Set(autoScope ? ['emoji-helmtest', 'sticker-42'] : ['emoji-helmtest']);
 // --- END fixture LINE packs ---
 
 // --- BEGIN fixture thread replies (synthetic, distinct ids, no production data) ---
@@ -270,7 +272,7 @@ const hub = {
         {id:'archive',name:'Archive',role:'archive'}, {id:'drafts',name:'Drafts',role:'drafts'},
         {id:'f',name:'Local inbox',role:'inbox',unread:17,pages:[{key,archive:false}]}
       ].map(folder=>({pages:[],...folder}));
-      return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',local:true,folders}]}};
+      return {result:{profile:'rf-md-1',revision:key,accounts:[{name:'Cached mail',displayName:'Cached Mail',local:true,folders}]}};
     }
     if (method==='mess.mail' && input.action==='flag' && input.input.account==='Cached mail' &&
         input.input.mailbox==='f' && input.input.id==='1' && input.input.flag==='seen') return {result:{status:'queued'}};
@@ -290,7 +292,7 @@ const hub = {
       { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---
       { id: lineRoom, title: 'Fixture LINE', provider: 'line', account: 'fixture',
-        sendText: true, sendArtwork: true, timestamp: 800 },
+        sendText: true, sendArtwork: true, timestamp: 800, ...(autoScope && { packScope: autoScope }) },
       { id: imessageRoom, title: 'Fixture iMessage', provider: 'imessage',
         account: 'fixture', sendText: true, timestamp: 700 },
       // --- end service-filter fixture ---
@@ -366,7 +368,7 @@ const hub = {
     if (method === 'mess.packs') {
       const action = input.action, targetRoom = input.id, pack = input.pack,
             asset = input.asset;
-      if (![room, lineRoom, imessageRoom].includes(targetRoom)) return { status: 400 };
+      if (autoScope ? targetRoom !== autoScope || action === 'import' : ![room, lineRoom, imessageRoom].includes(targetRoom)) return { status: 400 };
       if (action === 'list') {
         return { result: {
           packs: fixturePacks.map((row) => ({ id: row.id, kind: row.kind,

@@ -636,6 +636,10 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   RFMediaIntent i={.id="00000000-0000-4000-8000-000000000001",.order="00000000000000000001",
     .request={.action=RF_MEDIA_DEVICE_DOWNLOAD,.key=item},.source=copy,.offset=4,.transfer=RF_MEDIA_JOB_COMPLETE};
   assert(rf_media_store_intent_put(journal,&i)==RF_MEDIA_OK);
+  /* Action zero was a durable provider refresh in older clients. */
+  RFMediaIntent retired={.id="00000000-0000-4000-8000-000000000002",.order="00000000000000000002"};
+  assert(!rf_media_accepts(RF_ACCESS_CONFIRMED,retired.request.action));
+  assert(rf_media_store_intent_put(journal,&retired)==RF_MEDIA_OK);
   rf_media_store_close(journal);
   rf_media_disk_close(disk);
   RFNocProfile profile={0};
@@ -645,6 +649,7 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   rf_media_worker_foreground(app->media_worker,0);
   for (int n=0;n<500 && !rf_media_worker_status(app->media_worker).device_ready;++n) SDL_Delay(10);
   assert(rf_media_worker_status(app->media_worker).device_ready);
+  assert(!rf_media_worker_status(app->media_worker).queued); /* No replay of retired refresh. */
   RFSyncStatus saved=app->sync;
   app->sync=(RFSyncStatus){0};
   app->sync.floor.state=app->sync.mess.state=app->sync.mail.state=app->sync.rec.state=RF_CURRENT;
@@ -672,17 +677,31 @@ static void lost_copy_in_foreground(App *app,RFMediaDisk *disk,const char *dbpat
   app->media_status=rf_media_worker_status(app->media_worker);
   app->sync=saved;
   media_invalidate(app);
-  RFControls refresh={.find_id=ELEM_SYNC_YOUTUBE}, now={.find_id=ELEM_SYNC_NOW};
   app->media_status.access=RF_ACCESS_CONFIRMED;
-  sync_dialog(app,&refresh);
-  sync_dialog(app,&now);
-  assert(refresh.result==ELEM_SYNC_YOUTUBE && now.result==ELEM_SYNC_NOW);
-  assert(now.frame.y+now.frame.h<=refresh.frame.y && refresh.frame.y+refresh.frame.h<=app->height);
+  RFControls done={.find_id=ELEM_SYNC_CLOSE};
+  sync_dialog(app,&done);
+  assert(done.result==ELEM_SYNC_CLOSE);
+  int overflow=app->sync_overflow;
+  RFControls idle={.find_id=ELEM_SYNC_OUTBOX};
+  sync_dialog(app,&idle);
+  app->sync.backfilling=app->sync.hydrating=app->sync.rec_hydrating=1;
+  app->media_status.queued=5;
+  app->media_status.artwork.deferred=2;
+  RFControls busy={.find_id=ELEM_SYNC_CLOSE};
+  sync_dialog(app,&busy);
+  assert(SDL_RectEquals(&done.frame,&busy.frame) && overflow==app->sync_overflow);
+  RFControls outbox={.find_id=ELEM_SYNC_OUTBOX};
+  sync_dialog(app,&outbox);
+  assert(outbox.result && SDL_RectEquals(&idle.frame,&outbox.frame));
+  sync_toggle(app,outbox.result,outbox.frame);
+  sync_dialog(app,&busy);
+  assert(app->sync_overflow==overflow+3*SYNC_ROW && SDL_RectEquals(&done.frame,&busy.frame));
+  sync_toggle(app,outbox.result,outbox.frame);
+  app->sync=saved;
   app->media_status.access=RF_ACCESS_REJECTED;
   media_invalidate(app);
-  refresh=(RFControls){.find_id=ELEM_SYNC_YOUTUBE};
-  sync_dialog(app,&refresh);
-  assert(!refresh.result && !app->youtube_sync.reason);
+  sync_dialog(app,&done);
+  assert(!app->youtube_sync.reason);
   app->media_status=rf_media_worker_status(app->media_worker);
   media_invalidate(app);
   RFMediaCopy obsolete=copy;

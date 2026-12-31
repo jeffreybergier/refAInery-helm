@@ -164,7 +164,7 @@ static int uuid(const char *s)
 }
 
 static const struct { const char *action, *prefix; } controls[] = {
-  [RF_MEDIA_REFRESH]={"refresh",NULL}, [RF_MEDIA_ACQUIRE]={"download","ytv_"},
+  [RF_MEDIA_ACQUIRE]={"download","ytv_"},
   [RF_MEDIA_ACQUIRE_PLAYLIST]={"playlist","ytp_"}, [RF_MEDIA_DEVICE_DOWNLOAD]={"download","ytv_"},
   [RF_MEDIA_REC_PAUSE]={"pause","rcj_"}, [RF_MEDIA_REC_RESUME]={"resume","rcj_"},
   [RF_MEDIA_REC_CANCEL]={"cancel","rcj_"}, [RF_MEDIA_REC_RETRY]={"retry","rcj_"},
@@ -240,7 +240,7 @@ RFMediaResult rf_media_wire_send(const RFNoc *noc, const RFMediaIntent *i, RFMed
     result=RF_MEDIA_CORRUPT; /* malformed success is uncertain, not a rejection */
     if (string_is(FIELD("operationId"),i->id) && string_is(FIELD("action"),controls[a].action) &&
         (controls[a].prefix ? string_is(id,target(&i->request)->id) : cJSON_IsNull(id)) &&
-        (string_is(outcome,"accepted") || string_is(outcome,"unchanged") || (a==RF_MEDIA_REFRESH && string_is(outcome,"deferred"))) &&
+        (string_is(outcome,"accepted") || string_is(outcome,"unchanged")) &&
         (cJSON_IsNull(job) || (has_job && cJSON_IsString(job) && rf_media_wire_id(job->valuestring,"rcj_"))) &&
         (view ? rf_media_wire_uint(version,&parsed.version) && parsed.version==i->base_version+1 : cJSON_IsNull(version)) &&
         (guard ? rf_media_wire_uint(epoch,&parsed.epoch) && parsed.epoch==i->history_epoch+(unsigned)!view : cJSON_IsNull(epoch))) {

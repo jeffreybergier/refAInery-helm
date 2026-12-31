@@ -58,8 +58,7 @@ static void floor_panel(App *app,RFControls *pass)
       labels[i],s==sections[i],i==2 && !p->request_id[0]);
   }
   if (s==FLOOR_CONFIG) {
-    floor_tab(pass,ELEM_F_REFRESH,6,h-44,w/2-6,"Refresh",0,panel->pending);
-    floor_tab(pass,ELEM_F_READ,w/2,h-44,w/2-6,"Mark all read",0,panel->pending);
+    floor_tab(pass,ELEM_F_READ,6,h-44,w-12,"Mark all read",0,panel->pending);
   } else if (s==FLOOR_INFO && !*p->card_owner) {
     floor_tab(pass,ELEM_F_ERRORS,0,h-44,w/3,p->access.hide_errors ? "Errors off" : "Errors on",!p->access.hide_errors,p->tier_pending);
     floor_tab(pass,ELEM_F_USAGE,w/3,h-44,w/3,p->access.usage ? "All usage" : "Auto usage",p->access.usage,p->tier_pending);

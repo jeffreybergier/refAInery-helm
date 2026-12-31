@@ -13,7 +13,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({bunk, floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec} = {}) {
+export async function services({bunk, floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec, autoPacks} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -42,7 +42,7 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
       await appendFile(join(helmDirectory,'boot.js'),'\n'+probe);
     }
     await pats.refresh();
-    fixture = await syntheticHub({noc:resolve(root,'../refAInery-noc'), directory, browser:true, record});
+    fixture = await syntheticHub({noc:resolve(root,'../refAInery-noc'), directory, browser:true, record, autoPacks});
     const base = fixture.hub;
     const chat = chatDocument && pagedReading(chatDocument.markdown);
     function chatPage(offset) {

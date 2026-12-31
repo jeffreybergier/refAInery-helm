@@ -713,21 +713,6 @@ static int media_recent(const RFMediaSessionView *v,int64_t now)
 }
 // @relation(RF-SW-HELM-POD-003, scope=range_end)
 
-static void media_refresh_youtube(App *app)
-{
-  RFMediaRequest request;
-  if (!app->sync_open || !app->media_worker || app->media_ticket || app->media_closing ||
-      !rf_media_ui_request(&request,rf_media_worker_status(app->media_worker).access,
-                           RF_MEDIA_PLAYLISTS,NULL,RF_MEDIA_REFRESH)) return;
-  uint64_t ticket=0;
-  RFMediaResult result=rf_media_worker_post(app->media_worker,&request,&ticket);
-  if (result==RF_MEDIA_PENDING && ticket) {
-    app->media_ticket=app->youtube_ticket=ticket;
-    app->youtube_notice=NULL;
-  } else app->youtube_notice=result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(result);
-  media_invalidate(app);
-}
-
 static void media_send(App *app,RFMediaPane *v,RFMediaLine line)
 {
   if (app->media_ticket) { media_notice(app,"Waiting for media command acceptance"); return; }
@@ -1017,9 +1002,6 @@ static void media_poll(App *app,Uint32 now)
       if (app->video_ticket==outcome.ticket) {
         app->video_ticket=0; /* The row itself shows successful admission and progress. */
         if (outcome.result!=RF_MEDIA_OK) media_notice(app,media_error(outcome.result));
-      } else if (app->youtube_ticket==outcome.ticket) {
-        app->youtube_ticket=0;
-        app->youtube_notice=outcome.result==RF_MEDIA_OK ? "Refresh queued on this device" : media_error(outcome.result);
       } else media_notice(app,outcome.result==RF_MEDIA_OK ? "Queued locally · Check Sync Status for progress" : media_error(outcome.result));
       media_invalidate(app);
     }

@@ -297,7 +297,7 @@ int main(int argc, char **argv)
     CHECK(rf_noc_action(&noc,"wrap-up","/api/requests/request-helm/wrap-up",NULL)==RF_ACTION_ACCEPTED);
     CHECK(rf_noc_action(&noc,"cancel","/api/requests/request-helm/cancel",NULL)==RF_ACTION_ACCEPTED);
     CHECK(rf_noc_action(&noc,"read","/api/pi-sessions/read",NULL)==RF_ACTION_ACCEPTED);
-    CHECK(rf_floor_config(&noc,&store,1));
+    CHECK(rf_floor_config(&noc,&store));
     CHECK(rf_floor_responses(&noc,&store,session,0));
     puts("FLOOR reply, submission and operator routes accepted");
   }

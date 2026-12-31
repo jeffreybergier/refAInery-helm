@@ -18,9 +18,12 @@ static int mail_schema(RFStore *db)
 {
   return sql(db,
     "CREATE TABLE IF NOT EXISTS mail_thread_members(a TEXT,root TEXT,pos INTEGER,f TEXT,id TEXT,PRIMARY KEY(a,root,pos));"
-    "CREATE TABLE IF NOT EXISTS mail_state(revision TEXT PRIMARY KEY);"
+    /* A pre-counts client could save the same revision without projecting its
+     * totals. Retire only that cursor; keep offline pages until reconciliation. */
+    "DROP TABLE IF EXISTS mail_state;"
+    "CREATE TABLE IF NOT EXISTS mail_catalog_state(revision TEXT PRIMARY KEY);"
     "CREATE TABLE IF NOT EXISTS mail_catalog(a TEXT,f TEXT,title TEXT,role TEXT,PRIMARY KEY(a,f));"
-    "DELETE FROM mail_state WHERE EXISTS(SELECT 1 FROM mail_catalog WHERE f='' AND role='Mailboxes');"
+    "DELETE FROM mail_catalog_state WHERE EXISTS(SELECT 1 FROM mail_catalog WHERE f='' AND role='Mailboxes');"
     "CREATE TABLE IF NOT EXISTS mail_ack(page TEXT,id TEXT,state INTEGER,until INTEGER,PRIMARY KEY(page,id));"
     "DELETE FROM mail_ack WHERE until<=strftime('%s','now');"
     "CREATE TABLE IF NOT EXISTS mail_pages(k TEXT PRIMARY KEY,a TEXT,f TEXT,pos INTEGER,archive INTEGER,ready INTEGER DEFAULT 0,old INTEGER DEFAULT 0);"
@@ -50,12 +53,12 @@ static int mail_manifest(RFStore *db,const cJSON *doc)
 {
   const cJSON *accounts=get(doc,"accounts"), *account, *folder, *page;
   const char *rev=str(doc,"revision");
-  if (strcmp(str_or(doc,"profile"),"rf-md-1") || !key_ok(rev) || !cJSON_IsArray(accounts) || !sql(db,"DELETE FROM mail_catalog;DELETE FROM mail_counts;DELETE FROM mail_state;UPDATE mail_pages SET old=1")) return 0;
+  if (strcmp(str_or(doc,"profile"),"rf-md-1") || !key_ok(rev) || !cJSON_IsArray(accounts) || !sql(db,"DELETE FROM mail_catalog;DELETE FROM mail_counts;DELETE FROM mail_catalog_state;UPDATE mail_pages SET old=1")) return 0;
   cJSON_ArrayForEach(account,accounts) {
-    const char *a=str_or(account,"name");
+    const char *a=str_or(account,"name"), *label=str_or(account,"displayName");
     const cJSON *folders=get(account,"folders");
     if (!*a || strlen(a)>=RF_ID_SIZE || (!cJSON_IsArray(folders) && !cJSON_IsFalse(get(account,"local"))) ||
-        !mail_sql(db,"INSERT INTO mail_catalog VALUES(%Q,'',%Q,%Q)",a,a,cJSON_IsTrue(get(account,"local")) ? "local" : "remote")) return 0;
+        !mail_sql(db,"INSERT INTO mail_catalog VALUES(%Q,'',%Q,%Q)",a,*label ? label : a,cJSON_IsTrue(get(account,"local")) ? "local" : "remote")) return 0;
     cJSON_ArrayForEach(folder,folders) {
       const char *f=str_or(folder,"id");
       const cJSON *pages=get(folder,"pages");
@@ -75,7 +78,7 @@ static int mail_manifest(RFStore *db,const cJSON *doc)
       }
     }
   }
-  return mail_sql(db,"INSERT INTO mail_state VALUES(%Q)",rev) && mail_prune(db);
+  return mail_sql(db,"INSERT INTO mail_catalog_state VALUES(%Q)",rev) && mail_prune(db);
 }
 
 static int mail_page(RFStore *db,const cJSON *doc,const char *key)
@@ -346,7 +349,7 @@ static int mail_fetch(RFStore *db,const RFNoc *noc,const char *page,const char *
 int rf_mail_step(const RFNoc *noc,RFStore *db,int manifest)
 {
   if (manifest && !mail_schema(db)) return -1;
-  char *since=manifest ? mail_scalar(db,"SELECT revision FROM mail_state") : NULL;
+  char *since=manifest ? mail_scalar(db,"SELECT revision FROM mail_catalog_state") : NULL;
   char *page=manifest ? NULL : mail_scalar(db,"SELECT k FROM mail_pages JOIN mail_catalog USING(a,f) "
     "WHERE old=0 AND ready=0 AND archive=0 ORDER BY pos,role='inbox' DESC,mail_pages.rowid LIMIT 1");
   char *refs=manifest || page ? NULL : mail_scalar(db,"SELECT group_concat(ref) FROM (SELECT DISTINCT i.ref FROM mail_items i "
@@ -378,7 +381,7 @@ sqlite3_stmt *rf_mail_cached(RFStore *db,const RFMailQuery *q)
     ", roles AS (SELECT a,max(CASE WHEN role='inbox' THEN f END) AS f,"
     "sum(role='archive')=1 AS archive,sum(role='trash')=1 AS trash FROM mail_catalog "
     "WHERE f!='' GROUP BY a HAVING sum(role='inbox')=1) "
-    "SELECT r.a,r.f," MAIL_COUNT ",r.archive,r.trash,account.role='local' FROM roles r" MAIL_COUNTS_JOIN
+    "SELECT r.a,r.f," MAIL_COUNT ",r.archive,r.trash,account.role='local',account.title FROM roles r" MAIL_COUNTS_JOIN
     "JOIN mail_catalog account ON account.a=r.a AND account.f='' ORDER BY account.rowid");
   if (q->kind==MAIL_FOLDERS) query=sqlite3_mprintf(MAIL_TOTALS
     "SELECT m.f,m.title,m.role," MAIL_COUNT " FROM mail_catalog m" MAIL_COUNTS_JOIN

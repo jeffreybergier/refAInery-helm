@@ -8,7 +8,7 @@ static void check_mess_menu(void)
   assert(!sqlite3_exec(a->store.db,
     "CREATE TABLE mail_catalog(a,f,title,role); CREATE TABLE mail_pages(k,a,f,pos,old,ready,archive);"
     "CREATE TABLE mail_items(page,id,title,subtitle,ref); CREATE TABLE mail_ack(page,id,state,until);"
-    "INSERT INTO mail_catalog VALUES('Work','','Work','local'),('Work','i','Posteingang','inbox'),"
+    "INSERT INTO mail_catalog VALUES('Work','','WORK','local'),('Work','i','Posteingang','inbox'),"
     "('Work','a','Archive','archive'),('Work','t','Trash','trash'),('Home','','Home','local'),"
     "('Home','i','Inbox','inbox'),('Other','','Other','remote'),('No','','No','local'),('No','z','Inbox','');"
     "INSERT INTO mail_counts VALUES('Work','i',17);"
@@ -23,7 +23,7 @@ static void check_mess_menu(void)
   activate_control(a,ELEM_BACK);
   activate_control(a,ELEM_ROWS+3);
   Pane *list=a->pane;
-  assert(a->leaf==2 && list->workspace==MAIL_LIST && !strcmp(list->mail.folder_name,"Work Inbox"));
+  assert(a->leaf==2 && list->workspace==MAIL_LIST && !strcmp(list->mail.folder_name,"WORK Inbox"));
   assert(list->mail.count==1 && list->mail.rows[0].unread && !list->mail.loading);
   assert(navigation_url(list,url) && !strcmp(url,"/mess/mail/Work/i"));
   activate_control(a,ELEM_ROWS);

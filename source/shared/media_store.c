@@ -207,7 +207,7 @@ static void intent_fields(Codec *c, RFMediaIntent *i)
   RFMediaObservation *o = &r->observation;
   TEXT(i->id);
   TEXT(i->order);
-  ENUM(r->action, RF_MEDIA_REFRESH, RF_MEDIA_SEND_OBSERVATION);
+  ENUM(r->action, RF_MEDIA_RETIRED_REFRESH, RF_MEDIA_SEND_OBSERVATION);
   KEY(r->key);
   COPY(r->copy);
   ENUM(o->kind, RF_MEDIA_OBS_PLAYED, RF_MEDIA_OBS_COMPLETE);

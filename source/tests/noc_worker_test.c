@@ -29,6 +29,15 @@ static void fixture(const char *prefs)
   assert(rf_noc_status(worker).mess.state == RF_CONNECTING);
   assert(rf_noc_worker_start(worker));
   RFAsset owned = { .room = "!helm-line:fixture.test", .event = "pack:emoji-helmtest/emoji_grin" };
+  const char *auto_packs = getenv("HELM_FIXTURE_AUTO_PACKS");
+  int auto_scope = auto_packs && !strcmp(auto_packs, "1");
+  if (auto_scope) {
+    memcpy(owned.room, "line-", 5);
+    memset(owned.room + 5, 'a', 64);
+    owned.room[69] = 0;
+  }
+  RFAsset sticker = owned;
+  snprintf(sticker.event, sizeof sticker.event, "pack:sticker-42/sticker_heart");
   RFAsset received = { .room = "!helm:fixture.test", .event = "$helm-multi", .part = 1 };
   int complete = 0;
   size_t n = 0;
@@ -36,8 +45,9 @@ static void fixture(const char *prefs)
     SDL_Delay(100);
     char *a = rf_asset_read(&db, &owned, 1, &n);
     char *b = rf_asset_read(&db, &received, 1, &n);
-    complete = a && b;
-    free(a); free(b);
+    char *c = auto_scope ? rf_asset_read(&db, &sticker, 1, &n) : NULL;
+    complete = a && b && (!auto_scope || c);
+    free(a); free(b); free(c);
   }
   const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
   RFSyncStatus status=rf_noc_status(worker);
@@ -61,6 +71,11 @@ static void fixture(const char *prefs)
   char *bytes = rf_asset_read(&db, &owned, 2, &n);
   assert(bytes && n > 8 && !memcmp(bytes, "\x89PNG", 4));
   free(bytes);
+  if (auto_scope) {
+    bytes = rf_asset_read(&db, &sticker, 2, &n);
+    assert(bytes && n > 8 && !memcmp(bytes, "\x89PNG", 4));
+    free(bytes);
+  }
   rf_store_close(&db);
   SDL_Quit();
   puts("Unselected worker prefetched artwork; owned pack survived reopen and clear");

@@ -191,7 +191,7 @@ static void pack_sheet(App *app,RFControls *pass)
   sheet_header(app,pass,assets ? p->picker_kind : "LINE PACKS",ELEM_PICKERCLOSE);
   if (assets) {
     rf_header_link(pass,ELEM_PICKERBACK,(SDL_Rect){s.x+8,s.y+15,80,44},"Packs",0,1);
-    if (!picker_pack_imported(app))
+    if (!p->pack_scope[0] && !picker_pack_imported(app))
       rf_button(pass,ELEM_PICKERIMPORT,(SDL_Rect){s.x+16,s.y+s.h-52,s.w-32,44},"Import");
   }
   int shift=p->presentation.touch.shift;
@@ -210,8 +210,12 @@ static void pack_sheet(App *app,RFControls *pass)
     RFState state=rf_control(pass,(RFControl){.id=ELEM_ROWS+i,.frame=b,.style=RF_CUSTOM,.title=name});
     if (!pass->paint) continue;
     if (!assets) {
-      rf_cell_draw(pass->paint,b,(RFCell){.style=RF_CELL_SUBTITLE,.title=name,.accessory=CELL_DISCLOSE,
-        .subtitle=p->picker_packs[i].imported ? p->picker_packs[i].kind : "Not imported"},state);
+      const RFPack *pack=&p->picker_packs[i];
+      const char *subtitle=pack->imported ? pack->kind : !p->pack_scope[0] ? "Not imported" :
+        !strcmp(pack->status,"retrying") ? "Retrying import" :
+        !strcmp(pack->status,"unavailable") ? "Unavailable" : "Waiting for import";
+      rf_cell_draw(pass->paint,b,(RFCell){.style=RF_CELL_SUBTITLE,.title=name,
+        .accessory=(pack->imported || !p->pack_scope[0]) ? CELL_DISCLOSE : 0,.subtitle=subtitle},state);
       continue;
     }
     if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);

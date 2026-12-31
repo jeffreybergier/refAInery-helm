@@ -124,7 +124,11 @@ typedef struct {
   char kind[RF_SMALL_SIZE];   /* "sticker" or "emoji" */
   char name[RF_TITLE_SIZE];   /* human-readable pack name */
   int imported;               /* 1 once the pack is provisioned for the user */
+  char status[RF_SMALL_SIZE]; /* account provisioning status, blank for older servers */
 } RFPack;
+int rf_pack_scope_valid(const char *scope);
+int rf_store_pack_scope_set(RFStore *, const char *room, const char *scope);
+void rf_store_pack_scope(RFStore *, const char *room, char *scope); /* RF_ID_SIZE */
 /* One asset (a single sticker or emoji) within a pack (NOC mess.packs,
  * action 'assets'). */
 typedef struct {

@@ -39,7 +39,7 @@ All panes and presentations, including Home, short lists, menus and Sync Status,
 | FLOOR and MESS expanded messages, Quote reader, Mail review | Document body, including while layout extends | Done, Quote, Queue, underlying conversation or draft |
 | Statistics | Dashboard content | Header and scope controls |
 | Agents, LINE catalog and assets, goal selectors, popup choices | Rows move by pixels, including partially visible rows | Grabber, header, footer, catalog position on Back |
-| Sync Status | Status rows and actions, including overflow on short displays | Shell, title, separator and Done; dragging across Retry never taps it |
+| Sync Status | Status rows and actions, including overflow on short displays | Shell, title, separator and Done; dragging across a disclosure never opens it |
 | Photo | Image inside clipped viewer | Header and Done |
 | Home, actions, quote summary, alerts, video and player | Elastic displacement even without overflow | No activation on drag; player scrubber still seeks |
 
@@ -59,7 +59,7 @@ Present allowed conversation commands as grouped full-width rows with a separate
 
 ### sheet
 
-Bottom-align pane sheets at all widths, with square lower corners. Keep the width-constrained application-wide Sync Status centered on wide displays. Tapping the grabber or releasing a resize drag animates the top edge between medium and large over 340 ms, keeping the bottom and backdrop fixed. Support fit, medium, large and expandable heights, pinned header and optional footer, independently scrolling content, and configurable outside/swipe dismissal. Show a grabber for draggable sheets. Fit quotes and Sync Status; allow Agents and LINE to expand. Preserve quote thread navigation, agent selection, sync refresh and retry. LINE Back restores catalog position; Done exits the picker. All packs and grid assets must be reachable, including beyond one loaded window. Selection attaches without sending. Keep import explicit. Preserve loading, empty and failure feedback.
+Bottom-align pane sheets at all widths, with square lower corners. Keep the width-constrained application-wide Sync Status centered on wide displays. Tapping the grabber or releasing a resize drag animates the top edge between medium and large over 340 ms, keeping the bottom and backdrop fixed. Support fit, medium, large and expandable heights, pinned header and optional footer, independently scrolling content, and configurable outside/swipe dismissal. Show a grabber for draggable sheets. Fit quotes and Sync Status; allow Agents and LINE to expand. Preserve quote thread navigation, agent selection and read-only sync disclosures. LINE Back restores catalog position; Done exits the picker. All packs and grid assets must be reachable, including beyond one loaded window. Selection attaches without sending. Keep import explicit. Preserve loading, empty and failure feedback.
 
 ### full-screen
 

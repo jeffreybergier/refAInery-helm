@@ -29,6 +29,7 @@ void rf_noc_worker_select(RFNocWorker *worker, RFModule module, const char *thre
 unsigned rf_noc_worker_revision(RFNocWorker *worker);
 /* Also changes when backfill retires a source outside the selected history. */
 unsigned rf_noc_worker_photo_revision(RFNocWorker *worker);
+unsigned rf_noc_worker_pack_revision(RFNocWorker *worker);
 int rf_noc_bunk_eligible(const RFNocWorker *worker);
 /* Fail closed even while a busy database defers the durable invalidation. */
 int rf_noc_bunk_revoked(RFNocWorker *worker);

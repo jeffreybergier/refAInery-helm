@@ -105,8 +105,15 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
     int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
     if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
     int stale=v->module==RF_BUNK && column->bunk.hint;
-    nav_heading(app,(SDL_Rect){dx,0,app->width,NAV_BAR_H},heading,left,right,stale);
+    int unread=v->module==RF_MESS && column->workspace==MAIL_LIST && v->depth>LIST ?
+      mail_list_unread(&app->panes[v->depth-1],&column->mail.query) : 0;
+    nav_heading(app,(SDL_Rect){dx,0,app->width,NAV_BAR_H},heading,left,right,stale || unread>0);
     if (stale) rf_label(&app->ui,column->bunk.hint,left+dx,24,app->width-left-right,1,RF_CAPTION_ALERT);
+    if (unread>0) {
+      char caption[32];
+      snprintf(caption,sizeof caption,"%d unread",unread);
+      rf_label(&app->ui,caption,left+dx,24,app->width-left-right,1,RF_CAPTION);
+    }
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;

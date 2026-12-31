@@ -222,6 +222,23 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
     await d.click('PACKS'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
     assert.equal(f.events.filter(packRequest).length,1);
   });
+mess(49,'Sync both LINE pack types from Home and use them offline',rich,async ({driver:d,fixture:f})=>{
+  const media = (pack, asset) => f.events.filter(e=>e.kind==='mess.packs' && e.action==='media' && e.pack===pack && e.asset===asset);
+  await d.wait(s=>s.leaf===0 && media('sticker-42','sticker_heart').length && media('emoji-helmtest','emoji_grin').length,
+    'both account pack types prefetch without opening a chat',24000);
+  const scope = media('emoji-helmtest','emoji_grin')[0].id;
+  assert.match(scope,/^line-[a-f0-9]{64}$/);
+  assert.equal(media('sticker-42','sticker_heart')[0].id,scope);
+  await d.open(line); await d.label(/^A cached message/);
+  await f.offline(); await checkSync(d,/^Offline ·/);
+  await d.click('PACKS'); await d.click(/^Fixture Hearts/); await d.label('Heart'); await painted(d,red,500);
+  assert.ok(!has(await d.state(),'Import'));
+  await d.click('Packs'); await d.click(/^Fixture Emoji/); await d.label('Grin'); await painted(d,green,500);
+  assert.ok(!has(await d.state(),'Packs unavailable'));
+  assert.equal(media('sticker-42','sticker_heart').length,1);
+  assert.equal(media('emoji-helmtest','emoji_grin').length,1);
+  assert.ok(!f.events.some(e=>e.kind==='mess.packs' && e.action==='import'));
+},{autoPacks:true});
 // @relation(RF-SYST-HELM-005, RF-SWT-HELM-005, scope=range_end)
 
 // @relation(RF-SYST-HELM-006, RF-SWT-HELM-006, scope=range_start, role=Test)

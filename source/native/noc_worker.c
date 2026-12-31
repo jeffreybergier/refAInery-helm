@@ -22,7 +22,7 @@ struct RFNocWorker {
   SDL_mutex *lock;
   SDL_sem *startup_wake;
   SDL_Thread *thread;
-  SDL_atomic_t stop, revision, photo_revision, refresh, bunk_revoked;
+  SDL_atomic_t stop, revision, photo_revision, pack_revision, refresh, bunk_revoked;
   RFSyncStatus sync;
   Uint32 wake_event;
   RFModule module;
@@ -147,7 +147,7 @@ size_t rf_media_request_path(char *out, size_t cap, const char *thread,
 
 /* Enrichment stores original compressed bytes. Only the visible-window path
  * below allocates pixels. Reading a catalog never provisions a pack. */
-static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
+static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
 {
   RFAsset key;
   if (!rf_asset_next(db, now, &key)) return 0;
@@ -169,9 +169,16 @@ static int enrich(const RFNoc *noc, RFStore *db, int64_t now)
     rf_noc_response_free(&response);
     if (ok) return 1;
   }
-  /* Recheck ownership periodically; immutable imported manifests need only
-   * one successful read. Failed requests must yield to other queued work. */
-  int64_t due = !ok ? now + 300 : key.kind == RF_CATALOG ? now + 3600 : -1;
+  int account = rf_pack_scope_valid(key.room);
+  if (ok && account) {
+    SDL_AtomicIncRef(&w->pack_revision);
+    wake_ui(w);
+  }
+  /* Account catalogs carry provisioning progress; use a short cadence
+   * for discovery, never one request per chat. Immutable manifests need
+   * only one successful read. Failed requests yield to queued work. */
+  int64_t due = key.kind == RF_CATALOG && account ? now + 30 :
+    !ok ? now + 300 : key.kind == RF_CATALOG ? now + 3600 : -1;
   return rf_asset_defer(db, &key, due);
 }
 
@@ -482,7 +489,7 @@ static int work(void *opaque)
         snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
       } else if (!strcmp(kind,"floor-config") || !strcmp(kind,"responses")) {
         int catalog=!strcmp(kind,"floor-config");
-        int ok=catalog ? rf_floor_config(&noc,&db,body[0]=='1') : rf_floor_responses(&noc,&db,path,atoi(body));
+        int ok=catalog ? rf_floor_config(&noc,&db) : rf_floor_responses(&noc,&db,path,atoi(body));
         snprintf(report->session,sizeof report->session,"%s",path);
         report->count=ok;
         snprintf(result,sizeof result,"%s",catalog ? "FLOOR CATALOG" : "FLOOR RESPONSES");
@@ -684,7 +691,7 @@ static int work(void *opaque)
       if (mail_changed) SDL_AtomicIncRef(&w->mail_revision);
       if (changed || mail_changed) wake_ui(w);
     } else if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
-      assets = enrich(&noc, &db, (int64_t)time(NULL));
+      assets = enrich(w, &noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
       backlog = backfill_turn(w, &noc, &db, &change);
@@ -830,6 +837,11 @@ unsigned rf_noc_worker_revision(RFNocWorker *w)
 unsigned rf_noc_worker_photo_revision(RFNocWorker *w)
 {
   return w ? (unsigned)SDL_AtomicGet(&w->photo_revision) : 0;
+}
+
+unsigned rf_noc_worker_pack_revision(RFNocWorker *w)
+{
+  return w ? (unsigned)SDL_AtomicGet(&w->pack_revision) : 0;
 }
 
 int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,

@@ -192,11 +192,18 @@ int main(int argc,char **argv)
   assert(a->pane->screen==DETAIL && !strcmp(a->pane->thread,room));
   int slot=media_cache_find(a,key);
   assert((slot<0)==loading);
+  assert(!!a->ui.icons[RF_ICON_HOURGLASS]==loading);
   open_photo(a);
   RFPresentation *layer=&a->pane->presentation;
   advance_effects(a,layer->start+RF_PRESENT_MS/(opening ? 2 : 1));
   draw(a);
   assert((pixel(a,160,275+layer->offset)==OLD_PIXEL)!=loading);
+  if (loading) {
+    /* The pending photo has no pixels yet. The hourglass is centered in
+     * the viewer's content area, below the navigation bar. */
+    int cy=NAV_BAR_H+(a->height-NAV_BAR_H-6)/2;
+    assert(pixel(a,a->width/2,cy)!=pixel(a,12,cy));
+  }
   if (opening) assert(layer->moving && layer->offset);
   if (!opening && !loading) {
     SDL_Texture *texture=a->media_tex[slot];

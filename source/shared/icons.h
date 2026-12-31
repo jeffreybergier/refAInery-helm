@@ -22,6 +22,7 @@
 #include "arrows_icon_paths.h"
 #include "video_icon_paths.h"
 #include "cloud_icon_paths.h"
+#include "hourglass_icon_paths.h"
 #include "player_icon_paths.h"
 #include "scale_icon_paths.h"
 #include "rec_icon_paths.h"
@@ -95,6 +96,7 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_LIKE] = GLYPH(thumbs_up, 21, 248, 200, 496),
   [RF_ICON_NEWS] = GLYPH(newspaper, 22, 256, 192, 512),
   [RF_ICON_CLOCK] = GLYPH(clock, 20, 256, 192, 512),
+  [RF_ICON_HOURGLASS] = GLYPH(hourglass_half, 22, 192, 192, 512),
   [RF_ICON_CARET] = GLYPH(caret_down, 10, 160, 159, 325),
   [RF_ICON_BOX] = GLYPH(square, 12, 224, 192, 448),
   [RF_ICON_BOX_CHECKED] = GLYPH(square_check, 12, 224, 192, 448),

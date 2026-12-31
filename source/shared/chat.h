@@ -74,6 +74,11 @@ static SDL_Rect chat_fit(SDL_Rect box, int w, int h)
   return (SDL_Rect){box.x + (box.w - dw)/2, box.y + (box.h - dh)/2, dw, dh};
 }
 
+static void chat_image_loading(App *app, SDL_Rect box)
+{
+  rf_icon(&app->ui,RF_ICON_HOURGLASS,box.x+box.w/2,box.y+box.h/2,app->theme->dim);
+}
+
 static int chat_image(App *app, const char *room, const char *event, int part, SDL_Rect box)
 {
 #ifdef RF_NOC_CLIENT
@@ -451,8 +456,8 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     SDL_Rect box = {x, y, w-24, art-4};
     int loaded = send ? chat_pack(app, view->thread, &send->art[0], box) :
       e->media_available ? chat_image(app, view->thread, e->id, -1, box) : -1;
-    if (loaded <= 0)
-      rf_label(&app->ui, !loaded ? "Loading image…" : "Image unavailable", x, y+art/2, w-24, 1, RF_NOTE_MUTED);
+    if (!loaded) chat_image_loading(app,box);
+    else if (loaded < 0) rf_label(&app->ui,"Image unavailable",x,y+art/2,w-24,1,RF_NOTE_MUTED);
     y += art;
   }
   const char *text = e ? e->text : send->text;

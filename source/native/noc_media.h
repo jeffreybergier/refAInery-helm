@@ -3,7 +3,9 @@
 
 #include <stddef.h>
 
-/* Downsample decoded pack previews in place, not the compressed cache. */
+/* Worker-only in-place previews. Never reduce the compressed cache or viewer. */
+enum { RF_CHAT_EDGE = 384, RF_PACK_EDGE = 128 };
+void rf_chat_thumbnail(unsigned char *rgba, int *width, int *height);
 void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height);
 
 #ifndef RF_DECODE_BYTES

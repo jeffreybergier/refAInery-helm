@@ -56,6 +56,10 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *status);
 RFSyncStatus rf_noc_status(RFNocWorker *worker);
 void rf_noc_refresh(RFNocWorker *worker);
 
+/* Request/ready tag only. The viewer shares the -1 URL, disk row and grant
+ * with the bubble but keeps a separate full-resolution texture. */
+enum { RF_PHOTO_FULL = -5 };
+
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment); the worker
  * fetches and decodes off-thread; the render loop reaps ready RGBA slots

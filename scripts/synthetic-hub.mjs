@@ -359,7 +359,7 @@ const hub = {
       // graceful-degradation path is exercised on every run.
       if (input.event === deniedEvent) return { status: 403 };
       if (input.event === '$helm-photo') return { result: {
-        data: solidPng([80, 120, 160]), mime: 'image/png', kind: 'image', name: 'recent.png' } };
+        data: solidPng([80, 120, 160], 1024), mime: 'image/png', kind: 'image', name: 'recent.png' } };
       if (input.event === multiEvent) {
         const color = multiColors[input.part];
         if (!color) return { status: 404 };

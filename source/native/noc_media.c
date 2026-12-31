@@ -6,12 +6,12 @@
 #include <limits.h>
 #include <stdint.h>
 
-void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
+static void thumbnail(unsigned char *rgba, int *width, int *height, int edge)
 {
   int w=*width, h=*height, longest=w>h ? w : h;
-  if (longest<=128) return;
-  int tw=(int)(((int64_t)w*128+longest-1)/longest);
-  int th=(int)(((int64_t)h*128+longest-1)/longest);
+  if (longest<=edge) return;
+  int tw=(int)(((int64_t)w*edge+longest-1)/longest);
+  int th=(int)(((int64_t)h*edge+longest-1)/longest);
   /* Alpha-weighted box filter; destination never overtakes the source. */
   for (int y=0;y<th;y++) for (int x=0;x<tw;x++) {
     uint64_t sum[4]={0};
@@ -29,6 +29,12 @@ void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
   *width=tw;
   *height=th;
 }
+
+void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
+{ thumbnail(rgba,width,height,RF_PACK_EDGE); }
+
+void rf_chat_thumbnail(unsigned char *rgba, int *width, int *height)
+{ thumbnail(rgba,width,height,RF_CHAT_EDGE); }
 
 size_t rf_media_pixels(const unsigned char *bytes, size_t length)
 {

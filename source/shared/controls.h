@@ -315,7 +315,11 @@ static int modal_controls(App *app, RFControls *pass)
     if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0) && pass->paint) {
       int shift=p->presentation.touch.shift;
       frame.y=NAV_BAR_H-shift; frame.h-=NAV_BAR_H+6;
-      int loaded=chat_image(app,p->thread,p->photo,-1,frame);
+      int loaded=0;
+#ifdef RF_NOC_CLIENT
+      loaded=chat_image(app,p->thread,p->photo,RF_PHOTO_FULL,frame);
+#endif
+      if (loaded<=0) loaded=chat_image(app,p->thread,p->photo,-1,frame);
       if (!loaded) chat_image_loading(app,frame);
       else if (loaded<0) rf_label(&app->ui,"Image unavailable",24,app->height/2-shift,260,1,RF_NOTE);
       body_end(app,pass);

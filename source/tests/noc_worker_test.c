@@ -9,6 +9,22 @@
 #include <stdio.h>
 #include <string.h>
 
+static int64_t photo_result(RFNocWorker *worker, const RFAsset *photo, int part, int side)
+{
+  assert(rf_noc_worker_media_request(worker,photo->room,photo->event,part));
+  unsigned char *rgba=NULL;
+  int w=0,h=0,received=0;
+  int64_t source=0;
+  for (int i=0;i<150;++i) {
+    if (rf_noc_worker_media_take(worker,NULL,NULL,&received,&rgba,&w,&h,&source)) break;
+    SDL_Delay(50);
+  }
+  assert(rgba && source && received==part && w==side && h==side);
+  assert(rgba[0]==80 && rgba[1]==120 && rgba[2]==160 && rgba[3]==255);
+  free(rgba);
+  return source;
+}
+
 /* The worker artwork fetch path must keep the event id when the &part=
  * suffix is appended: a stale cursor once overwrote the encoded event and
  * every emoji fetch came back 400 from NOC. */
@@ -62,6 +78,9 @@ static void fixture(const char *prefs)
   assert(!rf_noc_status(worker).refreshing);
   status = rf_noc_status(worker);
   assert(status.chat.photos.cached == 2 && !status.chat.photos.pending && status.chat.packs.cached > 0);
+  int64_t source=photo_result(worker,&line,-1,384);
+  assert(photo_result(worker,&line,RF_PHOTO_FULL,1024)==source);
+  assert(photo_result(worker,&line,-1,384)==source);
   assert(rf_noc_worker_action(worker, "statistics", session, NULL));
   char outcome[96] = "";
   RFNocReport report = {0};

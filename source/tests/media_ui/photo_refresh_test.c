@@ -124,6 +124,70 @@ static void ready_photo(App *a, int64_t source, const char *bytes, size_t size)
   w->m_ready_n=1;
 }
 
+/* Two 1024x768 results used to evict one another continuously. Exercise
+ * the real worker sizing, UI upload, repeated prefetch and viewer paths. */
+static void adjacent_photos(App *a)
+{
+  RFNocWorker *w=a->noc;
+  a->leaf=LIST;
+  Pane *p=a->pane=&a->panes[LIST];
+  strcpy(p->thread,room);
+  strcpy(p->photo,event);
+  p->count=p->win_n=2;
+  char keys[2][MEDIA_KEY_SIZE];
+  int64_t sources[2];
+  for (int i=0;i<2;i++) {
+    RFEntry *e=&p->win_entries[i];
+    strcpy(e->id,i ? "$second" : event);
+    strcpy(e->media_kind,"image");
+    e->media_available=1;
+    assert(rf_store_entry(&a->store,RF_MESS,room,e->id,1,"Observer","[Image]")==SQLITE_OK);
+    assert(rf_store_entry_meta(&a->store,RF_MESS,room,e->id,0,0,"","image","",1,"","")==SQLITE_OK);
+    RFAsset asset={.part=-1};
+    strcpy(asset.room,room);
+    strcpy(asset.event,e->id);
+    sources[i]=rf_asset_photo_acquire(&a->store,&asset);
+    assert(sources[i] && !rf_media_key_of(keys[i],sizeof keys[i],room,e->id,-1));
+  }
+  for (int i=0;i<3;i++) {
+    int index=i%2, part=i<2 ? -1 : RF_PHOTO_FULL;
+    ready_photo(a,sources[index],NULL,0);
+    strcpy(w->m_ready[0].event,p->win_entries[index].id);
+    w->m_ready[0].part=part;
+    int width=1024,height=768;
+    unsigned char *pixels=malloc((size_t)width*height*4);
+    assert(pixels);
+    memset(pixels,255,(size_t)width*height*4);
+    if (part==-1) rf_chat_thumbnail(pixels,&width,&height);
+    w->m_ready[0].rgba=pixels;
+    w->m_ready[0].w=width;
+    w->m_ready[0].h=height;
+    reap_media(a);
+    if (!i) continue;
+    for (int frame=0;frame<10;frame++) {
+      prefetch_entries(a,(RFRange){0,2});
+      assert(!w->m_req_n && media_cache_find(a,keys[0])>=0 && media_cache_find(a,keys[1])>=0);
+    }
+  }
+  char full[MEDIA_KEY_SIZE];
+  assert(!rf_media_key_of(full,sizeof full,room,event,RF_PHOTO_FULL));
+  int slot=media_cache_find(a,full);
+  assert(slot>=0 && a->media_w[slot]==1024 && a->media_h[slot]==768);
+  assert(a->media_photo_source[slot]==sources[0]);
+  /* A result for the previously open viewer must not replace this one. */
+  ready_photo(a,sources[1],image,sizeof image-1);
+  strcpy(w->m_ready[0].event,"$second");
+  w->m_ready[0].part=RF_PHOTO_FULL;
+  reap_media(a);
+  assert(media_cache_find(a,full)==slot);
+  for (int i=0;i<(int)SDL_arraysize(w->m_req);i++)
+    assert(rf_noc_worker_media_request(w,room,event,i));
+  assert(rf_noc_worker_media_request(w,room,event,RF_PHOTO_FULL));
+  assert(w->m_req[0].part==RF_PHOTO_FULL && w->m_req_n==(int)SDL_arraysize(w->m_req));
+  release_textures(a);
+  assert(media_cache_find(a,full)<0 && media_cache_find(a,keys[0])<0);
+}
+
 static int count_sql(unsigned type,void *ctx,void *stmt,void *sql)
 {
   (void)type; (void)stmt; (void)sql;
@@ -164,6 +228,10 @@ int main(int argc,char **argv)
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
   if (!strcmp(scenario,"open")) download_burst(a->noc,&a->store);
   assert(rf_store_thread(&a->store,RF_MESS,room,1,"Synthetic photos")==SQLITE_OK);
+  if (!strcmp(scenario,"adjacent")) {
+    adjacent_photos(a);
+    goto finish;
+  }
   assert(rf_store_entry(&a->store,RF_MESS,room,event,1,"Observer","[Image]")==SQLITE_OK);
   image_metadata(a,0,1);
   RFAsset asset={.part=-1,.kind=RF_ORIGINAL};
@@ -311,6 +379,7 @@ int main(int argc,char **argv)
     assert(pane_layer(a->pane)==PRESENT_PHOTO && pixel(a,160,275)==NEW_PIXEL);
   }
 
+finish:
   release_textures(a);
   chat_clear(a->pane);
   rf_noc_worker_close(a->noc);

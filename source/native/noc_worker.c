@@ -621,6 +621,8 @@ static int work(void *opaque)
     }
     SDL_UnlockMutex(w->lock);
     if (fetch) {
+      int full = req_part == RF_PHOTO_FULL;
+      if (full) req_part = -1;
       /* 4096 keeps every encoded room/pack/asset triple (worst case ~3.8 KB)
        * inside the buffer, matching the pack catalog paths in noc_sync.c. */
       char path[4096];
@@ -678,7 +680,10 @@ static int work(void *opaque)
             (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
           else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
         }
-        if (rgba && rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
+        if (rgba && !rec && !podcast && !full) {
+          if (req_part >= 0 || rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
+          else rf_chat_thumbnail(rgba,&rw,&rh);
+        }
         rf_noc_response_free(&response);
         /* A failed photo must leave the loading state too. The worker only
          * starts a fetch with an empty ready ring; it is the sole producer. */
@@ -687,7 +692,7 @@ static int work(void *opaque)
           int i = w->m_ready_n++;
           snprintf(w->m_ready[i].thread, sizeof w->m_ready[i].thread, "%s", req_thread);
           snprintf(w->m_ready[i].event, sizeof w->m_ready[i].event, "%s", req_event);
-          w->m_ready[i].part = req_part;
+          w->m_ready[i].part = full ? RF_PHOTO_FULL : req_part;
           w->m_ready[i].rgba = rgba;
           w->m_ready[i].w = rw;
           w->m_ready[i].h = rh;
@@ -919,11 +924,19 @@ int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
   for (int i = 0; i < w->m_ready_n && !rc; ++i)
     if (!strcmp(w->m_ready[i].thread, thread) && !strcmp(w->m_ready[i].event, event) &&
         w->m_ready[i].part == part) rc = 1;
-  if (!rc && w->m_req_n < (int)(sizeof w->m_req / sizeof w->m_req[0])) {
-    snprintf(w->m_req[w->m_req_n].thread, sizeof w->m_req[0].thread, "%s", thread);
-    snprintf(w->m_req[w->m_req_n].event, sizeof w->m_req[0].event, "%s", event);
-    w->m_req[w->m_req_n].part = part;
-    w->m_req_n++;
+  int capacity = (int)SDL_arraysize(w->m_req);
+  if (!rc && (w->m_req_n < capacity || part == RF_PHOTO_FULL)) {
+    /* A tap takes precedence over speculative previews. The next window
+     * pass can request the displaced tail again if it is still visible. */
+    int i = w->m_req_n;
+    if (part == RF_PHOTO_FULL) {
+      i = 0;
+      memmove(w->m_req+1,w->m_req,(size_t)SDL_min(w->m_req_n,capacity-1)*sizeof w->m_req[0]);
+    }
+    snprintf(w->m_req[i].thread, sizeof w->m_req[i].thread, "%s", thread);
+    snprintf(w->m_req[i].event, sizeof w->m_req[i].event, "%s", event);
+    w->m_req[i].part = part;
+    if (w->m_req_n < capacity) w->m_req_n++;
     rc = 1;
   }
   SDL_UnlockMutex(w->lock);

@@ -200,7 +200,7 @@ build/media-fixture.mp4: Makefile | build
 
 test-media: $(MEDIA_BINS) $(PODCAST_BINS) build/podcast-roaming-test build/media-roaming-test build/photo-refresh-test build/media-ios-sample-test build/media-fixture.wav build/media-fixture.mp4
 	build/media-ios-sample-test
-	@set -eu; for case in opening open dismiss held-done loading closed coalesced foreground released evicted backfill-denied backfill-pending; do \
+	@set -eu; for case in adjacent opening open dismiss held-done loading closed coalesced foreground released evicted backfill-denied backfill-pending; do \
 	  SDL_VIDEODRIVER=dummy build/photo-refresh-test "$$case"; done
 	python3 $(MEDIA_TEST)/media_http_fixture.py "$(CURDIR)/build/media-http-test"
 	@set -eu; for name in session store wire catalog view; do build/media-$$name-test; done

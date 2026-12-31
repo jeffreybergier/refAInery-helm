@@ -22,6 +22,7 @@
 
 #ifdef RF_NOC_CLIENT
 #include "noc_assets.h"
+#include "noc_media.h"
 #include "noc_worker.h"
 #ifdef RF_REC_BENCHMARK
 #include "../tests/bench_isolation.h"
@@ -65,7 +66,8 @@ extern int rf_web_media_namespace(char *,size_t);
 #endif
 #define MIN_PANE 360
 #define MAX_PANE 440
-#define MEDIA_CACHE 24
+#define MEDIA_PREVIEWS 24
+#define MEDIA_CACHE (MEDIA_PREVIEWS + 1) /* Last slot is for the open photo only. */
 #define FAILED_MEDIA_CACHE 16
 /* Bounded LINE pack preview cache; covers the picker's visible rows on
  * every realistic screen height and stays fixed regardless of catalog size. */
@@ -383,6 +385,7 @@ typedef struct {
   int media_w[MEDIA_CACHE], media_h[MEDIA_CACHE];
   unsigned media_tick[MEDIA_CACHE];
   unsigned media_clock;
+  size_t preview_budget;
   char failed_media[FAILED_MEDIA_CACHE][MEDIA_KEY_SIZE];
   unsigned failed_next;
 #ifdef RF_NOC_CLIENT
@@ -577,16 +580,16 @@ static void release_textures(App *app)
 #ifdef RF_NOC_CLIENT
 /* Partition the byte budget so opening a picker cannot evict chat art. */
 static int texture_slot(SDL_Texture **textures, const unsigned *ticks, const int *widths,
-                        const int *heights, int count, int w, int h)
+                        const int *heights, int count, int w, int h, size_t budget)
 {
   size_t used = (size_t)w * h * 4;
-  if (used > RF_TEXTURE_BYTES / 2) return -1;
+  if (used > budget) return -1;
   int slot = -1;
   for (int i = 0; i < count; ++i) {
     if (!textures[i]) slot = i;
     else used += (size_t)widths[i] * heights[i] * 4;
   }
-  while (slot < 0 || used > RF_TEXTURE_BYTES / 2) {
+  while (slot < 0 || used > budget) {
     int oldest = -1;
     for (int i = 0; i < count; ++i)
       if (textures[i] && (oldest < 0 || ticks[i] < ticks[oldest])) oldest = i;
@@ -607,11 +610,8 @@ static int media_cache_find(const App *app, const char *key)
   return -1;
 }
 
-static int media_cache_put(App *app, const char *key, unsigned char *rgba,
-                           int w, int h)
+static int media_upload(App *app, const char *key, unsigned char *rgba, int w, int h, int slot)
 {
-  int slot = texture_slot(app->media_tex, app->media_tick, app->media_w, app->media_h,
-                          MEDIA_CACHE, w, h);
   if (slot < 0) { free(rgba); return -1; }
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
@@ -626,6 +626,7 @@ static int media_cache_put(App *app, const char *key, unsigned char *rgba,
   boot("media: uploaded %dx%d\n", w, h);
 #endif
   SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+  destroy_texture(app->media_tex[slot]);
   app->media_tex[slot] = tex;
   app->dirty = 1;
   (void)snprintf(app->media_key[slot], sizeof app->media_key[0], "%s", key);
@@ -634,6 +635,13 @@ static int media_cache_put(App *app, const char *key, unsigned char *rgba,
   app->media_tick[slot] = ++app->media_clock;
   app->media_photo_source[slot] = 0;
   return slot;
+}
+
+static int media_cache_put(App *app, const char *key, unsigned char *rgba, int w, int h)
+{
+  int slot = texture_slot(app->media_tex, app->media_tick, app->media_w, app->media_h,
+                          MEDIA_PREVIEWS, w, h, SDL_max(app->preview_budget,RF_TEXTURE_BYTES/2));
+  return media_upload(app,key,rgba,w,h,slot);
 }
 
 /* LINE pack preview cache: the same bounded LRU shape as the message
@@ -652,7 +660,7 @@ static void picker_cache_put(App *app, const char *key, unsigned char *rgba,
                              int w, int h)
 {
   int slot = texture_slot(app->picker_tex, app->picker_tick, app->picker_w, app->picker_h,
-                          PICKER_MEDIA_CACHE, w, h);
+                          PICKER_MEDIA_CACHE, w, h, RF_TEXTURE_BYTES/2);
   if (slot < 0) { free(rgba); return; }
   SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
                                        SDL_TEXTUREACCESS_STATIC, w, h);
@@ -689,12 +697,15 @@ static const char *pack_target(const Pane *pane, const char *room)
 }
 
 #ifdef RF_NOC_CLIENT
-typedef struct { App *app; const RFEntry *item; int index; } PfCtx;
+typedef struct { App *app; const RFEntry *item; int index, left; } PfCtx;
 
 static int pf_part(const RFPart *p, void *ctx)
 {
   PfCtx *pc = ctx;
   if (p->kind == 'e' && p->avail) {
+    if (!pc->left) return 1;
+    --pc->left;
+    pc->app->preview_budget += 4u * RF_PACK_EDGE * RF_PACK_EDGE;
     char key[MEDIA_KEY_SIZE];
     (void)rf_media_key_of(key, sizeof key, pc->app->pane->thread, pc->item->id, pc->index);
     if (media_cache_find(pc->app, key) < 0)
@@ -733,6 +744,8 @@ static int pack_texture(App *app, const char *room, const char *pack, const char
   return i;
 }
 
+static int chat_art(const RFEntry *e);
+
 static void prefetch_entries(App *app, RFRange visible)
 {
   if (!app->networked || !app->noc) return;
@@ -744,18 +757,27 @@ static void prefetch_entries(App *app, RFRange visible)
     for (size_t j = 0; j < send->art_n; ++j)
       pack_texture(app, p->thread, send->art[j].pack, send->art[j].asset, 1);
   }
-  for (int i = 0; i < app->pane->win_n; ++i) {
-    size_t row = (size_t)(app->pane->count - 1 - app->pane->win_first - i);
+  /* Count hits as well as misses. A stationary window must request a stable
+   * set that fits both the slot and byte limits. Admit photos before emoji.
+   * Only unusually tall windows need more than the normal 4 MiB LRU. */
+  app->preview_budget = 0;
+  PfCtx pc = {.app=app, .left=MEDIA_PREVIEWS};
+  for (int parts=0; parts<2; ++parts) for (int i=0; i<p->win_n && pc.left; ++i) {
+    size_t row = (size_t)(p->count - 1 - p->win_first - i);
     if (row < visible.first || row >= visible.end) continue;
-    const RFEntry *item = &app->pane->win_entries[i];
+    const RFEntry *item = &p->win_entries[i];
     if (!item->id[0] || item->redacted) continue;
-    PfCtx pc = { app, item, 0 };
-    if (item->parts[0]) (void)rf_parts_walk(item->parts, pf_part, &pc);
-    if (item->media_available && (!strcmp(item->media_kind, "image") || !strcmp(item->media_kind, "sticker"))) {
+    if (parts) {
+      pc.item=item;
+      pc.index=0;
+      if (item->parts[0]) (void)rf_parts_walk(item->parts,pf_part,&pc);
+    } else if (item->media_available && chat_art(item)) {
+      --pc.left;
+      app->preview_budget += 4u * RF_CHAT_EDGE * RF_CHAT_EDGE;
       char key[MEDIA_KEY_SIZE];
-      (void)rf_media_key_of(key, sizeof key, app->pane->thread, item->id, -1);
-      if (media_cache_find(app, key) < 0 && !media_failed(app, key))
-        rf_noc_worker_media_request(app->noc, app->pane->thread, item->id, -1);
+      if (!rf_media_key_of(key,sizeof key,p->thread,item->id,-1) &&
+          media_cache_find(app,key)<0 && !media_failed(app,key))
+        rf_noc_worker_media_request(app->noc,p->thread,item->id,-1);
     }
   }
 }
@@ -770,6 +792,14 @@ static void reap_media(App *app)
   int64_t photo_source;
   while (rf_noc_worker_media_take(app->noc, thread, event, &part, &rgba,
                                   &w, &h, &photo_source)) {
+    if (part == RF_PHOTO_FULL) {
+      /* The previous viewer may have closed or changed while decoding. */
+      Pane *viewer = &app->panes[app->leaf];
+      if (!photo_source || strcmp(viewer->thread,thread) || strcmp(viewer->photo,event)) {
+        free(rgba);
+        continue;
+      }
+    }
     if (photo_source && !rf_asset_photos_live(&app->store, &photo_source, 1)) {
       free(rgba);
       continue;
@@ -792,7 +822,8 @@ static void reap_media(App *app)
     if (!rgba) media_note_failure(app, key, photo_source);
     else if (media_cache_find(app, key) >= 0) free(rgba);
     else {
-      int slot = media_cache_put(app, key, rgba, w, h);
+      int slot = part == RF_PHOTO_FULL ? media_upload(app,key,rgba,w,h,MEDIA_PREVIEWS) :
+        media_cache_put(app,key,rgba,w,h);
       if (slot >= 0 && photo_source) {
         app->media_photo_source[slot] = photo_source;
         for (int i = LIST; i <= app->leaf; ++i) {
@@ -2989,7 +3020,11 @@ static void activate_control(App *app, int id)
         char key[MEDIA_KEY_SIZE];
         int slot=rf_media_key_of(key,sizeof key,p->thread,item->id,-1) ? -1 : media_cache_find(app,key);
         p->photo_source=slot>=0 ? app->media_photo_source[slot] : 0;
-        if (app->noc && slot<0) rf_noc_worker_media_request(app->noc, p->thread, item->id, -1);
+        /* Draw the preview immediately; only a large or not-yet-decoded
+         * image needs a second decode, from the same offline cache row. */
+        if (app->noc && (slot<0 || app->media_w[slot]>=RF_CHAT_EDGE || app->media_h[slot]>=RF_CHAT_EDGE) &&
+            !rf_media_key_of(key,sizeof key,p->thread,item->id,RF_PHOTO_FULL) && media_cache_find(app,key)<0)
+          rf_noc_worker_media_request(app->noc,p->thread,item->id,RF_PHOTO_FULL);
 #endif
         app->dirty = 1;
         return;

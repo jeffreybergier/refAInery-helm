@@ -6,6 +6,9 @@
 /* Startup-only: returns a SQLite result code, preserved across rollback. */
 int rf_noc_outbox_upgrade(RFStore *db);
 int rf_noc_outbox_init(RFStore *db);
+/* Only a confirmed failure in this conversation may be retried or discarded. */
+int rf_noc_failed_send(RFStore *db, RFModule module, const char *thread,
+                       const char *operation, int discard);
 int rf_noc_queue_goal(RFStore *db, const char *text, const RFRoots *options);
 int rf_goal_save(RFStore *db, const RFRoots *options);
 void rf_noc_project_art(RFSend *send);

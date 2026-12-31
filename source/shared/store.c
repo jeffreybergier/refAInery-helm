@@ -1950,6 +1950,20 @@ int rf_store_outbox_counts(RFStore *store, int *queued, int *unknown, int *faile
   return rc==SQLITE_DONE ? SQLITE_OK : rc;
 }
 
+/* Resolve a disappeared pending row by operation, never by message text. */
+int rf_store_mess_echo(RFStore *store,const char *thread,const char *operation,char echo[RF_ID_SIZE])
+{
+  sqlite3_stmt *q=NULL;
+  int rc=sqlite3_prepare_v2(store->db,
+    "SELECT echo FROM outbox WHERE operation=?1 AND module=1 AND thread=?2 AND state=3 AND echo IS NOT NULL",-1,&q,NULL);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(q,1,operation);
+  if (rc==SQLITE_OK) rc=BIND_TEXT(q,2,thread);
+  if (rc==SQLITE_OK) rc=sqlite3_step(q);
+  int found=rc==SQLITE_ROW && copy_column(q,0,echo,RF_ID_SIZE)==SQLITE_OK && *echo;
+  sqlite3_finalize(q);
+  return found;
+}
+
 int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
                     RFSend *rows, size_t limit, size_t *count)
 {

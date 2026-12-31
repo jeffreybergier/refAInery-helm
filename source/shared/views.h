@@ -77,6 +77,29 @@ static void draw_feedback(App *app)
   }
 }
 
+/* The removed row is not part of the list model. Paint it only in the
+ * diminishing gap so it can never cover or intercept another message. */
+static void draw_removed_send(App *app,const View *v,const RFListView *shown,int dx)
+{
+  const ChatMotion *m=&app->pane->motion;
+  int y=v->top+rf_list_y(shown,m->removed_row,CHAT_ESTIMATE)-(int)shown->pos-m->closing;
+  SDL_Rect gap={0,y,app->width,m->closing},area={0,v->top,app->width,v->height},clip;
+  if (!SDL_IntersectRect(&gap,&area,&clip)) return;
+  RFListView one={.measured=1,.bubble={m->removed_width},.offset={0,m->removed_height},.date={m->removed_date}};
+  View ghost={.lv=&one,.module=v->module,.thread=v->thread,.pending_n=1,.rows={.pending=&m->removed,.pending_n=1}};
+  RowCtx rc={app,&ghost,1};
+  SDL_RenderSetClipRect(app->renderer,&clip);
+  chat_draw(&rc,0,y,app->width,dx,app->theme);
+  SDL_Color fade=app->theme->soot;
+  fade.a=(Uint8)(255-255*m->closing/m->removed_height);
+  SDL_BlendMode prior;
+  SDL_GetRenderDrawBlendMode(app->renderer,&prior);
+  SDL_SetRenderDrawBlendMode(app->renderer,SDL_BLENDMODE_BLEND);
+  rf_fill(app->renderer,clip,fade);
+  SDL_SetRenderDrawBlendMode(app->renderer,prior);
+  SDL_RenderSetClipRect(app->renderer,NULL);
+}
+
 /* Back offsets individual screens. Push translates the entire viewport. */
 static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
 {
@@ -143,7 +166,9 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
     RowCtx rc = { app, v, !live };
     RFListModel model = make_model(&rc);
     RFListView shown;
-    rf_list_draw(live ? list_presented(app,&shown) : v->lv, &model, app->renderer, theme, v->top,
+    const RFListView *visible=live ? list_presented(app,&shown) : v->lv;
+    if (live && app->pane->motion.closing) draw_removed_send(app,v,visible,dx);
+    rf_list_draw(visible, &model, app->renderer, theme, v->top,
                  app->width, v->height, dx, exitp);
   }
 }

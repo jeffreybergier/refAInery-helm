@@ -123,7 +123,7 @@ build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $
 build/rec-writes-test: source/tests/rec_writes_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -pthread -lm -o $@
 
-build/rec-view-test: source/tests/rec_view_test.c source/tests/mess_menu_test.h source/tests/rec_async_test.h source/tests/startup_cache_test.h \
+build/rec-view-test: source/tests/rec_view_test.c source/tests/chat_motion_test.h source/tests/mess_menu_test.h source/tests/rec_async_test.h source/tests/startup_cache_test.h \
   source/tests/rec_original_test.h source/tests/bench_list_viewport.h source/tests/rec_news_scope_test.h \
   $(GUI) $(HEADERS) $(NOC_HEADERS) $(NOC_CORE) \
   $(MEDIA_LANE) $(MEDIA_STORE) $(MEDIA_SESSION) $(MEDIA_HOST) source/native/noc_worker.c \

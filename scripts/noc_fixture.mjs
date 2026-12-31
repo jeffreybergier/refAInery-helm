@@ -1,5 +1,6 @@
 // HTTPS probe: authenticated listener only. No upstream modules or local bypass.
 import { readFile } from 'node:fs/promises';
+import { channel } from 'node:diagnostics_channel';
 import { pathToFileURL } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { syntheticHub } from './synthetic-hub.mjs';
@@ -18,6 +19,13 @@ const markers = { prompt:'prompt effect', reject:'MESS reject', effect:'MESS eff
 const fixture = await syntheticHub({ noc, directory:dirname(keyFile), slowAck:process.env.HELM_FIXTURE_SLOW_ACK === '1',
   record({kind}) { if (markers[kind]) console.log('Fixture ' + markers[kind]); } });
 process.on('SIGHUP', fixture.update);
+// Consecutive authenticated GETs from the native probe should share TLS.
+const seen = new WeakSet();
+channel('http.server.request.start').subscribe(({ request }) => {
+  if (request.url !== '/api/status') return;
+  if (seen.has(request.socket)) console.log('Fixture reused status connection');
+  seen.add(request.socket);
+});
 const listener = await listenForWeb({
   host: '127.0.0.1', port, pats, hub:fixture.hub,
   tls: { key: await readFile(keyFile), cert: await readFile(certFile) },

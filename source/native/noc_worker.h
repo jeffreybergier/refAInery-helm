@@ -2,6 +2,7 @@
 #define RF_NOC_WORKER_H
 #include "store.h"
 #include "noc_sync.h"
+#include "noc_assets.h"
 #include "noc_platform.h"
 
 typedef struct RFNocWorker RFNocWorker;
@@ -45,7 +46,11 @@ typedef struct {
   int rec_absent;
   int selected, stopped, refreshing, backfilling, hydrating, rec_hydrating;
   int queued, unknown, failed, counts_missing;
+  RFChatAssetCounts chat;
+  int chat_counts_missing;
 } RFSyncStatus;
+static inline int rf_chat_downloading(const RFSyncStatus *s)
+{ return s->chat.photos.pending || s->chat.received.pending || s->chat.packs.pending; }
 typedef enum { RF_SYNC_OK, RF_SYNC_BUSY, RF_SYNC_WARN, RF_SYNC_STOP } RFSyncLevel;
 RFSyncLevel rf_sync_level(const RFSyncStatus *status);
 RFSyncStatus rf_noc_status(RFNocWorker *worker);

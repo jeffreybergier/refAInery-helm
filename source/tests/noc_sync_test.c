@@ -60,7 +60,7 @@ int main(int argc, char **argv)
   if (!fgets(pat, sizeof pat, stdin)) return 2;
   pat[strcspn(pat, "\r\n")] = '\0';
   CHECK(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
-  RFNoc noc = { argv[1], pat, argv[2] };
+  RFNoc noc = { argv[1], pat, argv[2], NULL };
   RFStore store;
   CHECK(rf_store_open(&store, argv[3]) == SQLITE_OK);
   CHECK(rf_noc_outbox_init(&store));

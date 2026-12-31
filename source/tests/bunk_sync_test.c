@@ -26,7 +26,9 @@
 #define DELETE_CARD "{\"type\":\"contact\",\"id\":\"" C "\",\"deleted\":true}"
 #define DELETE_BOOK "{\"type\":\"book\",\"id\":\"" A "\",\"deleted\":true}"
 static RFStore store;
-static RFNoc noc={"https://fixture.invalid","rfn_" A,NULL};
+static RFNoc noc={"https://fixture.invalid","rfn_" A,NULL,NULL};
+void *rf_noc_reads_create(void) { return NULL; }
+void rf_noc_reads_destroy(void *reads) { assert(!reads); }
 static RFCivil today={2028,2,29};
 static const char *zone="Asia/Tokyo", *encoded="Asia%2FTokyo", *until="2030-03-01";
 static char expected[512], reply[20000];

@@ -60,6 +60,8 @@ static void fixture(const char *prefs)
   rf_noc_refresh(worker);
   for (int i=0; i<150 && rf_noc_status(worker).refreshing; ++i) SDL_Delay(100);
   assert(!rf_noc_status(worker).refreshing);
+  status = rf_noc_status(worker);
+  assert(status.chat.photos.cached == 2 && !status.chat.photos.pending && status.chat.packs.cached > 0);
   assert(rf_noc_worker_action(worker, "statistics", session, NULL));
   char outcome[96] = "";
   RFNocReport report = {0};
@@ -101,6 +103,9 @@ static void sync_status(void)
   assert(rf_sync_level(&s)==RF_SYNC_BUSY); /* first REC page still pending */
   s.rec_absent=1;
   assert(rf_sync_level(&s)==RF_SYNC_OK);
+  s.chat.photos.pending=1;
+  assert(rf_sync_level(&s)==RF_SYNC_BUSY);
+  s.chat.photos.pending=0;
   s.rec_absent=0; s.rec.state=RF_CURRENT;
   s.queued=2;
   assert(rf_sync_level(&s)==RF_SYNC_BUSY);

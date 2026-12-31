@@ -80,6 +80,9 @@ static int endpoint(const RFNoc *noc, const char *path, char url[10240])
   SET(CURLOPT_TIMEOUT_MS, (timeout)); \
 } while (0)
 
+void *rf_noc_reads_create(void) { return curl_easy_init(); }
+void rf_noc_reads_destroy(void *reads) { if (reads) curl_easy_cleanup(reads); }
+
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {
@@ -95,11 +98,12 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
       (json && (!kind || (!strcmp(path, "/api/rec/control") && strcmp(kind, "rec-control"))))) return 0;
   char auth[96];
   snprintf(auth, sizeof auth, "Authorization: Bearer %s", noc->pat);
-  CURL *curl = curl_easy_init();
+  int stream = !strcmp(path, "/api/sync") || !strncmp(path, "/api/sync?", 10);
+  int reuse = noc->reads && !json && !stream;
+  CURL *curl = reuse ? noc->reads : curl_easy_init();
   if (!curl) return 0;
   struct curl_slist *headers = NULL;
   int ok = 0;
-  int stream = !strcmp(path, "/api/sync") || !strncmp(path, "/api/sync?", 10);
   if (!header(&headers, auth) || !header(&headers, stream ?
       "Accept: text/event-stream" : "Accept: application/json")) goto done;
   if (json) {
@@ -125,8 +129,11 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   ok = result == CURLE_OK || (stream && result == CURLE_OPERATION_TIMEDOUT &&
                               response->status == 200);
 done:
+  /* Drop callbacks, headers and all per-request options before their storage
+   * goes away. Only the connection cache survives between worker reads. */
+  if (reuse) curl_easy_reset(curl);
+  else curl_easy_cleanup(curl);
   curl_slist_free_all(headers);
-  curl_easy_cleanup(curl);
   return ok;
 }
 

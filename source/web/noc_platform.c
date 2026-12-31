@@ -87,6 +87,10 @@ void rf_noc_response_free(RFResponse *response)
   *response = (RFResponse){0};
 }
 
+/* The browser already manages connection reuse. */
+void *rf_noc_reads_create(void) { return NULL; }
+void rf_noc_reads_destroy(void *reads) { (void)reads; }
+
 int rf_noc_request(const RFNoc *noc, const char *path, const char *json,
                    RFResponse *response)
 {

@@ -43,10 +43,13 @@ static const char *sync_summary(const RFSyncStatus *s)
   if (s->bunk_eligible && !s->bunk_disabled && s->bunk.state==RF_CONNECTING) return "Syncing BUNK…";
   if (s->refreshing) return "Checking for changes…";
   if (s->queued) return "Outbox items queued";
+  if (s->chat.photos.pending) return "Saving recent photos…";
   if (s->rec_hydrating) return "Saving articles…";
   if (s->backfilling && s->hydrating) return "Saving history and mail…";
   if (s->backfilling) return "Saving history…";
   if (s->hydrating) return "Saving mail…";
+  if (s->chat.received.pending) return "Saving chat artwork…";
+  if (s->chat.packs.pending) return "Saving LINE packs…";
   return "Up to date";
 }
 
@@ -210,6 +213,15 @@ static void sync_count(SyncReport *r,const char *name,int n,int unavailable)
   sync_value(r,name,unavailable ? "Unavailable" : text);
 }
 
+static void sync_downloads(SyncReport *r,const char *name,RFArtworkCounts a,int missing)
+{
+  char text[64];
+  int total=a.cached+a.pending+a.deferred;
+  if (a.deferred) snprintf(text,sizeof text,"%d / %d · %d retrying",a.cached,total,a.deferred);
+  else snprintf(text,sizeof text,"%d / %d",a.cached,total);
+  sync_value(r,name,missing ? "Unavailable" : text);
+}
+
 static void sync_report(SyncReport *r)
 {
   App *app=r->app;
@@ -251,8 +263,11 @@ static void sync_report(SyncReport *r)
   }
 #endif
   sync_group(r,"ON THIS DEVICE");
-  const char *activity=s->backfilling || s->hydrating || s->rec_hydrating ? "Saving…" : "Idle";
+  const char *activity=s->backfilling || s->hydrating || s->rec_hydrating || rf_chat_downloading(s) ? "Saving…" : "Idle";
   if (sync_link(r,ELEM_SYNC_CONTENT,"Offline content",s->stopped ? "Stopped" : activity,0)) {
+    sync_downloads(r,"Recent photos",s->chat.photos,s->chat_counts_missing);
+    sync_downloads(r,"Chat artwork",s->chat.received,s->chat_counts_missing);
+    sync_downloads(r,"LINE pack art",s->chat.packs,s->chat_counts_missing);
     sync_value(r,"History",s->backfilling ? "Saving" : "Idle");
     sync_value(r,"Mail bodies",s->hydrating ? "Saving" : "Idle");
     sync_value(r,"Articles",s->rec_absent ? "Not configured" : s->rec_hydrating ? "Saving" : "Idle");

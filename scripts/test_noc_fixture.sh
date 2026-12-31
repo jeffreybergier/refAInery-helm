@@ -40,6 +40,7 @@ if [[ ${HELM_FIXTURE_AUTO_PACKS:-0} == 1 ]]; then
   exit
 fi
 probe
+grep -q '^Fixture reused status connection$' "$work/server.log"
 [[ $(printf 'rfn_%064d\n' 0 | build/noc-probe "$origin" "$work/cert.pem" || :) == 'transport=1 status=401' ]]
 [[ $(build/noc-probe "https://localhost:$port" "$work/cert.pem" < "$work/pat" || :) == 'transport=0 status=0' ]]
 build/noc-sync-test "$origin" "$work/cert.pem" "$work/links.sqlite" links < "$work/pat"

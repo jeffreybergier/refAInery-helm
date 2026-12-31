@@ -87,8 +87,36 @@ static void recent_photos(void)
   rf_store_close(&db);
 }
 
+static void download_priority(void)
+{
+  assert(rf_store_open(&db, ":memory:") == SQLITE_OK && rf_assets_init(&db));
+  /* Reproduce a long-standing pack queue, with new visual work behind it. */
+  assert(rf_asset_schedule(&db, "A", "pack:p/x", 0, RF_OWNED));
+  assert(rf_asset_schedule(&db, "A", "$sticker", -1, RF_VISUAL));
+  assert(rf_asset_schedule(&db, "A", "$emoji", 1, RF_VISUAL));
+  assert(rf_asset_schedule_photo(&db, "A", "$photo", 100, 100));
+  RFAsset work;
+  assert(rf_asset_next(&db, 100, &work) && !strcmp(work.event, "$photo"));
+  assert(rf_asset_defer(&db, &work, 120));
+  RFChatAssetCounts counts;
+  assert(rf_chat_counts(&db, 110, &counts));
+  assert(!counts.photos.pending && counts.photos.deferred == 1 && counts.packs.pending == 1);
+  assert(counts.received.pending == 2 && !counts.received.deferred);
+  assert(rf_asset_next(&db, 110, &work) && !strcmp(work.event, "$sticker"));
+  assert(rf_asset_defer(&db, &work, -1));
+  assert(rf_asset_next(&db, 110, &work) && !strcmp(work.event, "$emoji"));
+  assert(rf_asset_defer(&db, &work, -1));
+  assert(rf_asset_next(&db, 110, &work) && work.kind == RF_OWNED);
+  assert(rf_asset_next(&db, 120, &work) && work.kind == RF_RECENT_PHOTO);
+  assert(rf_chat_counts(&db, 120, &counts) && counts.photos.pending == 1 && !counts.photos.deferred);
+  assert(rf_asset_next(&db, 100 + 60*86400, &work) && work.kind == RF_OWNED);
+  assert(rf_chat_counts(&db, 100 + 60*86400, &counts) && !counts.photos.pending && !counts.received.pending);
+  rf_store_close(&db);
+}
+
 int main(void)
 {
+  download_priority();
   recent_photos();
   assert(RF_ORIGINAL_BYTES == 2147483648LL && RF_VISUAL_BYTES == 536870912LL);
   assert(rf_store_open(&db, ":memory:") == SQLITE_OK && rf_assets_init(&db));
@@ -147,6 +175,8 @@ int main(void)
   RFArtworkCounts counts;
   assert(rf_art_publish(db.db)==SQLITE_OK && rf_art_counts(&db,&counts));
   assert(!counts.cached && !counts.pending && counts.deferred==1);
+  RFChatAssetCounts chat;
+  assert(rf_chat_counts(&db, 99, &chat) && !chat.received.deferred && !chat.received.pending);
   assert(!rf_art_next(&db,99,&work) && rf_art_next(&db,100,&work) && !strcmp(retry.event,work.event));
   assert(sqlite3_exec(db.db,"DELETE FROM rec_art_stage;INSERT INTO rec_art_stage VALUES('rca_new')",NULL,NULL,NULL)==SQLITE_OK);
   assert(rf_art_publish(db.db)==SQLITE_OK && rf_art_counts(&db,&counts));

@@ -19,7 +19,8 @@ int rf_assets_upgrade(RFStore *db)
     "CREATE INDEX IF NOT EXISTS asset_content ON noc_assets(content) WHERE content IS NOT NULL;"
     "CREATE INDEX IF NOT EXISTS asset_owned ON noc_assets(event,part) WHERE kind=2 AND size>0;"
     "CREATE INDEX IF NOT EXISTS asset_media_work ON noc_assets(part,due) WHERE part=-4 AND due>=0;"
-    "CREATE INDEX IF NOT EXISTS asset_other_work ON noc_assets(due) WHERE part<>-4 AND due>=0;"
+    "CREATE INDEX IF NOT EXISTS asset_chat_work ON noc_assets(kind,due) WHERE part<>-4 AND due>=0;"
+    "CREATE INDEX IF NOT EXISTS asset_chat_cached ON noc_assets(kind) WHERE part<>-4 AND size>0;"
     "CREATE INDEX IF NOT EXISTS asset_lru ON noc_assets(kind,used) WHERE size>0;"
     "CREATE TABLE IF NOT EXISTS noc_bytes(id INTEGER PRIMARY KEY,body BLOB NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_photo_sources("
@@ -264,12 +265,45 @@ int rf_art_counts(RFStore *db, RFArtworkCounts *counts)
   return ok;
 }
 
+/* Poll only the small covering indexes. Exclude REC, manifests and empty
+ * eviction markers. A retry whose deadline has arrived is pending again. */
+int rf_chat_counts(RFStore *db, int64_t now, RFChatAssetCounts *counts)
+{
+  RFChatAssetCounts result = {0};
+  sqlite3_stmt *s = NULL;
+  int rc = sqlite3_prepare_v2(db->db,
+    "SELECT kind,count(*),0,0 FROM noc_assets WHERE part<>-4 AND size>0 GROUP BY kind "
+    "UNION ALL SELECT kind,0,sum(due<=?1),sum(due>?1) FROM noc_assets "
+    "WHERE part<>-4 AND due>=0 GROUP BY kind", -1, &s, NULL);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int64(s, 1, now);
+  if (rc == SQLITE_OK) while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+    int kind = sqlite3_column_int(s, 0);
+    RFArtworkCounts *row = kind == RF_RECENT_PHOTO ? &result.photos :
+      kind == RF_VISUAL ? &result.received : kind == RF_OWNED ? &result.packs : NULL;
+    if (!row) continue;
+    row->cached += sqlite3_column_int(s, 1);
+    row->pending += sqlite3_column_int(s, 2);
+    row->deferred += sqlite3_column_int(s, 3);
+  }
+  sqlite3_finalize(s);
+  if (rc == SQLITE_DONE) *counts = result;
+  return rc == SQLITE_DONE;
+}
+
+/* One indexed queue head per class, including already-due retries. A sort
+ * over thousands of pack assets on every download would be quadratic. */
+_Static_assert(RF_CATALOG == 3 && RF_PACK == 4 && RF_OWNED == 2, "Pack storage identifiers");
+#define NEXT_CHAT(k) "(SELECT id FROM noc_assets WHERE kind=" #k " AND part<>-4 " \
+  "AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1)"
+
 static int asset_next(RFStore *db, int64_t now, RFAsset *out, int media)
 {
   sqlite3_stmt *s = NULL;
   int ok = sqlite3_prepare_v2(db->db, media ?
     "SELECT room,event,part,kind FROM noc_assets WHERE part=-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1" :
-    "SELECT room,event,part,kind FROM noc_assets WHERE part<>-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1",
+    /* Recent photos, received artwork, catalog/manifest discovery, owned packs. */
+    "SELECT room,event,part,kind FROM noc_assets WHERE id=coalesce("
+    NEXT_CHAT(5) "," NEXT_CHAT(0) "," NEXT_CHAT(3) "," NEXT_CHAT(4) "," NEXT_CHAT(2) ")",
     -1, &s, NULL) == SQLITE_OK && sqlite3_bind_int64(s, 1, now) == SQLITE_OK &&
     sqlite3_step(s) == SQLITE_ROW;
   if (ok) {

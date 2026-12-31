@@ -13,12 +13,42 @@ static const char image[]="P6\n1 1\n255\n\326\135\071";
 static const char replacement[]="P6\n1 1\n255\n\103\171\337";
 enum { OLD_PIXEL=0xd65d39, NEW_PIXEL=0x4379df };
 
+static int downloads;
+static RFNocWorker *interrupt_after_one;
+
 int __wrap_rf_noc_request(const RFNoc *noc,const char *path,const char *body,RFResponse *response)
 {
+  if (!strcmp(noc->origin,"burst-fixture")) {
+    assert(!strncmp(path,"/api/mess/media?",16) && !body);
+    ++downloads;
+    if (interrupt_after_one) interrupt_after_one->m_req_n=1;
+    response->status=200;
+    response->data=strdup(image);
+    response->length=sizeof image-1;
+    return 1;
+  }
   assert(!strcmp(noc->origin,"photo-denied-fixture") && !body);
   assert(!strncmp(path,"/api/mess/history?",sizeof "/api/mess/history?"-1));
   *response=(RFResponse){.status=403};
   return 1;
+}
+
+static void download_burst(RFNocWorker *w,RFStore *db)
+{
+  RFNoc noc={.origin="burst-fixture"};
+  for (int i=0;i<12;++i) assert(rf_asset_schedule(db,room,event,i,RF_VISUAL));
+  interrupt_after_one=w;
+  assert(enrich_burst(w,&noc,db,0,"") && downloads==1);
+  assert(enrich_burst(w,&noc,db,0,"") && downloads==1);
+  interrupt_after_one=NULL;
+  w->m_req_n=0;
+  assert(enrich_burst(w,&noc,db,0,"") && downloads>2 && downloads<12);
+  SDL_AtomicSet(&w->bunk_revoked,BUNK_HIDDEN);
+  w->sync.bunk_disabled=1; /* A profile without BUNK can still download chat media. */
+  assert(!enrich_burst(w,&noc,db,0,"") && downloads==12);
+  SDL_AtomicSet(&w->bunk_revoked,0);
+  w->sync.bunk_disabled=0;
+  assert(sqlite3_exec(db->db,"DELETE FROM noc_assets",NULL,NULL,NULL)==SQLITE_OK);
 }
 
 static void tap(App *a, SDL_Rect b)
@@ -110,6 +140,7 @@ int main(int argc,char **argv)
   a->noc->wake_event=SDL_RegisterEvents(1);
   assert(a->noc->wake_event!=(Uint32)-1);
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
+  if (!strcmp(scenario,"open")) download_burst(a->noc,&a->store);
   assert(rf_store_thread(&a->store,RF_MESS,room,1,"Synthetic photos")==SQLITE_OK);
   assert(rf_store_entry(&a->store,RF_MESS,room,event,1,"Observer","[Image]")==SQLITE_OK);
   image_metadata(a,0,1);

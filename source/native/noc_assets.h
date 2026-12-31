@@ -23,6 +23,8 @@ int rf_asset_next(RFStore *db, int64_t now, RFAsset *out);
 #define RF_ART_PART (-4)
 #define RF_ART_STAGE "temp.rec_art_stage"
 typedef struct { int cached, pending, deferred; } RFArtworkCounts;
+typedef struct { RFArtworkCounts photos, received, packs; } RFChatAssetCounts;
+int rf_chat_counts(RFStore *db, int64_t now, RFChatAssetCounts *counts);
 int rf_art_publish(sqlite3 *db); /* inside the catalog transaction */
 int rf_art_next(RFStore *db, int64_t now, RFAsset *out);
 int rf_art_due(RFStore *db, const RFAsset *key, int64_t *due);

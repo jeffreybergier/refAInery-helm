@@ -13,7 +13,7 @@ int main(int argc, char **argv)
   if (argc != 6 || strncmp(argv[1], "https://127.0.0.1:", 18) ||
       !fgets(pat, sizeof pat, stdin) || !getenv("TZ")) return 1;
   pat[strcspn(pat, "\n")] = 0;
-  RFNoc noc = { argv[1], pat, argv[2] };
+  RFNoc noc = { argv[1], pat, argv[2], NULL };
   RFStore store = {0};
   RFCivil today = rf_date_parse(argv[4]);
   if (!today.year || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 1;

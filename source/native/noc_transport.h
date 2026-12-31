@@ -10,7 +10,11 @@ static inline const char *rf_noc_intent(const char *path)
          !strcmp(path, "/api/requests") ? "submit" : "reply";
 }
 
-typedef struct { const char *origin, *pat, *ca; } RFNoc;
+/* Optional connection pool owned by one worker and immutable profile.
+ * Never used for mutations, event streams or concurrent media transfers. */
+typedef struct { const char *origin, *pat, *ca; void *reads; } RFNoc;
+void *rf_noc_reads_create(void);
+void rf_noc_reads_destroy(void *reads);
 typedef struct { long status; char *data; size_t length; } RFResponse;
 
 /* Borrowed until unregister on this thread. */

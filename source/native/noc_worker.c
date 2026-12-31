@@ -184,6 +184,26 @@ static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
   return rf_asset_defer(db, &key, due);
 }
 
+/* A slow poll/history page must not consume three out of four download
+ * opportunities. Bound each burst by both work and elapsed time, yielding
+ * between requests to the visible window, navigation and explicit actions. */
+static int enrich_burst(RFNocWorker *w, const RFNoc *noc, RFStore *db,
+                        RFModule module, const char *selected)
+{
+  Uint32 start = SDL_GetTicks();
+  for (int i = 0; i < 8 && SDL_GetTicks() - start < 750; ++i) {
+    if (SDL_AtomicGet(&w->stop) || SDL_AtomicGet(&w->refresh) || SDL_AtomicGet(&w->mail_refresh)) break;
+    if (rf_noc_bunk_revoked(w) && !w->sync.bunk_disabled) return 0;
+    SDL_LockMutex(w->lock);
+    int busy = w->m_req_n || w->a_pending || w->link_pending ||
+      module != w->module || strcmp(selected, w->selected);
+    SDL_UnlockMutex(w->lock);
+    if (busy) break;
+    if (!enrich(w, noc, db, time(NULL))) return 0;
+  }
+  return 1;
+}
+
 // @relation(RF-SW-HELM-008, scope=line, role=Implementation)
 RFSyncLevel rf_sync_level(const RFSyncStatus *s)
 {
@@ -194,7 +214,7 @@ RFSyncLevel rf_sync_level(const RFSyncStatus *s)
       (bunk && s->bunk.state<0) ||
       (s->selected && s->history.state<0) || s->unknown || s->failed || s->counts_missing)
     return RF_SYNC_WARN;
-  if (s->queued || s->rec_hydrating || (!s->rec_absent && s->rec.state==RF_CONNECTING) ||
+  if (s->queued || rf_chat_downloading(s) || s->rec_hydrating || (!s->rec_absent && s->rec.state==RF_CONNECTING) ||
       (bunk && s->bunk.state==RF_CONNECTING) ||
       s->refreshing || s->backfilling || s->hydrating || s->floor.state==RF_CONNECTING ||
       s->mess.state==RF_CONNECTING || s->mail.state==RF_CONNECTING ||
@@ -233,13 +253,18 @@ static int record_poll(RFSyncRow *row, int state)
   return changed;
 }
 
-static void count_outbox(RFNocWorker *w, RFStore *db)
+static void count_queues(RFNocWorker *w, RFStore *db)
 {
+  RFChatAssetCounts chat = {0};
+  int chat_missing = !rf_chat_counts(db, time(NULL), &chat);
   int queued,unknown,failed;
   int missing=rf_store_outbox_counts(db,&queued,&unknown,&failed)!=SQLITE_OK;
   SDL_LockMutex(w->lock);
   RFSyncStatus *s=&w->sync;
   int changed=s->queued!=queued || s->unknown!=unknown || s->failed!=failed || s->counts_missing!=missing;
+  changed |= chat_missing != s->chat_counts_missing || memcmp(&s->chat, &chat, sizeof chat) != 0;
+  s->chat = chat;
+  s->chat_counts_missing = chat_missing;
   s->queued=queued; s->unknown=unknown; s->failed=failed; s->counts_missing=missing;
   SDL_UnlockMutex(w->lock);
   if (changed) wake_ui(w);
@@ -376,7 +401,6 @@ static int work(void *opaque)
     publish_revision(w);
     return 1;
   }
-  RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca };
   BunkWorker bunk={.worker=w,.store=&db};
   int eligible=rf_noc_bunk_eligible(w);
   if (eligible && !rf_noc_watch_auth(&w->profile.session_watch)) {
@@ -385,6 +409,7 @@ static int work(void *opaque)
     rf_store_close(&db);
     return 1;
   }
+  RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca, rf_noc_reads_create() };
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
   char previous[RF_ID_SIZE] = "";
@@ -401,7 +426,7 @@ static int work(void *opaque)
     int before = sqlite3_total_changes(db.db);
     if (poll) {
       if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);
-      count_outbox(w,&db);
+      count_queues(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
       if (manual || SDL_GetTicks()-roots_poll>=60000u) {
         if (rf_noc_roots(&noc,&db)) roots_poll=SDL_GetTicks();
@@ -640,8 +665,7 @@ static int work(void *opaque)
         }
       }
     }
-    /* One background operation per turn. Give visible artwork first use
-     * of the connection but still advance on every fourth busy turn. */
+    /* Keep mail and history moving independently of the artwork backlog. */
     ++turns;
     if (eligible && !SDL_AtomicGet(&w->stop)) bunk_tick(&bunk,&noc,poll,manual);
     int rec_catalog=poll || rec_more;
@@ -671,6 +695,8 @@ static int work(void *opaque)
       SDL_UnlockMutex(w->lock);
       if (changed || result>0) wake_ui(w);
     }
+    if (assets && !pending && !fetch)
+      assets = enrich_burst(w, &noc, &db, module, selected);
     int catalog=SDL_GetTicks()-mail_poll>=60000u || SDL_AtomicGet(&w->mail_refresh);
     if ((catalog || mail_work) && !pending && !fetch && (!backlog || turns%3!=0) && !SDL_AtomicGet(&w->stop)) {
       if (catalog) SDL_AtomicSet(&w->mail_refresh,0);
@@ -695,8 +721,6 @@ static int work(void *opaque)
       SDL_UnlockMutex(w->lock);
       if (mail_changed) SDL_AtomicIncRef(&w->mail_revision);
       if (changed || mail_changed) wake_ui(w);
-    } else if (assets && !fetch && (!backlog || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
-      assets = enrich(w, &noc, &db, (int64_t)time(NULL));
     } else if (backlog && (!fetch || turns % 4 == 0) && !SDL_AtomicGet(&w->stop)) {
       RFHistoryChange change;
       backlog = backfill_turn(w, &noc, &db, &change);
@@ -718,6 +742,7 @@ static int work(void *opaque)
     }
   }
   (void)bunk_purge(&bunk);
+  rf_noc_reads_destroy(noc.reads);
   rf_noc_watch_auth(NULL);
   rf_store_close(&db);
   return 0;

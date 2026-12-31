@@ -780,7 +780,7 @@ static int thread_main(void *context)
     e->connection=RF_MEDIA_CONNECTING;
     RFMediaLane *lane=&e->lane;
     lane->end=&lane->records;
-    lane->noc=(RFNoc){w->profile.origin,w->profile.pat,w->profile.ca};
+    lane->noc=(RFNoc){w->profile.origin,w->profile.pat,w->profile.ca,NULL};
     lane->cancelled=transfer_cancelled; lane->context=w;
     init=start_projection(e);
   }

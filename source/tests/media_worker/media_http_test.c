@@ -10,7 +10,7 @@ int main(int argc, char **argv)
 {
   assert(argc == 3);
   assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
-  RFNoc noc = {argv[1], "rfn_0000000000000000000000000000000000000000000000000000000000000000", argv[2]};
+  RFNoc noc = {argv[1], "rfn_0000000000000000000000000000000000000000000000000000000000000000", argv[2], NULL};
   RFNocMediaResponse result = {0};
   unsigned char body[4] = {0};
   assert(rf_noc_media_get(&noc, "/api/file", "bytes=2-4", "\"rv_test\"", body, 3, &result, NULL, NULL));

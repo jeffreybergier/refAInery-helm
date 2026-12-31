@@ -70,7 +70,7 @@ int rf_noc_profile_set(RFNocProfile *w, const char *origin, const char *pat)
 long rf_noc_profile_check(const RFNocProfile *w, const char *ca)
 {
   if (!rf_noc_platform_init()) return 0;
-  RFNoc noc = {w->origin, w->pat, ca};
+  RFNoc noc = {w->origin, w->pat, ca, NULL};
   RFResponse response = {0};
   long status = 0;
   if (rf_noc_request(&noc, "/api/status", NULL, &response)) {

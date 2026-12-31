@@ -2723,7 +2723,7 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
   p->session_detail=1;
   p->session_managed=u->managed;
   p->lead_only=u->managed && destination==LINK_SESSION;
-  p->folded=p->fold_travel=p->scrubbing=0;
+  p->folded=p->fold_travel=p->scrubbing=p->seek_pending=0;
   p->request_only=!u->has_session;
   snprintf(p->request_id,sizeof p->request_id,"%s",u->has_request ? u->key : "");
   snprintf(p->agent_id,sizeof p->agent_id,"%s",u->agent);
@@ -3274,15 +3274,6 @@ static void pointer(App *app, int event, int x, int y, int mouse)
   RFPresentation *layer=&owner->presentation;
   int surface=pane_layer(owner) || owner->screen==HOME;
   Uint32 now=app->touch_time ? app->touch_time : SDL_GetTicks();
-  if (!surface && floor_controls(app) && (owner->scrubbing || (!event && hit(app,x,y)==ELEM_TIMELINE))) {
-    owner->scrubbing=event!=2;
-    owner->seek_pending=owner->scrubbing;
-    owner->seek_x=x;
-    owner->lv.fling=owner->down=owner->tap.serial=0;
-    if (!owner->scrubbing) floor_seek(app,x);
-    app->dirty=1;
-    return;
-  }
   if (event == 0) {
     app->pane->down = 1;
     app->pane->dragged = 0;
@@ -3421,7 +3412,9 @@ static void cancel_pointer(App *app)
   if (app->overlay.touch.down) app->overlay.touch=(RFTouch){0};
   if (app->captured) {
     Pane *owner=app->captured;
-    if (owner->presentation.touch.down) {
+    if (owner->scrubbing) {
+      owner->scrubbing=owner->seek_pending=0;
+    } else if (owner->presentation.touch.down) {
       owner->presentation.touch.view.velocity=owner->presentation.touch.view.sample=0;
       surface_release(app,&owner->presentation,SDL_GetTicks());
     } else if (owner->screen!=HOME && !pane_layer(owner)) {
@@ -3450,6 +3443,11 @@ static void cancel_pointer(App *app)
  * even if the pointer crosses a boundary; a horizontal drag never clicks. */
 static void route_pointer(App *app, int event, int x, int y, int mouse)
 {
+  if (app->captured && app->captured->scrubbing &&
+      (app_layer(app) || pane_layer(app->captured) || app->captured->presentation.moving)) {
+    cancel_pointer(app);
+    return;
+  }
 #ifdef RF_HELM_MEDIA
   if (app->player.open && app->player.pressed==ELEM_MEDIA_SEEK && event) {
     player_pointer(app,event,x,y);
@@ -3522,7 +3520,24 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     app->down_x = x;
     app->down_offset = app->offset;
     app->gesture = 0;
-    pointer(app, event, local_x, y, mouse);
+    if (floor_controls(app) && !pane_layer(target) && hit(app,local_x,y)==ELEM_TIMELINE) {
+      target->scrubbing=target->seek_pending=1;
+      target->seek_x=local_x;
+      target->lv.fling=target->down=target->tap.serial=0;
+      app->dirty=1;
+    } else pointer(app, event, local_x, y, mouse);
+  } else if (app->captured && target->scrubbing) {
+    /* The timeline owns both axes until release, even outside its pane.
+     * Never classify its motion using a previous list press's y_down. */
+    if (event==2) {
+      app->captured=NULL;
+      target->scrubbing=target->seek_pending=0;
+      if (floor_controls(app)) floor_seek(app,local_x);
+    } else {
+      target->seek_x=local_x;
+      target->seek_pending=1;
+    }
+    app->dirty=1;
   } else if (app->captured) {
     int dx = x - app->down_x, dy = y - target->y_down;
     if (!app->gesture && (abs(dx) > 5 || abs(dy) > 5))

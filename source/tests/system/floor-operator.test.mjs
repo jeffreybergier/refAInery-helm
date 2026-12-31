@@ -8,6 +8,30 @@ import { sampleCards, sampleStats } from './sample-cards.mjs';
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
 
 // @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
+test('FLOOR timeline releases clicks and drags back to scrolling and buttons', async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    const pos=s=>s.panes.find(p=>p.screen===s.leaf).pos;
+    for (const gesture of ['click','drag']) {
+      if (gesture==='drag') await d.resize(1100,548);
+      const s=await d.wait(s=>enabled(s,'Timeline') && pos(s)>80 && enabled(s,'Hide Controls'), 'scrollable transcript');
+      const {x,y,w}=match(s,'Timeline','controls');
+      if (gesture==='click') await d.at(x,y+30);
+      else {
+        const left=s.panes.find(p=>p.screen===s.leaf).x;
+        assert.ok(left>10);
+        const start=x+w-1;
+        await d.drag(start,y+30,left-10-start,0); // Release over the neighboring pane.
+      }
+      await d.wait(s=>pos(s)<80,`${gesture} seeks toward the beginning`);
+      await d.wheel(600);
+      await d.wait(s=>pos(s)>80 && enabled(s,'Show Controls'),`scroll after timeline ${gesture}`,3000);
+      await d.click('Stats'); await d.label('Overview'); await d.click('Done');
+      await d.click('Show Controls');
+    }
+  },{floor:floorSample(),documentProbe:true});
+});
+
 test('FLOOR keeps the tier labels while the loading toast is visible', async()=>{
   const sample=floorSample(), gate=Promise.withResolvers();
   const floor=async(method,input)=>{

@@ -1749,6 +1749,31 @@ int main(int argc, char **argv)
   refresh_visible_detail(app);
   CHECK(sqlite3_total_changes(app->store.db)==writes);
   CHECK(rf_group_seek(&app->pane->timeline,1500)==1 && rf_group_seek(&app->pane->timeline,3000)==2);
+  advance_effects(app,SDL_GetTicks()+500);
+  CHECK(box_for(app,ELEM_TIMELINE,&frame));
+  for (int mouse=0;mouse<=1;mouse++) {
+    Pane *p=app->pane;
+    int tx=pane_x(app,app->leaf)+frame.x+10,ty=frame.y+20;
+    p->y_down=0; /* A previous list press must not set the chart's drag axis. */
+    route_pointer(app,0,tx,ty,mouse);
+    CHECK(app->captured==p && p->scrubbing);
+    route_pointer(app,2,tx,ty,mouse);
+    CHECK(!app->captured && !p->scrubbing && !p->seek_pending);
+    route_pointer(app,0,tx,ty,mouse);
+    route_pointer(app,1,tx+60,ty+2,mouse);
+    CHECK(p->seek_pending && p->seek_x==frame.x+70 && !app->gesture);
+    route_pointer(app,2,-10,ty+80,mouse);
+    CHECK(!app->captured && !p->scrubbing && !p->seek_pending);
+    route_pointer(app,0,tx,ty,mouse);
+    if (mouse) {
+      app->sync_open=1;
+      route_pointer(app,2,tx,ty,mouse);
+      app->sync_open=0;
+    } else cancel_pointer(app);
+    CHECK(!app->captured && !p->scrubbing && !p->seek_pending);
+    route_pointer(app,1,tx+30,ty,mouse);
+    CHECK(!p->scrubbing && !p->seek_pending);
+  }
   char displayed[RF_TITLE_SIZE];
   floor_task_title(displayed,"review main and iOS for refAInery on HELM");
   CHECK(!strcmp(displayed,"Review main and iOS for refAInery on HELM"));

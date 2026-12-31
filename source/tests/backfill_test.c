@@ -318,6 +318,10 @@ int main(void)
   assert(count("SELECT count(*) FROM mail_items")==1);
   assert(rf_mail_step(&(RFNoc){.origin="mail-empty"},&db,1)>0);
   assert(!count("SELECT count(*) FROM mail_bodies"));
+  /* A failed photo upgrade must not report success after rollback. */
+  assert(sqlite3_exec(db.db, "CREATE INDEX asset_photo_expiry ON entries(time)", NULL, NULL, NULL) == SQLITE_OK);
+  assert(!rf_noc_outbox_init(&db) && sqlite3_get_autocommit(db.db));
+  assert(sqlite3_exec(db.db, "DROP INDEX asset_photo_expiry", NULL, NULL, NULL) == SQLITE_OK);
   assert(rf_noc_outbox_init(&db));
   assert(rf_noc_poll(&(RFNoc){.origin="offline"}, &db, RF_MESS, "") == RF_OFFLINE);
   assert(rf_noc_poll(&(RFNoc){.origin="expired"}, &db, RF_FLOOR, "") == RF_UNAUTHORIZED);

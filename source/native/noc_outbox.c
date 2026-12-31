@@ -44,8 +44,9 @@ done:
 
 int rf_noc_outbox_upgrade(RFStore *db)
 {
-  if (!rf_assets_init(db)) return sqlite3_errcode(db->db);
-  int rc = rf_rec_init(db);
+  int rc = rf_assets_upgrade(db);
+  if (rc != SQLITE_OK) return rc;
+  rc = rf_rec_init(db);
   if (rc != SQLITE_OK) return rc;
   rc = sqlite3_exec(db->db,
     "CREATE TABLE IF NOT EXISTS noc_goal_catalog(singleton INTEGER PRIMARY KEY,agents TEXT NOT NULL);"

@@ -135,6 +135,7 @@ const fixturePackAssets = {
 export async function syntheticHub({ noc, directory, slowAck = false, browser = false, record = () => {},
   autoPacks = process.env.HELM_FIXTURE_AUTO_PACKS === '1' }) {
 const autoScope = autoPacks ? `line-${'a'.repeat(64)}` : '';
+const photoTime = Date.now() - 86400000;
 const fixtureImported = new Set(autoScope ? ['emoji-helmtest', 'sticker-42'] : ['emoji-helmtest']);
 // --- END fixture LINE packs ---
 
@@ -303,6 +304,8 @@ const hub = {
       return { result: { messages: [
         { id: '$helm-svc', sender: 'Fixture sender', timestamp: 610,
           text: 'A cached message for the service filter' },
+        ...(!browser ? [{ id: '$helm-photo', sender: 'Fixture sender', timestamp: photoTime,
+          text: 'Unopened photo', media: { kind: 'image', name: 'recent.png', available: true } }] : []),
       ], next: null } };
     // --- end service-filter fixture ---
     if (method === 'mess.history' && input.id === room) return { result: { messages: [
@@ -355,6 +358,8 @@ const hub = {
       // Unauthorized media references are refused outright so the client's
       // graceful-degradation path is exercised on every run.
       if (input.event === deniedEvent) return { status: 403 };
+      if (input.event === '$helm-photo') return { result: {
+        data: solidPng([80, 120, 160]), mime: 'image/png', kind: 'image', name: 'recent.png' } };
       if (input.event === multiEvent) {
         const color = multiColors[input.part];
         if (!color) return { status: 404 };

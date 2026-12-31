@@ -39,6 +39,8 @@ static void fixture(const char *prefs)
   RFAsset sticker = owned;
   snprintf(sticker.event, sizeof sticker.event, "pack:sticker-42/sticker_heart");
   RFAsset received = { .room = "!helm:fixture.test", .event = "$helm-multi", .part = 1 };
+  RFAsset line = { .room = "!helm-line:fixture.test", .event = "$helm-photo", .part = -1 };
+  RFAsset apple = { .room = "!helm-imessage:fixture.test", .event = "$helm-photo", .part = -1 };
   int complete = 0;
   size_t n = 0;
   for (int i = 0; i < 150 && !complete; ++i) {
@@ -46,8 +48,10 @@ static void fixture(const char *prefs)
     char *a = rf_asset_read(&db, &owned, 1, &n);
     char *b = rf_asset_read(&db, &received, 1, &n);
     char *c = auto_scope ? rf_asset_read(&db, &sticker, 1, &n) : NULL;
-    complete = a && b && (!auto_scope || c);
-    free(a); free(b); free(c);
+    char *d = rf_asset_read(&db, &line, 1, &n);
+    char *e = rf_asset_read(&db, &apple, 1, &n);
+    complete = a && b && (!auto_scope || c) && d && e;
+    free(a); free(b); free(c); free(d); free(e);
   }
   const char *session = "1111111111111111111111111111111111111111111111111111111111111111";
   RFSyncStatus status=rf_noc_status(worker);
@@ -66,7 +70,12 @@ static void fixture(const char *prefs)
   rf_noc_worker_close(worker);
   assert(complete);
   rf_store_close(&db);
-  assert(rf_store_open(&db, path) == SQLITE_OK && rf_assets_clear(&db));
+  assert(rf_store_open(&db, path) == SQLITE_OK);
+  assert(rf_asset_kind(&db, &line) == RF_RECENT_PHOTO && rf_asset_kind(&db, &apple) == RF_RECENT_PHOTO);
+  char *photo = rf_asset_read(&db, &line, 2, &n);
+  assert(photo && n > 8 && !memcmp(photo, "\x89PNG", 4));
+  free(photo);
+  assert(rf_assets_clear(&db) && !rf_asset_read(&db, &line, 2, &n));
   assert(!rf_asset_read(&db, &received, 2, &n));
   char *bytes = rf_asset_read(&db, &owned, 2, &n);
   assert(bytes && n > 8 && !memcmp(bytes, "\x89PNG", 4));

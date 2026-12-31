@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const cJSON *get(const cJSON *node, const char *key)
 {
@@ -899,6 +900,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view);
   const cJSON *item;
   int64_t last_line = 0;
+  const int64_t now = time(NULL);
   unsigned ordinal = 0;
   cJSON_ArrayForEach(item, rows) {
     char floor_id[32], author[RF_TITLE_SIZE];
@@ -966,8 +968,10 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
                                  media && cJSON_IsTrue(get(media, "available")),
                                  flat, reply_to ? reply_to : "") == SQLITE_OK;
         if (ok && !redacted && id[0] == '$' && strlen(id) < 512) {
-          if (!strcmp(kind, "sticker") && cJSON_IsTrue(get(media, "available")))
-            ok = rf_asset_schedule(db, thread, id, -1, RF_VISUAL);
+          if (cJSON_IsTrue(get(media, "available"))) {
+            if (!strcmp(kind, "sticker")) ok = rf_asset_schedule(db, thread, id, -1, RF_VISUAL);
+            else if (!strcmp(kind, "image")) ok = rf_asset_schedule_photo(db, thread, id, time, now);
+          }
           int index = 0;
           const cJSON *part;
           cJSON_ArrayForEach(part, parts) {

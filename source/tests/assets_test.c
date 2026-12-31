@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static RFStore db;
 static RFAsset key = { .room = "A", .part = -1 };
@@ -24,8 +25,71 @@ static int hit(const char *event, int stamp)
   free(copy);
   return 1;
 }
+static void photo(const char *event, int64_t stamp, int available)
+{
+  assert(rf_store_entry(&db, RF_MESS, "A", event, stamp, "X", "") == SQLITE_OK);
+  assert(rf_store_entry_meta(&db, RF_MESS, "A", event, 0, 0, "", "image", "", available, "", "") == SQLITE_OK);
+}
+
+static void recent_photos(void)
+{
+  const int64_t now = time(NULL), window = 60 * 86400;
+  assert(rf_store_open(&db, ":memory:") == SQLITE_OK);
+  /* Model the previous schema with a cached original and an uncached one. */
+  assert(rf_assets_init(&db));
+  photo("$cached", now - 86400, 1);
+  put("$cached", RF_ORIGINAL, 1);
+  assert(sqlite3_exec(db.db, "DROP INDEX asset_photo_expiry; ALTER TABLE noc_assets DROP COLUMN recent_until;"
+    "DELETE FROM noc_usage WHERE kind=5", NULL, NULL, NULL) == SQLITE_OK);
+  photo("$fresh", (now - window + 60) * 1000, 1);
+  photo("$old", (now - window) * 1000, 1);
+  photo("$hidden", now, 0);
+  assert(rf_assets_init(&db));
+  RFAsset work;
+  assert(rf_asset_next(&db, now, &work) && !strcmp(work.event, "$fresh"));
+  assert(work.part == -1 && work.kind == RF_RECENT_PHOTO);
+  int64_t source = rf_asset_photo_acquire(&db, &work);
+  assert(source && rf_asset_photo_save(&db, &work, bytes, 4, now, 10, source));
+  assert(rf_assets_init(&db) && !rf_asset_next(&db, now, &work));
+  put("first", RF_ORIGINAL, 2);
+  put("second", RF_ORIGINAL, 3);
+  put("third", RF_ORIGINAL, 4);
+  assert(!hit("first", 5) && hit("second", 5) && hit("third", 5) && hit("$fresh", 6));
+  assert(hit("$cached", 6) && rf_asset_kind(&db, &key) == RF_RECENT_PHOTO);
+  assert(!rf_asset_next(&db, now + 59, &work) && rf_asset_kind(&db, &work) == RF_RECENT_PHOTO);
+  assert(rf_assets_age_photos(&db, now + 60, 10));
+  assert(rf_asset_kind(&db, &work) == RF_ORIGINAL);
+  assert(rf_asset_photo_acquire(&db, &work) == source && hit("$fresh", 6));
+  assert(!hit("second", 6) && hit("third", 6));
+
+  /* Neither queued nor deferred work should fetch an aged-out original. */
+  int64_t stamp = now - window + 120;
+  photo("$retry", stamp, 1);
+  assert(rf_asset_schedule_photo(&db, "A", "$retry", stamp, now));
+  assert(rf_asset_next(&db, now, &work) && !strcmp(work.event, "$retry"));
+  assert(rf_asset_defer(&db, &work, now + 300));
+  assert(rf_asset_schedule_photo(&db, "A", "$retry", stamp, now));
+  assert(!rf_asset_next(&db, now + 1, &work));
+  photo("$pending", stamp, 1);
+  assert(rf_asset_schedule_photo(&db, "A", "$pending", stamp, now));
+  assert(!rf_asset_next(&db, now + 120, &work) && !rf_asset_next(&db, now + 300, &work));
+  assert(rf_asset_kind(&db, &work) == RF_ORIGINAL);
+
+  /* An explicit clear is not undone by replay. */
+  photo("$clear", now, 1);
+  assert(rf_asset_schedule_photo(&db, "A", "$clear", now, now));
+  assert(rf_asset_next(&db, now, &work) && !strcmp(work.event, "$clear"));
+  source = rf_asset_photo_acquire(&db, &work);
+  assert(rf_asset_photo_save(&db, &work, bytes, 4, now, 1, source));
+  assert(rf_assets_clear(&db) && !hit("$clear", 7));
+  assert(rf_asset_schedule_photo(&db, "A", "$clear", now, now));
+  assert(!rf_asset_next(&db, now, &work));
+  rf_store_close(&db);
+}
+
 int main(void)
 {
+  recent_photos();
   assert(RF_ORIGINAL_BYTES == 2147483648LL && RF_VISUAL_BYTES == 536870912LL);
   assert(rf_store_open(&db, ":memory:") == SQLITE_OK && rf_assets_init(&db));
   put("owned", RF_OWNED, 1);

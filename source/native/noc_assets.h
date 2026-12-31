@@ -4,15 +4,19 @@
 
 #define RF_VISUAL_BYTES (512LL * 1024 * 1024)
 #define RF_ORIGINAL_BYTES (2LL * 1024 * 1024 * 1024)
-enum { RF_VISUAL, RF_ORIGINAL, RF_OWNED, RF_CATALOG, RF_PACK };
+enum { RF_VISUAL, RF_ORIGINAL, RF_OWNED, RF_CATALOG, RF_PACK, RF_RECENT_PHOTO };
 typedef struct {
   char room[RF_ID_SIZE], event[512];
   int part, kind;
 } RFAsset;
 
 /* Worker only. Schedule inside the enclosing projection transaction. */
-int rf_assets_init(RFStore *db);
+int rf_assets_upgrade(RFStore *db); /* SQLite result, including migration errors */
+static inline int rf_assets_init(RFStore *db) { return rf_assets_upgrade(db) == SQLITE_OK; }
 int rf_asset_schedule(RFStore *db, const char *room, const char *event, int part, int kind);
+/* Message timestamps may be seconds or milliseconds. Worker clocks use seconds. */
+int rf_asset_schedule_photo(RFStore *db, const char *room, const char *event, int64_t stamp, int64_t now);
+int rf_assets_age_photos(RFStore *db, int64_t now, int64_t historical_limit);
 int rf_asset_next(RFStore *db, int64_t now, RFAsset *out);
 /* REC artwork shares the visual budget, but only the media worker may
  * dispatch it. The empty room and reserved part cannot name a chat part. */

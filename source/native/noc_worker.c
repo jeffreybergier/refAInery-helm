@@ -396,6 +396,8 @@ static int work(void *opaque)
     /* Artwork and page continuations must not each trigger a full list poll. */
     int manual=SDL_AtomicSet(&w->refresh,0);
     int poll = manual || SDL_GetTicks() - last_poll >= 2000u;
+    /* Age protected photos even when offline or no downloads are pending. */
+    if (poll) (void)rf_assets_age_photos(&db, time(NULL), RF_ORIGINAL_BYTES);
     int before = sqlite3_total_changes(db.db);
     if (poll) {
       if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w);

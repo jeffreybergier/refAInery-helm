@@ -656,7 +656,10 @@ RFMediaResult rf_media_store_snapshot_begin(RFMediaStore *s)
     int exists=0;
     int check=read_int(s,"SELECT count(*) FROM sqlite_master WHERE name='noc_assets'",&exists);
     if (check!=SQLITE_OK) return db_result(check);
-    if (!exists && !rf_assets_init(&(RFStore){.db=s->db})) return db_result(sqlite3_errcode(s->db));
+    if (!exists) {
+      check=rf_assets_upgrade(&(RFStore){.db=s->db});
+      if (check!=SQLITE_OK) return db_result(check);
+    }
     s->assets_ready=1;
   }
   int rc = sql(s, "CREATE TABLE IF NOT EXISTS " RF_ART_STAGE "(id TEXT PRIMARY KEY) WITHOUT ROWID;"

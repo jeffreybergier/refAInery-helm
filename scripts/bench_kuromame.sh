@@ -7,6 +7,11 @@ build_env=(-e HELM_BENCHMARK=rec)
 ipa=build/ios-bench/HELMbench.ipa
 if [[ ${HELM_BENCH_DEEP:-} == 1 && ${HELM_BENCH_EXTRAS:-} == 1 ]]; then
   echo 'Select only one HELMbench variant' >&2; exit 2
+elif [[ ${HELM_BENCH_REPLAY:-} == 1 ]]; then
+  [[ ${HELM_BENCH_DEEP:-} != 1 && ${HELM_BENCH_EXTRAS:-} != 1 ]] || exit 2
+  variant=replay
+  build_env+=(-e HELM_BENCH_REPLAY=1)
+  ipa=build/ios-bench-replay/HELMbench.ipa
 elif [[ ${HELM_BENCH_DEEP:-} == 1 ]]; then
   variant=deep
   build_env+=(-e HELM_BENCH_DEEP=1)
@@ -41,7 +46,8 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     info = plistlib.loads(ipa.read('Payload/HELMbench.app/Info.plist'))
     if info['CFBundleIdentifier'] != 'test.refainery.helmbench' or info['CFBundleExecutable'] != 'HELMbench':
         sys.exit('Refusing non-benchmark IPA')
-    if (info.get('HELMbenchDeep', False) is not (sys.argv[2] == 'deep') or
+    if (info.get('HELMbenchReplay', False) is not (sys.argv[2] == 'replay') or
+            info.get('HELMbenchDeep', False) is not (sys.argv[2] in ('deep', 'replay')) or
             info.get('HELMbenchExtras', False) is not (sys.argv[2] in ('extras', 'extras-player')) or
             info.get('HELMbenchPlayers', False) is not (sys.argv[2] == 'extras-player')):
         sys.exit(f'IPA benchmark variant does not match {sys.argv[2]}')

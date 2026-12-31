@@ -61,7 +61,7 @@ build/LICENSE-c-dt.txt: $(HELM_DATE_DEPS)/LICENCE | build
 build/refainery-preview: $(GUI) $(HEADERS) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) $(GUI) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) -lm -o $@
 
-build/store-test: source/tests/store_test.c source/shared/store.c source/shared/store.h | build
+build/store-test: source/tests/store_test.c source/shared/store.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DB_FLAGS) source/tests/store_test.c source/shared/store.c $(LDFLAGS) $(DB_LIBS) -o $@
 
 build/viewport-test: source/tests/viewport_test.c source/shared/viewport.c source/shared/viewport.h | build
@@ -245,6 +245,7 @@ test: all test-media build/bench-photo-test build/bench-state-test build/text-io
 	build/bench-state-test
 	SDL_VIDEODRIVER=dummy build/bench-photo-test
 	python3 -B source/tests/test_kuromame_runner.py
+	python3 -B source/tests/test_floor_replay.py
 	python3 -B source/tests/test_rec_benchmark.py
 	python3 -B source/tests/test_compare_kuromame.py
 	SDL_VIDEODRIVER=dummy build/bunk-art-test
@@ -277,7 +278,9 @@ build/photo-refresh-test: $(MEDIA_UI)/photo_refresh_test.c $(MEDIA_APP) | build
 build/rec-benchmark-extras: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS
 build/rec-benchmark-extras-player: REC_BENCH_FLAGS := -DRF_BENCH_EXTRAS -DRF_BENCH_PLAYERS -Ibuild/helmbench-player
 build/rec-benchmark-deep: REC_BENCH_FLAGS := -DRF_BENCH_DEEP
-build/rec-benchmark build/rec-benchmark-deep build/rec-benchmark-extras build/rec-benchmark-extras-player: source/tests/rec_benchmark.h $(wildcard source/tests/bench_*.h) $(MEDIA_APP) | build/LICENSE-c-dt.txt
+build/rec-benchmark-replay: REC_BENCH_FLAGS := -DRF_BENCH_DEEP -DRF_BENCH_REPLAY
+build/rec-benchmark-replay: build/floor-replay.inc
+build/rec-benchmark build/rec-benchmark-deep build/rec-benchmark-replay build/rec-benchmark-extras build/rec-benchmark-extras-player: source/tests/rec_benchmark.h $(wildcard source/tests/bench_*.h) $(MEDIA_APP) | build/LICENSE-c-dt.txt
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MEDIA_FLAGS) -DRF_REC_BENCHMARK $(REC_BENCH_FLAGS) $(NOC_FLAGS) $(SDL_FLAGS) $(TEXT_FLAGS) $(DB_FLAGS) \
 	  $(filter %.c,$^) $(GFX) $(LDFLAGS) $(SDL_LIBS) $(TEXT_LIBS) $(DB_LIBS) $(NOC_LIBS) $(shell $(PKG_CONFIG) --libs libcrypto) -pthread -lm -o $@
 
@@ -287,7 +290,7 @@ build/helmbench-player/fixtures.h: scripts/prepare_bench_players.py
 build/rec-benchmark-extras-player: build/helmbench-player/fixtures.h
 
 REC_BENCH_EXTRAS := $(if $(filter 1,$(HELM_BENCH_PLAYERS)),extras-player,extras)
-REC_BENCH_VARIANTS := $(if $(filter 1,$(HELM_BENCH_DEEP)),deep) $(if $(filter 1,$(HELM_BENCH_EXTRAS)),$(REC_BENCH_EXTRAS))
+REC_BENCH_VARIANTS := $(if $(filter 1,$(HELM_BENCH_REPLAY)),replay) $(if $(filter 1,$(HELM_BENCH_DEEP)),deep) $(if $(filter 1,$(HELM_BENCH_EXTRAS)),$(REC_BENCH_EXTRAS))
 REC_BENCH_VARIANT := $(or $(strip $(REC_BENCH_VARIANTS)),standard)
 REC_BENCH_SUFFIX := $(addprefix -,$(filter-out standard,$(REC_BENCH_VARIANT)))
 REC_BENCH_LOG := build/rec-bench$(REC_BENCH_SUFFIX).log

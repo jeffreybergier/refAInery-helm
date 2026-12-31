@@ -194,10 +194,12 @@ perf: frame 500000 497000 2000 1000 0 0 0 0 2'''
         standard = self.dir_with('standard', trace())
         self.assertNotIn('missing_content', self.report(standard, standard)[1])
 
-    def test_target_accepts_prefixed_ipa_paths_for_standard_and_deep(self):
+    def test_target_accepts_prefixed_ipa_paths_for_standard_deep_and_replay(self):
         for label, metadata, data in (
             ('standard', TARGET, trace()),
             ('deep', DEEP_TARGET, trace(DEEP, CONTROLS, header=DEEP_HEADER)),
+            ('replay', TARGET.replace('/ios-bench/', '/ios-bench-replay/'),
+             trace(DEEP, CONTROLS, header=HEADER.replace(' v2 ', ' v10 ').replace(' 160 ', ' 24933 '))),
         ):
             with self.subTest(label=label):
                 target = metadata.replace('  build/', '  /old checkout/build/')

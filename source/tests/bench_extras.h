@@ -208,13 +208,16 @@ static int extra_more(App *app)
     extra_control(app,ELEM_MENU_CLOSE);
 }
 
+static int extra_folded(App *app)
+{
+  return bench_chat(app) && app->pane->folded && !app->pane->fold_moving &&
+    extra_control(app,ELEM_FOLD) && extra_control(app,ELEM_TOOL0+3) && !extra_control(app,ELEM_TIER2);
+}
+
 static int extra_tiers(App *app)
 {
-  RFMenuItem items[RF_ROOT_LIMIT];
-  if (!bench_chat(app) || !app->pane->tier_open) return 0;
-  RFMenu menu=floor_menu(app->pane,items);
-  if (menu.count!=4 || !items[1].checked || strcmp(items[1].title,"2 · Conversation")) return 0;
-  for (int i=0;i<menu.count;++i) if (!extra_control(app,ELEM_TIER1+i)) return 0;
+  if (!bench_chat(app) || app->pane->folded || app->pane->fold_moving) return 0;
+  for (int i=0;i<4;++i) if (!extra_control(app,ELEM_TIER1+i)) return 0;
   return 1;
 }
 
@@ -396,8 +399,8 @@ static const BenchStep journey_extras[] = {
   SLIDE("extras-floor-goal",ELEM_ROWS,bench_chat),
   TAP("floor-more",ELEM_MORE,extra_more,PRESENT_ACTIONS),
   TAP("floor-more-cancel",ELEM_MENU_CLOSE,bench_chat,0),
-  TAP("floor-transcript-tier-menu",ELEM_TIER,extra_tiers,PRESENT_MENU),
-  TAP("floor-keep-conversation-tier",ELEM_TIER2,bench_chat,0),
+  TAP("floor-fold-controls",ELEM_FOLD,extra_folded,0),
+  TAP("floor-reveal-chat-tier",ELEM_FOLD,extra_tiers,0),
   TAP("floor-statistics-offline",ELEM_TOOL0+3,extra_stats_offline,PRESENT_STATS),
   TAP("floor-statistics-done",ELEM_STATCLOSE,bench_chat,0),
   TAP("floor-participant-picker",ELEM_AGENTS,extra_roster,PRESENT_AGENTS),

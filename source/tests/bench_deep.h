@@ -97,6 +97,12 @@ static BenchViewport deep_chat(const App *app)
     const RFEntry *entry=&p->win_entries[slot];
     const RFMarkdown *doc=&p->documents[slot];
     const char *body=rf_md_copy(doc,0);
+    /* A clipped final report intentionally disables copying. Verify its
+     * actual painted heading and source instead of treating it as blank.
+     * The separate full-reader leg still checks the tail and table/code. */
+    if (i==BENCH_MESSAGES-1 && doc->incomplete && !doc->layout_failed && doc->nblocks==1 &&
+        doc->text && !strncmp(entry->text,"# " BENCH_HEADING "\n",sizeof("# " BENCH_HEADING "\n")-1))
+      body=doc->text+doc->blocks[0].start;
     if (entry->doc_state!=RF_DOC_READY || !*entry->id || doc->frame!=app->frame || !body || !doc->rows || !doc->count) {
       v.missing=1;
       continue;
@@ -175,8 +181,8 @@ enum {
 static const BenchDeepLeg deep_legs[]={
   [DEEP_POD_OUT]={deep_episodes,151,2,0}, [DEEP_POD_BACK]={deep_episodes,-1,2,0},
   [DEEP_VIDEO_OUT]={deep_playlist,81,3,0}, [DEEP_VIDEO_BACK]={deep_playlist,-1,3,0},
-  [DEEP_CHAT_OLDER]={deep_chat,-73,3,0}, [DEEP_CHAT_NEWER]={deep_chat,127,3,0},
-  [DEEP_CHAT_REVERSE]={deep_chat,-77,3,0},
+  [DEEP_CHAT_OLDER]={deep_chat,87-BENCH_MESSAGES,3,0}, [DEEP_CHAT_NEWER]={deep_chat,BENCH_MESSAGES-33,3,0},
+  [DEEP_CHAT_REVERSE]={deep_chat,83-BENCH_MESSAGES,3,0},
   [DEEP_GOALS_OUT]={deep_goals,111,0,0}, [DEEP_GOALS_BACK]={deep_goals,-1,0,0},
   [DEEP_MD_OUT]={deep_reader,131,0,DEEP_MD}, [DEEP_MD_MID]={deep_reader,276,0,DEEP_MD},
   [DEEP_MD_FAR]={deep_reader,421,0,DEEP_MD}, [DEEP_MD_END]={deep_reader,1,0,DEEP_MD|DEEP_TAIL},

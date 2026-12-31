@@ -9,6 +9,8 @@ static int bench_ios_path(char *path, size_t cap, const char *pref, const char *
   const char *variant="extras-player";
 #elif defined(RF_BENCH_EXTRAS)
   const char *variant="extras";
+#elif defined(RF_BENCH_REPLAY)
+  const char *variant="replay";
 #elif defined(RF_BENCH_DEEP)
   const char *variant="deep";
 #else
@@ -74,7 +76,11 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #ifdef RF_BENCH_DEEP
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
+#ifdef RF_BENCH_REPLAY
+#define BENCH_TRACE_VERSION "v10"
+#else
 #define BENCH_TRACE_VERSION "v3"
+#endif
 #elif defined(RF_BENCH_EXTRAS)
 #define STRESS(name, leg, layer)
 #ifdef RF_BENCH_PLAYERS

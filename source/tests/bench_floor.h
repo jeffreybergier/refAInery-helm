@@ -32,11 +32,23 @@ static int bench_chat(App *app)
   const Pane *p=app->pane;
   if (p->module!=RF_FLOOR || p->screen!=DETAIL || !p->session_detail || !p->session_managed ||
       p->request_only || strcmp(p->thread,BENCH_ROOT) || strcmp(p->request_id,BENCH_GOAL) ||
-      p->tier!=2 || p->count!=BENCH_MESSAGES) return 0;
+      p->tier!=2) return 0;
+#ifdef RF_BENCH_EXTRAS
+  /* Extras also seeds a delegate response, now visible in All Agents. */
+  if (p->lead_only || p->count!=BENCH_MESSAGES+1 || p->win_first || p->win_n<2 ||
+      strcmp(p->win_entries[0].id,BENCH_CHILD "/bench-child-note") ||
+      strcmp(p->win_entries[1].id,BENCH_MESSAGE) || p->win_entries[1].doc_state!=RF_DOC_READY) return 0;
+#else
+  if (p->count!=BENCH_MESSAGES) return 0;
+#endif
   RFRange visible=rf_list_range(&p->lv,area_height(app),row_height(app),total_rows(app));
   RFRange rows=rf_rows_span(RF_ROWS_ENTRIES,(size_t)p->count,visible);
-  return bench_window_contains(rows,p->win_first,p->win_n) &&
-    p->win_entries[rows.first-(size_t)p->win_first].doc_state==RF_DOC_READY;
+  if (!bench_window_contains(rows,p->win_first,p->win_n)) return 0;
+#ifdef RF_BENCH_EXTRAS
+  return rows.first==0 && rows.end>=2;
+#else
+  return p->win_entries[rows.first-(size_t)p->win_first].doc_state==RF_DOC_READY;
+#endif
 }
 
 static int bench_pi(App *app)
@@ -51,9 +63,9 @@ static int bench_pi(App *app)
 static int bench_agents(App *app)
 {
   const Pane *p=app->pane;
-  return bench_chat(app) && p->agent_count==2 && p->agent_begin>=0 &&
+  return bench_chat(app) && p->agent_count==BENCH_PARTICIPANTS && p->agent_begin>=0 &&
     (size_t)p->agent_begin<p->smodel.children_count &&
-    !strcmp(p->smodel.children[p->agent_begin].key,BENCH_CHILD) &&
+    (BENCH_PARTICIPANTS>2 || !strcmp(p->smodel.children[p->agent_begin].key,BENCH_CHILD)) &&
     sheet_bounds(app).y+68+RF_CELL_HEIGHT+p->presentation.offset<=app->height;
 }
 

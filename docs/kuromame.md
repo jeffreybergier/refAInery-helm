@@ -16,7 +16,7 @@ Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt
 
 Before publishing `summary.json`, the runner requires the current header and
 complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126), or
-extras-player v9 (154). Each trace must contain unique declarations, the expected
+extras-player v9 (154), or the opt-in [pre-merged renderer replay](../tasks/floor-conversation/verification.md) v10 (53). Each trace must contain unique declarations, the expected
 ordered milestones and final steps, and both working stall controls. All launches
 must have identical ordered action declarations (names, kinds, slide phases, stall
 delays and deep targets). Rejected captures keep their raw logs but get no summary.
@@ -115,7 +115,7 @@ The 126-action v8 journey keeps all 116 v6 actions (including the original 91 v4
 
 | Area | Supplemental checks |
 | --- | --- |
-| FLOOR | Blank New Goal and disabled Submit; agent, priority, time-limit and thinking choices with local selection reflected in the form; Cancel; oldest/newest and unread on/off against the visible goals; More open and cancel; transcript tier choices (keep Conversation); Agents roster and the selected worker's transcript; real offline Statistics screen. Switch Goals → All and open the combined job/run/session transcript, the run-only transcript and the queued job's waiting detail from their rows. Two ordinary goals become the run-only and job-only fixtures, keeping the managed unit count unchanged. |
+| FLOOR | Blank New Goal and disabled Submit; agent, priority, time-limit and thinking choices with local selection reflected in the form; Cancel; oldest/newest and unread on/off against the visible goals; More open and cancel; All Agents including the worker note; fold and reveal all four transcript tiers (keep Chat); Agents roster and the selected worker's transcript; real offline Stats screen. Switch Goals → All and open the combined job/run/session transcript, the run-only transcript and the queued job's waiting detail from their rows. Two ordinary goals become the run-only and job-only fixtures, keeping the managed unit count unchanged. |
 | BUNK | Calendar previous/next month, select a different month in the picker, then return to the populated launch day via Today. Empty adjacent agendas are real; no calendar visibility or week-start preference changes. |
 | News | All Articles, Unread (two active articles), and History (one article from a known inactive feed). Check displayed IDs, titles and unread state without opening or marking any article. |
 | Podcasts | In Progress, Unplayed, empty Downloaded, listening History → notes, Played, All Episodes, and a swipe to the first show and its episodes. |

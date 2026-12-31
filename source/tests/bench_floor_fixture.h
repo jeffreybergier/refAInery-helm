@@ -6,7 +6,12 @@
 #define BENCH_MESSAGE "bench-final-report"
 #define BENCH_HEADING "Field report: basalt observatory"
 #define BENCH_TAIL "End of synthetic field report 7Q4"
-enum { BENCH_GOALS=384, BENCH_PI_SESSIONS=384, BENCH_MESSAGES=160, BENCH_SECTIONS=36 };
+#ifdef RF_BENCH_REPLAY
+#include "bench_floor_replay.h"
+#else
+enum { BENCH_MESSAGES=160, BENCH_PARTICIPANTS=2 };
+#endif
+enum { BENCH_GOALS=384, BENCH_PI_SESSIONS=384, BENCH_SECTIONS=36 };
 
 static int bench_floor_seed(RFStore *store)
 {
@@ -45,10 +50,13 @@ static int bench_floor_seed(RFStore *store)
     "INSERT OR REPLACE INTO entries(module,thread,id,time,author,body,card) VALUES"
     "(2,'" BENCH_ROOT "','" BENCH_MESSAGE "',1704067500,'Survey agent','','answer'),"
     "(2,'" BENCH_PI "','bench-pi-note',1704067500,'Observer','Station logs verified independently.','answer');"
-    "COMMIT;", BENCH_GOALS, BENCH_GOALS, BENCH_PI_SESSIONS, BENCH_MESSAGES);
+    "COMMIT;", BENCH_GOALS, BENCH_GOALS, BENCH_PI_SESSIONS, 160);
   int ok=sql && sqlite3_exec(store->db,sql,NULL,NULL,NULL)==SQLITE_OK;
   sqlite3_free(sql);
   if (!ok) return 0;
+#ifdef RF_BENCH_REPLAY
+  if (!bench_floor_replay(store)) return 0;
+#endif
 
   /* Real authored document pieces, larger than the compact chat preview.
    * Vary every section so text raster caches don't see identical paragraphs. */

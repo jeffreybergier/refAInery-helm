@@ -29,7 +29,8 @@ NAME = 'refAInery'
 # Keep the installed identity and Keychain group stable across upgrades.
 BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
-DEEP_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1'
+REPLAY = REC_BENCH and os.environ.get('HELM_BENCH_REPLAY') == '1'
+DEEP_BENCH = REPLAY or (REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1')
 EXTRAS_BENCH = REC_BENCH and os.environ.get('HELM_BENCH_EXTRAS') == '1'
 PLAYER_BENCH = os.environ.get('HELM_BENCH_PLAYERS') == '1'
 PLAYER_FIXTURES = ROOT / 'build/helmbench-player'
@@ -38,7 +39,7 @@ if DEEP_BENCH and EXTRAS_BENCH:
 if PLAYER_BENCH and not EXTRAS_BENCH:
     raise SystemExit('HELM_BENCH_PLAYERS requires HELM_BENCHMARK=rec and HELM_BENCH_EXTRAS=1')
 if REC_BENCH:
-    suffix = '-extras-player' if PLAYER_BENCH else '-deep' if DEEP_BENCH else '-extras' if EXTRAS_BENCH else ''
+    suffix = '-extras-player' if PLAYER_BENCH else '-replay' if REPLAY else '-deep' if DEEP_BENCH else '-extras' if EXTRAS_BENCH else ''
     OUT = ROOT / f'build/ios-bench{suffix}'
     NAME = 'HELMbench'
     BUNDLE_ID = 'test.refainery.helmbench'
@@ -151,6 +152,8 @@ def build():
             flags.append('-DRF_REC_BENCHMARK')
         if DEEP_BENCH:
             flags.append('-DRF_BENCH_DEEP')
+        if REPLAY:
+            flags.append('-DRF_BENCH_REPLAY')
         if EXTRAS_BENCH:
             flags.append('-DRF_BENCH_EXTRAS')
         if PLAYER_BENCH:
@@ -233,6 +236,7 @@ def build():
         **({'UIBackgroundModes': ['audio', 'voip'] if background else ['audio']}
            if media and not PLAYER_BENCH else {}),
         **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
+        **({'HELMbenchReplay': True} if REPLAY else {}),
         **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
         **({'HELMbenchPlayers': True} if PLAYER_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',

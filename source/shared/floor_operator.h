@@ -6,7 +6,7 @@ typedef struct {
   int tip,hide_errors,usage,steer,wrap,cancel,reply,prompt;
   int retention,keep,removed;
   int64_t deadline;
-  char request[RF_OPERATION_SIZE],agent[RF_SMALL_SIZE];
+  char request[RF_OPERATION_SIZE],agent[RF_SMALL_SIZE],title[RF_TITLE_SIZE];
 } RFFloorAccess;
 /* A session and a request are different authorities. A child retains the
  * request address for steering but never inherits job-wide permissions. */

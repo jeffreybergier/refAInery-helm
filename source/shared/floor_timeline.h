@@ -101,14 +101,7 @@ static void floor_timeline(App *a,RFControls *pass)
   int w=a->width,dx=pass->dx,top=NAV_BAR_H-p->fold_offset;
   const RFTheme *theme=a->theme;
   SDL_Rect box=timeline_box(a);
-  if (pass->paint && top>=NAV_BAR_H-4) {
-    char title[RF_TITLE_SIZE];
-    floor_task_title(title,p->title);
-    char expiry[40];
-    rf_label(&a->ui,p->access.deadline ? expiration_label(expiry,p->access.deadline) : title,
-      dx+10,top+2,w-20,1,RF_DETAIL_TITLE);
-  }
-  int y=top+24;
+  int y=top;
   if (y>=NAV_BAR_H) {
     const char *number=!strncmp(p->agent_id,"agent-",6) ? p->agent_id+6 : p->agent_id;
     char name[RF_TITLE_SIZE],participant[RF_TITLE_SIZE+RF_SMALL_SIZE+2];

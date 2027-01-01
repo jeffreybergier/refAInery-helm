@@ -61,6 +61,7 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
   double previous=d->doc ? p->lv.pos : 0;
   mail_document_clear(d);
   if (!subject || !*subject) subject="(No subject)";
+  heading_copy(p->title,subject);
   if (!details) details="";
   if (!strncmp(details,"Unread  ",8)) details+=8;
   while (*details==' ') ++details;
@@ -77,7 +78,7 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
   if (ok && ready && *body) ok=rf_md_reading(d->doc,body,width,1,NULL,NULL);
   else if (ok) {
     char *plain=state==RF_DOC_STALE && *body ?
-      sqlite3_mprintf("%s\n%s",document_state(state),body) :
+      sqlite3_mprintf("%s",body) :
       sqlite3_mprintf("%s",ready ? "Empty message" : document_state(state));
     if (plain) {
       char *out=plain;

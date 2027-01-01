@@ -22,7 +22,7 @@ static const char *podcast_file_label(const App *a,const RFPodEpisode *e)
   if (e->file==POD_READY) return "Downloaded";
   if (e->file==POD_CHECKING) return "Checking device copy…";
   if (e->file==POD_FAILED) return "Transfer failed";
-  if (!podcast_online(a)) return "Not saved offline";
+  if (!podcast_online(a)) return "Unavailable while offline";
   if (e->file==POD_PENDING) return "Download pending";
   if (e->file==POD_STREAM) return "Stream via REC";
   return "Not downloaded";

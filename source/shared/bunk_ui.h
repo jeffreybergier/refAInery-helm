@@ -54,7 +54,8 @@ typedef struct {
   SDL_Color colors[42][4];
   double saved;
   char selected[65];
-  const char *message, *hint;
+  const char *message;
+  char title[RF_TITLE_SIZE], date[11];
   int valid, width, first, n, locate;
   BunkRow *rows;
   BunkLine *lines;
@@ -64,6 +65,7 @@ typedef struct {
 static void bunk_clear(BunkView *v)
 {
   for (int i=0;i<v->length;i++) free(v->lines[i].text);
+  v->title[0]=v->date[0]=0;
   free(v->lines);
   free(v->rows);
   free(v->agenda.dates);

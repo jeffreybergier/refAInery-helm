@@ -116,7 +116,7 @@ for (const retry of [false,true]) mess(retry?14:13,retry?'Retry checks the origi
   });
 for (const reconnect of [false,true]) mess(reconnect?16:15,reconnect?'Reconnect and drain the queue in order':'Queue while disconnected',delivery,
   async ({driver:d,fixture:f,capture})=>{
-    await d.open(room); await d.label('Refused attachment'); await f.offline(); await checkSync(d,/^Offline ·/);
+    await d.open(room); await d.label('Refused attachment'); await f.offline(); await checkSync(d,'Offline');
     await submit(d,'First'); await d.wait(s=>has(s,'First') && has(s,/QUEUED|OUTCOME UNKNOWN/),'offline bubble');
     if (reconnect) await submit(d,'Second');
     await capture('offline'); assert.equal(sends(f).length,0);
@@ -220,7 +220,7 @@ for (const offline of [false,true]) mess(offline?28:27,offline?'Open prefetched 
     assert.ok(!f.events.some(e=>e.kind==='mess.packs' && e.action==='media' && e.pack==='sticker-42'));
     if (offline) {
       await d.reload(); await d.open(line); await d.label(/^A cached message/);
-      await f.offline(); await checkSync(d,/^Offline ·/);
+      await f.offline(); await checkSync(d,'Offline');
     } else await d.open(line);
     await d.click('PACKS'); await d.click('Emoji'); await d.label(/^Fixture Emoji/); await painted(d,green,500);
     assert.equal(f.events.filter(packRequest).length,1);
@@ -243,7 +243,7 @@ mess(49,'Sync both LINE pack types from Home and use them offline',rich,async ({
   assert.match(scope,/^line-[a-f0-9]{64}$/);
   assert.equal(media('sticker-42','sticker_heart')[0].id,scope);
   await d.open(line); await d.label(/^A cached message/);
-  await f.offline(); await checkSync(d,/^Offline ·/);
+  await f.offline(); await checkSync(d,'Offline');
   await d.click('PACKS'); await d.label(/^Fixture Hearts/); await painted(d,red,500);
   assert.ok(!has(await d.state(),'Import'));
   await d.click('Emoji'); await d.label(/^Fixture Emoji/); await painted(d,green,500);

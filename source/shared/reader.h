@@ -10,7 +10,7 @@ typedef struct {
   RFDocState state;
   RFStoreVersion version; /* Committed authority for a FLOOR reader. */
   char pending_operation[RF_OPERATION_SIZE];
-  char quote[RF_ID_SIZE];
+  char quote[RF_ID_SIZE], sender[RF_TITLE_SIZE];
   char selection[RF_ID_SIZE],source[RF_ID_SIZE];
   int source_tier;
 } RFReader;
@@ -20,7 +20,7 @@ static const char *document_state(RFDocState state)
   switch (state) {
     case RF_DOC_RECONNECT: return "Reconnect to download this message";
     case RF_DOC_READY: return "";
-    case RF_DOC_STALE: return "Offline copy · Not refreshed";
+    case RF_DOC_STALE: return "Body unavailable";
     case RF_DOC_PENDING: return "Body pending";
     case RF_DOC_OVERSIZED: return "Body too large";
     case RF_DOC_ATTACHMENT_ONLY: return "Attachments only";

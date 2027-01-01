@@ -150,6 +150,8 @@ static void history(App *a)
   incoming="/bunk/occurrences/" G; navigation_tick(a);
   expect(a,"/bunk/occurrences/" G);
   assert(a->pane->count==4 && pushes==count+1);
+  assert(!strcmp(bunk_heading(&a->pane->bunk),"Standup"));
+  assert(!strcmp(a->pane->bunk.date,"2028-02-29"));
   assert(a->panes[WORKSPACE_DEPTH].lv.pos==BUNK_AGENDA_ROW_H+12);
   tap(a,ELEM_BACK); expect(a,"/bunk/calendar/2028-02-29");
   incoming="/bunk/occurrences/" E; navigation_tick(a);
@@ -305,7 +307,7 @@ static void exercise(int w,int h)
   a->animate_feedback=0;
   assert(list->count==12002 && list->bunk.n<=64);
   assert(footer_top(a)==a->height);
-  assert(list->bunk.hint && !strcmp(list->bunk.hint,"Stale copy"));
+  assert(!*list->bunk.date && !strcmp(bunk_heading(&list->bunk),"Contacts"));
   assert(!strcmp(list->bunk.rows[0].id,C));
   assert(!strcmp(list->bunk.rows[1].title,list->bunk.rows[2].title));
   assert(strcmp(list->bunk.rows[1].id,list->bunk.rows[2].id)<0);
@@ -356,6 +358,7 @@ static void exercise(int w,int h)
   if (getenv("BUNK_PROFILE")) printf("card open: %.3f ms, %u measurements\n",contact_ms,card_measurements);
   assert(card_measurements<=1200);
   assert(a->pane->bunk.lines[a->pane->count-1].ordinal==39);
+  assert(!strcmp(bunk_heading(&a->pane->bunk),"桜 さくら"));
   assert(a->pane->count>100);
   shot(a,"contact");
   int end_of_notes=0;
@@ -522,6 +525,7 @@ static void exercise(int w,int h)
   assert(advance(a,0)==1);
   assert(!a->pane->count && !a->pane->bunk.lines && !a->panes[WORKSPACE_DEPTH].bunk.rows);
   assert(!a->pane->bunk.meta.ready && !a->panes[WORKSPACE_DEPTH].bunk.meta.ready);
+  assert(!strcmp(bunk_heading(&a->pane->bunk),"Contact"));
   for (int i=0;i<RF_INK_SLOTS;i++) assert(!a->ui.cache[i].text[0]);
   revoked=0;
   a->sync.mess.state=RF_UNAUTHORIZED; prepare_rows(a);

@@ -28,9 +28,9 @@ static const char *sync_summary(const RFSyncStatus *s)
   if (s->stopped) return "Sync stopped · reopen refAInery";
   if (rf_sync_level(s)==RF_SYNC_STOP)
     return s->floor.state==RF_UNAUTHORIZED || s->mess.state==RF_UNAUTHORIZED ?
-      "Access denied · check NOC credentials" : "Offline · showing cached data";
-  if (s->floor.state<0 || s->mess.state<0) return "Some lists may be out of date";
-  if (s->selected && s->history.state<0) return "History may be out of date";
+      "Access denied · check NOC credentials" : "Offline";
+  if (s->floor.state<0 || s->mess.state<0) return "List sync paused";
+  if (s->selected && s->history.state<0) return "History sync paused";
   if (s->mail.state<0) return "Mail sync paused";
   if (s->rec.state<0) return "REC sync paused";
   if (s->bunk_eligible && !s->bunk_disabled && s->bunk.state<0) return "BUNK sync paused";
@@ -165,7 +165,7 @@ static void sync_columns(SyncReport *r,int height,const char *name,const char *s
 static void sync_check(SyncReport *r,const char *name,RFSyncRow row,const char *inactive)
 {
   const char *state=row.state==RF_UNAUTHORIZED ? "Denied" : row.state==RF_OFFLINE ? "Offline" :
-    row.state==RF_STALE ? "Stale" : row.state==RF_CONNECTING ? "Checking" : "Current";
+    row.state==RF_STALE ? "Sync delayed" : row.state==RF_CONNECTING ? "Checking" : "Current";
   if (r->pass->paint) sync_columns(r,SYNC_ROW,name,inactive ? inactive : state,
                                    !inactive && row.state<0,inactive ? -1 : row.success);
   r->y+=SYNC_ROW;
@@ -255,9 +255,8 @@ static void sync_report(SyncReport *r)
     h.catalog==RF_SYNC_BUSY ? "Checking" : info->level==RF_SYNC_WARN ? "REC issue" :
     info->level==RF_SYNC_BUSY ? "Updating" : "Current";
   if (sync_link(r,ELEM_SYNC_PROVIDER,"YouTube",status,h.catalog==RF_SYNC_WARN || (h.media && info->level==RF_SYNC_WARN))) {
-    int cached=h.catalog!=RF_SYNC_OK;
     sync_value(r,"Catalog",h.media ? h.catalog_text : "Not configured");
-    sync_value(r,cached ? "REC (cached)" : "On REC",h.media ? info->state : NULL);
+    sync_value(r,"On REC",h.media ? info->state : NULL);
     sync_value(r,"Last success",h.media ? info->last : NULL);
     sync_value(r,"Next eligible",h.media ? info->next : NULL);
     sync_value(r,"Last error",h.media && info->reason ? info->reason : "—");
@@ -284,7 +283,7 @@ static void sync_report(SyncReport *r)
     sync_count(r,"Queued",m->queued,!m->device_ready);
     sync_count(r,"Paused",m->paused,!m->device_ready);
     sync_count(r,"Failed",m->failed,!m->device_ready);
-    sync_count(r,"Art cached",a->cached,missing);
+    sync_count(r,"Artwork available",a->cached,missing);
     sync_count(r,"Art pending",a->pending,missing);
     sync_count(r,"Art retrying",a->deferred,missing);
   }
@@ -322,7 +321,7 @@ static void sync_dialog(App *app, RFControls *pass)
   int left=(app->viewport_w-w)/2;
   SDL_Rect frame={left,top,w,SDL_min(app->height,h)};
   if (pass->paint) surface(app,frame,6,!app->multi);
-  if (!modal_body_begin(app,pass,frame,"Sync Status",ELEM_SYNC_CLOSE,0,0)) return;
+  if (!modal_body_begin(app,pass,frame,"Sync Status",ELEM_SYNC_CLOSE,0,0,NULL)) return;
 #ifdef RF_NOC_CLIENT
   app->sync_frame=frame;
   int shift=app->overlay.touch.shift;

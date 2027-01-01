@@ -41,7 +41,7 @@ test('one global sync header reports partial failure, offline and recovery', {ti
     const online=slots(await d.label('Outbox'));
     assert.equal(online.length,5);
     await f.offline();
-    assert.deepEqual(slots(await d.label(/^Offline ·/)),online);
+    assert.deepEqual(slots(await d.label('Offline')),online);
     await f.online();
     assert.deepEqual(slots(await d.label('Mail sync paused')),online);
     await d.click('Done');
@@ -71,7 +71,7 @@ test('Sync Status distinguishes a failed catalog from working feeds and provider
     await d.label('News & Podcasts');
     await d.label(/^REC unavailable/);
     await d.click('YouTube');
-    await d.label('REC (cached)');
+    await d.label('On REC');
     state='backoff';
     await d.label('Provider backoff');
     await d.label('Check YouTube sync');
@@ -109,6 +109,9 @@ test('wide Chats preserves Home and MESS, then opens the room to the right', {ti
     await d.click('Fixture LINE');
     const room=await d.wait(s=>s.leaf===3 && s.title==='Fixture LINE','chat detail');
     assert.ok(room.labels.some(l=>l.screen===2 && l.text==='Fixture LINE'));
+    const titles=room.labels.filter(l=>l.screen===3 && l.text==='Fixture LINE');
+    assert.equal(titles.length,1);
+    assert.ok(titles[0].y<44,'chat name belongs in the navigation bar');
     const sibling=room.labels.find(l=>l.screen===1 && l.text==='Mailboxes');
     await d.at(sibling.x+10,sibling.y+5);
     const accounts=await d.label('Test & Mail');
@@ -124,6 +127,7 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     await d.click('Sync Status');
     await d.label('Up to date');
     await d.click('Offline content');
+    await d.wheel(200);
     const detail=await d.label('Mail bodies');
     assert.ok(!detail.controls.some(c=>/refresh|sync now|retry now/i.test(c.text)));
     await d.click('Offline content');
@@ -151,7 +155,8 @@ test('Mail hydrates while Home is open and reads locally after reload without ME
     assert.equal((await d.label('17 unread')).leaf,4);
     await d.click('Cached subject');
     const message=await d.label('Offline letter');
-    assert.ok(message.labels.some(l=>l.text==='Cached subject'));
+    assert.ok(message.labels.some(l=>l.screen===message.leaf && l.y<44 && l.text==='Cached subject'));
+    assert.ok(!message.labels.some(l=>/Cached message|Offline copy|Not refreshed/.test(l.text)));
     assert.ok(message.labels.some(l=>l.text.includes('test@example.org')));
     assert.ok(message.controls.some(c=>c.text==='< Back'));
     await d.wait(()=>f.events.some(e=>e.kind==='mess.mail' && e.action==='read' &&
@@ -349,7 +354,7 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const state=await d.label('Hello mail');
     const list=state.panes.find(p=>p.screen===4), reader=state.panes.find(p=>p.screen===5);
     assert.equal(list.x,0); assert.equal(reader.x,list.width);
-    assert.ok(state.labels.some(l=>l.screen===5 && l.text==='Message'));
+    assert.ok(state.labels.some(l=>l.screen===5 && l.y<44 && l.text==='Test letter'));
     assert.ok(state.controls.some(c=>c.screen===5 && c.text==='Close detail'));
     assert.ok(!state.controls.some(c=>c.screen===5 && ['Prev','Next','Close'].includes(c.text)));
     const actions=s=>s.controls.filter(c=>c.screen===5 && ['Read','Unread','Reply','Forward','Delete','Archive'].includes(c.text));

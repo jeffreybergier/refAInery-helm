@@ -630,10 +630,6 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     snprintf(label,sizeof label,"%s",status); more=0;
   } else if (send && send->status==RF_UNKNOWN && !d.moving) { strcpy(label,"Status unknown"); more=0; }
   else if (e && doc && !floor && flow.clipped) { strcpy(label,"Read more"); more=1; }
-  else if (doc && e && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped) {
-    strcpy(label,"Offline copy · Not refreshed");
-    more=0;
-  }
   if (e && !rc->outgoing && app->pane->reactions[k][0]) {
     size_t used = strlen(label);
     if (used + strlen(app->pane->reactions[k]) + 2 <= sizeof label)

@@ -48,7 +48,7 @@ test('Home sync fills the visual cache before browsing a playlist larger than RA
     await d.click('Sync Status');
     await d.drag(160,400,0,-180);
     await d.click('Downloads');
-    await d.label('Art cached');
+    await d.label('Artwork available');
     await d.label('69');
     await d.click('Done');
     for (const title of ['REC','YouTube','Cached list']) await d.click(title);
@@ -64,7 +64,8 @@ test('Home sync fills the visual cache before browsing a playlist larger than RA
     await d.reload();
     await d.resize(320,480);
     for (const title of ['REC','YouTube','Cached list']) await d.click(title);
-    await d.label('Clip 00');
+    const offline=await d.label('Clip 00');
+    assert.ok(offline.labels.some(l=>l.screen===offline.leaf && l.y<44 && l.text==='Cached list'));
     await painted();
     assert.equal(requests.length,69);
     assert.deepEqual(effects,[]);

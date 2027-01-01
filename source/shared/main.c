@@ -926,12 +926,12 @@ static int tools_visible(const App *app)
     app->pane->screen == DETAIL && app->pane->session_detail;
 }
 
-enum { FLOOR_OPTIONS=98 };
+enum { FLOOR_OPTIONS=74 };
 static int floor_controls(const App *a)
 { return tools_visible(a) && a->pane->session_managed && !a->pane->request_only; }
 
 static int detail_top(const App *app)
-{ return NAV_BAR_H+(floor_controls(app) ? FLOOR_OPTIONS+48-app->pane->fold_offset : 44); }
+{ return NAV_BAR_H+(floor_controls(app) ? FLOOR_OPTIONS+48-app->pane->fold_offset : 0); }
 
 static int chat_composer(const Pane *p)
 {
@@ -1178,7 +1178,7 @@ typedef enum {
   /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
    * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
    * it clears the selection instead of opening the picker. */
-  ELEM_PICKER = 1036, ELEM_PICKERCLOSE = 1037, ELEM_STICKER_TAB = 1038,
+  ELEM_HEADING = 1035, ELEM_PICKER = 1036, ELEM_PICKERCLOSE = 1037, ELEM_STICKER_TAB = 1038,
   ELEM_EMOJI_TAB = 1039, ELEM_PICKERCLEAR = 1040,
   ELEM_THREADOPEN = 1041, ELEM_CLOSE_TEXT = 1044, ELEM_QUOTE,
   ELEM_ORDER, ELEM_TIER, ELEM_TIER1 = 1049, ELEM_TIER2, ELEM_TIER3, ELEM_TIER4,
@@ -2265,6 +2265,7 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 #endif
   if (p->session_detail) {
     p->access=rf_floor_access(&app->store,p->thread);
+    if (app->networked) strcpy(p->title,p->access.title);
     if (p->access.removed && !p->request_only && app->networked) {
       reader_close(&p->reader);
       p->panel.section=p->stats_open=p->agents_open=p->more_open=p->reply_open=0;
@@ -2285,7 +2286,13 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 #endif
   long count = 0;
   if (p->module == RF_MESS) {
-    if (app->networked) photo_draft_refresh(app);
+    if (app->networked) {
+      RFThread room={0};
+      char name[RF_TITLE_SIZE];
+      if (rf_store_room(&app->store,p->thread,&room)) strcpy(p->title,conversation_name(&room,name));
+      else p->title[0]=0;
+      photo_draft_refresh(app);
+    }
     if (!p->can_queue && app->networked && app->text_pane==p) stop_text(app);
     p->image_mode=rf_store_pack_scope(&app->store,p->thread,p->pack_scope);
     char target[RF_ID_SIZE] = "";
@@ -2801,7 +2808,7 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
 
 static void activate_control(App *app, int id)
 {
-  if (id == ELEM_NONE) return;
+  if (id == ELEM_NONE || id==ELEM_HEADING) return;
   if (id==ELEM_SYNC_CLOSE) {
     app->sync_open=0;
     app->factory_reveal=app->leaf==HOME || app->multi;
@@ -3303,6 +3310,7 @@ static void activate_control(App *app, int id)
         snprintf(reader->selection,sizeof reader->selection,"%s",split ? split+1 : item->id);
         snprintf(reader->source,sizeof reader->source,"%s",split ? item->origin : p->thread);
         reader->source_tier=p->tier;
+        heading_copy(reader->sender,floor && *item->speaker ? item->speaker : item->author);
         reader->state=item->doc_state;
         reader->version=version;
 #ifdef RF_NOC_CLIENT

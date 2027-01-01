@@ -90,10 +90,29 @@ static void surface(App *app,SDL_Rect b,int radius,int square_bottom)
   rf_round_fill(&app->ui,b,app->theme->plate,radius,square_bottom);
 }
 
-/* One navigation bar geometry for stack screens and modal readers. */
-static void nav_heading(App *app,SDL_Rect bar,const char *title,int left,int right,int stale)
+/* Keep the complete source whenever it fits. Bound long metadata at a
+ * grapheme boundary before the platform lays it out at the actual width. */
+static void heading_copy(char out[RF_TITLE_SIZE],const char *text)
 {
-  rf_label(&app->ui,title,bar.x+left,bar.y+(stale ? 0 : 9),bar.w-left-right,1,RF_NAV_TITLE);
+  size_t n=strlen(text);
+  if (n<RF_TITLE_SIZE) { memcpy(out,text,n+1); return; }
+  size_t end=0;
+  while (end<n) {
+    size_t next=end+text_cluster(text+end,n-end);
+    if (next+sizeof "…">RF_TITLE_SIZE) break;
+    end=next;
+  }
+  memcpy(out,text,end);
+  strcpy(out+end,"…");
+}
+
+/* One navigation bar geometry for stack screens and modal readers. */
+static void nav_heading(App *app,SDL_Rect bar,const char *title,int left,int right,const char *subtitle)
+{
+  int width=bar.w-left-right;
+  int two=subtitle && *subtitle && width>=64;
+  if (width>0) rf_label(&app->ui,title,bar.x+left,bar.y+(two ? 0 : 9),width,1,RF_NAV_TITLE);
+  if (two) rf_label(&app->ui,subtitle,bar.x+left,bar.y+24,width,1,RF_CAPTION);
   rf_fill(app->renderer,(SDL_Rect){bar.x,bar.y+NAV_BAR_H-1,bar.w,1},app->theme->edge);
 }
 
@@ -106,18 +125,18 @@ static int body_begin(App *app,RFControls *pass,SDL_Rect body)
 }
 
 static void modal_header(App *app,RFControls *pass,SDL_Rect frame,const char *title,
-                         int done,int busy,int quote)
+                         int done,int busy,int quote,const char *subtitle)
 {
-  if (pass->paint) nav_heading(app,frame,title,quote ? 84 : 16,84,0);
+  if (pass->paint) nav_heading(app,frame,title,quote ? 84 : 16,84,subtitle);
   rf_header_action(pass,done,(SDL_Rect){frame.x+frame.w-80,frame.y,72,NAV_BAR_H},"Done",busy);
   if (quote) rf_header_action(pass,quote,(SDL_Rect){frame.x+8,frame.y,72,NAV_BAR_H},"Quote",0);
 }
 
 /* Keep the header outside the clipped, independently scrolling body. */
 static int modal_body_begin(App *app,RFControls *pass,SDL_Rect frame,const char *title,
-                            int done,int busy,int quote)
+                            int done,int busy,int quote,const char *subtitle)
 {
-  modal_header(app,pass,frame,title,done,busy,quote);
+  modal_header(app,pass,frame,title,done,busy,quote,subtitle);
   frame.y+=NAV_BAR_H;
   frame.h-=NAV_BAR_H;
   return body_begin(app,pass,frame);

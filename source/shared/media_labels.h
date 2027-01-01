@@ -42,7 +42,7 @@ static const char *media_refresh(RFMediaRefresh state)
   switch (state) {
     case RF_MEDIA_REFRESH_CURRENT: return "Confirmed";
     case RF_MEDIA_REFRESH_RUNNING: return "Refreshing";
-    case RF_MEDIA_REFRESH_INCOMPLETE: return "Stale membership";
+    case RF_MEDIA_REFRESH_INCOMPLETE: return "Incomplete playlist";
     case RF_MEDIA_REFRESH_BACKOFF: return "Provider backoff";
     case RF_MEDIA_REFRESH_BLOCKED: return "Provider blocked";
     case RF_MEDIA_REFRESH_FAILED: return "Refresh failed";

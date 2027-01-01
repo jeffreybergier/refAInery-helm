@@ -23,6 +23,7 @@ static void video_prepare(App *app,Pane *p,RFMediaPane *v)
   if (refresh) { v->revision=app->media_status.revision; v->valid=!denied; }
   if (refresh && (denied || !app->media_worker || !v->loaded || v->catalog_revision!=app->media_status.catalog_revision)) {
     v->loaded=v->empty_playlist=0;
+    media_object_heading(p,NULL);
     v->catalog_revision=app->media_status.catalog_revision;
     p->count=0;
     RFMediaResult result=denied ? RF_MEDIA_DENIED : v->resolved;
@@ -33,10 +34,13 @@ static void video_prepare(App *app,Pane *p,RFMediaPane *v)
     if (result==RF_MEDIA_OK || result==RF_MEDIA_OFFLINE) {
       int total=0;
       result=rf_media_store_video_count(app->media_store,&v->key,&total);
-      if (result==RF_MEDIA_OK && !total) {
+      if (result==RF_MEDIA_OK) {
         RFMediaRow playlist;
         result=rf_media_store_get(app->media_store,RF_MEDIA_PLAYLISTS,&v->key,&playlist);
-        if (result==RF_MEDIA_OK) v->empty_playlist=playlist.refresh==RF_MEDIA_REFRESH_CURRENT;
+        if (result==RF_MEDIA_OK) {
+          media_object_heading(p,&playlist);
+          v->empty_playlist=!total && playlist.refresh==RF_MEDIA_REFRESH_CURRENT;
+        }
       }
       if (result==RF_MEDIA_OK) p->count=total;
     }

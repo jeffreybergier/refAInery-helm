@@ -78,7 +78,6 @@ static void bunk_erase(App *a)
     p->lv.last_anchor=p->lv.measured=0;
     p->bunk.meta=(BunkMeta){0};
     p->bunk.message="Data unavailable";
-    p->bunk.hint=NULL;
     p->bunk.days=0;
     p->count=0;
     p->pressed=0;
@@ -224,11 +223,21 @@ static int bunk_fields(App *a,Pane *p)
 {
   BunkView *v=&p->bunk;
   int card=v->kind==LINK_CONTACT;
-  int exists=bunk_number(a,card ? "SELECT count(*) FROM bunk_contacts WHERE id=?1" :
-    "SELECT count(*) FROM bunk_occurrences WHERE id=?1",p->thread);
-  if (exists<0) return 0;
-  if (!exists) { v->message=card ? "Contact no longer available" : "Occurrence no longer available"; return 1; }
-  sqlite3_stmt *s=bunk_query(a,"SELECT ordinal,label,value FROM bunk_fields "
+  sqlite3_stmt *s=bunk_query(a,card ? "SELECT name FROM bunk_contacts WHERE id=?1" :
+    "SELECT title,first_day FROM bunk_occurrences WHERE id=?1",p->thread);
+  if (!s) return 0;
+  int found=sqlite3_step(s);
+  if (found==SQLITE_ROW) {
+    heading_copy(v->title,bunk_text(s,0));
+    if (!card) sqlite3_snprintf(sizeof v->date,v->date,"%s",bunk_text(s,1));
+  }
+  sqlite3_finalize(s);
+  if (found!=SQLITE_ROW) {
+    v->message=card ? "Contact no longer available" : "Event no longer available";
+    return found==SQLITE_DONE;
+  }
+  int rank=*v->title ? 0 : 4;
+  s=bunk_query(a,"SELECT ordinal,label,value FROM bunk_fields "
     "WHERE id=?1 AND value<>'' ORDER BY ordinal",p->thread);
   if (!s) return 0;
   BunkProbe probes[BUNK_PROBES]={0};
@@ -236,11 +245,20 @@ static int bunk_fields(App *a,Pane *p)
   while ((rc=sqlite3_step(s))==SQLITE_ROW) {
     int ordinal=sqlite3_column_int(s,0);
     const char *label=bunk_text(s,1);
+    if (card && rank) {
+      int candidate=!SDL_strcasecmp(label,"Organization") ? 1 :
+        !SDL_strcasecmp(label,"Email") ? 2 : !SDL_strcasecmp(label,"Phone") ? 3 : 4;
+      if (candidate<rank) {
+        rank=candidate;
+        heading_copy(v->title,bunk_text(s,2));
+      }
+    }
     if (!bunk_wrap(v,probes,*label ? label : "Value",ordinal,1) ||
         !bunk_wrap(v,probes,bunk_text(s,2),ordinal,0)) break;
   }
   sqlite3_finalize(s);
   p->count=v->length;
+  if (!*v->title) strcpy(v->title,card ? "Unnamed Contact" : "Untitled Event");
   if (!p->count) v->message="No details available";
   return rc==SQLITE_DONE;
 }
@@ -409,7 +427,6 @@ static void bunk_prepare_observed(App *a,BunkMeta m)
   if (!m.ready && v->meta.ready) bunk_erase(a);
   int reload=!v->valid || bunk_changed(m,v->meta) || v->width!=a->width;
   v->today=rf_date_today();
-  v->hint=m.ready && (m.stale || m.failed) ? "Stale copy" : NULL;
   if (reload) {
     if (m.ready && v->valid && bunk_changed(m,v->meta)) {
       p->pressed=ELEM_NONE;

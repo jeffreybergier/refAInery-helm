@@ -115,15 +115,19 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
   await f.offline();
   // The worker can still be awaiting a request when the listener goes away.
   // Allow that poll to fail before checking offline navigation and calendar dots.
-  await d.wait(s=>match(s,/Offline|Stale/),'offline sync poll',75000);
-  await check('offline','#/bunk/contacts',/Offline|Stale/,'Akira Test');
+  await d.click('Sync Status');
+  await d.wait(s=>match(s,'Offline'),'offline sync poll',75000);
+  await d.click('Done');
+  await d.wait(s=>!match(s,'Sync Status'),'dismiss sync dialog');
+  const offline=await check('offline','#/bunk/contacts','Akira Test');
+  assert.ok(!match(offline,/Offline|Stale|Cached/));
   await d.wheel(4000);
   const list=await check('scrolled','#/bunk/contacts','Reader 23');
   assert.ok(pane(list).pos>0);
   const last=match(list,'Reader 23');
   assert.ok(last.y+last.h<=pane(list).top+pane(list).height);
   await d.click('Reader 23');
-  await check('card','#/bunk/contacts/'+id(33),'Contact','Replica note 23','Copy');
+  await check('card','#/bunk/contacts/'+id(33),'Reader 23','Replica note 23','Copy');
   await back();
   const restored=await check('contacts-back','#/bunk/contacts','Reader 23');
   assert.equal(pane(restored).pos,pane(list).pos);
@@ -140,7 +144,7 @@ for (const width of [390,1320]) scenario('readers-'+width,async ({d,f,check,day}
   const dots=()=>d.count([0,119,204],grid);
   assert.ok(await dots()>0);
   await d.click('Workshop 4');
-  await check('occurrence',event(4),'Occurrence','Session only 4',day);
+  await check('occurrence',event(4),'Workshop 4','Session only 4',day);
   await back();
   await check('calendar-back',agenda,'Workshop 4',new RegExp(day));
   await d.click('Calendars');
@@ -201,7 +205,7 @@ scenario('links',async ({d,check})=>{
   await d.reload(event(5));
   await check('reload',event(5),'Session only 5');
   await d.follow(event(9));
-  const missing=await check('missing',event(9),'Occurrence no longer available');
+  const missing=await check('missing',event(9),'Event no longer available');
   assert.ok(!missing.labels.some(l=>l.text.startsWith('Session only')));
 });
 // @relation(RF-SYST-BUNK-002, scope=range_end)
@@ -217,7 +221,7 @@ scenario('revoked-open-card',async ({d,f,check,dir})=>{
       text:document.body.innerText, editor:!!document.querySelector('.ime')};
   })()`);
   await d.follow(card);
-  await check('open-before-revoke',card,'Contact',note);
+  await check('open-before-revoke',card,'Akira Test',note);
   assert.equal((await visibility()).onScreen,true,'card must be visible at revocation');
   const beforeRevocation = f.events.length;
   await f.revokeBunkPat();
@@ -243,7 +247,7 @@ scenario('revoked-open-card',async ({d,f,check,dir})=>{
 // @relation(RF-SYST-BUNK-CONTACTS-002, scope=range_start, role=Test)
 scenario('copy-second-address',async ({d,f,check,dir})=>{
   await d.follow(card);
-  const state = await check('addresses',card,'Contact','Address',firstAddress,...secondAddress.split('\n'));
+  const state = await check('addresses',card,'Akira Test','Address',firstAddress,...secondAddress.split('\n'));
   const labels = text => state.labels.filter(l=>l.screen===state.leaf && l.text===text).sort((a,b)=>a.y-b.y);
   const addresses = labels('Address');
   assert.equal(addresses.length,2);

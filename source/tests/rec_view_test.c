@@ -893,6 +893,10 @@ int main(int argc,char **argv)
   activate_control(a,ELEM_ROWS); prepare_rows(a);
   assert(a->pane->workspace==REC_READER && a->pane->rec.document.count);
   // @relation(RF-SW-TEST-HELM-DOC-011, scope=range_start, role=Test)
+  char caption[RF_TITLE_SIZE];
+  View view=live_view(a);
+  assert(!strcmp(pane_heading(a,&view,caption),"Story"));
+  assert(!strstr(a->pane->rec.status,"Offline"));
   RFMarkdown *article=&a->pane->rec.document;
   assert(!article->blocks[0].heading && !strcmp(rf_md_copy(article,0),"# Hello"));
   assert(sqlite3_exec(a->store.db,"UPDATE rec_bodies SET body='# Hello\n\n![Tea](rec:" SRC ")';"
@@ -964,7 +968,7 @@ int main(int argc,char **argv)
     "CREATE TABLE mail_bodies(ref,body,html);CREATE TABLE mail_thread_members(a,root,pos,f,id);"
     "INSERT INTO mail_thread_members VALUES('a','id',1,'f','id'),('a','id',2,'g','id');"
     "INSERT INTO documents VALUES(4,'a','id','f',-1,'rf-md-1','',1,'',0,'**One**','[]','Subject',''),"
-    "(4,'a','id','g',-1,'rf-md-1','',1,'',0,'**Two**','[]','Subject','')",NULL,NULL,NULL));
+    "(4,'a','id','g',-1,'rf-md-1','',1,'',0,'**Two**','[]','Re: 日本語','')",NULL,NULL,NULL));
   p->mail.local=0;
   activate_control(a,ELEM_MAIL_THREAD);
   assert(!p->mail.query.thread && !p->mail.loading);
@@ -977,7 +981,10 @@ int main(int argc,char **argv)
   mail_complete(a,0);
   assert(p->mail.query.thread==1 && !mail_writable(a,p) && !p->mail.status);
   assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  view=live_view(a);
+  assert(!strcmp(pane_heading(a,&view,caption),"Subject") && !strcmp(caption,"1 of 2"));
   activate_control(a,ELEM_MAIL_NEXT);
+  assert(!strcmp(pane_heading(a,&view,caption),"Re: 日本語") && !strcmp(caption,"2 of 2"));
   assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Two"));
   assert(navigation_url(p,url) && !strcmp(url,"/mess/mail/a/g/id"));
   activate_control(a,ELEM_MAIL_PREV);
@@ -993,6 +1000,7 @@ int main(int argc,char **argv)
   assert(p->mail.loading && a->mail_pending==p && !enqueued.thread);
   mail_complete(a,0);
   assert(p->mail.cached_only && !strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
+  assert(!strcmp(pane_heading(a,&view,caption),"Subject") && !*caption);
   assert(!sqlite3_exec(a->store.db,"UPDATE documents SET markdown='Revised' WHERE module=4 AND box='f'",NULL,NULL,NULL));
   a->panes[READER_DEPTH-1].mail.revision=1;
   mail_updates(a);
@@ -1001,6 +1009,7 @@ int main(int argc,char **argv)
   a->panes[READER_DEPTH-1].mail.revision=2;
   mail_updates(a);
   assert(!p->mail.document.doc && p->mail.status);
+  assert(!strcmp(pane_heading(a,&view,caption),"Message") && !*caption);
   /* Offline upgrade, then the metadata/body gap: HTML is never a fallback. */
   assert(!sqlite3_exec(a->store.db,
     "INSERT INTO mail_pages VALUES('page','a','f',0);"

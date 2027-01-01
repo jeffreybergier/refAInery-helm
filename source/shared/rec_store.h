@@ -41,7 +41,7 @@ typedef struct {
   int page_stale; /* Known version conflict: extend only by replacing the model. */
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */
-  char ref[65],url[2049],details[RF_TITLE_SIZE],status[128];
+  char ref[65],url[2049],details[RF_TITLE_SIZE],publisher[RF_TITLE_SIZE],status[128];
 } RFRecView;
 #ifdef RF_NOC_CLIENT
 static const char *rec_column(sqlite3_stmt *s,int col)

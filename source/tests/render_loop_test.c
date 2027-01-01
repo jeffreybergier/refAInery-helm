@@ -1296,6 +1296,17 @@ int main(int argc, char **argv)
   CHECK(app->pane->workspace==MAIL_READ && !app->pane->reader.text);
   mail_document_open(app->pane,app->width,"A subject","2026-12-27  sender@example.org","Hello  \n日本語",RF_DOC_READY);
   CHECK(app->pane->count==5 && !app->pane->mail.status);
+  CHECK(!strcmp(workspace_title(app->pane),"A subject"));
+  {
+    char long_name[RF_TITLE_SIZE+24],bounded[RF_TITLE_SIZE];
+    memset(long_name,'a',RF_TITLE_SIZE-5);
+    strcpy(long_name+RF_TITLE_SIZE-5,"é👩‍💻");
+    heading_copy(bounded,long_name);
+    CHECK(!strcmp(bounded+RF_TITLE_SIZE-5,"…"));
+  }
+  mail_document_open(app->pane,app->width,"","Sender","Retained body",RF_DOC_STALE);
+  CHECK(!strcmp(workspace_title(app->pane),"(No subject)"));
+  CHECK(!strcmp(app->pane->mail.document.doc->text,"Retained body"));
   // @relation(RF-SW-TEST-HELM-DOC-009, RF-SW-TEST-HELM-DOC-010, scope=range_start, role=Test)
   mail_document_open(app->pane,app->width,"**Subject**","Sender",
     "Before [linked text in the middle of a wrapped paragraph](https://example.invalid/guide) after",RF_DOC_READY);

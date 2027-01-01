@@ -43,7 +43,9 @@ static void floor_panel(App *app,RFControls *pass)
   static const char *const names[]={"","Session Details","Request State","Agent Progress","Manage FLOOR",
     "Agent Usage","Combined Usage","Agent Responses","Branches","Delegations"};
   if (pass->paint) rf_fill(app->renderer,(SDL_Rect){0,0,w,h},theme->soot);
-  modal_header(app,pass,(SDL_Rect){0,0,w,h},*p->card_owner ? "Event Details" : names[s],ELEM_F_DONE,0,0);
+  const char *event=panel->count && !panel->pending && !panel->failed && *panel->rows[0].title ?
+    panel->rows[0].title : "Event Details";
+  modal_header(app,pass,(SDL_Rect){0,0,w,h},*p->card_owner ? event : names[s],ELEM_F_DONE,0,0,NULL);
   if (panel->confirm) {
     if (pass->paint) rf_label(&app->ui,"Mark every FLOOR session as read? This includes hidden goals, subagents and Pi sessions.",
       18,NAV_BAR_H+22,w-36,5,RF_DETAIL);

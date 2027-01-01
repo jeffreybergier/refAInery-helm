@@ -11,9 +11,9 @@ static const char *bunk_heading(const BunkView *v)
 {
   switch (v->kind) {
     case LINK_CONTACTS: return "Contacts";
-    case LINK_CONTACT: return "Contact";
+    case LINK_CONTACT: return *v->title ? v->title : "Contact";
     case LINK_DAY: return "Calendar";
-    case LINK_OCCURRENCE: return "Occurrence";
+    case LINK_OCCURRENCE: return *v->title ? v->title : "Event";
     default: return "BUNK";
   }
 }

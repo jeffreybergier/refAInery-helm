@@ -69,7 +69,7 @@ static const char *media_connection(const App *app)
     case RF_MEDIA_CURRENT: return "REC projection current";
     case RF_MEDIA_STALE_REMOTE: return app->media_status.error==RF_MEDIA_OFFLINE ?
       "Media catalog offline" : "Media sync failed";
-    case RF_MEDIA_REC_UNAVAILABLE: return "REC unavailable · Cached catalog";
+    case RF_MEDIA_REC_UNAVAILABLE: return "REC unavailable";
     default: return "Checking REC and device downloads…";
   }
 }
@@ -579,6 +579,17 @@ static void media_show_item(App *app,RFMediaPane *v)
 }
 
 static void media_play(App *,RFMediaPane *,RFMediaLine,const RFMediaKey *);
+static void media_object_heading(Pane *p,const RFMediaRow *row)
+{
+  const char *title=media_heading(p->media_route);
+  if (row) {
+    title=row->entry.label.title;
+    if (!*title) title=p->media_route==LINK_REC_PLAYLIST ? "Untitled Playlist" : "Untitled Video";
+  }
+  heading_copy(p->title,title);
+  heading_copy(p->rec.publisher,row ? row->entry.label.channel : "");
+}
+
 #include "playlist_view.h"
 
 #include "rec_storage_view.h"
@@ -619,15 +630,16 @@ static void media_prepare(App *app)
     } else if (p->media_route==LINK_REC_DOWNLOADS && v->table==RF_MEDIA_ITEMS) {
       storage_rows(app,v);
     } else {
-      if (app->media_store && (app->media_status.access==RF_ACCESS_REJECTED ||
-          (app->media_worker && app->media_status.connection!=RF_MEDIA_CURRENT)))
+      if (app->media_store && app->media_status.access==RF_ACCESS_REJECTED)
         media_info(v,media_connection(app),app->media_status.error<0 ? media_error(app->media_status.error) : NULL);
       media_rows_read(app,p,v);
+      if (p->media_route==LINK_REC_VIDEO || p->media_route==LINK_REC_OCCURRENCE)
+        media_object_heading(p,v->object && app->media_status.access!=RF_ACCESS_REJECTED ? v->rows : NULL);
       if (v->object) media_show_item(app,v);
       else {
         if (app->media_store && !v->count && !v->key.id[0] && !v->occurrence.id[0] && app->media_status.access!=RF_ACCESS_REJECTED) media_info(v,v->after.key.id[0] ? "End of list" :
           (app->media_status.connection==RF_MEDIA_CURRENT || v->table==RF_MEDIA_DEVICE_COPIES ||
-           v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "No cached results",NULL);
+           v->table==RF_MEDIA_DEVICE_JOBS) ? "Nothing here" : "Results unavailable",NULL);
         if (v->table==RF_MEDIA_HISTORY && !v->key.id[0] && media_sync_read(app,&v->rows[MEDIA_SYNC_ROW]))
           media_action(app,v,MEDIA_SYNC_ROW,RF_MEDIA_HISTORY_CLEAR);
         if (v->after.key.id[0]) media_line(v,MV_FIRST,0,-1,"First page",NULL);

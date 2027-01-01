@@ -16,7 +16,7 @@ static const char *workspace_title(const Pane *p)
     case CHAT_LIST: return chat_destinations[chat_destination(p)].title;
     case MAIL_ACCOUNTS: return "Mailboxes";
     case MAIL_FOLDERS: return *p->mail.folder_name ? p->mail.folder_name : p->mail.query.account;
-    case MAIL_READ: return "Message";
+    case MAIL_READ: return !p->mail.status && p->mail.document.text && *p->title ? p->title : "Message";
     case MAIL_LIST: return p->mail.folder_name;
     default: return "MESS";
   }
@@ -151,11 +151,7 @@ static int mail_project(App *app,Pane *p,int legacy)
   if (m->query.kind == MAIL_READ) {
     if (rc==SQLITE_ROW) {
       m->follow_cache=!legacy;
-      if (m->query.thread) {
-        m->members=sqlite3_column_int(s,4);
-        snprintf(p->title,sizeof p->title,"%s %d of %d",m->cached_only ? "Cached" : "Thread",
-                 m->query.thread,m->members);
-      }
+      if (m->query.thread) m->members=sqlite3_column_int(s,4);
       mail_document_open(p,app->width,(const char *)sqlite3_column_text(s,0),
         (const char *)sqlite3_column_text(s,2),(const char *)sqlite3_column_text(s,1),
         legacy ? RF_DOC_STALE : (RFDocState)sqlite3_column_int(s,3));

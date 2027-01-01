@@ -100,43 +100,53 @@ static void draw_removed_send(App *app,const View *v,const RFListView *shown,int
   SDL_RenderSetClipRect(app->renderer,NULL);
 }
 
+/* Resolve against this column, not the focused leaf. No reads during paint. */
+static const char *pane_heading(const App *app,const View *v,char caption[RF_TITLE_SIZE])
+{
+  const Pane *p=&app->panes[v->depth];
+  caption[0]=0;
+  if (v->screen==DETAIL) {
+    if (v->module==RF_FLOOR && p->access.deadline) expiration_label(caption,p->access.deadline);
+    if (v->title && *v->title) return v->title;
+    return v->module==RF_FLOOR ? "Untitled Session" : "Conversation";
+  }
+#ifdef RF_NOC_CLIENT
+  if (v->module==RF_BUNK) {
+    strcpy(caption,p->bunk.date);
+    return bunk_heading(&p->bunk);
+  }
+#endif
+  if (v->module==RF_REC) {
+    if (p->workspace==REC_SOURCES) return p->rec.podcast ? "Podcasts" : "News";
+    if (p->workspace==REC_READER && !p->rec.present) return p->rec.podcast ? "Episode" : "Article";
+    strcpy(caption,p->rec.publisher);
+    return *p->title ? p->title : "REC";
+  }
+  if (v->module!=RF_MESS) return module_name(v->module);
+  const RFMailView *m=&p->mail;
+  if (p->workspace==MAIL_READ) {
+    if (m->draft) {
+      if (!m->status) strcpy(caption,p->title);
+      return m->draft->forward ? "Forward" : "Reply";
+    }
+    if (!m->status && m->query.thread && m->members)
+      snprintf(caption,RF_TITLE_SIZE,"%d of %d",m->query.thread,m->members);
+  } else if (p->workspace==MAIL_LIST && v->depth>LIST) {
+    int unread=mail_list_unread(p-1,&m->query);
+    if (unread>0) snprintf(caption,RF_TITLE_SIZE,"%d unread",unread);
+  }
+  return workspace_title(p);
+}
+
 /* Back offsets individual screens. Push translates the entire viewport. */
 static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
 {
   const RFTheme *theme = app->theme;
   if (v->screen != HOME) {
-    int left = app->multi ? 20 : back_box().w + 4;
-    const Pane *column=&app->panes[v->depth];
-    const char *heading = module_name(v->module);
-    #ifdef RF_NOC_CLIENT
-    if (v->module==RF_BUNK) heading=bunk_heading(&column->bunk);
-#endif
-    if (v->module==RF_REC) {
-      if (column->workspace==REC_SOURCES) heading=column->rec.podcast ? "Podcasts" : "News";
-      else heading=column->workspace==REC_READER ?
-        (column->rec.podcast ? "Episode notes" : "Article") : column->title;
-    }
-    if (v->screen == LIST && v->module == RF_MESS) {
-      heading=workspace_title(column);
-      if (column->workspace==MAIL_READ && column->mail.query.thread)
-        heading=column->mail.members ? column->title : "Thread";
-      if (column->workspace==MAIL_READ && column->mail.cached_only && !column->mail.status &&
-          !column->mail.query.thread) heading="Cached message";
-      if (column->workspace==MAIL_READ && column->mail.draft)
-        heading=column->mail.draft->forward ? "Forward" : "Reply";
-    }
-    int right=app->multi ? 58 : 12; /* Close stays on each desktop pane. */
-    if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
-    int stale=v->module==RF_BUNK && column->bunk.hint;
-    int unread=v->module==RF_MESS && column->workspace==MAIL_LIST && v->depth>LIST ?
-      mail_list_unread(&app->panes[v->depth-1],&column->mail.query) : 0;
-    nav_heading(app,(SDL_Rect){dx,0,app->width,NAV_BAR_H},heading,left,right,stale || unread>0);
-    if (stale) rf_label(&app->ui,column->bunk.hint,left+dx,24,app->width-left-right,1,RF_CAPTION_ALERT);
-    if (unread>0) {
-      char caption[32];
-      snprintf(caption,sizeof caption,"%d unread",unread);
-      rf_label(&app->ui,caption,left+dx,24,app->width-left-right,1,RF_CAPTION);
-    }
+    SDL_Rect box=heading_box(app);
+    char caption[RF_TITLE_SIZE];
+    const char *heading=pane_heading(app,v,caption);
+    nav_heading(app,(SDL_Rect){dx,0,app->width,NAV_BAR_H},heading,box.x,app->width-box.x-box.w,caption);
   }
   RFControls pass = paint_pass(app, dx);
   if (!live) pass.pressed = pass.hover = ELEM_NONE;
@@ -157,13 +167,6 @@ static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
   if (!live && v->module==RF_BUNK && v->depth<app->leaf)
     bunk_controls(app,&pass,&app->panes[v->depth],v->top,v->height);
 #endif
-  if (v->screen == DETAIL && !floor_controls(app)) {
-    char expiry[40];
-    const char *title=v->title ? v->title : "";
-    if (v->module==RF_FLOOR && app->pane->access.deadline)
-      title=expiration_label(expiry,app->pane->access.deadline);
-    rf_label(&app->ui,title,16+dx,NAV_BAR_H+11,app->width-32,1,RF_DETAIL_TITLE);
-  }
   if (v->empty_message) {
     rf_empty_state(&app->ui,(SDL_Rect){dx,v->top-(int)v->lv->pos,app->width,v->height},v->empty_icon,v->empty_message);
     return;
@@ -301,6 +304,25 @@ static void draw_pane(App *app)
     RFControls pass=paint_pass(app,0);
     modal_controls(app,&pass);
     SDL_RenderSetViewport(app->renderer,&previous);
+  } else if (p->pressed==ELEM_HEADING) {
+    /* Hold the title to read it without narrowing it around the controls. */
+    View current=live_view(app);
+    char caption[RF_TITLE_SIZE];
+    const char *title=pane_heading(app,&current,caption);
+    int lines=0,limit=(app->height-NAV_BAR_H-16)/22;
+    size_t len=strlen(title),off=0;
+    while (off<len && lines<limit) {
+      int used;
+      size_t run=text_run(title+off,len-off,app->width-32,&used);
+      off+=run;
+      if (title[off]=='\n') ++off;
+      else if (!run) break;
+      ++lines;
+    }
+    if (lines>0) {
+      surface(app,(SDL_Rect){6,NAV_BAR_H,app->width-12,lines*22+16},8,0);
+      rf_text_draw(&app->ui,title,16,NAV_BAR_H+8,app->width-32,16,lines,1,theme->ink);
+    }
   } else draw_feedback(app);
   const char *toast=p->copy_result;
   if (!toast && p->toast[0] && p->toast_until && !SDL_TICKS_PASSED(SDL_GetTicks(),p->toast_until))

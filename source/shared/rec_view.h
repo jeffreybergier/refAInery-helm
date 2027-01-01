@@ -62,7 +62,9 @@ static void rec_reader(App *app,Pane *p)
   if (v->present) {
     char age[32]="";
     fmt_age(age,sizeof age,sqlite3_column_int64(s,3)/1000);
-    sqlite3_snprintf(sizeof p->title,p->title,"%!.128s",rec_column(s,0));
+    heading_copy(p->title,rec_column(s,0));
+    if (!*p->title) strcpy(p->title,v->podcast ? "Untitled Episode" : "Untitled Article");
+    heading_copy(v->publisher,rec_column(s,1));
     sqlite3_snprintf(sizeof v->details,v->details,"%!.32s · %s  %!.28s",rec_column(s,1),age,rec_column(s,2));
     sqlite3_snprintf(sizeof v->url,v->url,"%s",rec_column(s,4));
     v->seen=sqlite3_column_int(s,7); v->pending=sqlite3_column_int(s,9);
@@ -84,11 +86,12 @@ static void rec_reader(App *app,Pane *p)
         if (loaded) p->lv.pos+=(anchor-old)*RF_MD_LINE;
       } else loaded=1;
       sqlite3_snprintf(sizeof v->status,v->status,"%s",!loaded ? (v->podcast ? "Notes too complex" : "Article too complex") :
-        state==RF_DOC_STALE ? document_state(state) : !strcmp(kind,"link") ?
+        !strcmp(kind,"link") ?
         "Link only · Open original" : !strcmp(kind,"summary") ? "Feed summary" : "");
-    } else strcpy(v->status,app->sync.rec.state<0 ? "Not cached · Offline" : v->podcast ? "Loading notes…" : "Loading article…");
+    } else strcpy(v->status,app->sync.rec.state<0 ? "Unavailable while offline" : v->podcast ? "Loading notes…" : "Loading article…");
   } else {
     v->automatic=v->pending=0; v->url[0]=0;
+    p->title[0]=v->publisher[0]=v->details[0]=0;
     strcpy(v->status,v->podcast ? "Episode unavailable" : "Article unavailable");
   }
   sqlite3_finalize(s);

@@ -73,6 +73,14 @@ static int now_playing_visible(const App *app)
 
 #include "mail_toolbar.h"
 
+static SDL_Rect heading_box(const App *app)
+{
+  int left=app->multi ? 20 : back_box().w+4;
+  int right=app->multi ? 58 : 12;
+  if (global_header(app)) right+=46*(1+!!app->networked+now_playing_visible(app));
+  return (SDL_Rect){left,0,app->width-left-right,NAV_BAR_H};
+}
+
 static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule module, int live)
 {
   Pane *p = app->pane;
@@ -97,6 +105,8 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
       composer_controls(app, pass, module, 0);
     return;
   }
+  SDL_Rect heading=heading_box(app);
+  if (heading.w>0) rf_control(pass,(RFControl){.id=ELEM_HEADING,.frame=heading,.style=RF_CUSTOM,.title="Show full title"});
   if (screen == LIST) {
 #ifdef RF_NOC_CLIENT
     if (module==RF_BUNK) { bunk_controls(app,pass,p,list_top(app),list_height(app)); return; }
@@ -320,7 +330,7 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->review_image) {
     SDL_Rect frame={0,0,app->width,app->height};
     if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);
-    if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0) && pass->paint) {
+    if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0,NULL) && pass->paint) {
       char info[64]; photo_label(&p->photo_draft,info);
       frame.y=NAV_BAR_H; frame.h-=NAV_BAR_H+46;
       if (photo_available(app)) photo_paint(app,frame);
@@ -333,7 +343,7 @@ static int modal_controls(App *app, RFControls *pass)
     SDL_Rect frame={0,0,app->width,app->height};
     if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);
     else rf_control(pass,(RFControl){.id=ELEM_PHOTO_DONE,.frame=frame,.style=RF_CUSTOM});
-    if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0) && pass->paint) {
+    if (modal_body_begin(app,pass,frame,*p->title ? p->title : "Photo",ELEM_PHOTO_DONE,0,0,NULL) && pass->paint) {
       int shift=p->presentation.touch.shift;
       frame.y=NAV_BAR_H-shift; frame.h-=NAV_BAR_H+6;
       int loaded=0;
@@ -356,11 +366,11 @@ static int modal_controls(App *app, RFControls *pass)
     int exposed=layer_exposed_height(app,&p->presentation);
     if (pass->paint && !exposed) return 1;
     const char *title=p->reply_open ? "Quote" :
-      *p->reader.selection && p->reader.state==RF_DOC_STALE && app->networked ? "Offline copy" :
-      !review ? "Message" : p->mail.draft && p->mail.draft->forward ? "Review forward" : "Review reply";
+      !review ? (*p->reader.sender ? p->reader.sender : "Message") :
+      p->mail.draft && p->mail.draft->forward ? "Review Forward" : "Review Reply";
     if (pass->paint) rf_fill(app->renderer,(SDL_Rect){0,0,w,app->height},app->theme->soot);
     if (modal_body_begin(app,pass,(SDL_Rect){0,0,w,h},title,review ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT,
-                         busy,p->reader.quote[0] ? ELEM_QUOTE : 0)) {
+                         busy,p->reader.quote[0] ? ELEM_QUOTE : 0,review || p->reply_open ? p->title : NULL)) {
       if (pass->paint) reader_draw(app,&p->reader,w,h,exposed);
       body_end(app,pass);
     }

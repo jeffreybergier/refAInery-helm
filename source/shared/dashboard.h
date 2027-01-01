@@ -176,7 +176,7 @@ static void stats_overview(App *a,RFControls *pass,const RFSummary *s,int y)
     else strcpy(buf,"Unavailable");
     stat_label(a,buf,w/2,y+60,w/2-16,RF_CAPTION);
     const char *coverage=s->baseline<0 ? "Baseline Unavailable" : s->priced<0 || s->priced!=s->prices || p->stats.missing || s->unreadable ? "Partial Coverage" : "Complete Coverage";
-    snprintf(buf,sizeof buf,"%s %s%s",p->stats_coverage ? "−" : "+",coverage,s->stale ? " · Cached Rates" : "");
+    snprintf(buf,sizeof buf,"%s %s%s",p->stats_coverage ? "−" : "+",coverage,s->stale ? " · Older Rates" : "");
     stat_label(a,buf,16,y+98,w-30,RF_ACCENT);
   }
   stats_hit(a,pass,ELEM_COVERAGE,(SDL_Rect){10,y+88,w-20,40});
@@ -325,7 +325,7 @@ static void dashboard(App *a,RFControls *pass)
   int w=a->width,top=stats_top(p);
   SDL_Rect frame={0,0,w,a->height};
   if (pass->paint) rf_fill(a->renderer,frame,a->theme->soot);
-  modal_header(a,pass,frame,"Session Statistics",ELEM_STATCLOSE,0,0);
+  modal_header(a,pass,frame,*p->title ? p->title : "Untitled Session",ELEM_STATCLOSE,0,0,"Statistics");
   if (!p->stats_ready) {
     if (pass->paint) rf_label(&a->ui,p->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",20,85,w-40,2,RF_DETAIL);
     return;

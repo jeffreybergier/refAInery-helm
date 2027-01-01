@@ -78,7 +78,7 @@ static void conversation_cell(App *app, SDL_Rect box, const RFThread *item, cons
   RFCell cell={.style=RF_CELL_SUMMARY, .image=agent ? CELL_AGENT : CELL_INITIALS,
     .title=conversation_name(item,name), .value=age, .detail=service_badge(item,list->service),
     .detail_tone=CELL_SIGNAL, .unread=item->unread,
-    .subtitle=*item->preview ? item->preview : "No cached messages",
+    .subtitle=*item->preview ? item->preview : "No messages to display",
     .selected=child && !strcmp(child->thread,item->id)};
   if (app->networked && list->module==RF_MESS && item->outbox!=RF_ACCEPTED) {
     snprintf(text,sizeof text,"OUTBOX · %s",outbox_label(item->outbox));

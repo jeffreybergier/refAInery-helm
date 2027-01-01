@@ -76,6 +76,10 @@ class TestKuromameRunner(unittest.TestCase):
                         'commit', '-q', '--allow-empty', '-m', 'test'], check=True)
         for name in ('cat', 'grep', 'mktemp', 'rm', 'rmdir'):
             (phone_bin / name).symlink_to(shutil.which(name))
+        timeout = host_bin / 'timeout'
+        timeout.write_text('#!/bin/sh\nif [ "$HELM_BENCH_HEAVY" = 1 ]; then [ "$1" -ge 400 ] || exit 97; '
+                           'else [ "$1" = 275 ] || exit 97; fi\nshift; exec "$@"\n')
+        timeout.chmod(0o700)
         podman = host_bin / 'podman'
         podman.write_text('#!/bin/sh\nexit 98\n')  # --reuse must not attempt a build.
         podman.chmod(0o700)

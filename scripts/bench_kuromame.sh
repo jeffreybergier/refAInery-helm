@@ -72,8 +72,12 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         sys.exit(f'IPA benchmark variant does not match {sys.argv[2]}')
 PY
 
+# The heavy database and its WAL are written before the app starts timing.
+# Leave room for the poll commands and shutdown in the outer SSH timeout.
+phone_timeout=275
+if [[ $variant == heavy ]]; then phone_timeout=460; fi
 phone() {
-  timeout 275 ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes kuromame '
+  timeout "$phone_timeout" ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes kuromame '
     set -e
     [ "$(sysctl -n kern.hostname)" = Kuromame ] && [ "$(sysctl -n hw.machine)" = iPhone5,2 ] || {
       echo "Not kuromame; stopping" >&2; exit 1;
@@ -153,7 +157,9 @@ for ((i=1; i<=runs; ++i)); do
     sleep 10
     i=0
     # Allow startup, the bounded 220 s sweep, and buffered trace export.
-    while [ "$i" -lt 245 ]; do
+    polls=245
+    if [ "$variant" = heavy ]; then polls=380; fi
+    while [ "$i" -lt "$polls" ]; do
       fresh=
       for log in /var/mobile/Containers/Data/Application/*/Documents/test.refainery.helmbench.trace; do
         if [ "$log" -nt "$marker" ]; then

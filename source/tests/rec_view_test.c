@@ -335,6 +335,34 @@ static void check_rec_open_work(RFStore *db)
   for (size_t i=0;i<SDL_arraysize(cases);++i) assert(work[i]<150);
 }
 
+/* A removed show can own the entire newest end of the date index. Its
+ * archive must not be walked just to open the active All Episodes list. */
+static void check_podcast_inactive_prefix(RFStore *db)
+{
+  RFRecRow rows[RF_PAGE_MAX],expected[RF_PAGE_MAX];
+  assert(rec_collection_fetch(db,expected,RF_PAGE_MAX,"all",0,(RFRecSeek){0},1)==RF_PAGE_MAX);
+  assert(!sqlite3_exec(db->db,"SAVEPOINT inactive;"
+    "INSERT INTO rec_sources VALUES(0,'removed','Removed',0,0,0);"
+    "INSERT INTO rec_shows VALUES(0,'removed','Removed',0,1);"
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096) "
+    "INSERT INTO rec_items SELECT 0,printf('inactive%05d',i),'removed',9000000000000+i,'Old','','','','full','',1 FROM n;",
+    NULL,NULL,NULL));
+  int work=0;
+  sqlite3_progress_handler(db->db,100,count_vm,&work);
+  assert(rec_collection_fetch(db,rows,RF_PAGE_MAX,"all",0,(RFRecSeek){0},1)==RF_PAGE_MAX);
+  sqlite3_progress_handler(db->db,0,NULL,NULL);
+  for (int i=0;i<RF_PAGE_MAX;i++) assert(!strcmp(rows[i].id,expected[i].id));
+  fprintf(stderr,"All Episodes with inactive prefix: ~%d VM steps\n",100*work);
+  assert(work<150);
+  /* Eligibility is live, not baked into the head. An earlier NULL sorts
+   * first and cannot be used as the lower bound of a tuple comparison. */
+  assert(!sqlite3_exec(db->db,"UPDATE rec_shows SET active=1 WHERE id='removed'",NULL,NULL,NULL));
+  assert(rec_collection_fetch(db,rows,1,"all",0,(RFRecSeek){0},1)==1 && !strcmp(rows[0].id,"inactive04096"));
+  assert(!sqlite3_exec(db->db,"UPDATE rec_items SET stamp=NULL WHERE id='inactive00002'",NULL,NULL,NULL));
+  assert(rec_collection_fetch(db,rows,1,"all",0,(RFRecSeek){0},1)==1 && !strcmp(rows[0].id,"inactive00002"));
+  assert(!sqlite3_exec(db->db,"ROLLBACK TO inactive; RELEASE inactive",NULL,NULL,NULL));
+}
+
 static void check_rec_keyset_work(RFStore *db)
 {
   /* One long run of equal publication stamps: seeking must use the ID as
@@ -372,6 +400,7 @@ static void check_podcasts(App *a)
       "(0,'" EP2 "','','',0,0,'',0,0,0,0,0,0,0,0,1);"
     "INSERT INTO rec_pod_order VALUES(0,'" ITEM "',2),(0,'" EP2 "',1);",NULL,NULL,NULL));
   check_rec_open_work(&a->store);
+  check_podcast_inactive_prefix(&a->store);
   check_rec_keyset_work(&a->store);
   assert(rec_count(&a->store,"history")==0); /* No Podcast-only entry in News. */
   assert(rec_collection_count(&a->store,"unplayed",1)==5002);

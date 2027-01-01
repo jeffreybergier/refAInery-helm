@@ -184,6 +184,22 @@ static void podcast_projection(void)
   assert(scalar(&db,"SELECT seen FROM rec_list_keys WHERE id='" ITEM "'")==1);
   assert(scalar(&db,"SELECT sum(n) FROM rec_list_totals WHERE seen=1")==1);
   assert(scalar(&db,"SELECT count(*) FROM rec_list_keys")==1);
+  /* Upgrade a pre-head projection without rebuilding the archive. */
+  exec(&db,"DROP TABLE IF EXISTS rec_list_heads; DELETE FROM rec_list_schema WHERE singleton=5");
+  assert(rf_rec_init(&db)==SQLITE_OK);
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_heads WHERE id='" ITEM "'")==1);
+  exec(&db,"SAVEPOINT heads; UPDATE rec_items SET stamp=42 WHERE stage=0;"
+    "INSERT INTO rec_items SELECT 0,'aaa',source,42,'','','','','full','',0 FROM rec_list_keys;"
+    "INSERT INTO rec_items SELECT 0,'legacy',source,NULL,'','','','','full','',0 FROM rec_list_heads;");
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_heads WHERE id='legacy' AND date_key IS NULL")==1);
+  exec(&db,"DELETE FROM rec_items WHERE id='legacy'");
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_heads WHERE id='aaa' AND date_key=-42")==1);
+  exec(&db,"UPDATE rec_items SET source='other' WHERE id='aaa'");
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_heads")==2);
+  exec(&db,"DELETE FROM rec_items WHERE id='aaa'; UPDATE rec_items SET stamp=34 WHERE stage=0");
+  assert(scalar(&db,"SELECT count(*) FROM rec_list_heads")==1);
+  assert(scalar(&db,"SELECT date_key FROM rec_list_heads")==-34);
+  exec(&db,"ROLLBACK TO heads; RELEASE heads");
   /* An old staging cursor cannot skip the new snapshot; current data survives. */
   sync_path="/api/rec/sync?format=doc-v1";
   reply=PAGE("6:1","true","true",CONFIG("7") "," POD_SOURCE);

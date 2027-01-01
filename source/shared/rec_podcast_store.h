@@ -200,6 +200,23 @@ static int rec_podcast_menu_fetch(RFStore *db,RFRecRow *rows,int limit,int first
   return n;
 }
 
+/* Removed shows can own the entire newest end of the global date index.
+ * Seek inclusively to the first active head in the same read snapshot.
+ * Fall back to the original scan for legacy NULL dates and old caches. */
+static void rec_podcast_start(RFStore *db,RFRecSeek *seek)
+{
+  if (sqlite3_get_autocommit(db->db)) return;
+  sqlite3_stmt *s=rec_query(db,"SELECT i.date_key,i.id FROM rec_list_heads i" REC_POD_SOURCES
+    "WHERE h.active=1 ORDER BY i.date_key,i.id LIMIT 1","");
+  if (s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_type(s,0)==SQLITE_INTEGER &&
+      sqlite3_column_bytes(s,1)>0 && sqlite3_column_bytes(s,1)<(int)sizeof seek->id) {
+    seek->stamp=sqlite3_column_int64(s,0);
+    sqlite3_snprintf(sizeof seek->id,seek->id,"%s",rec_column(s,1));
+    seek->direction=1;
+  }
+  sqlite3_finalize(s);
+}
+
 static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,const char *scope,int first,RFRecSeek seek,int podcast)
 {
   if (!podcast) return rec_fetch(db,rows,limit,scope,first,seek);
@@ -208,6 +225,7 @@ static inline int rec_collection_fetch(RFStore *db,RFRecRow *rows,int limit,cons
   if (downloaded && !rec_podcast_has_files(db)) return seek.direction<0 ? -1 : 0;
   const char *from=rec_podcast_keys(scope);
   const char *meta=downloaded ? "" : REC_POD_META, *files=downloaded ? "" : rec_podcast_files(db);
+  if (!seek.direction && !first && !strcmp(scope,"all")) rec_podcast_start(db,&seek);
   const char *cmp=seek.direction>0 ? ">=" : "<=";
   char sql[2048],boundary[128]="";
   const char *key=rec_podcast_key(scope);

@@ -96,7 +96,11 @@ static void check_projection(RFStore *db,int indexed)
     " OR EXISTS(SELECT id,source,stamp,seen,progress,history FROM rec_list_keys EXCEPT SELECT * FROM expected_keys)"
     " OR EXISTS(SELECT * FROM expected_totals EXCEPT SELECT * FROM rec_list_totals)"
     " OR EXISTS(SELECT * FROM rec_list_totals EXCEPT SELECT * FROM expected_totals)"));
-  exec(db,"DROP VIEW expected_totals;DROP VIEW expected_keys;");
+  exec(db,"CREATE TEMP VIEW expected_heads AS SELECT source,-stamp,id FROM (SELECT source,stamp,id,"
+    "row_number() OVER (PARTITION BY source ORDER BY -stamp,id) AS n FROM expected_keys) WHERE n=1");
+  assert(!scalar(db,"SELECT EXISTS(SELECT * FROM expected_heads EXCEPT SELECT * FROM rec_list_heads)"
+    " OR EXISTS(SELECT * FROM rec_list_heads EXCEPT SELECT * FROM expected_heads)"));
+  exec(db,"DROP VIEW expected_heads;DROP VIEW expected_totals;DROP VIEW expected_keys;");
 }
 
 static void item_id(char id[65],unsigned i)

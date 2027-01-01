@@ -49,6 +49,8 @@ key added 134.0 MiB, versus 116.8 MiB for `WITHOUT ROWID`. Removing text
 IDs from the index order instead would change the seek contract and
 require a separate read and schema requalification.
 
+`rec_list_schema` marker 5 adds `rec_list_heads`, one `(date_key,id)` per nonempty source. The upgrade seeks each source’s first key in `rec_list_source_date` in the same transaction. It does not rebuild the item indexes. Insert, delete and key-move triggers maintain that boundary; read/unread changes do not move it. On All Episodes open, the reader joins these heads to **current** active, known shows in the page snapshot, so changing show membership needs no item rewrite. A legacy NULL boundary uses the original ordered scan. Offset and continuation reads keep their original anchors.
+
 ## Local release-audit comparison
 
 Fresh copies of the audit's pre-index 50k and 200k synthetic caches

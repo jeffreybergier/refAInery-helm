@@ -62,6 +62,35 @@ static int rec_list_publish(RFStore *db)
     "DELETE FROM rec_list_batch WHERE kind='snapshot';");
 }
 
+/* Keep one ordered head per source. A cold All Episodes open can then
+ * find its first active key without faulting in every source index leaf.
+ * Legacy NULL dates sort first. A move can change both source heads. */
+#define REC_HEAD_ADD \
+  "INSERT INTO rec_list_heads VALUES(new.source,new.date_key,new.id) ON CONFLICT(source) DO UPDATE SET " \
+  "date_key=excluded.date_key,id=excluded.id WHERE excluded.date_key<date_key OR " \
+  "(excluded.date_key IS NULL AND date_key IS NOT NULL) OR (excluded.date_key IS date_key AND excluded.id<id);"
+#define REC_HEAD_REMOVE \
+  "DELETE FROM rec_list_heads WHERE source=old.source AND id=old.id;" \
+  "INSERT INTO rec_list_heads SELECT source,date_key,id FROM rec_list_keys INDEXED BY rec_list_source_date " \
+  "WHERE source=old.source ORDER BY date_key,id LIMIT (changes()>0);"
+static int rec_list_heads(RFStore *db)
+{
+  return sql(db,
+    "CREATE TABLE IF NOT EXISTS rec_list_heads(source TEXT PRIMARY KEY,date_key INTEGER,id TEXT NOT NULL) WITHOUT ROWID;"
+    "CREATE TRIGGER IF NOT EXISTS rec_head_add AFTER INSERT ON rec_list_keys BEGIN " REC_HEAD_ADD "END;"
+    "CREATE TRIGGER IF NOT EXISTS rec_head_remove AFTER DELETE ON rec_list_keys BEGIN " REC_HEAD_REMOVE "END;"
+    "CREATE TRIGGER IF NOT EXISTS rec_head_move AFTER UPDATE OF source,stamp,id ON rec_list_keys "
+    "WHEN (old.source,old.stamp,old.id) IS NOT (new.source,new.stamp,new.id) BEGIN "
+    REC_HEAD_REMOVE REC_HEAD_ADD "END;"
+    "INSERT OR IGNORE INTO rec_list_schema VALUES(5);") &&
+    (!sqlite3_changes(db->db) || sql(db,"DELETE FROM rec_list_heads;"
+      "INSERT INTO rec_list_heads SELECT k.source,k.date_key,k.id FROM (SELECT DISTINCT source FROM rec_list_totals) s "
+      "CROSS JOIN rec_list_keys k ON k.id=(SELECT id FROM rec_list_keys INDEXED BY rec_list_source_date "
+      "WHERE source=s.source ORDER BY date_key,id LIMIT 1);"));
+}
+#undef REC_HEAD_ADD
+#undef REC_HEAD_REMOVE
+
 static int rec_list_schema(RFStore *db)
 {
   /* REPLACE does not fire DELETE triggers by default. Always recalculate the
@@ -116,7 +145,7 @@ static int rec_list_schema(RFStore *db)
       "CREATE INDEX IF NOT EXISTS rec_list_up_next ON rec_list_keys(stamp,id) WHERE seen=0;"
       "CREATE INDEX IF NOT EXISTS rec_list_source_date ON rec_list_keys(source,date_key,id);"
       "CREATE INDEX IF NOT EXISTS rec_list_progress ON rec_list_keys(date_key,id) WHERE progress=1;"
-      "CREATE INDEX IF NOT EXISTS rec_list_history ON rec_list_keys(history_key,date_key,id);");
+      "CREATE INDEX IF NOT EXISTS rec_list_history ON rec_list_keys(history_key,date_key,id);") && rec_list_heads(db);
 }
 int rf_rec_list_indexed(RFStore *db)
 {

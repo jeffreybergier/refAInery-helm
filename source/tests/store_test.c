@@ -967,6 +967,17 @@ static void test_floor_stream(void)
   OK(sqlite3_db_status(db.db,SQLITE_DBSTATUS_CACHE_MISS,&misses,&high,0));
   fprintf(stderr,"FLOOR timeline head misses after catalog: %d\n",misses);
   assert(misses<10);
+  /* Opening Agents must not pay for the other 89 history leaves either. */
+  RFSession *roster=NULL;
+  size_t members=0;
+  OK(sqlite3_db_status(db.db,SQLITE_DBSTATUS_CACHE_MISS,&misses,&high,1));
+  OK(rf_store_roster(&db,"s001",&roster,&members));
+  assert(members==89);
+  for (size_t i=0;i<members;i++) assert(roster[i].has_entries);
+  free(roster);
+  OK(sqlite3_db_status(db.db,SQLITE_DBSTATUS_CACHE_MISS,&misses,&high,0));
+  fprintf(stderr,"FLOOR roster misses after catalog: %d\n",misses);
+  assert(misses<20);
   /* A real second user message is not the delegated assignment. Error
    * and usage overrides already admitted by the server must survive too. */
   OK(sqlite3_exec(db.db,"UPDATE noc_transcripts SET tier=2 WHERE id IN ('s001','s002');"

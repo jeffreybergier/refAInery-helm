@@ -691,10 +691,13 @@ int rf_store_session_drop(RFStore *store, const char *key)
   return write_and_finish(stmt, rc);
 }
 
+/* Share the timeline index with both the catalog and Agents picker. Using
+ * entries_page here would cold-read one additional leaf per agent. */
+#define SESSION_HAS_ENTRIES "EXISTS(SELECT 1 FROM entries INDEXED BY floor_event_time WHERE module=2 AND thread=sessions.key)"
 #define SESSION_COLUMNS "SELECT key,title,modified,unread,cwd,goal,prompt,answer,"
 #define SESSION_COLUMNS2 "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
 #define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent," \
-  "EXISTS(SELECT 1 FROM entries WHERE module=2 AND thread=sessions.key) FROM sessions"
+  SESSION_HAS_ENTRIES " FROM sessions"
 
 static int read_session(sqlite3_stmt *stmt, RFSession *row)
 {
@@ -931,11 +934,9 @@ static int catalog_request(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
 }
 #undef CATALOG_TEXT
 
-/* Reuse the same covering index for presence and timeline reads. The
- * general entries_page index would cold-read one extra leaf per agent. */
 #define CATALOG_SESSIONS "SELECT key,title,modified,unread,prompt,answer,m_status,m_kind," \
   "m_agent,m_run,m_request,is_root,depth,j_status,j_root,j_received,d_first," \
-  "EXISTS(SELECT 1 FROM entries INDEXED BY floor_event_time WHERE module=2 AND thread=sessions.key),deadline"
+  SESSION_HAS_ENTRIES ",deadline"
 #define CATALOG_ORDER " FROM sessions ORDER BY modified DESC,key"
 
 static int catalog_read(RFStore *store, int searching, int request_details, RFSessionCatalog *catalog)
@@ -969,6 +970,7 @@ static int catalog_read(RFStore *store, int searching, int request_details, RFSe
 }
 #undef CATALOG_ORDER
 #undef CATALOG_SESSIONS
+#undef SESSION_HAS_ENTRIES
 
 int rf_store_session_catalog(RFStore *store, int searching, int request_details,
                              RFSessionCatalog *catalog)

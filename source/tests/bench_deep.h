@@ -5,15 +5,11 @@ enum { DEEP_STROKE_MS=200, DEEP_MAX_STROKES=40, DEEP_MIN_ROWS=12 };
 
 #include "bench_list_viewport.h"
 
-static BenchViewport deep_episodes(const App *app)
+static BenchViewport deep_episode_list(const App *app, const char *scope, int expected)
 {
   const Pane *p=app->pane;
 #ifdef RF_BENCH_LARGE
-  const char *scope="all";
-  const int expected=LARGE_ACTIVE;
-#else
-  const char *scope="up-next";
-  const int expected=BENCH_EPISODES;
+  int queue=!strcmp(scope,"up-next");
 #endif
   if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast || strcmp(p->thread,scope))
     return (BenchViewport){.missing=1,.wrong=1};
@@ -29,8 +25,8 @@ static BenchViewport deep_episodes(const App *app)
     char id[65], title[192];
 #ifdef RF_BENCH_LARGE
     /* All sorts newest first, then ascending ID within each date. */
-    int episode=LARGE_ACTIVE-4*(i/4+1)+i%4+1;
-    snprintf(id,sizeof id,"%064x",1000u+(unsigned)episode);
+    int episode=queue ? 2*i+1 : LARGE_ACTIVE-4*(i/4+1)+i%4+1;
+    snprintf(id,sizeof id,"%064x",LARGE_EP_BASE+(unsigned)episode);
     snprintf(title,sizeof title,"Synthetic episode %04d: Test broadcast%s",episode,episode%5 ? "" : LARGE_EP_SUFFIX);
 #else
     snprintf(id,sizeof id,"%064x",1001u+(unsigned)i);
@@ -41,6 +37,22 @@ static BenchViewport deep_episodes(const App *app)
   }
   return v;
 }
+
+#ifdef RF_BENCH_LARGE
+static BenchViewport deep_queue(const App *app)
+{
+  return deep_episode_list(app,"up-next",LARGE_QUEUE);
+}
+static BenchViewport deep_all(const App *app)
+{
+  return deep_episode_list(app,"all",LARGE_ACTIVE);
+}
+#else
+static BenchViewport deep_episodes(const App *app)
+{
+  return deep_episode_list(app,"up-next",BENCH_EPISODES);
+}
+#endif
 
 static BenchViewport deep_playlist(const App *app)
 {
@@ -125,8 +137,14 @@ static BenchViewport deep_chat(const App *app)
       v.missing=1;
       continue;
     }
-    char id[32], marker[24];
-    snprintf(id,sizeof id,"bench-message-%03d",i+1);
+    char id[64], marker[24];
+#ifdef RF_BENCH_LARGE
+    int agent=i%BENCH_PARTICIPANTS;
+    if (agent==1) snprintf(id,sizeof id,BENCH_CHILD "/bench-message-%03d",i+1);
+    else if (agent) snprintf(id,sizeof id,"worker-%03d/bench-message-%03d",agent,i+1);
+    else
+#endif
+      snprintf(id,sizeof id,"bench-message-%03d",i+1);
     snprintf(marker,sizeof marker,"Station %03d:",i+1);
     v.wrong |= i==BENCH_MESSAGES-1 ? strcmp(entry->id,BENCH_MESSAGE)!=0 || strcmp(body,BENCH_HEADING)!=0 :
       strcmp(entry->id,id)!=0 || strncmp(body,marker,strlen(marker))!=0;
@@ -189,6 +207,9 @@ typedef struct {
 } BenchDeepLeg;
 
 enum {
+#ifdef RF_BENCH_LARGE
+  DEEP_QUEUE_OUT, DEEP_QUEUE_BACK,
+#endif
   DEEP_POD_OUT, DEEP_POD_BACK, DEEP_VIDEO_OUT, DEEP_VIDEO_BACK,
   DEEP_CHAT_OLDER, DEEP_CHAT_NEWER, DEEP_CHAT_REVERSE,
   DEEP_GOALS_OUT, DEEP_GOALS_BACK,
@@ -197,7 +218,12 @@ enum {
 };
 #define DEEP_MD (DEEP_TABLE|DEEP_CODE)
 static const BenchDeepLeg deep_legs[]={
+#ifdef RF_BENCH_LARGE
+  [DEEP_QUEUE_OUT]={deep_queue,151,2,0}, [DEEP_QUEUE_BACK]={deep_queue,-1,2,0},
+  [DEEP_POD_OUT]={deep_all,151,2,0}, [DEEP_POD_BACK]={deep_all,-1,2,0},
+#else
   [DEEP_POD_OUT]={deep_episodes,151,2,0}, [DEEP_POD_BACK]={deep_episodes,-1,2,0},
+#endif
   [DEEP_VIDEO_OUT]={deep_playlist,81,3,0}, [DEEP_VIDEO_BACK]={deep_playlist,-1,3,0},
   [DEEP_CHAT_OLDER]={deep_chat,87-BENCH_MESSAGES,3,0}, [DEEP_CHAT_NEWER]={deep_chat,BENCH_MESSAGES-33,3,0},
   [DEEP_CHAT_REVERSE]={deep_chat,83-BENCH_MESSAGES,3,0},

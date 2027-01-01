@@ -80,7 +80,7 @@ static int bench_youtube_seed(App *app)
 static int bench_rec_seed(App *app)
 {
 #ifdef RF_BENCH_LARGE
-  return bench_large_podcasts(app->store.db) && bench_youtube_seed(app) && bench_large_check(app->store.db);
+  return bench_large_podcasts(app->store.db) && bench_youtube_seed(app);
 #else
   char *sql=sqlite3_mprintf(
     "BEGIN;INSERT OR REPLACE INTO rec_pod_state VALUES(0,'configured',1);"
@@ -116,7 +116,7 @@ static int bench_podcasts(App *app)
   return bench_rec_route(p,REC_SOURCES,LINK_REC_PODCASTS) && p->rec.podcast && p->rec.n &&
     !strcmp(p->rec.rows[0].id,"up-next") &&
 #ifdef RF_BENCH_LARGE
-    p->count==40+(int)SDL_arraysize(rec_podcast_menu);
+    p->count==96+(int)SDL_arraysize(rec_podcast_menu);
 #else
     p->count>=64;
 #endif

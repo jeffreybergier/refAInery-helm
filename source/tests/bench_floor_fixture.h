@@ -6,12 +6,16 @@
 #define BENCH_MESSAGE "bench-final-report"
 #define BENCH_HEADING "Field report: basalt observatory"
 #define BENCH_TAIL "End of synthetic field report 7Q4"
+#ifdef RF_BENCH_LARGE
+#include "bench_floor_large.h"
+#else
 #ifdef RF_BENCH_REPLAY
 #include "bench_floor_replay.h"
 #else
 enum { BENCH_MESSAGES=160, BENCH_PARTICIPANTS=2 };
 #endif
 enum { BENCH_GOALS=384, BENCH_PI_SESSIONS=384, BENCH_SECTIONS=36 };
+#endif
 
 static int bench_floor_seed(RFStore *store)
 {
@@ -39,6 +43,7 @@ static int bench_floor_seed(RFStore *store)
     "INSERT OR REPLACE INTO noc_transcripts(id,cursor,older,tier) VALUES"
     "('" BENCH_ROOT "','fixture',0,2),('" BENCH_PI "','fixture',0,2);"
     "DELETE FROM reading WHERE module=2 AND thread IN ('" BENCH_ROOT "','" BENCH_PI "');"
+#ifndef RF_BENCH_LARGE
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d-1) "
     "INSERT OR REPLACE INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
     "SELECT 2,'" BENCH_ROOT "',printf('bench-message-%%03d',i),1704067200+i,"
@@ -50,11 +55,14 @@ static int bench_floor_seed(RFStore *store)
     "INSERT OR REPLACE INTO entries(module,thread,id,time,author,body,card) VALUES"
     "(2,'" BENCH_ROOT "','" BENCH_MESSAGE "',1704067500,'Survey agent','','answer'),"
     "(2,'" BENCH_PI "','bench-pi-note',1704067500,'Observer','Station logs verified independently.','answer');"
+#endif
     "COMMIT;", BENCH_GOALS, BENCH_GOALS, BENCH_PI_SESSIONS, 160);
   int ok=sql && sqlite3_exec(store->db,sql,NULL,NULL,NULL)==SQLITE_OK;
   sqlite3_free(sql);
   if (!ok) return 0;
-#ifdef RF_BENCH_REPLAY
+#ifdef RF_BENCH_LARGE
+  if (!bench_floor_large(store)) return 0;
+#elif defined(RF_BENCH_REPLAY)
   if (!bench_floor_replay(store)) return 0;
 #endif
 

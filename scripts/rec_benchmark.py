@@ -108,9 +108,9 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-TRACE_VARIANTS = {'v11': 'large', 'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
+TRACE_VARIANTS = {'v12': 'large', 'v11': 'large', 'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
                   'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
-CURRENT_VERSIONS = {'large': 'v11', 'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
+CURRENT_VERSIONS = {'large': 'v12', 'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
 EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
                       'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
                       'news-all', 'news-unread', 'news-history')
@@ -130,7 +130,7 @@ COVERAGE_CHECKPOINTS = {
     'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
     'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
 }
-COVERAGE_COUNTS = {'v11': 55, 'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+COVERAGE_COUNTS = {'v12': 61, 'v11': 55, 'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
 
 # Current acceptance contracts, not a list of every C action. Historical v2
 # also used shorter journeys, so never infer current coverage from its header.
@@ -155,6 +155,15 @@ CURRENT_JOURNEYS['v10'] = CURRENT_JOURNEYS['v3']
 CURRENT_JOURNEYS['v11'] = (
     (('up-next', 'slide'), ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag'), *CURRENT_JOURNEYS['v3'][0]),
     CURRENT_JOURNEYS['v3'][1])
+
+
+CURRENT_JOURNEYS['v12'] = (
+    (('up-next', 'slide'), ('stress-queue-out', 'deep'), ('stress-queue-back', 'deep'),
+     ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag'), ('stress-episodes-out', 'deep'),
+     ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'), ('stress-markdown-end', 'deep'),
+     ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'), ('floor-agents', 'tap'),
+     ('floor-select-participant', 'slide'), ('floor-worker-scroll', 'drag'), ('stress-goals-back', 'deep'),
+     ('floor-pi-session', 'slide'), ('floor-pi-scroll', 'drag')), CURRENT_JOURNEYS['v3'][1])
 
 
 def require_action_count(version, actions):
@@ -217,7 +226,9 @@ def summarize(log, expected_variant=None, *, expected_version=None):
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
         fixture = dict(zip(dimensions, map(int, version[1:]), strict=True))
-        if variant == 'large' and (int(size), fixture['playlists'], fixture['videos']) != (16384, 16, 512):
+        if trace_version == 'v12' and (int(size), *fixture.values()) != (32768, 1024, 2144, 26385, 64, 1024):
+            raise ValueError('incomplete large fixture')
+        if trace_version == 'v11' and (int(size), fixture['playlists'], fixture['videos']) != (16384, 16, 512):
             raise ValueError('incomplete large REC fixture')
         if variant == 'replay' and fixture['messages'] != 24933:
             raise ValueError('incomplete FLOOR replay')

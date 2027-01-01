@@ -112,13 +112,17 @@ def current_journey(variant):
         ), 113, (('sync-status', 'tap'), ('sync-done', 'tap')))
     if variant in ('deep', 'large'):
         large = variant == 'large'
-        prefix = (('up-next', 'slide'), ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag')) if large else ()
-        trace = make_journey('v11' if large else 'v3', (*prefix,
+        prefix = (('up-next', 'slide'), ('stress-queue-out', 'deep'), ('stress-queue-back', 'deep'),
+                  ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag')) if large else ()
+        agents = (('floor-agents', 'tap'), ('floor-select-participant', 'slide'),
+                  ('floor-worker-scroll', 'drag')) if large else ()
+        pi = (('floor-pi-session', 'slide'), ('floor-pi-scroll', 'drag')) if large else ()
+        trace = make_journey('v12' if large else 'v3', (*prefix,
             ('stress-episodes-out', 'deep'), ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'),
             ('stress-markdown-end', 'deep'), ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'),
-            ('stress-goals-back', 'deep'),
-        ), 55 if large else 53, (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide')))
-        return trace.replace('6144 125', '16384 125').replace(' 32 96\n', ' 16 512\n') if large else trace
+            *agents, ('stress-goals-back', 'deep'), *pi,
+        ), 61 if large else 53, (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide')))
+        return trace.replace('6144 125 v12 384 769 160 32 96', '32768 125 v12 1024 2144 26385 64 1024')
     extras = (*((n, 'tap') for n in COVERAGE), ('podcast-scroll-to-shows', 'drag'),
               *((n, 'tap') for n in PHOTO_STEPS), ('mail-thread-next', 'tap'))
     themes = (('home-use-cleanroom', 'tap'), ('home-use-after-hours', 'tap'))
@@ -266,9 +270,12 @@ class TestBenchmark(unittest.TestCase):
     def test_large_requires_large_fixture_not_a_relabelled_deep_run(self):
         trace = current_journey('large')
         self.assertEqual(bench.summarize(trace, 'large')['variant'], 'large')
-        for small in (trace.replace('16384 125', '6144 125'), trace.replace(' 16 512', ' 32 96')):
-            with self.assertRaisesRegex(ValueError, 'large REC'):
-                bench.summarize(small, 'large')
+        for old, new in [('32768 125', '6144 125'), (' 64 1024', ' 32 96'), ('1024 2144 26385', '384 769 160')]:
+            with self.assertRaisesRegex(ValueError, 'large fixture'):
+                bench.summarize(trace.replace(old, new), 'large')
+        for action in ('stress-queue-out', 'floor-worker-scroll', 'floor-pi-scroll'):
+            with self.assertRaisesRegex(ValueError, 'checkpoints'):
+                bench.check_current_journey(bench.summarize(trace.replace(action, 'other-route'), 'large'))
 
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)

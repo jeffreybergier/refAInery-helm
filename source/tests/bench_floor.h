@@ -51,6 +51,28 @@ static int bench_chat(App *app)
 #endif
 }
 
+#ifdef RF_BENCH_LARGE
+static int bench_large_transcript(App *app, int worker)
+{
+  const Pane *p=app->pane;
+  if (p->module!=RF_FLOOR || p->screen!=DETAIL || !p->session_detail || p->session_managed!=worker ||
+      strcmp(p->thread,worker ? BENCH_CHILD : BENCH_PI) || p->count!=(worker ? LARGE_ROUNDS : LARGE_PI_ROWS)) return 0;
+  RFRange rows=rf_rows_span(RF_ROWS_ENTRIES,(size_t)p->count,
+    rf_list_range(&p->lv,area_height(app),row_height(app),total_rows(app)));
+  if (!bench_window_contains(rows,p->win_first,p->win_n)) return 0;
+  for (size_t i=rows.first;i<rows.end;i++) {
+    int n=(int)p->count-(int)i;
+    char id[48];
+    if (worker) snprintf(id,sizeof id,"bench-message-%03d",(n-1)*BENCH_PARTICIPANTS+2);
+    else snprintf(id,sizeof id,"pi-note-%04d",n);
+    const RFEntry *e=&p->win_entries[i-(size_t)p->win_first];
+    if (strcmp(e->id,id) || e->doc_state!=RF_DOC_READY) return 0;
+  }
+  return 1;
+}
+static int bench_worker(App *app) { return bench_large_transcript(app,1); }
+static int bench_pi(App *app) { return bench_large_transcript(app,0); }
+#else
 static int bench_pi(App *app)
 {
   const Pane *p=app->pane;
@@ -59,6 +81,8 @@ static int bench_pi(App *app)
     !strcmp(p->win_entries[0].id,"bench-pi-note") &&
     !strcmp(p->win_entries[0].text,"Station logs verified independently.");
 }
+
+#endif
 
 static int bench_agents(App *app)
 {

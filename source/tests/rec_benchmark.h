@@ -79,7 +79,7 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
 #ifdef RF_BENCH_LARGE
-#define BENCH_TRACE_VERSION "v11"
+#define BENCH_TRACE_VERSION "v12"
 #elif defined(RF_BENCH_REPLAY)
 #define BENCH_TRACE_VERSION "v10"
 #else
@@ -98,7 +98,12 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #endif
 enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3, BENCH_PHOTO_BUBBLE=-4,
        BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
-enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000, BENCH_FRAMES=8192 };
+enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000 };
+#ifdef RF_BENCH_LARGE
+enum { BENCH_FRAMES=16384, BENCH_SESSIONS=BENCH_GOALS+BENCH_PI_SESSIONS+BENCH_PARTICIPANTS-1 };
+#else
+enum { BENCH_FRAMES=8192, BENCH_SESSIONS=BENCH_GOALS+BENCH_PI_SESSIONS+1 };
+#endif
 typedef struct {
   const char *name;
   int kind, target;
@@ -126,6 +131,8 @@ static const BenchStep journey_controls[] = {
   {"notes", BENCH_SLIDE, ELEM_ROWS, bench_notes, 0, 0},
   {"back-to-episodes", BENCH_SLIDE, ELEM_BACK, bench_episodes, 0, 0},
 #ifdef RF_BENCH_LARGE
+  STRESS("queue-out", DEEP_QUEUE_OUT, 0)
+  STRESS("queue-back", DEEP_QUEUE_BACK, 0)
   {"queue-back", BENCH_SLIDE, ELEM_BACK, bench_podcasts, 0, 0},
   {"podcast-all-episodes", BENCH_SLIDE, ELEM_ROWS+2, bench_large_all, 0, 0},
   {"scroll-all", BENCH_DRAG, BENCH_SWIPE_UP, bench_large_all, 0, 0},
@@ -174,6 +181,11 @@ static const BenchStep journey[] = {
   STRESS("chat-reverse", DEEP_CHAT_REVERSE, 0)
   {"floor-agents", BENCH_TAP, ELEM_AGENTS, bench_agents, PRESENT_AGENTS, 0},
   {"floor-agents-done", BENCH_TAP, ELEM_MENU_CLOSE, bench_chat, 0, 0},
+#ifdef RF_BENCH_LARGE
+  {"floor-agents-reopen", BENCH_TAP, ELEM_AGENTS, bench_agents, PRESENT_AGENTS, 0},
+  {"floor-select-participant", BENCH_SLIDE, ELEM_AGENT+1, bench_worker, 0, 0},
+  {"floor-worker-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_worker, 0, 0},
+#endif
   {"floor-back-to-goals", BENCH_SLIDE, ELEM_BACK, bench_goals, 0, 0},
   {"floor-goals-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_goals, 0, 0},
   STRESS("goals-out", DEEP_GOALS_OUT, 0)
@@ -181,6 +193,9 @@ static const BenchStep journey[] = {
   {"floor-scope", BENCH_TAP, ELEM_SCOPE, bench_scope, PRESENT_MENU, 0},
   {"floor-pi-sessions", BENCH_TAP, ELEM_SCOPE_OPTION+RF_SCOPE_PI, bench_sessions, 0, 0},
   {"floor-pi-session", BENCH_SLIDE, ELEM_ROWS, bench_pi, 0, 0},
+#ifdef RF_BENCH_LARGE
+  {"floor-pi-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_pi, 0, 0},
+#endif
   {"floor-back-to-sessions", BENCH_SLIDE, ELEM_BACK, bench_sessions, 0, 0},
   {"floor-sessions-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_sessions, 0, 0},
   {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0}
@@ -322,6 +337,9 @@ static int bench_seed(App *app, const char *path)
   RFStore *store=&app->store;
   if (!rf_noc_outbox_init(store) || !bench_rec_seed(app) || !bench_floor_seed(store) ||
       !bench_mess_seed(store) || !bench_bunk_seed(store) || !bench_news_seed(store)) return 0;
+#ifdef RF_BENCH_LARGE
+  if (!bench_large_check(store->db)) return 0;
+#endif
 #ifdef RF_BENCH_EXTRAS
   if (!bench_extras_seed(store) || !bench_photo_seed(app)) return 0;
 #endif
@@ -353,7 +371,7 @@ static void bench_flush(App *app)
   boot("perf: begin %llu %s %d %d %d %d %llu " BENCH_TRACE_VERSION " %d %d %d %d %d\n", (unsigned long long)rec_bench.hz,
        info.name,!!(info.flags & SDL_RENDERER_PRESENTVSYNC),app->width,app->height,
        BENCH_EPISODES,(unsigned long long)rec_bench.clock_ns,BENCH_GOALS,
-       BENCH_GOALS+BENCH_PI_SESSIONS+1,BENCH_MESSAGES,BENCH_PLAYLISTS,BENCH_VIDEOS);
+       BENCH_SESSIONS,BENCH_MESSAGES,BENCH_PLAYLISTS,BENCH_VIDEOS);
   for (unsigned i=0; i<rec_bench.n; ++i) {
     const BenchFrame *f=&rec_bench.frames[i];
     unsigned j=f->action;

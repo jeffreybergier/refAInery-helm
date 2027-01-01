@@ -17,7 +17,7 @@ Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt
 Before publishing `summary.json`, the runner requires the current header and
 complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126),
 extras-player v9 (154), [renderer replay](../tasks/floor-conversation/verification.md) v10 (53),
-or [large REC](#large-rec-workload-v11) v11 (55). Each trace must contain unique declarations, the expected
+or [large REC and FLOOR](#large-rec-and-floor-workload-v12) v12 (61). Each trace must contain unique declarations, the expected
 ordered milestones and final steps, and both working stall controls. All launches
 must have identical ordered action declarations (names, kinds, slide phases, stall
 delays and deep targets). Rejected captures keep their raw logs but get no summary.
@@ -75,19 +75,20 @@ Two **positive controls**, excluded from performance comparisons:
 - `control-scroll`: block the UI thread for 100 ms during the second drag. The trace must include a corresponding gap. Look at **max**, not only p99: a single missed beat can fall beyond p99.
 - `control-back`: block for 220 ms after the Back action starts, longer than the 167 ms slide. The summary must show a delayed response and zero intermediate phases. Compare with `back-to-rec`.
 
-## Large REC workload (v11)
+## Large REC and FLOOR workload (v12)
 
-`HELM_BENCH_LARGE=1` selects a 55-action variant of the deep journey with its own `helmbench-large.sqlite` and `build/ios-bench-large/HELMbench.ipa`. Use this flag alone. Compare v11 against v11; the existing v3 run remains a separate control.
+`HELM_BENCH_LARGE=1` selects a 61-action stress run with its own `helmbench-large.sqlite` and `build/ios-bench-large/HELMbench.ipa`. Use this flag alone. Rebuild before using `--reuse`. Compare v12 against v12; v3 remains a separate control. The previous sparse-queue v11 traces are historical only.
 
 ```sh
 HELM_BENCH_LARGE=1 make -j4 bench-rec
 HELM_BENCH_LARGE=1 bash scripts/bench_kuromame.sh 3
 ```
 
-The workload exaggerates patterns from aggregate cache statistics, not personal content. No input files, account or NOC are required. The seed checks the stored counts before timing.
+No private data, replay file, account or NOC is required. The deep-scroll probes verify visible IDs and content. The run keeps the 10 s action and 220 s sweep limits and both stall controls, with room for 16,384 frame samples for the additional legs.
 
-- **Podcasts:** 16,384 episodes, 14,336 across 40 active shows with uneven sizes, 24 inactive shows, 640 cached notes and a sparse 16-episode Up Next queue. Most unseen rows belong to inactive shows. Open Up Next and notes, then return to Podcasts and open All. The drag, stall control and `stress-episodes-*` legs now exercise **All**, not Up Next. The viewport probe checks newest-first dates with ascending IDs within ties.
-- **YouTube:** 16 populated playlists, 1,141 memberships and 927 unique videos. The first playlist has 512 videos (`videos` in the trace header). Later lists reuse some of them. Both media lists mix short and long multilingual titles. The deep movement targets, reverse legs, stall controls and time limits are unchanged.
+- **Podcasts:** 32,768 episodes across 96 active and 32 inactive shows, 2,048 cached notes and 224 in-progress episodes. Scroll 14,336 Up Next rows (`stress-queue-*`) and 28,672 All rows (`stress-episodes-*`) in both directions. The probes check opposite date orders with ascending IDs within ties.
+- **YouTube:** 64 populated playlists, 4,125 memberships, 3,071 distinct videos and 32 history entries. The first playlist has 1,024 videos (`videos` in the trace); later lists reuse some. Both media lists mix short and long multilingual titles.
+- **FLOOR:** 1,024 managed goals, 1,024 standalone Pi sessions and 96 delegates (2,144 sessions total). The selected goal interleaves 272 rounds from the lead and every worker, then a 40-section Markdown report. HELM merges 26,385 entries from 97 separate transcripts. Deep-scroll that conversation, open the Agents sheet, select and scroll a 272-message worker, then open and scroll a 2,048-message standalone Pi session. These are genuine session rows and documents, not the pre-merged replay.
 
 This measures offline list work, not total device storage, artwork decoding, download activity, sync contention or cold filesystem I/O. The large fixture is intentionally larger than the observed catalogs; it is not a replica of a particular database.
 

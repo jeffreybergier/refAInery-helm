@@ -133,7 +133,7 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
             self.assertFalse((work / 'active').exists())
 
     def test_reuse_accepts_only_the_current_trace_for_each_variant(self):
-        for variant, version in (('standard', 'v2'), ('deep', 'v3'), ('large', 'v11'), ('extras', 'v8'), ('extras-player', 'v9')):
+        for variant, version in (('standard', 'v2'), ('deep', 'v3'), ('large', 'v12'), ('extras', 'v8'), ('extras-player', 'v9')):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as path:
                 result, evidence, trace = self.run_on_minimal_phone(Path(path), variant=variant)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -155,6 +155,14 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
                 self.assertEqual((evidence / 'run-1.log').read_text(), trace)
                 self.assertFalse((evidence / 'summary.json').exists())
                 self.assertEqual((evidence / 'shutdown.txt').read_text(), 'HELMbench not running\n')
+
+    def test_large_rejects_previous_sparse_queue_version(self):
+        with tempfile.TemporaryDirectory() as path:
+            stale = current_journey('large').replace(' v12 ', ' v11 ')
+            result, evidence, _ = self.run_on_minimal_phone(Path(path), variant='large', log=stale)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('expected v12 benchmark, got v11', result.stderr)
+            self.assertFalse((evidence / 'summary.json').exists())
 
     def test_reuse_rejects_incomplete_standard_journeys_and_keeps_raw_evidence(self):
         for log, count in [(CONTROLS_ONLY, 2),

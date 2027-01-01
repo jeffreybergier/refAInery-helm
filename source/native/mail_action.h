@@ -100,7 +100,7 @@ static void mail_attachment(const RFNoc *noc,RFMailJob *job)
   sqlite3_free(path);
   if (r.status==401 || r.status==403) job->error="Attachment access denied";
   else if (r.status==404) job->error="Attachment no longer available";
-  else if (r.status==413 || r.length>4194304) job->error="Attachment exceeds 4 MiB";
+  else if (r.status==413 || r.length>RF_MAIL_TRANSFER) job->error="Attachment exceeds 25 MiB";
   else if (!ok) job->error="Offline · reconnect and retry";
   else if (r.status==200 && (!r.length || r.data)) {
     job->data=(unsigned char *)r.data;

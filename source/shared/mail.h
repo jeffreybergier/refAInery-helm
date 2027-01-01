@@ -55,6 +55,7 @@ typedef struct {
   char token[128], preview[32768];
   char part[321];
   unsigned char *data; /* original bytes for handoff, otherwise RGBA or UTF-8 */
+  unsigned char *original; /* retained until the photo texture is ready */
   size_t length;
   int width,height,external;
   const char *error;

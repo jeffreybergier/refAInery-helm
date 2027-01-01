@@ -4,7 +4,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
 
-static int podcast_jpeg(const unsigned char *bytes,size_t length,size_t limit,
+static int ios_jpeg(const unsigned char *bytes,size_t length,size_t limit,int edge,
                         unsigned char **rgba,int *width,int *height)
 {
   CFDataRef data=CFDataCreateWithBytesNoCopy(NULL,bytes,(CFIndex)length,kCFAllocatorNull);
@@ -12,7 +12,6 @@ static int podcast_jpeg(const unsigned char *bytes,size_t length,size_t limit,
   CGImageSourceRef source=CGImageSourceCreateWithData(data,NULL);
   CFRelease(data);
   if (!source) return 0;
-  int edge=RF_POD_EDGE;
   CFNumberRef size=CFNumberCreate(NULL,kCFNumberIntType,&edge);
   const void *keys[]={kCGImageSourceCreateThumbnailFromImageAlways,kCGImageSourceThumbnailMaxPixelSize};
   const void *values[]={kCFBooleanTrue,size};
@@ -24,7 +23,7 @@ static int podcast_jpeg(const unsigned char *bytes,size_t length,size_t limit,
   CFRelease(source);
   if (!image) return 0;
   size_t w=CGImageGetWidth(image),h=CGImageGetHeight(image);
-  unsigned char *pixels=w && h && w<=RF_POD_EDGE && h<=RF_POD_EDGE && w*h<=limit ? calloc(w*h,4) : NULL;
+  unsigned char *pixels=w && h && w<=(size_t)edge && h<=(size_t)edge && w*h<=limit ? calloc(w*h,4) : NULL;
   CGColorSpaceRef rgb=pixels ? CGColorSpaceCreateDeviceRGB() : NULL;
   CGContextRef ctx=rgb ? CGBitmapContextCreate(pixels,w,h,8,w*4,rgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big) : NULL;
   if (rgb) CGColorSpaceRelease(rgb);

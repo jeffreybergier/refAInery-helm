@@ -255,6 +255,37 @@ test('Mail hands a PDF to the browser, without handing off executable bytes', {t
   },{files});
 });
 
+test('Mail opens a 4032 × 3024 camera JPEG in the shared modal', {timeout:60000}, async()=>{
+  const files=[{id:'camera',name:'camera.jpg'}];
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    const {jpeg}=await d.read(`(() => {
+      const c=document.createElement('canvas'); c.width=4032; c.height=3024;
+      const ctx=c.getContext('2d'); ctx.fillStyle='#888888'; ctx.fillRect(0,0,c.width,c.height);
+      return {jpeg:c.toDataURL('image/jpeg').split(',')[1]};
+    })()`);
+    files[0].bytes=Buffer.from(jpeg,'base64');
+    await openMailboxes(d); await d.click('Inbox'); await d.click('Test letter');
+    await d.click('camera.jpg'); await d.label('Fit');
+    assert.ok(await d.count([136,136,136],{x:120,y:270,w:60,h:60})>100);
+    await d.click('Done'); await d.label('camera.jpg');
+    assert.deepEqual(f.events.filter(e=>e.action==='attachment').map(e=>e.q.part),['camera']);
+  },{files});
+});
+
+test('Mail downloads a large text attachment once at the transfer ceiling', {timeout:60000}, async()=>{
+  const size=25*1024*1024, files=[{id:'big',name:'long.txt',bytes:Buffer.alloc(size,120)}];
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await openMailboxes(d); await d.click('Inbox'); await d.click('Test letter');
+    const downloads=()=>d.read(`({items:JSON.parse(document.documentElement.dataset.downloads || '[]')})`);
+    await d.click('long.txt');
+    await d.wait(async s=>(await downloads()).items.length || s.labels.some(l=>l.text.startsWith('Download ·')), 'file ready');
+    if (!(await downloads()).items.length) await d.click('long.txt');
+    await d.wait(async ()=>(await downloads()).items.length,'browser handoff');
+    assert.deepEqual((await downloads()).items,[{name:'long.txt',size,allX:true}]);
+    assert.deepEqual(f.events.filter(e=>e.action==='attachment').map(e=>e.q.part),['big']);
+  },{files});
+});
+
 test('Mail previews request only the selected part and return to the reader', {timeout:60000}, async()=>{
   const files=[{id:'1/2',name:'config',bytes:Buffer.from('<script>literal</script>')},
     {id:'3',name:'picture',bytes:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC','base64')}];

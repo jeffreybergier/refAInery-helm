@@ -1,4 +1,5 @@
 #include "noc_media.h"
+#include "../deps/stb/stb_image_write.h"
 #include "file_handoff.h"
 #include "file_stage.h"
 #include "noc_media_path.h"
@@ -75,6 +76,42 @@ static const char *preview(const unsigned char *data,size_t n,unsigned char **ou
   return external ? "external" : error;
 }
 
+typedef struct { unsigned char *cursor,*end; } CameraBuffer;
+
+static void append_jpeg(void *ctx,void *src,int n)
+{
+  CameraBuffer *buf=ctx;
+  assert(n>=0 && n<=buf->end-buf->cursor);
+  memcpy(buf->cursor,src,(size_t)n);
+  buf->cursor+=n;
+}
+
+static void check_camera(void)
+{
+  size_t limit=5u*1024*1024;
+  unsigned char *rgb=calloc(4032*3024,3),*jpeg=malloc(limit+1),*out;
+  assert(rgb && jpeg);
+  CameraBuffer buf={jpeg,jpeg+limit};
+  int w,h,external;
+  /* A highly compressible grayscale photo would exceed the portable decoder's
+   * working memory. The next normal photo must still preview. */
+  assert(stbi_write_jpg_to_func(append_jpeg,&buf,6000,5000,1,rgb,85));
+  assert(!rf_attachment_decode(jpeg,(size_t)(buf.cursor-jpeg),&out,&w,&h,&external) && external && !out);
+  buf.cursor=jpeg;
+  assert(stbi_write_jpg_to_func(append_jpeg,&buf,4032,3024,3,rgb,85));
+  unsigned char *end=buf.cursor;
+  free(rgb);
+  assert(!preview(jpeg,(size_t)(end-jpeg),&out,&w,&h) && w==2048 && h==1536);
+  free(out);
+  /* JPEG permits repeated FF fill bytes before the end marker. */
+  memset(end-1,255,(size_t)(jpeg+limit-end));
+  jpeg[limit-1]=217;
+  assert(!preview(jpeg,limit,&out,&w,&h) && out); free(out);
+  jpeg[limit-1]=255; jpeg[limit]=217;
+  assert(!rf_attachment_decode(jpeg,limit+1,&out,&w,&h,&external) && external && !out);
+  free(jpeg);
+}
+
 static void check_attachment(void)
 {
   int w,h;
@@ -90,11 +127,16 @@ static void check_attachment(void)
   assert(preview((const unsigned char *)"x\0y",3,&out,&w,&h) && !out);
   assert(preview((const unsigned char *)"\xc0\xaf",2,&out,&w,&h) && !out);
   assert(!preview(png,sizeof png,&out,&w,&h) && w==4 && h==4); free(out);
-  size_t cap=4194304;
+  size_t cap=512*1024;
   unsigned char *large=malloc(cap+1); memset(large,'z',cap+1);
   int external;
   assert(!preview(large,cap,&out,&w,&h) && strlen((char *)out)==cap); free(out);
+  assert(!rf_attachment_decode(large,cap+1,&out,&w,&h,&external) && external && !out); free(large);
+  cap=25*1024*1024;
+  large=calloc(cap+1,1);
+  assert(!rf_attachment_decode(large,cap,&out,&w,&h,&external) && external && !out);
   assert(rf_attachment_decode(large,cap+1,&out,&w,&h,&external) && !external && !out); free(large);
+  check_camera();
 }
 
 int main(void)

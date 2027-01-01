@@ -245,7 +245,8 @@ void rf_mail_parts(RFStore *db,const RFMailQuery *q,RFMailDocument *d)
       const cJSON *size=get(part,"size");
       p->size=cJSON_IsNumber(size) && size->valuedouble>=0 && size->valuedouble<=9007199254740991. ?
         (int64_t)size->valuedouble : -1;
-      p->oversized=cJSON_IsTrue(get(part,"tooLarge")) || p->size>4194304;
+      /* Cached manifests may carry the old 4 MiB tooLarge flag. */
+      p->oversized=p->size>=0 ? p->size>RF_MAIL_TRANSFER : cJSON_IsTrue(get(part,"tooLarge"));
       d->part_count++;
     }
     d->parts_known=d->part_count==n;

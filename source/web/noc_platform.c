@@ -121,7 +121,8 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   if ((json && !kind) || strncmp(path, "/api/", 5) || strpbrk(path, "\r\n #\\") ||
       emscripten_is_main_runtime_thread()) return 0;
 
-  size_t limit = !strncmp(path, "/api/bunk/sync?", 15) ? 1048576u : RF_BODY_MAX;
+  size_t limit = rf_mail_download_path(path) ? RF_MAIL_TRANSFER :
+    !strncmp(path, "/api/bunk/sync?", 15) ? 1048576u : RF_BODY_MAX;
   char *body = malloc(limit + 1);
   if (!body) return 0;
   /* The pthread waits here, never the render thread. The JS callback copies
@@ -134,8 +135,10 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   response->status = result[1];
   observe_status(response->status);
   response->length = result[2];
-  response->data = body;
   body[response->length] = '\0';
+  /* Return unused staging space before decoding on the fixed WASM heap. */
+  char *small = limit == RF_MAIL_TRANSFER ? realloc(body, response->length + 1) : NULL;
+  response->data = small ? small : body;
   return (int)result[3];
 }
 

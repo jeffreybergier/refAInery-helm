@@ -587,6 +587,7 @@ static int work(void *opaque)
           unsigned char *bytes=job->data;
           job->error=rf_attachment_decode(bytes,job->length,&job->data,&job->width,&job->height,&job->external);
           if (job->external) job->data=bytes;
+          else if (job->width) job->original=bytes;
           else free(bytes);
         }
         if (w->mail_job->ok && w->mail_job->op<=MAIL_ARCHIVE) SDL_AtomicIncRef(&w->mail_revision);
@@ -1082,7 +1083,10 @@ void rf_noc_worker_close(RFNocWorker *w)
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);
   rf_statistics_clear(&w->report.stats);
-  if (w->mail_job) free(w->mail_job->data);
+  if (w->mail_job) {
+    free(w->mail_job->original);
+    free(w->mail_job->data);
+  }
   free(w->mail_job);
   free(w);
 }

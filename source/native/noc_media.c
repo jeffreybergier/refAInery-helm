@@ -1,5 +1,7 @@
 #include "noc_media.h"
 
+#include "mail_limits.h"
+#include "mail_decode_budget.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include "../deps/stb/stb_image.h"
 #define STBI_WRITE_NO_STDIO
@@ -19,7 +21,9 @@ static void thumbnail(unsigned char *rgba, int *width, int *height, int edge)
   for (int y=0;y<th;y++) for (int x=0;x<tw;x++) {
     uint64_t sum[4]={0};
     int n=0;
-    for (int j=y*h/th;j<(y+1)*h/th;j++) for (int i=x*w/tw;i<(x+1)*w/tw;i++) {
+    int y0=(int)((int64_t)y*h/th),y1=(int)((int64_t)(y+1)*h/th);
+    int x0=(int)((int64_t)x*w/tw),x1=(int)((int64_t)(x+1)*w/tw);
+    for (int j=y0;j<y1;j++) for (int i=x0;i<x1;i++) {
       const unsigned char *pixel=rgba+4*(j*w+i);
       for (int c=0;c<3;c++) sum[c]+=pixel[c]*pixel[3];
       sum[3]+=pixel[3];
@@ -113,7 +117,7 @@ int rf_podcast_decode(const unsigned char *bytes,size_t length,size_t max_pixels
 #ifdef RF_IOS_JPEG
   if (bytes && length>=2 && bytes[0]==0xff && bytes[1]==0xd8) {
     size_t pixels=rf_media_pixels(bytes,length);
-    if (pixels && pixels<=max_pixels && podcast_jpeg(bytes,length,max_pixels,rgba,width,height)) return 1;
+    if (pixels && pixels<=max_pixels && ios_jpeg(bytes,length,max_pixels,RF_POD_EDGE,rgba,width,height)) return 1;
   }
 #endif
   if (!rf_media_decode(bytes,length,max_pixels,rgba,width,height)) return 0;

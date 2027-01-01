@@ -1,5 +1,6 @@
 #ifndef RF_NOC_TRANSPORT_H
 #define RF_NOC_TRANSPORT_H
+#include "mail_limits.h"
 
 #include <stddef.h>
 #include <string.h>

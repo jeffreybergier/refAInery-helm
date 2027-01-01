@@ -52,6 +52,11 @@ RFFileResult rf_file_present(struct SDL_Window *window,const char *name,const un
                              int x,int y,int width,int height,int confirmed)
 {
   (void)window; (void)x; (void)y;
+  if (n==4) {
+    assert(!confirmed && !memcmp(bytes,"\xff\xd8\xff\xd9",4));
+    handed++;
+    return RF_FILE_STARTED;
+  }
   assert(width>0 && height>0 && !strcmp(name,"log.pdf"));
   assert(n==8 && !memcmp(bytes,"%PDF-1.4",n));
   assert(confirmed==handed++);
@@ -1154,6 +1159,14 @@ int main(int argc,char **argv)
   activate_control(a,ELEM_CLOSE_TEXT);
   activate_control(a,action);
   assert(opening);
+  /* Force a texture refusal with zero height. Only original bytes may escape. */
+  opening->data=calloc(4,4); opening->width=2;
+  opening->original=(unsigned char *)strdup("\xff\xd8\xff\xd9"); opening->length=4;
+  mail_finished(a,opening);
+  assert(handed==3 && !pane_layer(p) && !opening->data);
+  free(opening->original); free(opening); opening=NULL;
+  activate_control(a,action);
+  assert(opening);
   opening->data=calloc(4,4); opening->width=opening->height=2;
   mail_finished(a,opening); free(opening->data); free(opening); opening=NULL;
   assert(pane_layer(p)==PRESENT_PHOTO && p->mail.image);
@@ -1164,7 +1177,7 @@ int main(int argc,char **argv)
   activate_control(a,ELEM_MAIL_PREV);
   opening->external=1; opening->length=4;
   opening->data=(unsigned char *)strdup("late"); mail_finished(a,opening);
-  assert(handed==2);
+  assert(handed==3);
   assert(!pane_layer(p)); free(opening->data); free(opening); opening=NULL;
   activate_control(a,ELEM_MAIL_NEXT);
   activate_control(a,ELEM_MAIL_PREV);

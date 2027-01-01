@@ -181,7 +181,12 @@ static void mail_part_finished(App *app,Pane *p,RFMailJob *job)
         SDL_TEXTUREACCESS_STATIC,job->width,job->height);
       if (!image || SDL_UpdateTexture(image,NULL,job->data,4*job->width) ||
           SDL_SetTextureBlendMode(image,SDL_BLENDMODE_BLEND)) {
-        destroy_texture(image); part->status="Unable to display image"; return;
+        destroy_texture(image);
+        free(job->data); job->data=NULL;
+        if (job->original && !app->background && !app_layer(app))
+          mail_handoff(app,p,i,&job->original,job->length,0);
+        else part->status="Unable to display image";
+        return;
       }
       strcpy(m->filename,part->name);
       p->zoom=(RFPhotoZoom){0};

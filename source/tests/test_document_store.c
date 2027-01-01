@@ -187,14 +187,16 @@ int main(void)
   sqlite3_finalize(s);
 
   head="{\"messages\":[{\"mailbox\":\"f\",\"id\":\"e\",\"document\":" FIRST "},"
-       "{\"mailbox\":\"other\",\"id\":\"e\",\"attachments\":[{\"id\":\"p/1\",\"name\":\"log\",\"size\":5}],"
+       "{\"mailbox\":\"other\",\"id\":\"e\",\"attachments\":[{\"id\":\"p/1\",\"name\":\"log\",\"size\":26214400,\"tooLarge\":true},"
+       "{\"id\":\"p/2\",\"name\":\"over\",\"size\":26214401}],"
        "\"document\":{\"profile\":\"rf-md-1\",\"state\":\"attachment-only\"}}]}";
   RFMailQuery thread={.kind=MAIL_READ,.account="a",.folder="f",.key="group",.thread=1};
   assert(rf_noc_mail(&n,&db,&thread)==2);
   RFMailJob job={.op=MAIL_ATTACHMENT,.target={.account="a",.folder="other",.key="e"},.part="p/1"};
   RFMailDocument d={0};
   rf_mail_parts(&db,&job.target,&d);
-  assert(d.parts_known && d.part_count==1 && !strcmp(d.parts[0].id,"p/1") && !strcmp(d.parts[0].name,"log"));
+  assert(d.parts_known && d.part_count==2 && !d.parts[0].oversized && d.parts[1].oversized);
+  assert(!strcmp(d.parts[0].id,"p/1") && !strcmp(d.parts[0].name,"log"));
   free(d.parts);
   rf_noc_mail_action(&n,&db,&job);
   assert(job.length==5 && !memcmp(job.data,"Hello",5)); free(job.data); job.data=NULL;

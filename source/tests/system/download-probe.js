@@ -14,7 +14,9 @@
     const blob=blobs.get(this.href);
     if (!blob) return click.call(this);
     blob.arrayBuffer().then(buffer=>{
-      downloads.push({name:this.download,bytes:[...new Uint8Array(buffer)]});
+      const bytes=new Uint8Array(buffer);
+      downloads.push(bytes.length>1024 ? {name:this.download,size:bytes.length,allX:bytes.every(b=>b===120)} :
+        {name:this.download,bytes:[...bytes]});
       document.documentElement.dataset.downloads=JSON.stringify(downloads);
     });
   };

@@ -122,7 +122,8 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   }
   SET_ENDPOINT(!strcmp(path,"/api/mess/send-image") ? RF_IMAGE_TIMEOUT_MS : RF_REQUEST_TIMEOUT_MS);
   SET(CURLOPT_WRITEFUNCTION, receive);
-  RFDownload download={response,!strncmp(path,"/api/bunk/sync?",15) ||
+  RFDownload download={response,rf_mail_download_path(path) ? RF_MAIL_TRANSFER :
+    !strncmp(path,"/api/bunk/sync?",15) ||
     (strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?"))
     ? 1048576u : RF_BODY_MAX};
   SET(CURLOPT_WRITEDATA, &download);

@@ -4365,6 +4365,7 @@ static int advance(App *app, int snapshot_chat)
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
     if (report->mail_job) {
       mail_finished(app,report->mail_job);
+      free(report->mail_job->original);
       free(report->mail_job->data);
       free(report->mail_job);
       report->mail_job=NULL;

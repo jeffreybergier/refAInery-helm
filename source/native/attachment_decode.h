@@ -56,18 +56,40 @@ static int attachment_text(const unsigned char *s,size_t n,unsigned char *dest)
 const char *rf_attachment_decode(const unsigned char *s,size_t n,unsigned char **out,int *w,int *h,int *external)
 {
   *out=NULL; *w=*h=*external=0;
-  if (n>4194304) return "Attachment exceeds 4 MiB";
+  if (n>RF_MAIL_TRANSFER) return "Attachment exceeds 25 MiB";
   int png=n>=8 && !memcmp(s,"\x89PNG\r\n\032\n",8);
   int jpeg=n>=2 && s[0]==255 && s[1]==216;
   if (png || jpeg) {
     /* stb accepts some truncated streams. Require a complete end marker. */
-    size_t pixels=rf_media_pixels(s,n);
-    if (pixels>RF_DECODE_BYTES/4) return "Image exceeds pixel limit";
     if ((png && (n<12 || memcmp(s+n-12,"\0\0\0\0IEND\xae\x42\x60\x82",12))) ||
-        (jpeg && (s[n-2]!=255 || s[n-1]!=217)) ||
-        !rf_media_decode(s,n,RF_DECODE_BYTES/4,out,w,h)) return "Corrupt image";
+        (jpeg && (s[n-2]!=255 || s[n-1]!=217))) return "Corrupt image";
+    if (n>RF_MAIL_IMAGE) { *external=1; return NULL; }
+    int width,height,channels;
+    if (!stbi_info_from_memory(s,(int)n,&width,&height,&channels) || width<=0 || height<=0)
+      return "Corrupt image";
+    /* Charge transient planes too, not just the final RGBA texture. */
+    RFDecodeBudget budget={112u*1024*1024,0};
+    if ((size_t)width>budget.remaining/4/(size_t)height) { *external=1; return NULL; }
+#ifdef RF_IOS_JPEG
+    if (jpeg && (width>RF_MAIL_EDGE || height>RF_MAIL_EDGE) &&
+        ios_jpeg(s,n,RF_MAIL_EDGE*RF_MAIL_EDGE,RF_MAIL_EDGE,out,w,h)) return NULL;
+#endif
+    if (!budget_set(&budget)) { *external=1; return NULL; }
+    int ok=rf_media_decode(s,n,(size_t)width*height,out,w,h);
+    budget_set(NULL);
+    if (!ok) {
+      if (!budget.refused) return "Corrupt image";
+      *external=1;
+      return NULL;
+    }
+    if (*w>RF_MAIL_EDGE || *h>RF_MAIL_EDGE) {
+      thumbnail(*out,w,h,RF_MAIL_EDGE);
+      unsigned char *small=realloc(*out,(size_t)*w * *h * 4);
+      if (small) *out=small;
+    }
     return NULL;
   }
+  if (n>RF_MAIL_TEXT) { *external=1; return NULL; }
   /* At most three UTF-8 bytes per UTF-16 code unit. */
   unsigned char *text=malloc(n+n/2+1);
   if (!text) return "Not enough memory";

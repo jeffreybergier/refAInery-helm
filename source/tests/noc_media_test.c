@@ -17,8 +17,32 @@ static const unsigned char png[] = {
   0x42, 0x60, 0x82,
 };
 
+static void check_attachment(void)
+{
+  int w,h;
+  unsigned char *out;
+  const unsigned char le[]={255,254,'A',0,13,0,10,0,0x3d,0xd8,0,0xde};
+  const unsigned char be[]={254,255,0x30,0x42};
+  const unsigned char html[]="\xef\xbb\xbf<script>\t&";
+  assert(!rf_attachment_decode(le,sizeof le,&out,&w,&h) && !w && !strcmp((char *)out,"A\n😀")); free(out);
+  assert(!rf_attachment_decode(be,sizeof be,&out,&w,&h) && !strcmp((char *)out,"あ")); free(out);
+  assert(!rf_attachment_decode(html,sizeof html-1,&out,&w,&h) && !strcmp((char *)out,"<script>\t&")); free(out);
+  assert(!rf_attachment_decode(NULL,0,&out,&w,&h) && !*out); free(out);
+  assert(rf_attachment_decode(le,sizeof le-2,&out,&w,&h) && !out);
+  assert(rf_attachment_decode((const unsigned char *)"%PDF-1.3",8,&out,&w,&h) && !out);
+  assert(rf_attachment_decode((const unsigned char *)"x\0y",3,&out,&w,&h) && !out);
+  assert(rf_attachment_decode((const unsigned char *)"\xc0\xaf",2,&out,&w,&h) && !out);
+  assert(rf_attachment_decode(png,sizeof png-12,&out,&w,&h) && !out);
+  assert(!rf_attachment_decode(png,sizeof png,&out,&w,&h) && w==4 && h==4); free(out);
+  size_t cap=4194304;
+  unsigned char *large=malloc(cap+1); memset(large,'z',cap+1);
+  assert(!rf_attachment_decode(large,cap,&out,&w,&h) && strlen((char *)out)==cap); free(out);
+  assert(rf_attachment_decode(large,cap+1,&out,&w,&h) && !out); free(large);
+}
+
 int main(void)
 {
+  check_attachment();
   unsigned char *rgba = NULL;
   int w = 0, h = 0;
   assert(rf_media_decode(png, sizeof png, 1024 * 1024, &rgba, &w, &h) == 1);
@@ -44,7 +68,10 @@ int main(void)
     unsigned char *encoded=rf_thumbnail_encode(rgba,w,h,&n);
     assert(encoded && n && n<=RF_THUMB_MAX && w==384 && h==288);
     free(rgba);
-    assert(rf_media_decode(encoded,n,384*384,&rgba,&w,&h));
+    if (alpha) { /* Chat thumbnails also use TGA, not a mail format. */
+      assert(rf_attachment_decode(encoded,n,&rgba,&w,&h) && !rgba);
+      assert(rf_media_decode(encoded,n,384*384,&rgba,&w,&h));
+    } else assert(!rf_attachment_decode(encoded,n,&rgba,&w,&h));
     assert(w==384 && h==288 && abs(rgba[0]-125)<=2 && rgba[3]==(alpha ? 80 : 255));
     free(encoded); free(rgba);
     assert(!rf_thumbnail_encode(png,385,1,&n) && !n);

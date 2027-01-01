@@ -27,6 +27,7 @@ int rf_rec_mark_scope(RFStore *db,const char *scope,const char *op,int seen);
 int rf_rec_reject_read(RFStore *db,const char *op);
 int rf_rec_podcast_order(RFStore *db);
 int rf_rec_cursor_valid(const char *cursor,int continuation);
+void rf_mail_parts(RFStore *,const RFMailQuery *,RFMailDocument *);
 sqlite3_stmt *rf_mail_cached(RFStore *db, const RFMailQuery *q);
 int rf_noc_mail(const RFNoc *noc, RFStore *db, const RFMailQuery *q);
 /* Worker: hydrate thread members by their returned native mailbox/id pairs.

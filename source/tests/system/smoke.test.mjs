@@ -238,6 +238,23 @@ test('Mail groups role icons ahead of ordinary folders, including yearly archive
   });
 });
 
+test('Mail previews request only the selected part and return to the reader', {timeout:60000}, async()=>{
+  const files=[{id:'1/2',name:'config',bytes:Buffer.from('<script>literal</script>')},
+    {id:'3',name:'picture',bytes:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC','base64')}];
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await openMailboxes(d);
+    await d.click('Inbox'); await d.click('Test letter'); await d.label('picture');
+    const requests=()=>f.events.filter(e=>e.action==='attachment').map(e=>e.q);
+    assert.deepEqual(requests(),[]);
+    await d.click('config'); await d.label('<script>literal</script>'); await d.click('Done');
+    await d.click('picture'); await d.label('Fit');
+    assert.ok(await d.count([214,137,62],{x:120,y:270,w:60,h:60})>100);
+    await d.click('Done'); await d.label('config');
+    assert.deepEqual(requests(),files.map(({id})=>({account:'Test & Mail',mailbox:'in+box',id:'a/b',part:id})));
+    assert.ok(!f.events.some(e=>e.action==='flag'));
+  },{files});
+});
+
 test('Mail toolbar targets the open item, confirms trash and keeps the list in sync', {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(800);

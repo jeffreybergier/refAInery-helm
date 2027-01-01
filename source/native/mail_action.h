@@ -87,9 +87,34 @@ static int mail_preview(RFMailJob *job,const cJSON *doc)
   return valid;
 }
 
+static void mail_attachment(const RFNoc *noc,RFMailJob *job)
+{
+  const RFMailQuery *q=&job->target;
+  char a[3*RF_ID_SIZE],f[3*RF_ID_SIZE],id[3*RF_ID_SIZE],part[3*sizeof job->part];
+  job->error="Attachment unavailable";
+  if (!*q->account || !*q->folder || !*q->key || !*job->part || !encode(a,sizeof a,q->account) ||
+      !encode(f,sizeof f,q->folder) || !encode(id,sizeof id,q->key) || !encode(part,sizeof part,job->part)) return;
+  char *path=sqlite3_mprintf("/api/mess/mail/attachment?account=%s&mailbox=%s&id=%s&part=%s",a,f,id,part);
+  RFResponse r={0};
+  int ok=path && rf_noc_request(noc,path,NULL,&r);
+  sqlite3_free(path);
+  if (r.status==401 || r.status==403) job->error="Attachment access denied";
+  else if (r.status==404) job->error="Attachment no longer available";
+  else if (r.status==413 || r.length>4194304) job->error="Attachment exceeds 4 MiB";
+  else if (!ok) job->error="Offline · reconnect and retry";
+  else if (r.status==200 && (!r.length || r.data)) {
+    job->data=(unsigned char *)r.data;
+    r.data=NULL;
+    job->length=r.length;
+    job->error=NULL;
+  }
+  rf_noc_response_free(&r);
+}
+
 void rf_noc_mail_action(const RFNoc *noc,RFStore *db,RFMailJob *job)
 {
   job->ok=job->queued=job->expired=0;
+  if (job->op==MAIL_ATTACHMENT) { mail_attachment(noc,job); return; }
   cJSON *root=cJSON_CreateObject();
   char *wire=root && mail_payload(root,job) ? cJSON_PrintUnformatted(root) : NULL;
   cJSON_Delete(root);

@@ -79,20 +79,26 @@ static void chat_image_loading(App *app, SDL_Rect box)
   rf_icon(&app->ui,RF_ICON_HOURGLASS,box.x+box.w/2,box.y+box.h/2,app->theme->dim);
 }
 
-static int chat_image(App *app, const char *room, const char *event, int part, SDL_Rect box)
+static int chat_image_at(App *app, const char *room, const char *event, int part, SDL_Rect box,RFPhotoZoom *zoom)
 {
 #ifdef RF_NOC_CLIENT
   char key[MEDIA_KEY_SIZE];
   if (rf_media_key_of(key, sizeof key, room, event, part)) return 0;
   int i = media_cache_find(app, key);
   if (i < 0) return media_failed(app, key) ? -1 : 0;
-  SDL_Rect dest = chat_fit(box, app->media_w[i], app->media_h[i]);
+  SDL_Rect dest = zoom ? photo_rect(zoom,box,app->media_w[i],app->media_h[i]) :
+    chat_fit(box,app->media_w[i],app->media_h[i]);
   app->media_tick[i] = ++app->media_clock;
   return SDL_RenderCopy(app->renderer, app->media_tex[i], NULL, &dest) == 0;
 #else
-  (void)app; (void)room; (void)event; (void)part; (void)box; (void)chat_fit;
+  (void)app; (void)room; (void)event; (void)part; (void)box; (void)zoom;
   return 0;
 #endif
+}
+
+static int chat_image(App *app,const char *room,const char *event,int part,SDL_Rect box)
+{
+  return chat_image_at(app,room,event,part,box,NULL);
 }
 
 #include "document_view.h"

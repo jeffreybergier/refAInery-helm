@@ -8,6 +8,7 @@
 /* Exercise connected UI updates without starting a network client. */
 static int capture_external(const char *url);
 #define SDL_OpenURL capture_external
+#define rf_noc_worker_mail_action capture_part
 #define rf_noc_worker_mail capture_mail
 #define rf_noc_worker_revision synthetic_worker_revision
 #define rf_noc_worker_start capture_worker_start
@@ -17,6 +18,7 @@ static int capture_external(const char *url);
 #undef rf_noc_worker_start
 #undef rf_noc_worker_revision
 #undef rf_noc_worker_mail
+#undef rf_noc_worker_mail_action
 #undef SDL_OpenURL
 
 #include "startup_cache_test.h"
@@ -42,6 +44,51 @@ int __wrap_rf_text_measure(const char *text,int size,int face)
 {
   ++measures;
   return __real_rf_text_measure(text,size,face);
+}
+
+static RFMailJob *opening;
+int capture_part(RFNocWorker *worker,RFMailJob *job)
+{
+  (void)worker;
+  assert(job->op==MAIL_ATTACHMENT && !opening);
+  opening=job;
+  return 1;
+}
+
+static void check_photo_zoom(App *a)
+{
+  Pane *p=a->pane;
+  int x=pane_x(a,a->leaf);
+  SDL_Rect box={0,NAV_BAR_H,a->width,a->height-NAV_BAR_H};
+  photo_rect(&p->zoom,box,400,400);
+  int w=a->viewport_w,h=a->viewport_h-a->viewport_top;
+  assert(w>0 && h>0);
+  SDL_Event e={.tfinger={.type=SDL_FINGERDOWN,.fingerId=4,.x=(x+a->width*.3)/w,.y=.5}};
+  input(a,NULL,&e);
+  e.tfinger.fingerId=5; e.tfinger.x=(x+a->width*.5)/w; input(a,NULL,&e);
+  e.type=SDL_FINGERMOTION; e.tfinger.x=(x+a->width*.8)/w; input(a,NULL,&e);
+  assert(p->zoom.scale>2 && p->zoom.x>0);
+  e.type=SDL_FINGERUP; input(a,NULL,&e);
+  e.type=SDL_FINGERMOTION; e.tfinger.fingerId=4; e.tfinger.x=(x+a->width*.1)/w; input(a,NULL,&e);
+  e.type=SDL_FINGERUP; input(a,NULL,&e);
+  assert(pane_layer(p)==PRESENT_PHOTO && !p->presentation.dismiss && !a->captured);
+  activate_control(a,ELEM_PHOTO_FIT);
+  assert(p->zoom.scale==1 && !p->zoom.x && !p->zoom.y);
+  a->mouse_y=a->height/2;
+  wheel_at(a,x+a->width/2,0,2);
+  assert(p->zoom.scale>1);
+  route_pointer(a,0,x+a->width/2,a->height/2,1);
+  route_pointer(a,1,x+a->width,a->height/2,1);
+  route_pointer(a,2,x+a->width,a->height/2,1);
+  assert(p->zoom.x>0 && !p->presentation.dismiss);
+  if (p->mail.image) activate_control(a,ELEM_PHOTO_DONE);
+  else {
+    activate_control(a,ELEM_PHOTO_FIT);
+    route_pointer(a,0,x+a->width/2,a->height/2,0);
+    route_pointer(a,1,x+a->width/2,a->height/2+80,0);
+    route_pointer(a,2,x+a->width/2,a->height/2+80,0);
+  }
+  assert(!pane_layer(p) && p->zoom.scale<=1);
 }
 
 static RFMailQuery enqueued;
@@ -966,6 +1013,8 @@ int main(int argc,char **argv)
   assert(!sqlite3_exec(a->store.db,
     "CREATE TABLE mail_pages(k,a,f,old);CREATE TABLE mail_items(page,id,title,subtitle,ref);"
     "CREATE TABLE mail_bodies(ref,body,html);CREATE TABLE mail_thread_members(a,root,pos,f,id);"
+    "CREATE TABLE mail_parts(a,f,id,ref,parts);"
+    "INSERT INTO mail_parts VALUES('a','g','id','','[{\"id\":\"1\",\"name\":\"log\"}]');"
     "INSERT INTO mail_thread_members VALUES('a','id',1,'f','id'),('a','id',2,'g','id');"
     "INSERT INTO documents VALUES(4,'a','id','f',-1,'rf-md-1','',1,'',0,'**One**','[]','Subject',''),"
     "(4,'a','id','g',-1,'rf-md-1','',1,'',0,'**Two**','[]','Re: 日本語','')",NULL,NULL,NULL));
@@ -980,6 +1029,12 @@ int main(int argc,char **argv)
   strcpy(a->outcome_buf,"MAIL CACHED");
   mail_complete(a,0);
   assert(p->mail.query.thread==1 && !mail_writable(a,p) && !p->mail.status);
+  /* A thread may omit metadata when its acquisition deadline expires.
+   * Only the selected native placement gets one follow-up exact read. */
+  assert(p->mail.loading && !enqueued.thread && !strcmp(enqueued.folder,"f") && !strcmp(enqueued.key,"id"));
+  mail_complete(a,0);
+  assert(!p->mail.loading && !p->mail.document.parts_known);
+  assert(!sqlite3_exec(a->store.db,"INSERT INTO mail_parts VALUES('a','f','id','','[]')",NULL,NULL,NULL));
   assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
   view=live_view(a);
   assert(!strcmp(pane_heading(a,&view,caption),"Subject") && !strcmp(caption,"1 of 2"));
@@ -987,6 +1042,43 @@ int main(int argc,char **argv)
   assert(!strcmp(pane_heading(a,&view,caption),"Re: 日本語") && !strcmp(caption,"2 of 2"));
   assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"Two"));
   assert(navigation_url(p,url) && !strcmp(url,"/mess/mail/a/g/id"));
+  assert(p->mail.document.part_count==1 && !opening);
+  int row=p->mail.document.header_rows-2;
+  int action=hit(a,32,list_top(a)+row*MAIL_LINE_HEIGHT+8);
+  assert(action>=ELEM_ROWS);
+  activate_control(a,action);
+  assert(opening && !strcmp(opening->target.folder,"g") && !strcmp(opening->part,"1"));
+  opening->data=(unsigned char *)strdup("<script>**plain**");
+  mail_finished(a,opening); free(opening); opening=NULL;
+  assert(pane_layer(p)==PRESENT_TEXT && !strcmp(p->reader.text,"<script>**plain**"));
+  activate_control(a,ELEM_CLOSE_TEXT);
+  activate_control(a,action);
+  assert(opening);
+  opening->data=malloc(RF_FILE_PAGE+20);
+  memset(opening->data,'z',RF_FILE_PAGE-1);
+  strcpy((char *)opening->data+RF_FILE_PAGE-1,"あ!\n\t**literal**");
+  mail_finished(a,opening); free(opening); opening=NULL;
+  assert(p->reader.pages==2 && strlen(p->reader.text)==RF_FILE_PAGE-1);
+  activate_control(a,ELEM_FILE_NEXT);
+  assert(!strcmp(p->reader.text,"あ!\n\t**literal**"));
+  reader_scroll(&p->reader,320,480,0);
+  assert(!p->reader.doc.targets && !strcmp(p->reader.doc.text,p->reader.text));
+  activate_control(a,ELEM_FILE_PREV);
+  assert(p->reader.page==0);
+  activate_control(a,ELEM_CLOSE_TEXT);
+  activate_control(a,action);
+  assert(opening);
+  opening->data=calloc(4,4); opening->width=opening->height=2;
+  mail_finished(a,opening); free(opening->data); free(opening); opening=NULL;
+  assert(pane_layer(p)==PRESENT_PHOTO && p->mail.image);
+  check_photo_zoom(a);
+  strcpy(p->photo,"chat"); check_photo_zoom(a);
+  activate_control(a,action);
+  assert(opening);
+  activate_control(a,ELEM_MAIL_PREV);
+  opening->data=(unsigned char *)strdup("late"); mail_finished(a,opening);
+  assert(!pane_layer(p)); free(opening->data); free(opening); opening=NULL;
+  activate_control(a,ELEM_MAIL_NEXT);
   activate_control(a,ELEM_MAIL_PREV);
   assert(!strcmp(rf_md_copy(p->mail.document.doc,0),"One"));
   assert(!sqlite3_exec(a->store.db,"DELETE FROM mail_thread_members",NULL,NULL,NULL));

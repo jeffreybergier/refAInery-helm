@@ -20,15 +20,23 @@ typedef struct {
 } RFInbox;
 enum { MAIL_LINE_HEIGHT = 24 };
 typedef struct {
+  char id[321], name[RF_TITLE_SIZE], mime[129];
+  int64_t size;
+  int oversized;
+  const char *status;
+} RFMailPart;
+typedef struct {
   char *text;
   unsigned *lines;
   size_t capacity, meta, body;
   int width,header_rows;
+  RFMailPart *parts;
+  int parts_known,part_count,part_rows;
   RFDocState state;
   char member_folder[RF_ID_SIZE], member_key[RF_ID_SIZE];
   struct RFMarkdown *doc;
 } RFMailDocument;
-typedef enum { MAIL_IDLE, MAIL_SEEN, MAIL_TRASH, MAIL_ARCHIVE, MAIL_DRAFT, MAIL_REVIEW, MAIL_QUEUE } RFMailOp;
+typedef enum { MAIL_IDLE, MAIL_SEEN, MAIL_TRASH, MAIL_ARCHIVE, MAIL_DRAFT, MAIL_REVIEW, MAIL_QUEUE, MAIL_ATTACHMENT } RFMailOp;
 enum { MAIL_TO, MAIL_SUBJECT, MAIL_BODY, MAIL_FIELDS };
 typedef struct {
   int forward;
@@ -42,9 +50,17 @@ typedef struct {
   int seen, ok, queued, expired;
   RFMailDraft draft;
   char token[128], preview[32768];
+  char part[321];
+  unsigned char *data; /* worker response, then decoded RGBA or literal UTF-8 */
+  size_t length;
+  int width,height;
+  const char *error;
 } RFMailJob;
 typedef struct {
   RFMailDocument document;
+  RFMailJob *opening; /* non-owning identity until completion or navigation */
+  struct SDL_Texture *image;
+  char filename[RF_TITLE_SIZE];
   RFMailDraft *draft;
   int field, confirming, local, unread, members;
   RFMailOp pending;

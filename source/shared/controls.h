@@ -339,18 +339,26 @@ static int modal_controls(App *app, RFControls *pass)
         p->photo_draft.allowed ? info : "Photo sending no longer permitted",14,app->theme->dim);
       body_end(app,pass);
     }
-  } else if (p->photo[0]) {
+  } else if (p->photo[0] || p->mail.image) {
     SDL_Rect frame={0,0,app->width,app->height};
     if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);
     else rf_control(pass,(RFControl){.id=ELEM_PHOTO_DONE,.frame=frame,.style=RF_CUSTOM});
-    if (modal_body_begin(app,pass,frame,*p->title ? p->title : "Photo",ELEM_PHOTO_DONE,0,0,NULL) && pass->paint) {
+    const char *title=p->mail.image ? p->mail.filename : *p->title ? p->title : "Photo";
+    if (modal_body_begin(app,pass,frame,title,ELEM_PHOTO_DONE,0,ELEM_PHOTO_FIT,NULL) && pass->paint) {
       int shift=p->presentation.touch.shift;
       frame.y=NAV_BAR_H-shift; frame.h-=NAV_BAR_H+6;
       int loaded=0;
+      if (p->mail.image) {
+        int w=0,h=0;
+        SDL_QueryTexture(p->mail.image,NULL,NULL,&w,&h);
+        SDL_Rect dest=photo_rect(&p->zoom,frame,w,h);
+        loaded=SDL_RenderCopy(app->renderer,p->mail.image,NULL,&dest)==0 ? 1 : -1;
+      } else {
 #ifdef RF_NOC_CLIENT
-      loaded=chat_image(app,p->thread,p->photo,RF_PHOTO_FULL,frame);
+        loaded=chat_image_at(app,p->thread,p->photo,RF_PHOTO_FULL,frame,&p->zoom);
 #endif
-      if (loaded<=0) loaded=chat_image(app,p->thread,p->photo,-1,frame);
+        if (loaded<=0) loaded=chat_image_at(app,p->thread,p->photo,-1,frame,&p->zoom);
+      }
       if (!loaded) chat_image_loading(app,frame);
       else if (loaded<0) rf_label(&app->ui,"Image unavailable",24,app->height/2-shift,260,1,RF_NOTE);
       body_end(app,pass);
@@ -373,6 +381,16 @@ static int modal_controls(App *app, RFControls *pass)
                          busy,p->reader.quote[0] ? ELEM_QUOTE : 0,review || p->reply_open ? p->title : NULL)) {
       if (pass->paint) reader_draw(app,&p->reader,w,h,exposed);
       body_end(app,pass);
+    }
+    if (p->reader.pages>1 && (!pass->paint || h<exposed)) {
+      int page=p->reader.page+1;
+      if (pass->paint) {
+        char label[32]; snprintf(label,sizeof label,"%d / %d",page,p->reader.pages);
+        rf_fill(app->renderer,(SDL_Rect){0,h,w,64},app->theme->plate);
+        rf_center_label(&app->ui,(SDL_Rect){88,h,w-176,64},label,14,app->theme->ink);
+      }
+      rf_header_action(pass,ELEM_FILE_PREV,(SDL_Rect){8,h+10,80,44},"Previous",page==1);
+      rf_header_action(pass,ELEM_FILE_NEXT,(SDL_Rect){w-88,h+10,80,44},"Next",page==p->reader.pages);
     }
     if (pass->paint && review && h<exposed) {
       rf_fill(app->renderer,(SDL_Rect){0,h,w,64},app->theme->plate);

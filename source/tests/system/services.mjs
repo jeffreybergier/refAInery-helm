@@ -13,7 +13,7 @@ export const build = join(root, 'build/wasm-system');
 const archive = '!archive:fixture.test', photos = '!photos:fixture.test';
 const event = (n,text) => ({id:`$entry-${n}`, timestamp: 1700000000000+n, sender:'Reader', text});
 
-export async function services({bunk, floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, rec, autoPacks} = {}) {
+export async function services({bunk, floor, markdown, chatDocument, documentProbe, archiveRows=0, scrollRows=0, sms, mailSync, mailReadOnly, mailUnknown, files, rec, autoPacks} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'helm-system-'));
   const events = [];
   const record = e => events.push({time:Date.now(), ...e});
@@ -103,7 +103,12 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
             {id:'a/b',subject:q.page === '2=' ? 'Older letter' : 'Test letter',date:'2026-12-27',from:[{email:'test@example.org'}],seen:false},
             {id:'seen',subject:'Read letter',from:[{email:'other@example.org'}],seen:true}],nextPage:q.page ? null : '2='}};
           if (action==='read' && q.id==='mismatch') return {result:{id:'other',subject:'Wrong message',document:reading('Not the requested object')}};
+          if (action==='attachment' && q.id==='a/b') {
+            const file=files?.find(item=>item.id===q.part);
+            return file ? {result:{name:file.name,data:file.bytes.toString('base64')}} : {status:404};
+          }
           if (action === 'read' && ['a/b','seen'].includes(q.id)) return {result:{id:q.id,
+            attachments:files?.map(({id,name,bytes})=>({id,name,size:bytes.length,mime:'application/octet-stream'})) ?? [],
             subject:q.id==='seen' ? 'Read letter' : 'Test letter',from:[{email:'test@example.org'}],date:'2026-12-27',
             document:reading(q.id==='seen' ? 'Second body' : markdown ?? ('Hello mail  \n'+'日本語 and English  \n'.repeat(36)+'End of letter'))}};
           return {status:400};

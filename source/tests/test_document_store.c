@@ -59,6 +59,11 @@ static const char *head=HISTORY,*tail="{\"document\":" LAST "}";
 int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *r)
 {
   (void)n;
+  if (strstr(path,"/mail/attachment?")) {
+    assert(!body && !strcmp(path,"/api/mess/mail/attachment?account=a&mailbox=other&id=e&part=p%2F1"));
+    *r=(RFResponse){denied ? 403 : 200,strdup("Hello"),5};
+    return 1;
+  }
   assert(!body && sqlite3_get_autocommit(db.db) && strstr(path,"format=doc-v1"));
   if (strstr(path,"/mail/thread"))
     assert(!strcmp(path,"/api/mess/mail/thread?account=a&id=group&format=doc-v1"));
@@ -182,9 +187,21 @@ int main(void)
   sqlite3_finalize(s);
 
   head="{\"messages\":[{\"mailbox\":\"f\",\"id\":\"e\",\"document\":" FIRST "},"
-       "{\"mailbox\":\"other\",\"id\":\"e\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"attachment-only\"}}]}";
+       "{\"mailbox\":\"other\",\"id\":\"e\",\"attachments\":[{\"id\":\"p/1\",\"name\":\"log\",\"size\":5}],"
+       "\"document\":{\"profile\":\"rf-md-1\",\"state\":\"attachment-only\"}}]}";
   RFMailQuery thread={.kind=MAIL_READ,.account="a",.folder="f",.key="group",.thread=1};
   assert(rf_noc_mail(&n,&db,&thread)==2);
+  RFMailJob job={.op=MAIL_ATTACHMENT,.target={.account="a",.folder="other",.key="e"},.part="p/1"};
+  RFMailDocument d={0};
+  rf_mail_parts(&db,&job.target,&d);
+  assert(d.parts_known && d.part_count==1 && !strcmp(d.parts[0].id,"p/1") && !strcmp(d.parts[0].name,"log"));
+  free(d.parts);
+  rf_noc_mail_action(&n,&db,&job);
+  assert(job.length==5 && !memcmp(job.data,"Hello",5)); free(job.data); job.data=NULL;
+  denied=1;
+  rf_noc_mail_action(&n,&db,&job);
+  assert(!job.data && job.error && strstr(job.error,"denied"));
+  denied=0;
   s=rf_mail_cached(&db,&thread);
   assert(s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,4)==2);
   assert(!strcmp((const char *)sqlite3_column_text(s,1),"**A reply**"));

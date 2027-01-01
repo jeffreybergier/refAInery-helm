@@ -9,6 +9,7 @@ static void mail_document_clear(RFMailDocument *d)
   if (d->doc) rf_markdown_clear(d->doc);
   free(d->doc);
   free(d->lines);
+  free(d->parts);
   *d=(RFMailDocument){0};
 }
 
@@ -18,7 +19,7 @@ static void mail_reflow(Pane *p,int width)
   if (!d->text || d->width==width) return;
   int first=(int)(p->lv.pos/MAIL_LINE_HEIGHT);
   int row=d->header_rows ? first-d->header_rows : -1;
-  unsigned anchor=first>0 && first<d->header_rows && d->lines ? d->lines[first] : 0;
+  unsigned anchor=first>0 && first<d->header_rows-d->part_rows && d->lines ? d->lines[first] : 0;
   size_t len=d->body,offset=0,count=0;
   if (d->doc->width!=width && !rf_md_reflow(d->doc,width,&row)) {
     p->mail.status="Document unavailable"; p->count=1; return;
@@ -47,9 +48,9 @@ static void mail_reflow(Pane *p,int width)
     if (d->text[offset]=='\n') ++offset;
   }
   d->width=width;
-  d->header_rows=(int)count;
+  d->header_rows=(int)count+d->part_rows;
   if (row>=0) p->lv.pos=(double)(row+d->header_rows)*MAIL_LINE_HEIGHT;
-  p->count=(long)count+d->doc->rows;
+  p->count=(long)d->header_rows+d->doc->rows;
 }
 
 static inline void mail_document_open(Pane *p,int width,const char *subject,const char *details,
@@ -101,10 +102,35 @@ static inline void mail_document_open(Pane *p,int width,const char *subject,cons
   if (previous>0) p->lv.pos=fmin(previous,fmax(0,p->count-1)*MAIL_LINE_HEIGHT);
 }
 
+static int mail_part_at(const RFMailDocument *d,int row)
+{
+  int line=row-(d->header_rows-d->part_rows);
+  return line>=0 && line<2*d->part_count ? line/2 : -1;
+}
+
 static void mail_document_draw(App *app,const RFMailDocument *d,int row,int x,int y,int width)
 {
   if (row>=d->header_rows) {
     document_row(app,d->doc,row-d->header_rows,x+20,y,width-40,NULL,NULL);
+    return;
+  }
+  int part_line=row-(d->header_rows-d->part_rows);
+  if (part_line>=0) {
+    int i=mail_part_at(d,row);
+    if (i<0) rf_label(&app->ui,"Attachment list unavailable",x+20,y+2,width-40,1,RF_NOTE_MUTED);
+    else {
+      const RFMailPart *part=d->parts+i;
+      if (!(part_line%2)) {
+        rf_label(&app->ui,part->name,x+20,y+2,width-60,1,RF_ROW_TITLE);
+        if (!part->oversized) rf_label(&app->ui,"›",x+width-32,y+2,20,1,RF_BODY);
+      } else {
+        char info[208],size[48]="";
+        if (part->size>=0) snprintf(size,sizeof size," · %lld B",(long long)part->size);
+        snprintf(info,sizeof info,"%s%s%s",part->oversized ? "Too large · " : "",
+                 *part->mime ? part->mime : "Attachment",size);
+        rf_label(&app->ui,part->status ? part->status : info,x+20,y+2,width-40,1,RF_NOTE_MUTED);
+      }
+    }
     return;
   }
   size_t start=d->lines[row], end=d->lines[row+1];

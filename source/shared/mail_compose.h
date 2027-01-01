@@ -18,6 +18,8 @@ static int mail_save(App *app,Pane *p)
 static void mail_cleanup(RFMailView *m)
 {
   mail_document_clear(&m->document);
+  m->opening=NULL;
+  destroy_texture(m->image); m->image=NULL;
   free(m->inboxes);
   free(m->draft);
 }
@@ -97,11 +99,70 @@ static void mail_submit(App *app,RFMailOp op,int forward)
     op==MAIL_QUEUE ? "Queueing…" : "Updating message…";
 }
 
+static void mail_open_part(App *app,RFMailView *m,int row)
+{
+  int i=mail_part_at(&m->document,row);
+  if (i<0 || m->status || m->draft || m->confirming || m->opening) return;
+  RFMailPart *part=m->document.parts+i;
+  if (part->oversized) return;
+  RFMailJob *job=calloc(1,sizeof *job);
+  if (job) {
+    job->target=mail_placement(m);
+    job->op=MAIL_ATTACHMENT;
+    strcpy(job->part,part->id);
+  }
+  if (!job || !rf_noc_worker_mail_action(app->noc,job)) {
+    free(job);
+    part->status="Busy · tap to retry";
+  } else {
+    m->opening=job;
+    part->status="Loading attachment…";
+  }
+  app->dirty=1;
+}
+
+static void mail_part_finished(App *app,Pane *p,RFMailJob *job)
+{
+  RFMailView *m=&p->mail;
+  if (m->opening!=job) return;
+  m->opening=NULL;
+  RFMailQuery q=mail_placement(m);
+  if (p->workspace!=MAIL_READ || strcmp(job->target.account,q.account) ||
+      strcmp(job->target.folder,q.folder) || strcmp(job->target.key,q.key)) return;
+  for (int i=0;i<m->document.part_count;i++) {
+    RFMailPart *part=m->document.parts+i;
+    if (strcmp(part->id,job->part)) continue;
+    app->dirty=1;
+    part->status=job->error;
+    if (job->error || pane_layer(p) || m->draft || !job->data) return;
+    if (job->width) {
+      SDL_Texture *image=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_ABGR8888,
+        SDL_TEXTUREACCESS_STATIC,job->width,job->height);
+      if (!image || SDL_UpdateTexture(image,NULL,job->data,4*job->width) ||
+          SDL_SetTextureBlendMode(image,SDL_BLENDMODE_BLEND)) {
+        destroy_texture(image); part->status="Unable to display image"; return;
+      }
+      strcpy(m->filename,part->name);
+      p->zoom=(RFPhotoZoom){0};
+      m->image=image;
+    } else {
+      RFReader *r=&p->reader;
+      r->file=job->data; job->data=NULL;
+      int n=(int)strlen((char *)r->file);
+      r->pages=SDL_max(1,(n+RF_FILE_PAGE-1)/RF_FILE_PAGE);
+      strcpy(r->sender,part->name);
+      if (!reader_file_page(r,0)) { reader_close(r); part->status="Unable to display text"; }
+    }
+    return;
+  }
+}
+
 static int mail_activate(App *app,int id)
 {
   Pane *p=app->pane;
   RFMailView *m=&p->mail;
   if (m->pending || (m->loading && id!=ELEM_BACK)) return 1;
+  if (id>=ELEM_ROWS) { mail_open_part(app,m,id-ELEM_ROWS); return 1; }
   // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
   if (id==ELEM_MAIL_THREAD || (m->query.thread && id!=ELEM_BACK)) {
     if (m->draft || m->confirming || !m->local) return 1;
@@ -117,6 +178,7 @@ static int mail_activate(App *app,int id)
         m->query.thread=next;
         rf_list_reset(&p->lv);
         if (!mail_project(app,p,0)) mail_unavailable(p);
+        else mail_member_refresh(app,p);
         app->dirty=1;
       }
     }
@@ -156,6 +218,7 @@ static void mail_finished(App *app,RFMailJob *job)
 {
   Pane *p=&app->panes[app->leaf];
   RFMailView *m=&p->mail;
+  if (job->op==MAIL_ATTACHMENT) { mail_part_finished(app,p,job); return; }
   if (p->workspace!=MAIL_READ || m->pending!=job->op || strcmp(m->query.account,job->target.account) ||
       strcmp(m->query.folder,job->target.folder) || strcmp(m->query.key,job->target.key)) return;
   app->pane=p;

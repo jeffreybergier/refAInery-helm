@@ -15,6 +15,9 @@ unsigned char *rf_thumbnail_encode(const unsigned char *rgba, int w, int h, size
 #ifndef RF_DECODE_BYTES
 #define RF_DECODE_BYTES (4u * 1024 * 1024)
 #endif
+/* NULL on success; caller frees *out. Zero dimensions mean literal UTF-8. */
+const char *rf_attachment_decode(const unsigned char *bytes,size_t n,
+                                 unsigned char **out,int *width,int *height);
 size_t rf_media_pixels(const unsigned char *bytes, size_t length);
 
 /* Decode artwork on a worker. Only the render loop wraps the result in a

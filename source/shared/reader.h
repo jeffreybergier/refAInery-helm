@@ -7,6 +7,8 @@ typedef struct {
   char *text; /* sqlite snapshot, also the presentation lifetime token */
   RFMarkdown doc;
   int scroll,pending_scroll;
+  unsigned char *file;
+  int page,pages;
   RFDocState state;
   RFStoreVersion version; /* Committed authority for a FLOOR reader. */
   char pending_operation[RF_OPERATION_SIZE];
@@ -30,9 +32,30 @@ static const char *document_state(RFDocState state)
 
 static void reader_close(RFReader *r)
 {
+  free(r->file);
   sqlite3_free(r->text);
   rf_markdown_clear(&r->doc);
   *r=(RFReader){0};
+}
+
+/* Bound layout even for a file containing millions of short lines. Each
+ * page uses the reader's literal (not authored Markdown) projection. */
+enum { RF_FILE_PAGE=16384 };
+static int reader_file_page(RFReader *r,int page)
+{
+  if (!r->file || page<0 || page>=r->pages) return 0;
+  int start=page*RF_FILE_PAGE,end=start+RF_FILE_PAGE;
+  while ((r->file[start]&192)==128) --start;
+  if (page+1==r->pages) end=start+(int)strlen((char *)r->file+start);
+  else while ((r->file[end]&192)==128) --end;
+  char *text=end>start ? sqlite3_mprintf("%.*s",end-start,r->file+start) : sqlite3_mprintf("Empty file");
+  if (!text) return 0;
+  sqlite3_free(r->text);
+  rf_markdown_clear(&r->doc);
+  r->text=text;
+  r->page=page;
+  r->scroll=r->pending_scroll=0;
+  return 1;
 }
 
 static size_t text_run(const char *s,size_t len,int limit,int *width);

@@ -90,6 +90,8 @@ extern int rf_web_media_namespace(char *,size_t);
 #endif
 #endif
 #include "reader.h"
+static SDL_Rect chat_fit(SDL_Rect box,int w,int h);
+#include "photo_zoom.h"
 #include "mail.h"
 #include "markdown.h"
 #include "rec_store.h"
@@ -274,6 +276,7 @@ typedef struct {
   RFReader reader;
   RFDestination floor_destination;
   char floor_id[RF_OPERATION_SIZE];
+  RFPhotoZoom zoom;
   char photo[RF_ID_SIZE], selection_root[RF_ID_SIZE];
 #ifdef RF_NOC_CLIENT
   int64_t photo_source;
@@ -609,6 +612,12 @@ static void release_textures(App *app)
 #ifdef RF_HELM_MEDIA
   media_forget_art(app);
 #endif
+  for (int i=0;i<=app->leaf;i++) {
+    Pane *p=&app->panes[i];
+    if (!p->mail.image) continue;
+    destroy_texture(p->mail.image); p->mail.image=NULL;
+    p->zoom=(RFPhotoZoom){0};
+  }
   destroy_texture(app->draft_texture);
   app->draft_texture=NULL; app->draft_texture_key=0;
   rf_factory_clear(&app->factory);
@@ -1161,6 +1170,7 @@ static SDL_Rect queue_box(const App *app)
   int h = app->editor_fraction > 0 ? (int)fmax(35, field.h / 2) : 35;
   return (SDL_Rect){field.x+field.w+SEND_GAP,field.y+field.h-h,SEND_WIDTH,h};
 }
+enum { ELEM_PHOTO_FIT=2030 };
 #include "presentation.h"
 
 /* Committed reply count under the quoted root; drives the reply inspector's
@@ -1210,6 +1220,7 @@ typedef enum {
   ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,ELEM_FLAGS=1920,
   ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
+  ELEM_FILE_PREV=2031, ELEM_FILE_NEXT,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1979,7 +1990,6 @@ static int hit(App *app, int x, int y)
   Pane *p = app->pane;
   if (query_controls(app, &pass) || pass.result || p->screen == HOME)
     return pass.result;
-  if (p->workspace==MAIL_READ) return ELEM_NONE;
   if (y >= list_top(app) && y < list_top(app) + list_height(app) &&
       (p->screen == DETAIL || (x >= 0 && x < app->width))) {
     RowCtx rc = { .app = app };
@@ -1987,6 +1997,8 @@ static int hit(App *app, int x, int y)
     RFListView shown;
     const RFListView *visible=list_presented(app,&shown);
     int i = rf_list_row_at(visible, &model, list_top(app), y, list_height(app));
+    if (p->workspace==MAIL_READ)
+      return mail_part_at(&p->mail.document,i)>=0 ? ELEM_ROWS+i : ELEM_NONE;
     if (p->module==RF_BUNK && bunk_agenda(&p->bunk) && p->lv.measured && i==p->lv.first)
       return ELEM_NONE;
     if (p->module==RF_BUNK && bunk_detail(&p->bunk) &&
@@ -2643,6 +2655,7 @@ static int go(App *app, int next)
 #endif
   for (int i=discarded;i<=app->leaf;i++) {
     app->panes[i].picking=0;
+    app->panes[i].mail.opening=NULL;
     if (app->panes[i].module==RF_BUNK) bunk_clear(&app->panes[i].bunk);
   }
   if (app->leaf>=discarded && leaf->mail.token[0]) {
@@ -2853,7 +2866,14 @@ static void activate_control(App *app, int id)
     }
     app->dirty=1; return;
   }
+  if (id==ELEM_PHOTO_FIT) {
+    photo_transform(&compose->zoom,0,0,0,0,0);
+    app->dirty=1;
+    return;
+  }
   if (id==ELEM_PHOTO_DONE) {
+    compose->zoom=(RFPhotoZoom){0};
+    destroy_texture(compose->mail.image); compose->mail.image=NULL;
     app->pane->review_image=0;
     app->pane->photo[0]=0;
 #ifdef RF_NOC_CLIENT
@@ -2942,6 +2962,12 @@ static void activate_control(App *app, int id)
   }
   RFReader *reader = &app->pane->reader;
   if (reader->text && !app->pane->mail.token[0]) {
+    if (id==ELEM_FILE_PREV || id==ELEM_FILE_NEXT) {
+      if (reader_file_page(reader,reader->page+(id==ELEM_FILE_NEXT ? 1 : -1))) {
+        compose->presentation.touch=(RFTouch){0}; app->dirty=1;
+      }
+      return;
+    }
     if (id == ELEM_QUOTE) show_quote(app, reader->quote);
     if (id == ELEM_CLOSE_TEXT || id == ELEM_QUOTE) reader_close(reader);
     app->dirty = 1;
@@ -3283,6 +3309,7 @@ static void activate_control(App *app, int id)
       snprintf(p->selection_root,sizeof p->selection_root,"%s",*p->view_root ? p->view_root : item->thread_root);
       if (!p->open_body && p->module == RF_MESS && item->media_available && chat_art(item)) {
         suspend_editor(app);
+        p->zoom=(RFPhotoZoom){0};
         snprintf(p->photo,sizeof p->photo,"%s",item->id);
 #ifdef RF_NOC_CLIENT
         char key[MEDIA_KEY_SIZE];
@@ -3501,6 +3528,9 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       else if (activate) activate_control(app,id);
     } else if (surface) {
       if (app->pane->sheet_drag) sheet_resize(app,y-app->pane->y_down);
+      else if (pane_layer(owner)==PRESENT_PHOTO && !owner->review_image && owner->zoom.scale<=1 &&
+               owner->y_down>=NAV_BAR_H && y-owner->y_down>48)
+        dismiss_presentation(app,ELEM_PHOTO_DONE,now);
     } else {
       /* Release: hand the position to the physics loop as a fling, or let
        * the spring pull an overscrolled list back to its ends. */
@@ -3525,8 +3555,12 @@ static void clear_hover(App *app)
   app->hovered = NULL;
 }
 
+#include "photo_gesture.h"
+
 static void cancel_pointer(App *app)
 {
+  RFPhotoZoom *z=&app->panes[app->leaf].zoom;
+  z->count=z->drag=z->claimed=0;
 #ifdef RF_HELM_MEDIA
   app->player.pressed=0;
 #endif
@@ -3617,7 +3651,10 @@ static void route_pointer(App *app, int event, int x, int y, int mouse)
     if (event!=1) app->dirty=1;
     return;
   }
-  if (mouse) { app->mouse_x=x; app->mouse_y=y; }
+  if (mouse) {
+    app->mouse_x=x; app->mouse_y=y;
+    if (photo_mouse(app,event,x,y)) return;
+  }
   if (event == 0 && app->captured) return;
   Pane *target = event == 0 || (!app->captured && event == 1)
     ? pane_at(app, x) : app->captured;
@@ -3704,6 +3741,14 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
     target->tap.serial=0;
     app->pane=target;
     int local=x-pane_x(app,depth_of(app,target));
+    if (pane_layer(target)==PRESENT_PHOTO && !target->review_image) {
+      if (!target->presentation.moving && vertical) {
+        photo_transform(&target->zoom,local,app->mouse_y,0,0,pow(1.25,vertical));
+        app->dirty=1;
+      }
+      app->pane=&app->panes[app->leaf];
+      return;
+    }
     if (horizontal && document_pan(app,document_target(app,local,app->mouse_y,0),-horizontal*48))
       horizontal=0;
     app->pane=&app->panes[app->leaf];
@@ -3932,6 +3977,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         route_pointer(app, 1, event->motion.x, event->motion.y, 1);
       break;
     case SDL_FINGERDOWN:
+      if (photo_touch(app,&event->tfinger)) break;
       if (!app->finger_active) {
         app->finger = event->tfinger.fingerId;
         app->finger_active = 1;
@@ -3943,6 +3989,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       break;
     case SDL_FINGERMOTION:
     case SDL_FINGERUP:
+      if (photo_touch(app,&event->tfinger)) break;
       if (app->finger_active && event->tfinger.fingerId == app->finger) {
         app->touch_time=event->tfinger.timestamp;
         route_pointer(app, event->type == SDL_FINGERUP ? 2 : 1,
@@ -4316,6 +4363,7 @@ static int advance(App *app, int snapshot_chat)
       rf_noc_worker_outcome(app->noc, app->outcome_buf, sizeof app->outcome_buf, report)) {
     if (report->mail_job) {
       mail_finished(app,report->mail_job);
+      free(report->mail_job->data);
       free(report->mail_job);
       report->mail_job=NULL;
     } else if (!strncmp(app->outcome_buf,"MAIL ",5)) {

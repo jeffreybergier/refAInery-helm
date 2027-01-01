@@ -99,3 +99,5 @@ int rf_media_decode(const unsigned char *bytes, size_t length, size_t max_pixels
   *height = h;
   return 1;
 }
+
+#include "attachment_decode.h"

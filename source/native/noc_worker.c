@@ -582,6 +582,12 @@ static int work(void *opaque)
       if (!strcmp(kind,"mail-action")) {
         report->mail_job=w->mail_job;
         rf_noc_mail_action(&noc,&db,w->mail_job);
+        RFMailJob *job=w->mail_job;
+        if (job->op==MAIL_ATTACHMENT && !job->error) {
+          unsigned char *bytes=job->data;
+          job->error=rf_attachment_decode(bytes,job->length,&job->data,&job->width,&job->height);
+          free(bytes);
+        }
         if (w->mail_job->ok && w->mail_job->op<=MAIL_ARCHIVE) SDL_AtomicIncRef(&w->mail_revision);
         snprintf(result,sizeof result,"MAIL ACTION");
       } else if (!strcmp(kind, "mail")) {
@@ -1052,6 +1058,7 @@ void rf_noc_worker_close(RFNocWorker *w)
   SDL_DestroyMutex(w->lock);
   rf_noc_profile_clear(&w->profile);
   rf_statistics_clear(&w->report.stats);
+  if (w->mail_job) free(w->mail_job->data);
   free(w->mail_job);
   free(w);
 }

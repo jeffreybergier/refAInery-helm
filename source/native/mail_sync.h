@@ -17,6 +17,9 @@ static int mail_sql(RFStore *db, const char *fmt, ...)
 static int mail_schema(RFStore *db)
 {
   return sql(db,
+    "CREATE TABLE IF NOT EXISTS mail_parts(a TEXT,f TEXT,id TEXT,ref TEXT,parts TEXT,PRIMARY KEY(a,f,id));"
+    "CREATE TRIGGER IF NOT EXISTS mail_parts_remove AFTER DELETE ON documents WHEN old.module=4 BEGIN "
+    "DELETE FROM mail_parts WHERE a=old.owner AND f=old.box AND id=old.id; END;"
     "CREATE TABLE IF NOT EXISTS mail_thread_members(a TEXT,root TEXT,pos INTEGER,f TEXT,id TEXT,PRIMARY KEY(a,root,pos));"
     /* A pre-counts client could save the same revision without projecting its
      * totals. Retire only that cursor; keep offline pages until reconciliation. */
@@ -219,6 +222,37 @@ static void mail_revoke(RFStore *db,const RFMailQuery *q)
       "WHERE a=%Q AND f=%Q AND id=%Q)",q->account,q->folder,q->key,q->account,q->folder,q->key));
 }
 
+/* Missing metadata (old cache, pending provider) is not an empty manifest. */
+void rf_mail_parts(RFStore *db,const RFMailQuery *q,RFMailDocument *d)
+{
+  char *query=sqlite3_mprintf("SELECT p.parts FROM mail_parts p JOIN documents d ON d.module=4 AND d.slot=-1 "
+    "AND d.owner=p.a AND d.box=p.f AND d.id=p.id AND d.ref=p.ref WHERE p.a=%Q AND p.f=%Q AND p.id=%Q",
+    q->account,q->folder,q->key);
+  char *json=query ? mail_scalar(db,query) : NULL;
+  sqlite3_free(query);
+  cJSON *parts=json ? cJSON_Parse(json) : NULL;
+  sqlite3_free(json);
+  int n=cJSON_GetArraySize(parts);
+  if (cJSON_IsArray(parts) && n<=4096 && (!n || (d->parts=calloc((size_t)n,sizeof *d->parts)))) {
+    const cJSON *part;
+    cJSON_ArrayForEach(part,parts) {
+      RFMailPart *p=&d->parts[d->part_count];
+      const char *id=str_or(part,"id"), *name=str_or(part,"name");
+      if (!*id || strlen(id)>=sizeof p->id) continue;
+      strcpy(p->id,id);
+      utf8_copy(p->name,sizeof p->name,*name ? name : "Attachment");
+      utf8_copy(p->mime,sizeof p->mime,str_or(part,"mime"));
+      const cJSON *size=get(part,"size");
+      p->size=cJSON_IsNumber(size) && size->valuedouble>=0 && size->valuedouble<=9007199254740991. ?
+        (int64_t)size->valuedouble : -1;
+      p->oversized=cJSON_IsTrue(get(part,"tooLarge")) || p->size>4194304;
+      d->part_count++;
+    }
+    d->parts_known=d->part_count==n;
+  }
+  cJSON_Delete(parts);
+}
+
 static int mail_exact(RFStore *db,const RFMailQuery *q,const cJSON *row)
 {
   char *query=sqlite3_mprintf("SELECT ref FROM mail_items JOIN mail_pages ON page=k "
@@ -227,6 +261,13 @@ static int mail_exact(RFStore *db,const RFMailQuery *q,const cJSON *row)
   char sub[RF_TITLE_SIZE];
   mail_subtitle(sub,row);
   int ok=query && mail_publish(db,q,ref?ref:"",get(row,"document"),str_or(row,"subject"),sub);
+  const cJSON *parts=get(row,"attachments");
+  if (ok && cJSON_IsArray(parts)) {
+    char *json=cJSON_PrintUnformatted(parts);
+    ok=json && mail_sql(db,"INSERT OR REPLACE INTO mail_parts VALUES(%Q,%Q,%Q,%Q,%Q)",
+                        q->account,q->folder,q->key,ref?ref:"",json);
+    cJSON_free(json);
+  }
   sqlite3_free(ref);
   sqlite3_free(query);
   return ok;

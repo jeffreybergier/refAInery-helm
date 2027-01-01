@@ -101,7 +101,7 @@ static void mail_request(App *app, RFWorkspace kind, const char *key)
   snprintf(m->query.key,sizeof m->query.key,"%s",key);
   m->loading = 0;
   m->cached_only=m->follow_cache=0;
-  if (kind==MAIL_READ) mail_document_clear(&m->document);
+  if (kind==MAIL_READ) { m->opening=NULL; mail_document_clear(&m->document); }
   rf_list_reset(&p->lv);
   m->count = 0;
   m->next[0] = 0;
@@ -137,6 +137,17 @@ static int mailbox_compare(const void *left,const void *right)
   return a->source_index-b->source_index;
 }
 
+static RFMailQuery mail_placement(const RFMailView *m)
+{
+  RFMailQuery q=m->query;
+  if (q.thread) {
+    strcpy(q.folder,m->document.member_folder);
+    strcpy(q.key,m->document.member_key);
+    q.thread=0;
+  }
+  return q;
+}
+
 static int mail_project(App *app,Pane *p,int legacy)
 {
   RFMailView *m = &p->mail;
@@ -150,6 +161,7 @@ static int mail_project(App *app,Pane *p,int legacy)
   // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_start, role=Implementation)
   if (m->query.kind == MAIL_READ) {
     if (rc==SQLITE_ROW) {
+      m->opening=NULL;
       m->follow_cache=!legacy;
       if (m->query.thread) m->members=sqlite3_column_int(s,4);
       mail_document_open(p,app->width,(const char *)sqlite3_column_text(s,0),
@@ -159,6 +171,14 @@ static int mail_project(App *app,Pane *p,int legacy)
         RFMailDocument *d=&m->document;
         sqlite3_snprintf(sizeof d->member_folder,d->member_folder,"%s",sqlite3_column_text(s,5));
         sqlite3_snprintf(sizeof d->member_key,d->member_key,"%s",sqlite3_column_text(s,6));
+      }
+      if (!m->status) {
+        RFMailQuery target=mail_placement(m);
+        RFMailDocument *d=&m->document;
+        rf_mail_parts(&app->store,&target,d);
+        d->part_rows=2*d->part_count+!d->parts_known;
+        d->header_rows+=d->part_rows;
+        p->count+=d->part_rows;
       }
     } else m->status="Message unavailable";
   // @relation(RF-SW-HELM-006, RF-SW-MAIL-DOC-001, scope=range_end)
@@ -216,11 +236,26 @@ static int mail_project(App *app,Pane *p,int legacy)
 
 static void mail_unavailable(Pane *p)
 {
+  p->mail.opening=NULL;
   mail_document_clear(&p->mail.document);
   rf_list_reset(&p->lv);
   p->count=1;
   p->mail.members=0;
   p->mail.status=p->mail.query.thread ? "Thread unavailable" : "Message unavailable";
+}
+
+/* A bounded thread response can leave older members pending. Refresh only
+ * the visible placement, once; never recursively re-request a pending read. */
+enum { MAIL_MEMBER_LOADING=2 };
+static void mail_member_refresh(App *app,Pane *p)
+{
+  RFMailView *m=&p->mail;
+  if (!m->query.thread || m->status || m->document.parts_known || m->cached_only) return;
+  RFMailQuery q=mail_placement(m);
+  if (*q.folder && *q.key && rf_noc_worker_mail(app->noc,&q)) {
+    m->loading=MAIL_MEMBER_LOADING;
+    app->mail_pending=p;
+  }
 }
 
 static void mail_complete(App *app,int legacy)
@@ -229,6 +264,7 @@ static void mail_complete(App *app,int legacy)
   app->mail_pending=NULL;
   if (!p || !p->mail.loading) return;
   RFMailView *m=&p->mail;
+  int member=m->loading==MAIL_MEMBER_LOADING;
   m->loading=0;
   m->cached_only=!strcmp(app->outcome_buf,"MAIL FAILED");
   if (m->query.link_read) {
@@ -236,7 +272,10 @@ static void mail_complete(App *app,int legacy)
     m->query.link_read=0;
     if (!strcmp(app->outcome_buf,"MAIL CACHED") && mail_project(app,p,0)) return;
     if (legacy && m->query.kind!=MAIL_READ && mail_project(app,p,1)) return;
-  } else if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) return;
+  } else if (mail_project(app,p,0) || (legacy && mail_project(app,p,1))) {
+    if (!member) mail_member_refresh(app,p);
+    return;
+  }
   if (m->query.kind==MAIL_READ) {
     m->follow_cache=0;
     mail_unavailable(p);
@@ -270,7 +309,7 @@ static void mail_updates(App *app)
   if (p->workspace==MAIL_READ) {
     RFMailView *reader=&p->mail;
     RFMailView *list=&app->panes[app->leaf-1].mail;
-    if (reader->revision==list->revision || reader->loading || reader->draft || reader->pending) return;
+    if (reader->revision==list->revision || reader->loading || reader->opening || reader->draft || reader->pending || pane_layer(p)) return;
     reader->revision=list->revision;
     /* Follow replacements only after this exact selection was admitted.
      * Never resurrect a denied external navigation from a later list poll. */

@@ -15,7 +15,7 @@ static int pane_layer(const Pane *p)
   if (p->failed_operation[0]) return PRESENT_FAILED_SEND;
   if (p->cancel_armed) return PRESENT_CANCEL;
   if (p->mail.confirming) return PRESENT_TRASH;
-  if (p->review_image || p->photo[0]) return PRESENT_PHOTO;
+  if (p->review_image || p->photo[0] || p->mail.image) return PRESENT_PHOTO;
   if (p->image_sources || p->confirm_image) return PRESENT_IMAGE_ACTION;
   if (p->goal_open) return PRESENT_GOAL;
   if (p->list_menu || p->tier_open) return PRESENT_MENU;
@@ -38,7 +38,7 @@ static int app_layer(const App *app)
 
 static int reader_height(const App *app)
 {
-  return app->height-(app->pane->mail.token[0] ? 64 : 0);
+  return app->height-(app->pane->mail.token[0] || app->pane->reader.pages>1 ? 64 : 0);
 }
 
 static SDL_Rect sheet_bounds(const App *app)
@@ -129,7 +129,7 @@ static void modal_header(App *app,RFControls *pass,SDL_Rect frame,const char *ti
 {
   if (pass->paint) nav_heading(app,frame,title,quote ? 84 : 16,84,subtitle);
   rf_header_action(pass,done,(SDL_Rect){frame.x+frame.w-80,frame.y,72,NAV_BAR_H},"Done",busy);
-  if (quote) rf_header_action(pass,quote,(SDL_Rect){frame.x+8,frame.y,72,NAV_BAR_H},"Quote",0);
+  if (quote) rf_header_action(pass,quote,(SDL_Rect){frame.x+8,frame.y,72,NAV_BAR_H},quote==ELEM_PHOTO_FIT ? "Fit" : "Quote",0);
 }
 
 /* Keep the header outside the clipped, independently scrolling body. */

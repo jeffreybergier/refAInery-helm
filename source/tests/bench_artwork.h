@@ -78,8 +78,10 @@ static int bench_art_decode(void *unused)
     char *bytes=rf_asset_read(&bench_art.reader,&image.asset,time(NULL),&size);
     art_elapsed(ART_READ,start);
     start=SDL_GetPerformanceCounter();
-    if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height)
-        && image.asset.part==RF_ART_PART) rf_media_thumbnail(image.rgba,&image.width,&image.height);
+    if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height)) {
+      if (image.asset.part==RF_ART_PART) rf_media_thumbnail(image.rgba,&image.width,&image.height);
+      else rf_podcast_thumbnail(image.rgba,&image.width,&image.height);
+    }
     art_elapsed(ART_DECODE,start);
     free(bytes);
     SDL_LockMutex(bench_art.lock);
@@ -115,7 +117,7 @@ static RFMediaResult bench_art_receive(App *app,RFMediaKey *key,unsigned char **
   if (!bench_art_take(&image)) return RF_MEDIA_EMPTY;
   if (image.asset.part==-1) {
     char cache_key[MEDIA_KEY_SIZE];
-    if (!image.rgba || rf_media_key_of(cache_key,sizeof cache_key,image.asset.room,image.asset.event,-1)) {
+    if (!image.rgba || rf_media_key_of(cache_key,sizeof cache_key,image.asset.room,image.asset.event,RF_POD_PREVIEW)) {
       free(image.rgba);
       bench_art.errors++;
     } else if (media_cache_put(app,cache_key,image.rgba,image.width,image.height)<0) bench_art.errors++;

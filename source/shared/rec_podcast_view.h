@@ -35,21 +35,27 @@ static void podcast_clock(char out[32],int64_t ms)
   else snprintf(out,32,"%" PRId64 ":%02" PRId64,s/60,s%60);
 }
 
-static int podcast_picture(App *a,const char *id,const RFPodEpisode *e,int request)
+static int podcast_picture_part(App *a,const char *id,const RFPodEpisode *e,int request,int part)
 {
   char event[72],key[MEDIA_KEY_SIZE];
   if (!rf_rec_id(e->artwork) || podcast_rejected(a)) return -1;
   snprintf(event,sizeof event,"podart:%s",e->artwork);
-  if (rf_media_key_of(key,sizeof key,id,event,-1)) return -1;
+  if (rf_media_key_of(key,sizeof key,id,event,part)) return -1;
   int slot=media_cache_find(a,key);
+  if (slot>=0 && !request) a->media_tick[slot]=++a->media_clock;
   if (slot<0 && request && !media_failed(a,key)) {
 #ifdef RF_BENCH_ARTWORK
     (void)bench_art_submit(id,event);
 #else
-    rf_noc_worker_media_request(a->noc,id,event,-1);
+    rf_noc_worker_media_request(a->noc,id,event,part);
 #endif
   }
   return slot;
+}
+
+static int podcast_picture(App *a,const char *id,const RFPodEpisode *e,int request)
+{
+  return podcast_picture_part(a,id,e,request,RF_POD_PREVIEW);
 }
 
 static void podcast_retry_artwork(App *a)

@@ -988,7 +988,7 @@ static void media_foreground(App *app,int foreground)
   media_invalidate(app);
 }
 
-static int podcast_picture(App *,const char *,const RFPodEpisode *,int);
+static int podcast_picture_part(App *,const char *,const RFPodEpisode *,int,int);
 #include "player_modal.h"
 
 static void media_poll(App *app,Uint32 now)

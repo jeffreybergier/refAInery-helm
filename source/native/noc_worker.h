@@ -58,7 +58,9 @@ void rf_noc_refresh(RFNocWorker *worker);
 
 /* Request/ready tag only. The viewer shares the -1 URL, disk row and grant
  * with the bubble but keeps a separate full-resolution texture. */
-enum { RF_PHOTO_FULL = -5 };
+/* RF_POD_PREVIEW distinguishes only the decoded list texture; both sizes
+ * read the same authorized part -1 asset. */
+enum { RF_PHOTO_FULL = -5, RF_POD_PREVIEW = -6 };
 
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment). A dedicated

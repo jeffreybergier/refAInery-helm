@@ -387,8 +387,45 @@ static void check_rec_keyset_work(RFStore *db)
 }
 
 // @relation(RF-SWT-HELM-POD-001, scope=range_start, role=Test)
+#ifdef RF_HELM_MEDIA
+static void check_podcast_covers(App *a)
+{
+  /* Even 24 maximum-size previews fit the ordinary budget. Displaying
+   * the oldest protects it when the next offscreen result arrives. */
+  RFPodEpisode episode={.artwork=AUDIO};
+  int first=-1,second=-1;
+  for (int i=0;i<=MEDIA_PREVIEWS;i++) {
+    char id[65],key[MEDIA_KEY_SIZE];
+    snprintf(id,sizeof id,"%064x",i+1);
+    assert(!rf_media_key_of(key,sizeof key,id,"podart:" AUDIO,RF_POD_PREVIEW));
+    int w=384,h=384;
+    unsigned char *rgba=calloc((size_t)w*h,4);
+    assert(rgba);
+    rf_podcast_thumbnail(rgba,&w,&h);
+    assert(w==128 && h==128);
+    int slot=media_cache_put(a,key,rgba,w,h);
+    assert(slot>=0);
+    if (i==0) first=slot;
+    if (i==1) second=slot;
+    if (i==MEDIA_PREVIEWS-1) {
+      snprintf(id,sizeof id,"%064x",1);
+      assert(podcast_picture(a,id,&episode,0)==first);
+      assert(podcast_picture_part(a,id,&episode,0,-1)<0);
+    }
+    if (i==MEDIA_PREVIEWS) assert(slot==second && slot!=first);
+  }
+  for (int i=0;i<MEDIA_PREVIEWS;i++) {
+    SDL_DestroyTexture(a->media_tex[i]);
+    a->media_tex[i]=NULL;
+  }
+}
+#endif
+
 static void check_podcasts(App *a)
 {
+#ifdef RF_HELM_MEDIA
+  check_podcast_covers(a);
+#endif
   assert(!sqlite3_exec(a->store.db,
     "INSERT INTO rec_shows VALUES(0,'" SRC "','Shared show',1,1),(0,'" SHOW "','Podcast only',1,1);"
     "INSERT INTO rec_show_folders VALUES(0,'" SRC "','pod-parent','Shows',''),(0,'" SHOW "','pod-parent','Shows',''),"

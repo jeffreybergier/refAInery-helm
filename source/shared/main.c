@@ -5277,6 +5277,9 @@ start_session: ;
 #ifdef RF_REC_BENCHMARK
     if (rec_bench.state != FINISHED) {
       int until = SDL_TICKS_PASSED(now, rec_bench.due) ? 0 : (int)(rec_bench.due - now);
+#ifdef RF_BENCH_ARTWORK
+      if (until>200 && stationary_surface()) until-=200;
+#endif
       if (wait < 0 || until < wait) wait = until;
     }
 #endif

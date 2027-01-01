@@ -141,7 +141,10 @@ static int player_podcast_picture(App *app,const RFMediaSessionView *v,int reque
   if (!v->entry || !v->entry->label.artwork.id[0]) return -1;
   RFPodEpisode episode={0};
   sqlite3_snprintf(sizeof episode.artwork,episode.artwork,"%s",v->entry->label.artwork.id);
-  return podcast_picture(app,v->entry->label.item.id,&episode,request);
+  int slot=podcast_picture_part(app,v->entry->label.item.id,&episode,request,-1);
+  if (slot<0 && !request)
+    slot=podcast_picture_part(app,v->entry->label.item.id,&episode,0,RF_POD_PREVIEW);
+  return slot;
 }
 
 static SDL_Texture *player_artwork(App *app,const RFMediaSessionView *v)

@@ -535,6 +535,46 @@ static int bench_press_point(App *app, const BenchStep *s)
   return target<0 ? id>=ELEM_ROWS : id==target;
 }
 
+#ifdef RF_BENCH_ARTWORK
+/* Check the pauses before, between and after the two long swipes on each
+ * surface. No requests, LRU touches or forced redraws from this probe. */
+static int stationary_surface(void)
+{
+  if (rec_bench.state!=PAUSE) return 0;
+  const BenchStep *next=bench_step(rec_bench.action);
+  const BenchStep *prev=rec_bench.action ? bench_step(rec_bench.action-1) : NULL;
+  const BenchStep *leg=next->kind==BENCH_DEEP_DRAG ? next : prev;
+  if (!leg || leg->kind!=BENCH_DEEP_DRAG) return 0;
+  if (leg->target==DEEP_QUEUE_OUT || leg->target==DEEP_QUEUE_BACK) return 1;
+  if (leg->target==DEEP_POD_OUT || leg->target==DEEP_POD_BACK) return 2;
+  return 0;
+}
+
+static int stationary_covers(App *app,int surface,Uint32 now)
+{
+  static int observing;
+  static unsigned uploads;
+  int done=SDL_TICKS_PASSED(now,rec_bench.due);
+  if (observing && !done) return 1;
+  if (!observing) uploads=bench_art.podcast;
+  BenchViewport v=surface==1 ? deep_queue(app) : deep_all(app);
+  int expected=0,loaded=0;
+  if (!v.missing && !v.wrong) for (int i=v.first;i<v.end;++i) {
+    const RFRecRow *row=app->pane->rec.rows+(i-v.window);
+    if (!*row->episode.artwork) continue;
+    expected++;
+    char event[72],key[MEDIA_KEY_SIZE];
+    snprintf(event,sizeof event,"podart:%s",row->episode.artwork);
+    if (!rf_media_key_of(key,sizeof key,row->id,event,RF_POD_PREVIEW) && media_cache_find(app,key)>=0) loaded++;
+  }
+  boot("stationary: before=%s %s covers=%d/%d uploads=%u\n",bench_step(rec_bench.action)->name,
+       done ? "end" : "start",loaded,expected,bench_art.podcast-uploads);
+  if ((done && !observing) || !expected || loaded!=expected || uploads!=bench_art.podcast) return 0;
+  observing=!done;
+  return 1;
+}
+#endif
+
 /* Taps start at release, not the preceding press highlight. Drive a fixed
  * trajectory by wall time, coalescing late moves instead of replaying them. */
 static void bench_tick(App *app, Uint32 now)
@@ -560,6 +600,12 @@ static void bench_tick(App *app, Uint32 now)
   if (rec_bench.state==ACTIVE && now-rec_bench.start_ms>BENCH_ACTION_MS) {
     bench_error(app,"timed out before expected content was presented and settled"); return;
   }
+#ifdef RF_BENCH_ARTWORK
+  int surface=stationary_surface();
+  if (surface && SDL_TICKS_PASSED(now,rec_bench.due-200) && !stationary_covers(app,surface,now)) {
+    bench_error(app,"stationary podcast artwork missing or reloading"); return;
+  }
+#endif
   if (!SDL_TICKS_PASSED(now,rec_bench.due)) return;
   if (rec_bench.state==PAUSE) {
 #ifdef RF_BENCH_PLAYERS

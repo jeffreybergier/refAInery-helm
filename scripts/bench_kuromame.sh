@@ -170,7 +170,7 @@ for ((i=1; i<=runs; ++i)); do
       pid=$(bench_pid) || exit 1
       if [ -n "$fresh" ]; then
         if [ -z "$pid" ] || grep -Eq "^perf: (end|error) " "$fresh"; then
-          grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :
+          grep -E "^(perf: |bench: |stationary: |boot: store-open)" "$fresh" || :
           data=${fresh%/Documents/*}
           db=$(grep "^bench: fresh-db " "$fresh" || :)
           db=${db#bench: fresh-db }; db=${db#/private}
@@ -185,7 +185,7 @@ for ((i=1; i<=runs; ++i)); do
       [ -n "$pid" ] || { echo "HELMbench did not stay running" >&2; exit 1; }
       sleep 1; i=$((i+1))
     done
-    if [ -n "$fresh" ]; then grep -E "^(perf: |bench: |boot: store-open)" "$fresh" || :; fi
+    if [ -n "$fresh" ]; then grep -E "^(perf: |bench: |stationary: |boot: store-open)" "$fresh" || :; fi
     echo "No fresh completed trace on kuromame" >&2; exit 1
   ' > "$log"
   "${validate[@]}" "$log"

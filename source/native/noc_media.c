@@ -33,6 +33,9 @@ static void thumbnail(unsigned char *rgba, int *width, int *height, int edge)
   *height=th;
 }
 
+void rf_podcast_thumbnail(unsigned char *rgba, int *width, int *height)
+{ thumbnail(rgba,width,height,RF_POD_EDGE); }
+
 void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height)
 { thumbnail(rgba,width,height,RF_PACK_EDGE); }
 

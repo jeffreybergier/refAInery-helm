@@ -667,7 +667,8 @@ static int work(void *opaque)
     if (fetch) {
       const char *req_thread=job.thread, *req_event=job.event;
       int full=job.part==RF_PHOTO_FULL;
-      int req_part=full ? -1 : job.part;
+      int preview=job.part==RF_POD_PREVIEW && !strncmp(req_event,"podart:",7);
+      int req_part=full || preview ? -1 : job.part;
       RFImageResult result={0};
       int publish=0;
       /* 4096 keeps every encoded room/pack/asset triple (worst case ~3.8 KB)
@@ -729,6 +730,7 @@ static int work(void *opaque)
             (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
           else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
         }
+        if (rgba && preview) rf_podcast_thumbnail(rgba,&rw,&rh);
         if (rgba && !rec && !podcast && !full) {
           if (req_part >= 0 || rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
           else rf_chat_thumbnail(rgba,&rw,&rh);

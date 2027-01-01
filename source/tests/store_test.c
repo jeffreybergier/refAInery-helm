@@ -1,5 +1,6 @@
 #include "parts.h"
 #include "store.h"
+#include "session_catalog.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -869,8 +870,11 @@ static void test_floor_migration(void)
 // @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_start, role=Test)
 static void test_floor_stream(void)
 {
+  char path[]="/tmp/refainery-floor-test-XXXXXX";
+  int fd=mkstemp(path);
+  assert(fd>=0 && close(fd)==0);
   RFStore db={0};
-  OK(rf_store_open(&db,":memory:"));
+  OK(rf_store_open(&db,path));
   OK(sqlite3_exec(db.db,"BEGIN; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<89) "
     "INSERT INTO sessions(key,title,modified,m_request,m_run,is_root,m_agent,m_parent) "
     "SELECT printf('s%03d',i),'Shared Name',1,'job','run',i=1,printf('agent-%03d',i),"
@@ -886,6 +890,21 @@ static void test_floor_stream(void)
   RFFloorTimeline t={0};
   RFEntry *window=calloc(RF_PAGE_MAX,sizeof *window);
   assert(window);
+  /* Branch traversal must seek the children of each visited parent rather
+   * than scanning all same-run siblings for each parent. */
+  Plan branch={0};
+  OK(sqlite3_trace_v2(db.db,SQLITE_TRACE_PROFILE,measure_page,&branch));
+  assert(rf_group_contains(&db,"s001","s089"));
+  OK(sqlite3_trace_v2(db.db,0,NULL,NULL));
+  fprintf(stderr,"FLOOR branch traversal: %d VM steps\n",branch.steps);
+  assert(branch.steps>0 && branch.steps<20000);
+  /* An implicit-root child still needs a projected edge; a different run
+   * must not become reachable just because its parent key matches. */
+  OK(sqlite3_exec(db.db,"SAVEPOINT parents; UPDATE sessions SET m_parent='' WHERE key='s002'",NULL,NULL,NULL));
+  assert(rf_group_contains(&db,"s001","s089"));
+  OK(sqlite3_exec(db.db,"UPDATE sessions SET m_run='other' WHERE key='s002'",NULL,NULL,NULL));
+  assert(!rf_group_contains(&db,"s001","s089"));
+  OK(sqlite3_exec(db.db,"ROLLBACK TO parents; RELEASE parents",NULL,NULL,NULL));
   const int sizes[]={0,178,609,19704,24933};
   for (int tier=1;tier<=4;tier++) {
     char *setup=sqlite3_mprintf("BEGIN; UPDATE noc_transcripts SET tier=%d;"
@@ -895,6 +914,19 @@ static void test_floor_stream(void)
       "CASE WHEN i=1 THEN 'goal' WHEN i<=89 THEN 'spawn' WHEN i<=178 THEN 'report' WHEN i<=609 THEN 'answer' "
       "WHEN i<=19704 THEN 'call' ELSE 'thinking' END,1000+(i-1)/2 FROM n; COMMIT",tier,sizes[tier-1]+1,sizes[tier]);
     OK(sqlite3_exec(db.db,setup,NULL,NULL,NULL)); sqlite3_free(setup);
+    if (tier==1) {
+      /* Receipt deduplication must not inspect unrelated transcripts. */
+      OK(sqlite3_exec(db.db,"SAVEPOINT other; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20000) "
+        "INSERT INTO entries(module,thread,id,time,author,body,card) SELECT 2,'other',i,i,'','','report' FROM n",NULL,NULL,NULL));
+      Plan reports={0};
+      OK(sqlite3_trace_v2(db.db,SQLITE_TRACE_PROFILE,measure_page,&reports));
+      OK(rf_group_index(&db,"s001",tier,1,0,&t));
+      OK(sqlite3_trace_v2(db.db,0,NULL,NULL));
+      assert(t.count==sizes[tier]);
+      fprintf(stderr,"FLOOR receipt matching: %d VM steps\n",reports.steps);
+      assert(reports.steps>0 && reports.steps<100000);
+      OK(sqlite3_exec(db.db,"ROLLBACK TO other; RELEASE other",NULL,NULL,NULL));
+    }
     for (int newest=0;newest<=1;newest++) {
       OK(rf_group_index(&db,"s001",tier,1,newest,&t));
       assert(t.count==sizes[tier] && !t.pending);
@@ -920,6 +952,21 @@ static void test_floor_stream(void)
       }
     }
   }
+  /* Catalog presence probes should bring the actual timeline heads into
+   * cache, not read a second, unrelated history index before opening. */
+  OK(sqlite3_db_release_memory(db.db));
+  RFSessionCatalog catalog;
+  OK(rf_store_session_catalog(&db,0,1,&catalog));
+  assert(catalog.ns==89);
+  for (size_t i=0;i<catalog.ns;i++) assert(catalog.sessions[i].has_entries);
+  rf_store_session_catalog_clear(&catalog);
+  int misses,high;
+  OK(sqlite3_db_status(db.db,SQLITE_DBSTATUS_CACHE_MISS,&misses,&high,1));
+  OK(sqlite3_exec(db.db,"SELECT (SELECT rowid FROM entries INDEXED BY floor_event_time "
+    "WHERE module=2 AND thread=sessions.key LIMIT 1) FROM sessions ORDER BY modified DESC,key",NULL,NULL,NULL));
+  OK(sqlite3_db_status(db.db,SQLITE_DBSTATUS_CACHE_MISS,&misses,&high,0));
+  fprintf(stderr,"FLOOR timeline head misses after catalog: %d\n",misses);
+  assert(misses<10);
   /* A real second user message is not the delegated assignment. Error
    * and usage overrides already admitted by the server must survive too. */
   OK(sqlite3_exec(db.db,"UPDATE noc_transcripts SET tier=2 WHERE id IN ('s001','s002');"
@@ -947,6 +994,7 @@ static void test_floor_stream(void)
   assert(rf_group_position(&db,&t,"s001","s089/e00178")==-1);
   free(t.keys); free(window);
   rf_store_close(&db);
+  assert(unlink(path)==0);
 }
 // @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_end)
 

@@ -4,13 +4,16 @@
 /* A branch must link every edge of the path. A legacy catalog with no
  * branch projection can only supply the unpinned same-run fallback. */
 _Static_assert(FLOOR_DELEGATES==9,"branch projection section changed");
+/* Seek each parent's children, including the legacy empty parent only at
+ * the root. Keep the projected edge check even on indexed candidates. */
 #define GROUP_BRANCH(fallback) \
   "WITH RECURSIVE members(k) AS (SELECT ?1 UNION SELECT c.key FROM members p JOIN sessions r ON r.key=?1 " \
-  "JOIN sessions c ON c.m_request=r.m_request AND c.m_run=r.m_run AND coalesce(nullif(c.m_parent,''),r.key)=p.k " \
+  "CROSS JOIN sessions c INDEXED BY floor_children ON c.m_request=r.m_request AND c.m_run=r.m_run " \
+  "AND coalesce(c.m_parent,'') IN (nullif(p.k,''),CASE WHEN p.k=r.key THEN '' END) " \
   "WHERE r.is_root=1 AND c.is_root=0 AND (r.m_request!='' OR r.m_run!='') " \
   "AND NOT EXISTS(SELECT 1 FROM floor_view v WHERE v.id=c.key AND v.tip!=0) " \
   "AND (" fallback "EXISTS(" \
-  "SELECT 1 FROM floor_lines f WHERE f.owner=p.k AND f.section=9 AND f.target=c.key)))"
+  "SELECT 1 FROM floor_lines f INDEXED BY floor_delegates WHERE f.owner=p.k AND f.section=9 AND f.target=c.key)))"
 #define GROUP_MEMBERS GROUP_BRANCH("NOT EXISTS(SELECT 1 FROM floor_view v WHERE v.id=p.k) OR ")
 
 int rf_group_contains(RFStore *store,const char *thread,const char *child)
@@ -49,10 +52,10 @@ int rf_group_schedule(RFStore *store,const char *root)
  * resolved for the mounted window. Never write a staging B-tree on open. */
 #define STREAM_KEYS GROUP_PROJECTIONS \
   ", eligible AS (SELECT k,tier FROM projections WHERE k=?1 OR (matches AND (tier=?2 OR tier IS NULL)))," \
-  " originals AS (SELECT s.m_agent AS agent FROM eligible JOIN sessions s ON s.key=eligible.k " \
-  "JOIN entries r ON r.thread=s.key AND r.module=2 WHERE r.card='report' AND r.agent_ref='' " \
+  " originals AS (SELECT s.m_agent AS agent FROM eligible CROSS JOIN sessions s ON s.key=eligible.k " \
+  "CROSS JOIN entries r INDEXED BY floor_event_time ON r.thread=s.key AND r.module=2 WHERE r.card='report' AND r.agent_ref='' " \
   "AND s.is_root=0 GROUP BY s.m_agent HAVING count(*)=1) " \
-  "SELECT e.rowid,e.occurred_ms FROM eligible JOIN entries e INDEXED BY floor_event_time ON e.thread=eligible.k AND e.module=2 WHERE " \
+  "SELECT e.rowid,e.occurred_ms FROM eligible CROSS JOIN entries e INDEXED BY floor_event_time ON e.thread=eligible.k AND e.module=2 WHERE " \
   "(e.thread=?1 OR (e.card!='goal' AND (e.card IN ('spawn','report') " \
   "OR (eligible.tier=?2 AND e.card IN ('usage','error','result')) " \
   "OR (?2>=2 AND (e.card IN ('steering','answer','prompt') OR e.actor='harness')) OR (?2>=3 AND e.card!='thinking') OR ?2=4))) " \
@@ -66,7 +69,7 @@ static int stream_members(RFStore *store,const char *thread,int tier,int all,int
   sqlite3_stmt *q=NULL;
   int rc=sqlite3_prepare_v2(store->db,GROUP_PROJECTIONS
     " SELECT sum(older>0 OR tier!=?2 OR tier IS NULL OR NOT matches),max(k!=?1 AND EXISTS("
-    "SELECT 1 FROM entries WHERE module=2 AND thread=k)) FROM projections WHERE k=?1 OR ?3",-1,&q,NULL);
+    "SELECT 1 FROM entries INDEXED BY floor_event_time WHERE module=2 AND thread=k)) FROM projections WHERE k=?1 OR ?3",-1,&q,NULL);
   if (rc==SQLITE_OK) rc=BIND_TEXT(q,1,thread);
   if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,2,tier);
   if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,3,all);

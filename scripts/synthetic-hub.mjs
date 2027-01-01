@@ -409,10 +409,10 @@ const hub = {
         record({kind:'send', op:input.operationId, room:input.id, text:input.text, artwork:input.artwork});
         const result = await outbox.send(input);
         // The effect and receipt survive even when the client times out waiting for the ACK.
-        // The definitely-rejected case returns a canonical failed receipt, so it
-        // must not be delayed past the client's 8 s timeout (send-status fixture).
+        // The definitely rejected case must return its receipt before the
+        // client deadline. The lost ACK case holds the successful response.
         const rejected = typeof input.text === 'string' && input.text.startsWith(failPrefix);
-        if (state.slowAck && !rejected) await delay(9500);
+        if (state.slowAck && !rejected) await delay(32000);
         return { result };
       }
       if (method === 'mess.sendStatus') {

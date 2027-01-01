@@ -34,6 +34,10 @@ int main(int argc, char **argv)
   assert(rf_noc_request_kind(&noc, "/api/rec/control", "rec-control", "{}", &control));
   assert(control.status==200 && !strcmp(control.data,"{}"));
   rf_noc_response_free(&control);
+  RFResponse sync={0};
+  assert(rf_noc_request(&noc,"/api/sync?once=1",NULL,&sync));
+  assert(sync.status==200 && sync.data && strstr(sync.data,"event: snapshot\n") && strstr(sync.data,"event: ready\n"));
+  rf_noc_response_free(&sync);
   curl_global_cleanup();
 }
 // @relation(RF-SWT-MEDIA-HELM-010, scope=range_end)

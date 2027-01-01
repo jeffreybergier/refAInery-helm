@@ -105,6 +105,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif self.path in {
             '/source/web/media-bridge.mjs', '/source/web/media-http.mjs',
             '/source/web/media-player.mjs', '/source/web/media-storage.mjs',
+            '/source/web/noc-protocol.mjs',
             '/source/tests/web_media.test.mjs', '/source/tests/web_podcast.test.mjs',
             '/build/media-abi/abi.js',
             '/build/media-abi/abi.wasm',

@@ -375,10 +375,12 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
 
 static int floor_poll(const RFNoc *noc, RFStore *db, int *failure)
 {
-  char cursor[RF_CURSOR_SIZE], encoded[3 * RF_CURSOR_SIZE], path[sizeof encoded + 24];
+  char cursor[RF_CURSOR_SIZE], encoded[3 * RF_CURSOR_SIZE], path[sizeof encoded + 32];
   if (rf_store_cursor_get(db, RF_FLOOR, cursor) != SQLITE_OK ||
       !encode(encoded, sizeof encoded, cursor)) return 0;
-  snprintf(path, sizeof path, "/api/sync%s%s", *cursor ? "?cursor=" : "", encoded);
+  // NOC closes this one-shot response after the snapshot or replay. A
+  // deadline is a failure, not the boundary of a successful poll.
+  snprintf(path, sizeof path, "/api/sync?once=1%s%s", *cursor ? "&cursor=" : "", encoded);
   RFResponse r = {0};
   int ok = rf_noc_request(noc, path, NULL, &r) && r.status == 200;
   int reset = 0;

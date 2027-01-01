@@ -1,3 +1,5 @@
+import { requestTimeout } from './noc-protocol.mjs';
+
 // @relation(RF-SW-MEDIA-HELM-010, scope=range_start, role=Implementation)
 const fields = [['Content-Range', 96], ['ETag', 132], ['Content-Type', 128], ['Content-Length', 32]];
 const encoder = new TextEncoder();
@@ -10,7 +12,7 @@ export async function readMedia(path, range, ifRange, limit, context, signal, fe
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, {once: true});
-  const timer = setTimeout(abort, 8000);
+  const timer = setTimeout(abort, requestTimeout);
   let reader;
   try {
     const response = await fetcher(path, {

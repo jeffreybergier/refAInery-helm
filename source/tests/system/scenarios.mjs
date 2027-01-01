@@ -128,11 +128,14 @@ for (const reload of [false,true]) mess(reload?18:17,reload?'Reload with a send 
   async ({driver:d,fixture:f,capture})=>{
     f.state.slowAck = true;
     await d.open(room); const value='Lost acknowledgement'; await submit(d,value);
-    await d.wait(s=>has(s,'SENDING') && f.events.some(e=>e.kind==='effect'),'server accepted before reply');
+    await d.wait(s=>has(s,value) && !s.editor && f.events.some(e=>e.kind==='effect'),'outgoing bubble and provider effect before reply');
+    assert.ok(!f.events.some(e=>e.kind==='lookup'));
     await capture('sending');
     if (reload) { await d.reload(); await d.open(room); }
-    else { await d.label('OUTCOME UNKNOWN'); await capture('unknown'); }
-    await settled(d,value); oneEffect(f.events,value,true);
+    else { await d.wait(s=>has(s,'Status unknown'),'the 30-second send deadline',40000); await capture('unknown'); }
+    await d.wait(s=>has(s,value) && f.events.some(e=>e.kind==='lookup'),'outgoing bubble and receipt lookup');
+    await checkSync(d,'Empty');
+    oneEffect(f.events,value,true);
   });
 mess(19,'Retire the outbox bubble only after an exact history echo',[...delivery,'RF-SYS-064'],async ({driver:d,fixture:f,capture})=>{
   const value='Echo me'; await d.open(room); await submit(d,value); await settled(d,value);

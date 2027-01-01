@@ -116,13 +116,13 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       empty == 2 ? "{\"conversations\":[]}" : changed ? "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"historyRevision\":2}]}" :
       "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"receiptRevision\":3,"
       "\"receipts\":[{\"reader\":\"@ken:test\",\"event\":\"$one\",\"name\":\"Ken\",\"scope\":\"\"}]}]}";
-  } else if (!strcmp(path, "/api/sync")) {
+  } else if (!strcmp(path, "/api/sync?once=1")) {
     json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"keepForever\":false,\"expiringSince\":1700000000000,\"deleteAt\":1700864000000,\"managed\":{\"depth\":1}}}]}\n\n";
-  } else if (!strcmp(path, "/api/sync?cursor=b")) {
+  } else if (!strcmp(path, "/api/sync?once=1&cursor=b")) {
     json = removed==4 ? "event: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[],\"requests\":[],\"more\":true}\n\n" :
       removed==2 ? "event: reset\ndata: {}\n\nevent: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[]}\n\n" :
       "event: reset\ndata: {}\n\nevent: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[],\"requests\":[]}\n\n";
-  } else if (!strcmp(path, "/api/sync?cursor=a") && removed) {
+  } else if (!strcmp(path, "/api/sync?once=1&cursor=a") && removed) {
     json = "event: change\ndata: {\"cursor\":\"b\",\"requests\":[],\"upserts\":[],\"removals\":[\"" KEY "\"]}\n\n";
   } else {
     calls++;

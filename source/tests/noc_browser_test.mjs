@@ -36,6 +36,44 @@ test('quota retry preserves the whole dirty batch and holds dependent flushes', 
 
 const context = {cacheScope: 'a'.repeat(64)};
 
+test('FLOOR waits for a slow snapshot instead of accepting a reset alone', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const encoder = new TextEncoder();
+  const reset = 'event: reset\ndata: {}\n\n';
+  const snapshot = 'event: snapshot\ndata: {"sessions":[]}\n\nevent: ready\ndata: {}\n\n';
+  let finish;
+  t.mock.method(globalThis, 'fetch', async (_path, {signal}) => new Response(new ReadableStream({start(stream) {
+    stream.enqueue(encoder.encode(reset));
+    finish = () => { if (!signal.aborted) { stream.enqueue(encoder.encode(snapshot)); stream.close(); } };
+    signal.addEventListener('abort', () => stream.error(signal.reason), {once: true});
+  }})));
+  let bytes = '';
+  const result = readNoc('/api/sync?once=1', 1000, chunk => { bytes += new TextDecoder().decode(chunk); }, context);
+  t.mock.timers.tick(2500);
+  finish();
+  assert.equal((await result).ok, true);
+  assert.equal(bytes, reset + snapshot);
+});
+
+test('an expired FLOOR response and a stalled photo upload use separate deadlines', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const signals = [];
+  t.mock.method(globalThis, 'fetch', async (_path, {signal}) => {
+    signals.push(signal);
+    return new Response(new ReadableStream({start(stream) {
+      signal.addEventListener('abort', () => stream.error(signal.reason), {once: true});
+    }}));
+  });
+  const floor = readNoc('/api/sync?once=1', 1000, () => {}, context);
+  const image = readNoc('/api/mess/send-image', 1000, () => {}, context, '{}', 'mess-send-image');
+  t.mock.timers.tick(30000);
+  assert.equal((await floor).ok, false);
+  assert.equal(signals[1].aborted, false);
+  t.mock.timers.tick(15000);
+  assert.equal((await image).ok, false);
+  assert.equal(signals[1].aborted, true);
+});
+
 // @relation(RF-SWT-BUNK-SYNC, scope=line, role=Test)
 test('contexts without a BUNK grant skip BUNK without losing HELM; authenticated 401 still revokes', async t => {
   const calls = [];

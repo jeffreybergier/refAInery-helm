@@ -33,6 +33,8 @@ Only FLOOR deletes history. Offline clients reconcile on their next successful s
 
 On a connected client, tap the header circle (current), static green arrows (connecting or syncing), triangle (degraded) or stop sign (sync unavailable) for **Sync Status**. HELM automatically checks NOC for changes. Times show this device’s last successful check during this run, not how old the newest item is. Tap YouTube to distinguish the device’s catalog from REC’s last provider check. Expand Offline content, Downloads or Outbox for local progress. These disclosures never request a provider check or submit sends. Done or Escape returns to the same screen.
 
+HELM allows 30 seconds for ordinary NOC requests and 45 seconds for photo uploads. FLOOR polls `GET /api/sync?once=1` so a complete snapshot or replay finishes immediately rather than waiting for the deadline. An interrupted response is not a successful sync.
+
 **Standalone previews are synthetic.** The iOS IPA has an opt-in native NOC profile; the NOC-hosted WASM build attaches to the regular NOC at `/`. Both compile the same SDL client and C NOC worker. The release contract and remaining work are in [SPEC.md](docs/SPEC.md).
 
 ## Build and check

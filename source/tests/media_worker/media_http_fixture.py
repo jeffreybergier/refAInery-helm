@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 class MediaFixture(http.server.BaseHTTPRequestHandler):
@@ -29,6 +30,20 @@ class MediaFixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Authorization') != 'Bearer rfn_' + '0' * 64:
             self.send_error(401)
+            return
+        if self.path == '/api/sync?once=1':
+            first = b'event: reset\ndata: {}\n\n'
+            tail = b'event: snapshot\ndata: {"sessions":[]}\n\nevent: ready\ndata: {}\n\n'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(first) + len(tail)))
+            self.end_headers()
+            self.wfile.write(first)
+            time.sleep(2.1)
+            try:
+                self.wfile.write(tail)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                pass
             return
         if self.path == '/api/redirect':
             self.send_response(302)

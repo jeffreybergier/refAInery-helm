@@ -1,6 +1,6 @@
 // Browser HTTP transport only. The shared HELM client owns the NOC protocol,
-// parsing and projection updates. A sync stream is sampled for the same bounded
-// interval as the native transport.
+// parsing and projection updates. Keep deadline budgets aligned with native.
+export const requestTimeout = 30000;
 export async function readNoc(path, limit, copy, context, json, intent) {
   if (!context?.cacheScope || (json != null && !intent)) return { ok: false };
   if (!path.startsWith('/api/') || /[\r\n #\\]/u.test(path)) return { ok: false };
@@ -8,7 +8,7 @@ export async function readNoc(path, limit, copy, context, json, intent) {
   if (path.startsWith('/api/bunk/') && context.bunk !== true) return { ok: false };
   const stream = /^\/api\/sync(?:\?|$)/u.test(path);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), stream ? 1800 : path === '/api/mess/send-image' ? 45000 : 8000);
+  const timer = setTimeout(() => controller.abort(), path === '/api/mess/send-image' ? 45000 : requestTimeout);
   let status = 0, length = 0, reader;
   try {
     const response = await fetch(path, { credentials: 'same-origin', redirect: 'error',
@@ -28,7 +28,7 @@ export async function readNoc(path, limit, copy, context, json, intent) {
       length += value.length;
     }
   } catch {
-    return { status, length, ok: stream && status === 200 && controller.signal.aborted };
+    return { status, length, ok: false };
   } finally {
     clearTimeout(timer);
     if (reader) void reader.cancel().catch(() => {});

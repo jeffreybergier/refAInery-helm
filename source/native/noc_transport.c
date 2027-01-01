@@ -7,6 +7,9 @@
 #include <string.h>
 
 #define RF_BODY_MAX (8u * 1024u * 1024u)
+#define RF_CONNECT_TIMEOUT_MS 10000L
+#define RF_REQUEST_TIMEOUT_MS 30000L
+#define RF_IMAGE_TIMEOUT_MS 45000L
 
 int rf_noc_origin_valid(const char *origin)
 {
@@ -76,7 +79,7 @@ static int endpoint(const RFNoc *noc, const char *path, char url[10240])
   SET(CURLOPT_SSL_VERIFYPEER, 1L); \
   SET(CURLOPT_SSL_VERIFYHOST, 2L); \
   SET(CURLOPT_NOSIGNAL, 1L); \
-  SET(CURLOPT_CONNECTTIMEOUT_MS, 3500L); \
+  SET(CURLOPT_CONNECTTIMEOUT_MS, RF_CONNECT_TIMEOUT_MS); \
   SET(CURLOPT_TIMEOUT_MS, (timeout)); \
 } while (0)
 
@@ -99,7 +102,7 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   char auth[96];
   snprintf(auth, sizeof auth, "Authorization: Bearer %s", noc->pat);
   int stream = !strcmp(path, "/api/sync") || !strncmp(path, "/api/sync?", 10);
-  int reuse = noc->reads && !json && !stream;
+  int reuse = noc->reads && !json;
   CURL *curl = reuse ? noc->reads : curl_easy_init();
   if (!curl) return 0;
   struct curl_slist *headers = NULL;
@@ -117,7 +120,7 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
         !header(&headers, request_header)) goto done;
     SET(CURLOPT_POSTFIELDS, json);
   }
-  SET_ENDPOINT(stream ? 1800L : !strcmp(path,"/api/mess/send-image") ? 45000L : 8000L);
+  SET_ENDPOINT(!strcmp(path,"/api/mess/send-image") ? RF_IMAGE_TIMEOUT_MS : RF_REQUEST_TIMEOUT_MS);
   SET(CURLOPT_WRITEFUNCTION, receive);
   RFDownload download={response,!strncmp(path,"/api/bunk/sync?",15) ||
     (strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?"))
@@ -126,8 +129,7 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
   CURLcode result = curl_easy_perform(curl);
   (void)curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->status);
   observe_status(response->status);
-  ok = result == CURLE_OK || (stream && result == CURLE_OPERATION_TIMEDOUT &&
-                              response->status == 200);
+  ok = result == CURLE_OK;
 done:
   /* Drop callbacks, headers and all per-request options before their storage
    * goes away. Only the connection cache survives between worker reads. */
@@ -256,7 +258,7 @@ int rf_noc_media_get(const RFNoc *noc, const char *path, const char *range,
   if (!header(&headers, auth) || !header(&headers, "Accept-Encoding: identity") ||
       !media_request_header(&headers, "Range", range) ||
       !media_request_header(&headers, "If-Range", if_range)) goto done;
-  SET_ENDPOINT(8000L);
+  SET_ENDPOINT(RF_REQUEST_TIMEOUT_MS);
   SET(CURLOPT_HTTP_CONTENT_DECODING, 0L);
   SET(CURLOPT_WRITEFUNCTION, media_body);
   SET(CURLOPT_WRITEDATA, &t);

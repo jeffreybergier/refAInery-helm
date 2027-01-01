@@ -120,17 +120,28 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const storage = join(helmDirectory,'noc-storage.mjs');
   await writeFile(storage,(await readFile(storage,'utf8'))
     .replace('navigator.storage?.persist?.().catch(() => {});',''));
-  // Synthetic chooser result in this throwaway bundle only. Exercise the
-  // production trusted gesture, browser decoder, SDL, SQLite and transport.
+  // Synthetic OS events only. Exercise a cancel followed by a slow chooser
+  // result arriving after the window regains focus. This still uses the real
+  // trusted gesture, decoder, SQLite replica and transport.
   const boot = join(helmDirectory,'boot.js');
   await writeFile(boot,(await readFile(boot,'utf8'))+`
     HTMLInputElement.prototype.showPicker = function () {
       if (!navigator.userActivation.isActive || this.multiple || this.type !== 'file') throw Error();
-      const data = new DataTransfer();
-      data.items.add(new File([Uint8Array.from(atob('${artwork}'), c=>c.charCodeAt(0))], 'fixture.png', {type:'image/png'}));
-      this.files = data.files;
-      this.dispatchEvent(new Event('change'));
-      document.body.dataset.photoChosen = '1';
+      if (!document.body.dataset.photoChosen) {
+        setTimeout(() => {
+          this.dispatchEvent(new Event('cancel'));
+          document.body.dataset.photoChosen = 'cancelled';
+        }, 0);
+        return;
+      }
+      window.dispatchEvent(new Event('focus'));
+      setTimeout(() => {
+        const data = new DataTransfer();
+        data.items.add(new File([Uint8Array.from(atob('${artwork}'), c=>c.charCodeAt(0))], 'fixture.png', {type:'image/png'}));
+        this.files = data.files;
+        this.dispatchEvent(new Event('change'));
+        document.body.dataset.photoChosen = 'selected';
+      }, 800);
     };`);
   const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats, helmDirectory });
   t.after(listeners.close);
@@ -177,8 +188,11 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
   // @relation(RF-SWT-HELM-030, scope=line, role=Test)
   const lastAction = async () => { await pw('press',tab,'Shift+Tab'); await pw('press',tab,'Enter'); };
+  const chooserResult = async result => (await pw('evaljs',tab,'({state:document.body.dataset.photoChosen})')).state === result;
   await lastAction();
-  await waitFor(async () => (await pw('evaljs',tab,'({ok:document.body.dataset.photoChosen})')).ok, 'no trusted photo gesture');
+  await waitFor(()=>chooserResult('cancelled'), 'no trusted photo gesture');
+  await lastAction();
+  await waitFor(()=>chooserResult('selected'), 'cancel left the composer stuck');
   await delay(1000);
   assert.equal(seen.images.length,0);
   cachedOnly=true;

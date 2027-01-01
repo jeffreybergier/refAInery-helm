@@ -130,16 +130,18 @@ var Module = {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/jpeg,image/png,image/heic,.heic';
+    input.hidden = true;
     let finished = false;
     // RF_PICK_* from photo_input.h. The input never owns a message or a target.
     const finish = (result, data = 0, n = 0, pixels = 0, w = 0, h = 0) => {
       if (finished) return;
       finished = true;
-      window.removeEventListener('focus', focus);
-      if (!this.nocRevoked) this._rf_photo_complete(token, result, data, n, pixels, w, h);
       input.value = '';
+      input.remove();
+      if (!this.nocRevoked) this._rf_photo_complete(token, result, data, n, pixels, w, h);
     };
-    const focus = () => setTimeout(() => { if (!input.files.length) finish(0); }, 500);
+    // Focus can return before the OS delivers the file. Only the input's
+    // change or cancel event tells us how the chooser closed.
     input.oncancel = () => finish(0);
     input.onchange = async () => {
       const file = input.files[0];
@@ -172,7 +174,7 @@ var Module = {
         if (data) this._free(data);
       }
     };
-    window.addEventListener('focus', focus, {once: true});
+    document.body.append(input);
     try { if (input.showPicker) input.showPicker(); else input.click(); }
     catch { finish(1); }
   },

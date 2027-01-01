@@ -236,10 +236,7 @@ static void rec_prepare(App *app)
     if (v->podcast && p->workspace==REC_ITEMS) {
       RFListView shown;
       visible=rf_list_range(list_presented(app,&shown),list_height(app),pane_row_height(p),total_rows(app));
-      for (int row=SDL_max((int)visible.first,v->first);row<SDL_min((int)visible.end,v->first+v->n);++row) {
-        const RFRecRow *r=&v->rows[row-v->first];
-        (void)podcast_picture(app,r->id,&r->episode,1);
-      }
+      podcast_window(app,v,visible);
     }
 #endif
   }

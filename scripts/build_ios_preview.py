@@ -185,7 +185,7 @@ def build():
             elif source.name == 'noc_media.c':
                 # ARMv7 iOS 5 has no TLS. Compile the stb decoder with warnings
                 # as errors, but don't analyze the third-party implementation.
-                unit_flags = [*flags, '-DSTBI_NO_THREAD_LOCALS', '-DSTBI_NO_FAILURE_STRINGS']
+                unit_flags = [*flags, '-DSTBI_NO_THREAD_LOCALS', '-DSTBI_NO_FAILURE_STRINGS', '-DRF_IOS_JPEG']
             else:
                 run(*base, *unit_flags, '--analyze', '-Xanalyzer', '-analyzer-werror',
                     source, '-o', objects / (source.stem + '.plist'))
@@ -207,7 +207,7 @@ def build():
             extra = [app[sources.index(ROOT / 'source/native/noc_media.c')]] if name == 'noc-sync-test' else []
             run(*base, *flags, *native, *date_objects, *extra, ROOT / 'source/shared/store.c',
                 ROOT / 'source/tests' / source, '-o', probe, *libraries,
-                *network_frameworks, '-framework', 'CoreFoundation')
+                *network_frameworks, '-framework', 'CoreFoundation', '-framework', 'CoreGraphics', '-framework', 'ImageIO')
     for name in ('noc-probe', 'noc-sync-test'):
         run(TOOLS / 'lipo', '-create', *[OUT / f'{name}-{arch}' for arch, _ in TARGETS],
             '-output', OUT / name)

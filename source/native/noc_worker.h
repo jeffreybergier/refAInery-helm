@@ -62,6 +62,11 @@ void rf_noc_refresh(RFNocWorker *worker);
  * read the same authorized part -1 asset. */
 enum { RF_PHOTO_FULL = -5, RF_POD_PREVIEW = -6 };
 
+/* Replace queued lookahead on a new viewport. Speculation is disk-only;
+ * a matching visible request promotes a miss to the normal sync path. */
+void rf_noc_worker_podcast_reset(RFNocWorker *worker);
+int rf_noc_worker_podcast_ahead(RFNocWorker *worker,const char *thread,const char *event);
+
 /* Artwork pipeline for MESS media. The UI enqueues bounded requests for the
  * visible window (part < 0 is the whole-message attachment). A dedicated
  * decoder serves cached chat photos; sync owns misses and all HTTP. The

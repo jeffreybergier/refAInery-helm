@@ -7,6 +7,8 @@
 /* A 40-point podcast cover at up to 3x, rounded up to 128 pixels. */
 enum { RF_CHAT_EDGE = 384, RF_PACK_EDGE = 128, RF_POD_EDGE = 128 };
 void rf_podcast_thumbnail(unsigned char *rgba, int *width, int *height);
+int rf_podcast_decode(const unsigned char *bytes,size_t length,size_t max_pixels,
+                      unsigned char **rgba,int *width,int *height);
 void rf_chat_thumbnail(unsigned char *rgba, int *width, int *height);
 void rf_pack_thumbnail(unsigned char *rgba, int *width, int *height);
 

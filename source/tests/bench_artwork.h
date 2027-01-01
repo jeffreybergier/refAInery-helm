@@ -9,7 +9,7 @@ enum { ART_QUEUE, ART_ALL, ART_CATALOG, ART_PLAYLIST };
 typedef struct {
   RFAsset asset;
   unsigned char *rgba;
-  int width,height;
+  int width,height,speculative;
 } BenchImage;
 static struct {
   RFStore reader;
@@ -22,7 +22,7 @@ static struct {
   /* [0,ready) holds results. Keep the in-flight key in the queue for
    * deduplication. Limit decoded handoff to four images, even on fast hosts. */
   BenchImage jobs[32];
-  int count,ready;
+  int count,ready,reading;
   unsigned podcast,youtube,errors,draws[4],attempts[4];
 } bench_art;
 
@@ -39,7 +39,18 @@ static void bench_art_lock(void)
   art_elapsed(ART_LOCK,start);
 }
 
-static int bench_art_submit(const char *room,const char *event)
+static void bench_art_reset_ahead(void)
+{
+  if (!bench_art.thread) return;
+  bench_art_lock();
+  for (int i=bench_art.count-1;i>=bench_art.ready+bench_art.reading;--i) {
+    if (!bench_art.jobs[i].speculative) continue;
+    memmove(bench_art.jobs+i,bench_art.jobs+i+1,(size_t)(--bench_art.count-i)*sizeof *bench_art.jobs);
+  }
+  SDL_UnlockMutex(bench_art.lock);
+}
+
+static int bench_art_request(const char *room,const char *event,int speculative)
 {
   if (!bench_art.thread || strlen(event)>=sizeof bench_art.jobs[0].asset.event ||
       strlen(room)>=sizeof bench_art.jobs[0].asset.room) return 0;
@@ -54,14 +65,18 @@ static int bench_art_submit(const char *room,const char *event)
   int ok=i<(int)SDL_arraysize(bench_art.jobs) && (*room || i<4);
   if (ok && i==bench_art.count) {
     BenchImage *image=&bench_art.jobs[bench_art.count++];
-    *image=(BenchImage){.asset.part=*room ? -1 : RF_ART_PART};
+    *image=(BenchImage){.asset.part=*room ? -1 : RF_ART_PART,.speculative=speculative};
     strcpy(image->asset.room,room);
     strcpy(image->asset.event,event);
     SDL_CondSignal(bench_art.wake);
   }
+  if (ok && !speculative) bench_art.jobs[i].speculative=0;
   SDL_UnlockMutex(bench_art.lock);
   return ok;
 }
+
+static int bench_art_submit(const char *room,const char *event)
+{ return bench_art_request(room,event,0); }
 
 static int bench_art_decode(void *unused)
 {
@@ -71,20 +86,28 @@ static int bench_art_decode(void *unused)
     while (!bench_art.stop && (bench_art.ready==bench_art.count || bench_art.ready==4))
       SDL_CondWait(bench_art.wake,bench_art.lock);
     if (bench_art.stop) break;
-    BenchImage image=bench_art.jobs[bench_art.ready];
+    int next=bench_art.ready;
+    while (next<bench_art.count && bench_art.jobs[next].speculative) ++next;
+    if (next==bench_art.count) next=bench_art.ready;
+    BenchImage image=bench_art.jobs[next];
+    memmove(bench_art.jobs+bench_art.ready+1,bench_art.jobs+bench_art.ready,
+            (size_t)(next-bench_art.ready)*sizeof image);
+    bench_art.jobs[bench_art.ready]=image;
+    bench_art.reading=1;
     SDL_UnlockMutex(bench_art.lock);
     size_t size=0;
     Uint64 start=SDL_GetPerformanceCounter();
     char *bytes=rf_asset_read(&bench_art.reader,&image.asset,time(NULL),&size);
     art_elapsed(ART_READ,start);
     start=SDL_GetPerformanceCounter();
-    if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height)) {
-      if (image.asset.part==RF_ART_PART) rf_media_thumbnail(image.rgba,&image.width,&image.height);
-      else rf_podcast_thumbnail(image.rgba,&image.width,&image.height);
-    }
+    if (bytes && image.asset.part==-1)
+      (void)rf_podcast_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height);
+    else if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height))
+      rf_media_thumbnail(image.rgba,&image.width,&image.height);
     art_elapsed(ART_DECODE,start);
     free(bytes);
     SDL_LockMutex(bench_art.lock);
+    bench_art.reading=0;
     bench_art.jobs[bench_art.ready++]=image;
     SDL_UnlockMutex(bench_art.lock);
     SDL_Event event={.type=bench_art.wake_event};

@@ -19,8 +19,9 @@ static int image_claim(RFNocWorker *w, int local, RFImageJob *job)
     full|=w->m_ready[i].part==RF_PHOTO_FULL;
   }
   if (local ? cached >= (int)SDL_arraysize(w->m_ready)-1 : w->m_ready_n>cached) return 0;
-  for (int i=0; i<w->m_req_n; ++i) {
+  for (int speculative=0;speculative<=local;++speculative) for (int i=0; i<w->m_req_n; ++i) {
     RFImageJob *next=&w->m_req[i];
+    if (next->speculative!=speculative) continue;
     if (next->state != (local ? IMAGE_LOCAL : IMAGE_SYNC)) continue;
     if (full && next->part==RF_PHOTO_FULL) return 0;
     next->state=local ? IMAGE_READING : IMAGE_FETCHING;
@@ -43,7 +44,8 @@ static void image_finish(RFNocWorker *w, const RFImageJob *job, RFImageResult *r
   SDL_LockMutex(w->lock);
   for (int i=0;i<w->m_req_n;++i) {
     if (w->m_req[i].state!=job->state) continue;
-    if (!result && job->state==IMAGE_READING) w->m_req[i].state=IMAGE_SYNC;
+    /* The UI may have promoted the in-flight request during the read. */
+    if (!result && job->state==IMAGE_READING && !w->m_req[i].speculative) w->m_req[i].state=IMAGE_SYNC;
     else image_remove(w,i);
     break;
   }
@@ -96,6 +98,33 @@ static int thumbnail_backfill(RFStore *db)
   free(data);
   int ok=rf_thumbnail_finish(db,ticket,preview,length,RF_ORIGINAL_BYTES);
   free(preview);
+  return ok;
+}
+
+static int podcast_allowed(RFStore *db,const char *thread,const char *event)
+{
+  sqlite3_stmt *s=NULL;
+  int allowed=sqlite3_prepare_v2(db->db,"SELECT 1 FROM rec_podcasts WHERE stage=0 AND id=?1 AND artwork=?2",
+    -1,&s,NULL)==SQLITE_OK && sqlite3_bind_text(s,1,thread,-1,SQLITE_STATIC)==SQLITE_OK &&
+    sqlite3_bind_text(s,2,event+7,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW;
+  sqlite3_finalize(s);
+  return allowed;
+}
+
+static int cached_podcast(RFStore *db,const RFImageJob *job,RFImageResult *out)
+{
+  RFAsset key={.part=-1};
+  memcpy(key.room,job->thread,sizeof key.room);
+  memcpy(key.event,job->event,sizeof key.event);
+  size_t size=0;
+  if (!podcast_allowed(db,key.room,key.event)) return 0;
+  char *data=rf_asset_read(db,&key,time(NULL),&size);
+  if (!data) return 0;
+  out->timing.read=SDL_GetTicks();
+  int ok=(size<3 || memcmp(data,"GIF",3)) && rf_podcast_decode((unsigned char *)data,size,
+    RF_DECODE_BYTES/4,&out->rgba,&out->w,&out->h);
+  free(data);
+  out->timing.ready=out->timing.decoded=SDL_GetTicks();
   return ok;
 }
 
@@ -179,7 +208,7 @@ static int photo_work(void *opaque)
     }
     idle=500;
     RFImageResult out={.timing={.queued=job.queued,.started=started}};
-    int hit=db.db && cached_photo(&db,&job,&out);
+    int hit=db.db && (job.part==RF_POD_PREVIEW ? cached_podcast(&db,&job,&out) : cached_photo(&db,&job,&out));
     image_finish(w,&job,hit ? &out : NULL);
   }
   rf_store_close(&db);

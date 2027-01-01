@@ -38,6 +38,7 @@ typedef struct {
   RFRecSnapshot snapshot;
   struct { unsigned frame,serial; int run,slot; } painted_art;
   int valid,first,n,automatic,seen,pending,loaded,present,motion_check;
+  int cover_first,cover_end,cover_page,cover_reverse;
   int page_stale; /* Known version conflict: extend only by replacing the model. */
   int podcast; /* Collection identity, inherited by scope and notes panes. */
   char playlist[65]; /* Episode notes opened from a list, not a standalone link. */

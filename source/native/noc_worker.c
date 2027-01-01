@@ -16,7 +16,7 @@
 enum { IMAGE_SYNC, IMAGE_LOCAL, IMAGE_READING, IMAGE_FETCHING };
 typedef struct {
   char thread[RF_ID_SIZE], event[512];
-  int part, state;
+  int part, state, speculative;
   Uint32 queued;
 } RFImageJob;
 typedef struct {
@@ -687,12 +687,7 @@ static int work(void *opaque)
         if (podcast) {
           /* Podcast artwork has its own item-scoped key, not a document
            * asset. Revalidate before reading even an already-cached copy. */
-          sqlite3_stmt *s=NULL;
-          int allowed=sqlite3_prepare_v2(db.db,"SELECT 1 FROM rec_podcasts WHERE stage=0 AND id=?1 AND artwork=?2",
-            -1,&s,NULL)==SQLITE_OK && sqlite3_bind_text(s,1,req_thread,-1,SQLITE_STATIC)==SQLITE_OK &&
-            sqlite3_bind_text(s,2,req_event+7,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW;
-          sqlite3_finalize(s);
-          if (!allowed) goto image_done;
+          if (!podcast_allowed(&db,req_thread,req_event)) goto image_done;
         }
         RFAsset key = { .part = req_part };
         memcpy(key.room, req_thread, sizeof key.room);
@@ -960,25 +955,35 @@ unsigned rf_noc_worker_pack_revision(RFNocWorker *w)
   return w ? (unsigned)SDL_AtomicGet(&w->pack_revision) : 0;
 }
 
-int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
-                                const char *event, int part)
+static int image_request(RFNocWorker *w,const char *thread,const char *event,int part,int speculative)
 {
   if (!w || !thread || !*thread || !event || !*event ||
       strlen(thread) >= RF_ID_SIZE || strlen(event) >= 512) return 0;
+  if (part==RF_POD_PREVIEW && (strncmp(event,"podart:",7) || !rf_rec_id(thread) || !rf_rec_id(event+7))) return 0;
+  if (speculative && !w->photo_thread) return 0;
   int rc = 0;
   SDL_LockMutex(w->lock);
   for (int i = 0; i < w->m_req_n && !rc; ++i)
     if (!strcmp(w->m_req[i].thread, thread) && !strcmp(w->m_req[i].event, event) &&
-        w->m_req[i].part == part) rc = 1;
+        w->m_req[i].part == part) {
+      if (!speculative) w->m_req[i].speculative=0;
+      rc=1;
+    }
   for (int i = 0; i < w->m_ready_n && !rc; ++i)
     if (!strcmp(w->m_ready[i].thread, thread) && !strcmp(w->m_ready[i].event, event) &&
         w->m_ready[i].part == part) rc = 1;
   int capacity = (int)SDL_arraysize(w->m_req);
-  int local=w->photo_thread && (part==-1 || part==RF_PHOTO_FULL) &&
-    strncmp(event,"rec:",4) && strncmp(event,"podart:",7) && !rf_pack_media_event_is(event);
+  int local=w->photo_thread && (part==RF_POD_PREVIEW || ((part==-1 || part==RF_PHOTO_FULL) &&
+    strncmp(event,"rec:",4) && strncmp(event,"podart:",7) && !rf_pack_media_event_is(event)));
+  if (!rc && !speculative && w->m_req_n==capacity) {
+    for (int i=capacity-1;i>=0;--i) if (w->m_req[i].speculative && w->m_req[i].state==IMAGE_LOCAL) {
+      image_remove(w,i);
+      break;
+    }
+  }
   /* Never displace active work. A local lookup can supersede speculative
    * network artwork; only a viewer tap can displace another local job. */
-  if (!rc && w->m_req_n==capacity && (local || part==RF_PHOTO_FULL)) {
+  if (!rc && !speculative && w->m_req_n==capacity && (local || part==RF_PHOTO_FULL)) {
     for (int tail=capacity-1;tail>=0;--tail) {
       RFImageJob *old=&w->m_req[tail];
       if (old->state!=IMAGE_LOCAL && old->state!=IMAGE_SYNC) continue;
@@ -997,6 +1002,7 @@ int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
     }
     snprintf(w->m_req[i].thread, sizeof w->m_req[i].thread, "%s", thread);
     snprintf(w->m_req[i].event, sizeof w->m_req[i].event, "%s", event);
+    w->m_req[i].speculative=speculative;
     w->m_req[i].part = part;
     w->m_req[i].state=local ? IMAGE_LOCAL : IMAGE_SYNC;
     w->m_req[i].queued=SDL_GetTicks();
@@ -1006,6 +1012,21 @@ int rf_noc_worker_media_request(RFNocWorker *w, const char *thread,
   }
   SDL_UnlockMutex(w->lock);
   return rc;
+}
+
+int rf_noc_worker_media_request(RFNocWorker *w,const char *thread,const char *event,int part)
+{ return image_request(w,thread,event,part,0); }
+
+int rf_noc_worker_podcast_ahead(RFNocWorker *w,const char *thread,const char *event)
+{ return image_request(w,thread,event,RF_POD_PREVIEW,1); }
+
+void rf_noc_worker_podcast_reset(RFNocWorker *w)
+{
+  if (!w) return;
+  SDL_LockMutex(w->lock);
+  for (int i=w->m_req_n-1;i>=0;--i)
+    if (w->m_req[i].speculative && w->m_req[i].state==IMAGE_LOCAL) image_remove(w,i);
+  SDL_UnlockMutex(w->lock);
 }
 
 int rf_noc_worker_pack_media_request(RFNocWorker *w, const char *room,

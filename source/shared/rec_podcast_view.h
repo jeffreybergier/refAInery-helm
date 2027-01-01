@@ -35,6 +35,7 @@ static void podcast_clock(char out[32],int64_t ms)
   else snprintf(out,32,"%" PRId64 ":%02" PRId64,s/60,s%60);
 }
 
+enum { POD_COVER_AHEAD=2, POD_FORWARD_ROWS=9, POD_REVERSE_ROWS=3 };
 static int podcast_picture_part(App *a,const char *id,const RFPodEpisode *e,int request,int part)
 {
   char event[72],key[MEDIA_KEY_SIZE];
@@ -45,9 +46,10 @@ static int podcast_picture_part(App *a,const char *id,const RFPodEpisode *e,int 
   if (slot>=0 && !request) a->media_tick[slot]=++a->media_clock;
   if (slot<0 && request && !media_failed(a,key)) {
 #ifdef RF_BENCH_ARTWORK
-    (void)bench_art_submit(id,event);
+    (void)bench_art_request(id,event,request==POD_COVER_AHEAD);
 #else
-    rf_noc_worker_media_request(a->noc,id,event,part);
+    if (request==POD_COVER_AHEAD) (void)rf_noc_worker_podcast_ahead(a->noc,id,event);
+    else rf_noc_worker_media_request(a->noc,id,event,part);
 #endif
   }
   return slot;
@@ -56,6 +58,35 @@ static int podcast_picture_part(App *a,const char *id,const RFPodEpisode *e,int 
 static int podcast_picture(App *a,const char *id,const RFPodEpisode *e,int request)
 {
   return podcast_picture_part(a,id,e,request,RF_POD_PREVIEW);
+}
+
+/* Fill only spare preview slots, from the mounted page. Lookahead cannot
+ * start network traffic. Reset pending guesses on reversal or page swap. */
+static void podcast_window(App *a,RFRecView *v,RFRange visible)
+{
+  int first=SDL_max((int)visible.first,v->first),end=SDL_min((int)visible.end,v->first+v->n);
+  if (end<=first) return;
+  for (int i=first;i<end;++i) {
+    const RFRecRow *r=&v->rows[i-v->first];
+    (void)podcast_picture(a,r->id,&r->episode,1);
+  }
+  if (first==v->cover_first && end==v->cover_end && v->cover_page==v->first) return;
+  if (first!=v->cover_first) v->cover_reverse=first<v->cover_first;
+  v->cover_first=first; v->cover_end=end; v->cover_page=v->first;
+#ifdef RF_BENCH_ARTWORK
+  bench_art_reset_ahead();
+#else
+  rf_noc_worker_podcast_reset(a->noc);
+#endif
+  int spare=SDL_min(POD_FORWARD_ROWS+POD_REVERSE_ROWS,MEDIA_PREVIEWS-(end-first));
+  for (int i=0;i<spare;++i) {
+    int reverse=v->cover_reverse^(i>=POD_FORWARD_ROWS);
+    int distance=i<POD_FORWARD_ROWS ? i : i-POD_FORWARD_ROWS;
+    int row=reverse ? first-1-distance : end+distance;
+    if (row<v->first || row>=v->first+v->n) continue;
+    const RFRecRow *r=&v->rows[row-v->first];
+    (void)podcast_picture(a,r->id,&r->episode,POD_COVER_AHEAD);
+  }
 }
 
 static void podcast_retry_artwork(App *a)

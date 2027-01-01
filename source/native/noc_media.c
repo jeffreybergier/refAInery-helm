@@ -103,4 +103,24 @@ int rf_media_decode(const unsigned char *bytes, size_t length, size_t max_pixels
   return 1;
 }
 
+#ifdef RF_IOS_JPEG
+#include "../iOS/podcast_jpeg.inc"
+#endif
+
+int rf_podcast_decode(const unsigned char *bytes,size_t length,size_t max_pixels,
+                      unsigned char **rgba,int *width,int *height)
+{
+#ifdef RF_IOS_JPEG
+  if (bytes && length>=2 && bytes[0]==0xff && bytes[1]==0xd8) {
+    size_t pixels=rf_media_pixels(bytes,length);
+    if (pixels && pixels<=max_pixels && podcast_jpeg(bytes,length,max_pixels,rgba,width,height)) return 1;
+  }
+#endif
+  if (!rf_media_decode(bytes,length,max_pixels,rgba,width,height)) return 0;
+  rf_podcast_thumbnail(*rgba,width,height);
+  unsigned char *small=realloc(*rgba,(size_t)*width * *height * 4);
+  if (small) *rgba=small;
+  return 1;
+}
+
 #include "attachment_decode.h"

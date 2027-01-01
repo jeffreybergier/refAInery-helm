@@ -203,6 +203,45 @@ static void adjacent_photos(App *a)
   assert(media_cache_find(a,full)<0 && media_cache_find(a,keys[0])<0);
 }
 
+static int idle_decoder(void *arg) { (void)arg; return 0; }
+
+/* Step the decoder by hand to exercise a viewport reversal and promotion
+ * during a disk miss without depending on thread scheduling. */
+static void podcast_priority(App *app)
+{
+  RFNocWorker *w=app->noc;
+  w->photo_wake=SDL_CreateCond();
+  w->photo_thread=SDL_CreateThread(idle_decoder,"Idle decoder",NULL);
+  assert(w->photo_wake && w->photo_thread);
+  RFRecView *v=&app->pane->rec;
+  v->n=40;
+  for (int i=0;i<v->n;++i) {
+    snprintf(v->rows[i].id,sizeof v->rows[i].id,"%064x",i+1);
+    snprintf(v->rows[i].episode.artwork,sizeof v->rows[i].episode.artwork,"%064x",100+i);
+  }
+  podcast_window(app,v,(RFRange){12,20});
+  assert(w->m_req_n==20 && w->m_req[8].speculative && !strcmp(w->m_req[8].thread,v->rows[20].id));
+  RFImageJob job;
+  for (int i=0;i<8;++i) {
+    assert(image_claim(w,1,&job) && !job.speculative);
+    image_remove(w,0);
+  }
+  assert(image_claim(w,1,&job) && job.speculative);
+  assert(rf_noc_worker_media_request(w,job.thread,job.event,RF_POD_PREVIEW));
+  image_finish(w,&job,NULL);
+  assert(image_claim(w,0,&job) && !job.speculative && !strcmp(job.thread,v->rows[20].id));
+  image_finish(w,&job,NULL);
+  podcast_window(app,v,(RFRange){11,19});
+  assert(w->m_req_n==20 && v->cover_reverse);
+  assert(!strcmp(w->m_req[8].thread,v->rows[10].id));
+  assert(image_claim(w,1,&job) && !job.speculative);
+  rf_noc_worker_podcast_reset(w);
+  assert(w->m_req_n==8 && w->m_req[0].state==IMAGE_READING);
+  w->m_req_n=0;
+  SDL_WaitThread(w->photo_thread,NULL); w->photo_thread=NULL;
+  SDL_DestroyCond(w->photo_wake); w->photo_wake=NULL;
+}
+
 static void stalled_sync(RFNocWorker *w)
 {
   char file[]="/tmp/helm-photo-XXXXXX";
@@ -219,6 +258,14 @@ static void stalled_sync(RFNocWorker *w)
   assert(rf_store_entry_meta(&db,RF_MESS,room,event,0,0,"","image","",1,"","")==SQLITE_OK);
   int64_t source=rf_asset_photo_acquire(&db,&key);
   assert(source && rf_asset_photo_save(&db,&key,image,sizeof image-1,1,RF_ORIGINAL_BYTES,source));
+  RFAsset cover={.part=-1,.kind=RF_VISUAL};
+  snprintf(cover.room,sizeof cover.room,"%064x",1);
+  snprintf(cover.event,sizeof cover.event,"podart:%064x",2);
+  assert(!sqlite3_exec(db.db,"INSERT INTO rec_podcasts(stage,id,artwork) VALUES(0,printf('%064x',1),printf('%064x',2))",NULL,NULL,NULL));
+  assert(rf_asset_save(&db,&cover,image,sizeof image-1,1,RF_VISUAL_BYTES));
+  RFAsset stale=cover;
+  snprintf(stale.event,sizeof stale.event,"podart:%064x",3);
+  assert(rf_asset_save(&db,&stale,image,sizeof image-1,1,RF_VISUAL_BYTES));
   strcpy(w->profile.db,file);
   strcpy(w->profile.origin,"https://fixture.invalid");
   blocked=SDL_CreateSemaphore(0);
@@ -255,6 +302,31 @@ static void stalled_sync(RFNocWorker *w)
     free(rgba);
   }
   assert(seen==3);
+  /* Cached covers must not wait for sync, or be mistaken for chat grants. */
+  assert(rf_noc_worker_media_request(w,cover.room,cover.event,RF_POD_PREVIEW));
+  unsigned char *pixels=NULL;
+  int received=0;
+  for (int i=0;i<200;++i) {
+    if (rf_noc_worker_media_take(w,NULL,NULL,&received,&pixels,NULL,NULL,NULL,NULL)) break;
+    SDL_Delay(5);
+  }
+  assert(received==RF_POD_PREVIEW && pixels && pixels[0]==0xd6);
+  free(pixels);
+  /* A revoked cached key cannot surface or fall back to HTTP. Queue a
+   * valid disk-only read behind it as a barrier on the same decoder. */
+  assert(rf_noc_worker_podcast_ahead(w,stale.room,stale.event));
+  assert(rf_noc_worker_podcast_ahead(w,cover.room,cover.event));
+  char returned[512]={0};
+  pixels=NULL;
+  for (int i=0;i<200;++i) {
+    if (rf_noc_worker_media_take(w,NULL,returned,&received,&pixels,NULL,NULL,NULL,NULL)) break;
+    SDL_Delay(5);
+  }
+  assert(pixels && !strcmp(returned,cover.event));
+  free(pixels);
+  SDL_LockMutex(w->lock);
+  for (int i=0;i<w->m_req_n;++i) assert(w->m_req[i].part!=RF_POD_PREVIEW);
+  SDL_UnlockMutex(w->lock);
   /* Even a queue filled by speculative artwork cannot block a disk hit. */
   for (int i=0;i<(int)SDL_arraysize(w->m_req)-1;++i)
     assert(rf_noc_worker_media_request(w,room,event,i));
@@ -327,6 +399,7 @@ int main(int argc,char **argv)
   assert(a->noc->wake_event!=(Uint32)-1);
   assert(rf_store_open(&a->store,":memory:")==SQLITE_OK && rf_noc_outbox_init(&a->store));
   if (!strcmp(scenario,"stalled-sync")) {
+    podcast_priority(a);
     stalled_sync(a->noc);
     a->noc=NULL;
     goto finish;

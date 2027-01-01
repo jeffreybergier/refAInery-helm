@@ -99,11 +99,50 @@ static void mail_submit(App *app,RFMailOp op,int forward)
     op==MAIL_QUEUE ? "Queueing…" : "Updating message…";
 }
 
+static void mail_handoff(App *app,Pane *p,int index,unsigned char **bytes,size_t n,int confirmed)
+{
+  RFMailDocument *d=&p->mail.document;
+  RFMailPart *part=d->parts+index;
+  char name[RF_FILE_NAME];
+  app->dirty=1;
+  if (!rf_file_name(name,part->name,*bytes,n)) {
+    part->status="File blocked for safety";
+    return;
+  }
+  int row=d->header_rows-d->part_rows+index*2;
+  int top=list_top(app),bottom=footer_top(app);
+  int y=top+row*MAIL_LINE_HEIGHT-(int)p->lv.pos;
+  int height=2*MAIL_LINE_HEIGHT;
+  y=SDL_max(top,SDL_min(bottom-height,y));
+  RFFileResult result=rf_file_present(app->window,name,*bytes,n,
+    pane_x(app,depth_of(app,p))+20,app->viewport_top+y,app->width-40,height,confirmed);
+  switch (result) {
+    case RF_FILE_CONFIRM:
+      d->download=*bytes; *bytes=NULL;
+      d->download_length=n; d->download_index=index;
+      part->status="Download · tap to save";
+      break;
+    case RF_FILE_STARTED: part->status=NULL; break;
+    case RF_FILE_DOWNLOADING: part->status="Download requested"; break;
+    case RF_FILE_NO_VIEWER: part->status="No compatible viewer"; break;
+    case RF_FILE_BUSY: part->status="Busy · tap to retry"; break;
+    default: part->status="Could not open file · tap to retry"; break;
+  }
+}
+
 static void mail_open_part(App *app,RFMailView *m,int row)
 {
   int i=mail_part_at(&m->document,row);
   if (i<0 || m->status || m->draft || m->confirming || m->opening) return;
-  RFMailPart *part=m->document.parts+i;
+  RFMailDocument *d=&m->document;
+  if (d->download && i==d->download_index) {
+    unsigned char *bytes=d->download; d->download=NULL;
+    mail_handoff(app,app->pane,i,&bytes,d->download_length,1);
+    free(bytes);
+    return;
+  }
+  mail_download_clear(d);
+  RFMailPart *part=d->parts+i;
   if (part->oversized) return;
   RFMailJob *job=calloc(1,sizeof *job);
   if (job) {
@@ -135,7 +174,9 @@ static void mail_part_finished(App *app,Pane *p,RFMailJob *job)
     app->dirty=1;
     part->status=job->error;
     if (job->error || pane_layer(p) || m->draft || !job->data) return;
-    if (job->width) {
+    if (job->external) {
+      if (!app->background && !app_layer(app)) mail_handoff(app,p,i,&job->data,job->length,0);
+    } else if (job->width) {
       SDL_Texture *image=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_ABGR8888,
         SDL_TEXTUREACCESS_STATIC,job->width,job->height);
       if (!image || SDL_UpdateTexture(image,NULL,job->data,4*job->width) ||

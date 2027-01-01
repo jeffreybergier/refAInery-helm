@@ -34,11 +34,11 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
   };
   try {
     let helmDirectory = build;
-    if (documentProbe) {
+    if (documentProbe || files) {
       // Do not rebuild or alter the supplied WASM bundle.
       helmDirectory = join(directory,'wasm');
       await cp(build,helmDirectory,{recursive:true});
-      const probe = await readFile(new URL('./document-probe.js',import.meta.url),'utf8');
+      const probe = await readFile(new URL(files ? './download-probe.js' : './document-probe.js',import.meta.url),'utf8');
       await appendFile(join(helmDirectory,'boot.js'),'\n'+probe);
     }
     await pats.refresh();

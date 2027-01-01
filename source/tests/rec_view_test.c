@@ -8,6 +8,7 @@
 /* Exercise connected UI updates without starting a network client. */
 static int capture_external(const char *url);
 #define SDL_OpenURL capture_external
+#define RF_FILE_TEST 1
 #define rf_noc_worker_mail_action capture_part
 #define rf_noc_worker_mail capture_mail
 #define rf_noc_worker_revision synthetic_worker_revision
@@ -44,6 +45,17 @@ int __wrap_rf_text_measure(const char *text,int size,int face)
 {
   ++measures;
   return __real_rf_text_measure(text,size,face);
+}
+
+static int handed;
+RFFileResult rf_file_present(struct SDL_Window *window,const char *name,const unsigned char *bytes,size_t n,
+                             int x,int y,int width,int height,int confirmed)
+{
+  (void)window; (void)x; (void)y;
+  assert(width>0 && height>0 && !strcmp(name,"log.pdf"));
+  assert(n==8 && !memcmp(bytes,"%PDF-1.4",n));
+  assert(confirmed==handed++);
+  return confirmed ? RF_FILE_STARTED : RF_FILE_CONFIRM;
 }
 
 static RFMailJob *opening;
@@ -1114,6 +1126,14 @@ int main(int argc,char **argv)
   assert(action>=ELEM_ROWS);
   activate_control(a,action);
   assert(opening && !strcmp(opening->target.folder,"g") && !strcmp(opening->part,"1"));
+  opening->data=(unsigned char *)strdup("%PDF-1.4");
+  opening->length=8; opening->external=1;
+  mail_finished(a,opening); free(opening->data); free(opening); opening=NULL;
+  assert(handed==1 && !pane_layer(p));
+  activate_control(a,action);
+  assert(handed==2 && !opening && !pane_layer(p));
+  activate_control(a,action);
+  assert(opening);
   opening->data=(unsigned char *)strdup("<script>**plain**");
   mail_finished(a,opening); free(opening); opening=NULL;
   assert(pane_layer(p)==PRESENT_TEXT && !strcmp(p->reader.text,"<script>**plain**"));
@@ -1142,7 +1162,9 @@ int main(int argc,char **argv)
   activate_control(a,action);
   assert(opening);
   activate_control(a,ELEM_MAIL_PREV);
+  opening->external=1; opening->length=4;
   opening->data=(unsigned char *)strdup("late"); mail_finished(a,opening);
+  assert(handed==2);
   assert(!pane_layer(p)); free(opening->data); free(opening); opening=NULL;
   activate_control(a,ELEM_MAIL_NEXT);
   activate_control(a,ELEM_MAIL_PREV);

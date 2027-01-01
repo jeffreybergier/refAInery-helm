@@ -1,4 +1,5 @@
 #include "noc_platform.h"
+#include "../shared/file_handoff.h"
 #include "noc_transport.h"
 #include "bunk_auth.inc"
 
@@ -9,6 +10,18 @@
 #include <string.h>
 
 #define RF_BODY_MAX (8u * 1024u * 1024u)
+
+RFFileResult rf_file_present(struct SDL_Window *window,const char *name,const unsigned char *data,
+                             size_t n,int x,int y,int width,int height,int confirmed)
+{
+  (void)window; (void)x; (void)y; (void)width; (void)height;
+  int result=EM_ASM_INT({
+    if (Module.nocRevoked || !Module.downloadAttachment) return 0;
+    const status=Module.downloadAttachment(UTF8ToString($0),HEAPU8.subarray($1,$1+$2),!!$3);
+    return status==='started' ? 1 : status==='confirm' ? 2 : 0;
+  },name,data,n,confirmed);
+  return result==1 ? RF_FILE_DOWNLOADING : result==2 ? RF_FILE_CONFIRM : RF_FILE_FAILED;
+}
 
 EM_JS(void, rf_web_editor, (const char *draft, int x, int y, int w, int h,
                             int viewport_w, int viewport_h, int color, int limit, int search), {

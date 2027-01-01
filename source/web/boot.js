@@ -38,7 +38,8 @@ var Module = {
     Module.addRunDependency('helm-context');
     // Fail closed: never show a cached account before verifying the session.
     (async () => {
-      const { requestTimeout } = await import('./noc-protocol.mjs');
+      const { requestTimeout, downloadAttachment } = await import('./noc-protocol.mjs');
+      Module.downloadAttachment = downloadAttachment;
       const response = await fetch('/api/context', { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(requestTimeout) });
       if ([401, 403].includes(response.status)) { Module.nocUnauthorized(); return; }
       if (!response.ok) { Module.storageError('NOC unavailable. Reconnect and reload.'); return; }

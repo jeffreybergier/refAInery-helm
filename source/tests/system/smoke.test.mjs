@@ -238,6 +238,23 @@ test('Mail groups role icons ahead of ordinary folders, including yearly archive
   });
 });
 
+test('Mail hands a PDF to the browser, without handing off executable bytes', {timeout:60000}, async()=>{
+  const files=[{id:'doc',name:'invoice.txt',bytes:Buffer.from('%PDF-1.7\n%\0\xff','latin1')},
+    {id:'bin',name:'second.zip',bytes:Buffer.from([0xcf,0xfa,0xed,0xfe,0])}];
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await openMailboxes(d); await d.click('Inbox'); await d.click('Test letter');
+    const downloads=()=>d.read(`({items:JSON.parse(document.documentElement.dataset.downloads || '[]')})`);
+    await d.click('invoice.txt');
+    await d.wait(async s=>(await downloads()).items.length || s.labels.some(l=>l.text.startsWith('Download ·')), 'file ready');
+    if (!(await downloads()).items.length) await d.click('invoice.txt');
+    await d.wait(async ()=>(await downloads()).items.length,'browser handoff');
+    await d.click('second.zip'); await d.label('File blocked for safety');
+    assert.deepEqual((await downloads()).items,[{name:'invoice.pdf',bytes:[...files[0].bytes]}]);
+    assert.deepEqual(f.events.filter(e=>e.action==='attachment').map(e=>e.q.part),['doc','bin']);
+    assert.ok(!f.events.some(e=>e.action==='flag'));
+  },{files});
+});
+
 test('Mail previews request only the selected part and return to the reader', {timeout:60000}, async()=>{
   const files=[{id:'1/2',name:'config',bytes:Buffer.from('<script>literal</script>')},
     {id:'3',name:'picture',bytes:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO41mn3HxkzkC4AAIqPKcESHzPmAAAAAElFTkSuQmCC','base64')}];

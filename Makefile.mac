@@ -19,7 +19,7 @@ refAInery_FLAGS = -DRF_NOC_CLIENT -DRF_MAC
 legacy_flags = -include source/Mac/legacy.h -Wno-missing-field-initializers -Wno-missing-braces
 refAInery_FLAGS_ppc = $(legacy_flags)
 refAInery_FLAGS_i386 = $(legacy_flags)
-refAInery_SOURCES = source/Mac/text_appkit.m \
+refAInery_SOURCES = source/Mac/text_appkit.m source/native/file_apple.m \
   $(addprefix source/shared/,main.c ui.c theme.c store.c listview.c viewport.c session_model.c markdown.c) \
   $(addprefix source/native/noc_,transport.c sync.c outbox.c assets.c worker.c platform.c) \
   source/deps/c-dt/dt_core.c source/deps/c-dt/dt_util.c \

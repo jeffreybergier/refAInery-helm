@@ -93,6 +93,7 @@ extern int rf_web_media_namespace(char *,size_t);
 static SDL_Rect chat_fit(SDL_Rect box,int w,int h);
 #include "photo_zoom.h"
 #include "mail.h"
+#include "file_handoff.h"
 #include "markdown.h"
 #include "rec_store.h"
 #include "bunk_ui.h"
@@ -2656,6 +2657,7 @@ static int go(App *app, int next)
   for (int i=discarded;i<=app->leaf;i++) {
     app->panes[i].picking=0;
     app->panes[i].mail.opening=NULL;
+    mail_download_clear(&app->panes[i].mail.document);
     if (app->panes[i].module==RF_BUNK) bunk_clear(&app->panes[i].bunk);
   }
   if (app->leaf>=discarded && leaf->mail.token[0]) {
@@ -5017,6 +5019,9 @@ int main(int argc, char **argv)
   SDL_GetVersion(&version);
   boot("boot: SDL %u.%u.%u application=%s\n", version.major, version.minor,
        version.patch, rf_ios_wait_for_foreground());
+#endif
+#ifdef __APPLE__
+  rf_file_cleanup();
 #endif
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
     SDL_Log("SDL init: %s", SDL_GetError());

@@ -3,12 +3,21 @@
 
 /* The message is a normal scrollable pane, not the modal chat text inspector.
  * Keep byte boundaries for the current width; rasterize only visible lines. */
+static void mail_download_clear(RFMailDocument *d)
+{
+  if (!d->download) return;
+  d->parts[d->download_index].status=NULL;
+  free(d->download);
+  d->download=NULL;
+}
+
 static void mail_document_clear(RFMailDocument *d)
 {
   sqlite3_free(d->text);
   if (d->doc) rf_markdown_clear(d->doc);
   free(d->doc);
   free(d->lines);
+  mail_download_clear(d);
   free(d->parts);
   *d=(RFMailDocument){0};
 }

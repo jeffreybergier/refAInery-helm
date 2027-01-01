@@ -6,7 +6,9 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 
 The message reader lists MIME parts, including inline parts. It caches metadata by native placement, not file contents. Selecting a file requests only that part through NOC (4 MiB maximum). JPEG and PNG use the chat photo modal and its 4 MiB decoded RGBA budget (1,048,576 pixels). Pinch or use the mouse wheel to zoom, drag to pan, and choose Fit to reset. Done closes at any scale. At fit, tap the image or swipe down to dismiss.
 
-Text detection uses the bytes, not a filename or MIME allowlist. UTF-8 and BOM-marked UTF-16 are shown literally in the shared reader, in bounded pages for long files. Markup never executes. PDF, rich document rendering, external viewers and file export remain out of scope. See `refAInery-spec/requirements/SPEC-mail-attachment-preview.md`.
+Text detection uses the bytes, not a filename or MIME allowlist. UTF-8 and BOM-marked UTF-16 are shown literally in the shared reader, in bounded pages for long files. Markup never executes. See `refAInery-spec/requirements/SPEC-mail-attachment-preview.md`.
+
+Other document formats use the original bytes from the same authorized request. Mac opens a private file with the default application. iOS presents the system preview, then offers Open In only when preview is unavailable. WASM requests a browser download; if user activation has expired, tap the attachment again to download without fetching twice. No new viewer or plugin is required. Denials, oversized files, corrupt recognized images, and blocked executable or shortcut types do not trigger fallback. Native staging uses private, non-executable files. iOS removes the file when interaction finishes; startup reclaims abandoned files after a 24-hour grace period, including files opened by another Mac app. See `refAInery-spec/requirements/SPEC-mail-attachment-handoff.md`.
 
 ## Capability map
 

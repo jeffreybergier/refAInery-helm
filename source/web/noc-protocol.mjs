@@ -1,6 +1,28 @@
 // Browser HTTP transport only. The shared HELM client owns the NOC protocol,
 // parsing and projection updates. Keep deadline budgets aligned with native.
 export const requestTimeout = 30000;
+
+// Called synchronously on the UI thread. Never give a shared WASM buffer
+// directly to Blob or expose the authenticated mail URL to the download UI.
+export function downloadAttachment(name, bytes, confirmed, env = globalThis) {
+  if (!confirmed && !env.navigator.userActivation?.isActive) return 'confirm';
+  if (env.navigator.userActivation?.isActive === false) return 'failed';
+  let url;
+  try {
+    const link = env.document.createElement('a');
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
+    url = env.URL.createObjectURL(blob);
+    link.download = name;
+    link.href = url;
+    link.click();
+    // Let the browser consume the URL asynchronously before releasing it.
+    env.setTimeout(() => env.URL.revokeObjectURL(url), 60000);
+    return 'started';
+  } catch {
+    if (url) env.URL.revokeObjectURL(url);
+    return 'failed';
+  }
+}
 export async function readNoc(path, limit, copy, context, json, intent) {
   if (!context?.cacheScope || (json != null && !intent)) return { ok: false };
   if (!path.startsWith('/api/') || /[\r\n #\\]/u.test(path)) return { ok: false };

@@ -1,4 +1,6 @@
 #include "noc_media.h"
+#include "file_handoff.h"
+#include "file_stage.h"
 #include "noc_media_path.h"
 
 #include <assert.h>
@@ -17,6 +19,62 @@ static const unsigned char png[] = {
   0x42, 0x60, 0x82,
 };
 
+static void check_staging(void)
+{
+  char root[]="build/staging-XXXXXX";
+  assert(mkdtemp(root));
+  const unsigned char bytes[]={0,1,255,0};
+  RFFileStage first,second;
+  assert(!rf_stage_file(&first,root,"../outside",bytes,sizeof bytes));
+  assert(rf_stage_file(&first,root,"same name.pdf",bytes,sizeof bytes));
+  assert(rf_stage_file(&second,root,"same name.pdf",bytes,sizeof bytes));
+  assert(strcmp(first.path,second.path));
+  struct stat st;
+  assert(!stat(first.path,&st) && (st.st_mode&0777)==0600);
+  unsigned char readback[4];
+  FILE *file=fopen(first.path,"rb");
+  assert(file && fread(readback,1,4,file)==4 && !memcmp(readback,bytes,4)); fclose(file);
+  rf_stage_remove(&first);
+  assert(access(first.path,F_OK) && !access(second.path,F_OK));
+  rf_stage_prune(root,time(NULL)-60);
+  assert(!access(second.path,F_OK));
+  rf_stage_prune(root,time(NULL)+60);
+  assert(access(second.path,F_OK) && !rmdir(root));
+}
+
+static void check_handoff(void)
+{
+  char name[RF_FILE_NAME];
+  const unsigned char pdf[]="%PDF-1.4\n";
+  const unsigned char zip[]={'P','K',3,4,0};
+  const unsigned char exe[]={0xcf,0xfa,0xed,0xfe,0,0};
+  assert(rf_file_name(name,"../dir\\日本語.txt",pdf,sizeof pdf-1));
+  assert(!strpbrk(name,"/\\") && strstr(name,"日本語.pdf"));
+  assert(rf_file_name(name,"notes.ZIP",zip,sizeof zip) && !strcmp(name,"notes.ZIP"));
+  assert(!rf_file_name(name,"notes.zip",exe,sizeof exe));
+  assert(!rf_file_name(name,"bad.CoMmAnD ",zip,sizeof zip));
+  assert(!rf_file_name(name,"bad.webloc",zip,sizeof zip));
+  char long_name[300];
+  memset(long_name,'a',sizeof long_name);
+  memcpy(long_name+RF_FILE_NAME-9,".command.",9);
+  long_name[sizeof long_name-1]=0;
+  assert(rf_file_name(name,long_name,zip,sizeof zip) && !strcmp(name+strlen(name)-4,".bin"));
+  int w,h,external;
+  unsigned char *out;
+  assert(!rf_attachment_decode(pdf,sizeof pdf-1,&out,&w,&h,&external) && external && !out);
+  assert(!rf_attachment_decode(zip,sizeof zip,&out,&w,&h,&external) && external && !out);
+  assert(rf_attachment_decode(png,sizeof png-12,&out,&w,&h,&external) && !external && !out);
+  assert(!rf_attachment_decode(png,sizeof png,&out,&w,&h,&external) && !external && out); free(out);
+}
+
+/* Check the original in-app preview contract separately from platform routing. */
+static const char *preview(const unsigned char *data,size_t n,unsigned char **out,int *w,int *h)
+{
+  int external;
+  const char *error=rf_attachment_decode(data,n,out,w,h,&external);
+  return external ? "external" : error;
+}
+
 static void check_attachment(void)
 {
   int w,h;
@@ -24,24 +82,25 @@ static void check_attachment(void)
   const unsigned char le[]={255,254,'A',0,13,0,10,0,0x3d,0xd8,0,0xde};
   const unsigned char be[]={254,255,0x30,0x42};
   const unsigned char html[]="\xef\xbb\xbf<script>\t&";
-  assert(!rf_attachment_decode(le,sizeof le,&out,&w,&h) && !w && !strcmp((char *)out,"A\n😀")); free(out);
-  assert(!rf_attachment_decode(be,sizeof be,&out,&w,&h) && !strcmp((char *)out,"あ")); free(out);
-  assert(!rf_attachment_decode(html,sizeof html-1,&out,&w,&h) && !strcmp((char *)out,"<script>\t&")); free(out);
-  assert(!rf_attachment_decode(NULL,0,&out,&w,&h) && !*out); free(out);
-  assert(rf_attachment_decode(le,sizeof le-2,&out,&w,&h) && !out);
-  assert(rf_attachment_decode((const unsigned char *)"%PDF-1.3",8,&out,&w,&h) && !out);
-  assert(rf_attachment_decode((const unsigned char *)"x\0y",3,&out,&w,&h) && !out);
-  assert(rf_attachment_decode((const unsigned char *)"\xc0\xaf",2,&out,&w,&h) && !out);
-  assert(rf_attachment_decode(png,sizeof png-12,&out,&w,&h) && !out);
-  assert(!rf_attachment_decode(png,sizeof png,&out,&w,&h) && w==4 && h==4); free(out);
+  assert(!preview(le,sizeof le,&out,&w,&h) && !w && !strcmp((char *)out,"A\n😀")); free(out);
+  assert(!preview(be,sizeof be,&out,&w,&h) && !strcmp((char *)out,"あ")); free(out);
+  assert(!preview(html,sizeof html-1,&out,&w,&h) && !strcmp((char *)out,"<script>\t&")); free(out);
+  assert(!preview(NULL,0,&out,&w,&h) && !*out); free(out);
+  assert(preview(le,sizeof le-2,&out,&w,&h) && !out);
+  assert(preview((const unsigned char *)"x\0y",3,&out,&w,&h) && !out);
+  assert(preview((const unsigned char *)"\xc0\xaf",2,&out,&w,&h) && !out);
+  assert(!preview(png,sizeof png,&out,&w,&h) && w==4 && h==4); free(out);
   size_t cap=4194304;
   unsigned char *large=malloc(cap+1); memset(large,'z',cap+1);
-  assert(!rf_attachment_decode(large,cap,&out,&w,&h) && strlen((char *)out)==cap); free(out);
-  assert(rf_attachment_decode(large,cap+1,&out,&w,&h) && !out); free(large);
+  int external;
+  assert(!preview(large,cap,&out,&w,&h) && strlen((char *)out)==cap); free(out);
+  assert(rf_attachment_decode(large,cap+1,&out,&w,&h,&external) && !external && !out); free(large);
 }
 
 int main(void)
 {
+  check_staging();
+  check_handoff();
   check_attachment();
   unsigned char *rgba = NULL;
   int w = 0, h = 0;
@@ -69,9 +128,9 @@ int main(void)
     assert(encoded && n && n<=RF_THUMB_MAX && w==384 && h==288);
     free(rgba);
     if (alpha) { /* Chat thumbnails also use TGA, not a mail format. */
-      assert(rf_attachment_decode(encoded,n,&rgba,&w,&h) && !rgba);
+      assert(preview(encoded,n,&rgba,&w,&h) && !rgba);
       assert(rf_media_decode(encoded,n,384*384,&rgba,&w,&h));
-    } else assert(!rf_attachment_decode(encoded,n,&rgba,&w,&h));
+    } else assert(!preview(encoded,n,&rgba,&w,&h));
     assert(w==384 && h==288 && abs(rgba[0]-125)<=2 && rgba[3]==(alpha ? 80 : 255));
     free(encoded); free(rgba);
     assert(!rf_thumbnail_encode(png,385,1,&n) && !n);

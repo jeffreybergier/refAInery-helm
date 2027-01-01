@@ -123,7 +123,7 @@ def build():
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model', 'markdown')]
     sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m', 'photo_picker.m'))
-    sources.extend([*native, *DATE_SOURCES, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
+    sources.extend([*native, *DATE_SOURCES, ROOT / 'source/native/file_apple.m', ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 
     benchmark = os.environ.get('HELM_BENCHMARK') == '1'

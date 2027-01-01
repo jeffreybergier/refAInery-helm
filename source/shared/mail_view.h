@@ -309,7 +309,8 @@ static void mail_updates(App *app)
   if (p->workspace==MAIL_READ) {
     RFMailView *reader=&p->mail;
     RFMailView *list=&app->panes[app->leaf-1].mail;
-    if (reader->revision==list->revision || reader->loading || reader->opening || reader->draft || reader->pending || pane_layer(p)) return;
+    if (reader->revision==list->revision || reader->loading || reader->opening || reader->document.download ||
+        reader->draft || reader->pending || pane_layer(p)) return;
     reader->revision=list->revision;
     /* Follow replacements only after this exact selection was admitted.
      * Never resurrect a denied external navigation from a later list poll. */

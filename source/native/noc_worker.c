@@ -585,8 +585,9 @@ static int work(void *opaque)
         RFMailJob *job=w->mail_job;
         if (job->op==MAIL_ATTACHMENT && !job->error) {
           unsigned char *bytes=job->data;
-          job->error=rf_attachment_decode(bytes,job->length,&job->data,&job->width,&job->height);
-          free(bytes);
+          job->error=rf_attachment_decode(bytes,job->length,&job->data,&job->width,&job->height,&job->external);
+          if (job->external) job->data=bytes;
+          else free(bytes);
         }
         if (w->mail_job->ok && w->mail_job->op<=MAIL_ARCHIVE) SDL_AtomicIncRef(&w->mail_revision);
         snprintf(result,sizeof result,"MAIL ACTION");

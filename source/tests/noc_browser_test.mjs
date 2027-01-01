@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readNoc } from '../web/noc-protocol.mjs';
+import { readNoc, downloadAttachment } from '../web/noc-protocol.mjs';
+
+test('attachment download waits for activation and releases a private byte snapshot',async()=>{
+  let blob,release,clicks=0;
+  const anchor={click(){ clicks++; }};
+  const env={navigator:{userActivation:{isActive:false}},document:{createElement:()=>anchor},
+    URL:{createObjectURL(value){blob=value;return 'blob:test';},revokeObjectURL(url){assert.equal(url,'blob:test');blob=null;}},
+    setTimeout(fn){ release=fn; }};
+  const bytes=new Uint8Array(new SharedArrayBuffer(3)); bytes.set([1,0,255]);
+  assert.equal(downloadAttachment('日本.zip',bytes,false,env),'confirm');
+  assert.equal(clicks,0); assert.equal(blob,undefined);
+  env.navigator.userActivation.isActive=true;
+  assert.equal(downloadAttachment('日本.zip',bytes,true,env),'started');
+  bytes.fill(0);
+  assert.equal(anchor.download,'日本.zip'); assert.equal(anchor.href,'blob:test'); assert.equal(clicks,1);
+  assert.equal(blob.type,'application/octet-stream');
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())],[1,0,255]);
+  release(); assert.equal(blob,null);
+});
 import { request } from '../web/noc-worker.mjs';
 import { readMedia } from '../web/media-http.mjs';
 import { mirror } from '../web/noc-storage.mjs';

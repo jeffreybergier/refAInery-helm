@@ -85,7 +85,7 @@ build/noc-sync-test: source/tests/noc_sync_test.c $(NOC_CORE) source/native/noc_
 build/parts-test: source/tests/parts_test.c source/shared/parts.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) source/tests/parts_test.c $(LDFLAGS) -o $@
 
-build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c $(NOC_HEADERS) | build
+build/noc-media-test: source/tests/noc_media_test.c source/native/noc_media.c source/shared/file_handoff.h $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isource/native source/tests/noc_media_test.c source/native/noc_media.c $(LDFLAGS) -lm -o $@
 
 build/render-loop-test: source/tests/render_loop_test.c source/tests/reader_benchmark.h \

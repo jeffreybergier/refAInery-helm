@@ -31,6 +31,9 @@ typedef struct {
   size_t capacity, meta, body;
   int width,header_rows;
   RFMailPart *parts;
+  unsigned char *download; /* awaiting an explicit browser gesture */
+  size_t download_length;
+  int download_index;
   int parts_known,part_count,part_rows;
   RFDocState state;
   char member_folder[RF_ID_SIZE], member_key[RF_ID_SIZE];
@@ -51,9 +54,9 @@ typedef struct {
   RFMailDraft draft;
   char token[128], preview[32768];
   char part[321];
-  unsigned char *data; /* worker response, then decoded RGBA or literal UTF-8 */
+  unsigned char *data; /* original bytes for handoff, otherwise RGBA or UTF-8 */
   size_t length;
-  int width,height;
+  int width,height,external;
   const char *error;
 } RFMailJob;
 typedef struct {

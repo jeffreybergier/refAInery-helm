@@ -53,9 +53,9 @@ static int attachment_text(const unsigned char *s,size_t n,unsigned char *dest)
   return 1;
 }
 
-const char *rf_attachment_decode(const unsigned char *s,size_t n,unsigned char **out,int *w,int *h)
+const char *rf_attachment_decode(const unsigned char *s,size_t n,unsigned char **out,int *w,int *h,int *external)
 {
-  *out=NULL; *w=*h=0;
+  *out=NULL; *w=*h=*external=0;
   if (n>4194304) return "Attachment exceeds 4 MiB";
   int png=n>=8 && !memcmp(s,"\x89PNG\r\n\032\n",8);
   int jpeg=n>=2 && s[0]==255 && s[1]==216;
@@ -74,7 +74,8 @@ const char *rf_attachment_decode(const unsigned char *s,size_t n,unsigned char *
   if (!attachment_text(s,n,text) || !strncmp((char *)text,"%PDF-",5) ||
       !strncmp((char *)text,"{\\rtf",5) || !strncmp((char *)text,"%!PS-",5)) {
     free(text);
-    return "Preview unsupported";
+    *external=1;
+    return NULL;
   }
   *out=text;
   return NULL;

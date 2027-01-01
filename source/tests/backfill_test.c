@@ -575,7 +575,7 @@ int main(void)
   assert(!rf_noc_floor(&noc,&db));
   assert(count("SELECT count(*) FROM entries WHERE module=2")==1);
   /* A failed list refresh cannot authorize a queued reply to the old target. */
-  assert(!rf_noc_dispatch_notify(&noc,&db,NULL,NULL,0));
+  assert(!rf_noc_dispatch_current(&noc,&db,NULL,NULL,0,0));
   assert(count("SELECT count(*) FROM outbox WHERE operation='expired' AND state=0")==1);
   assert(!sqlite3_exec(db.db,"DROP TRIGGER reject_retirement",NULL,NULL,NULL));
   assert(rf_noc_floor(&noc, &db));

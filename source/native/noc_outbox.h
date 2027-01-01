@@ -24,7 +24,7 @@ typedef enum { RF_NOC_REPLY, RF_NOC_STEER, RF_NOC_PROMPT } RFNocCompose;
 int rf_noc_queue_floor_action(RFStore *db, RFNocCompose action, const char *session,
                              const char *request, const char *agent, const char *text);
 int rf_noc_dispatch(const RFNoc *noc, RFStore *db);
-int rf_noc_dispatch_current(const RFNoc *,RFStore *,void (*)(void *),void *,int floor_current,int mess_current);
 /* Notify after committing the sending state, before blocking on transport. */
-int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context, int floor_current);
+int rf_noc_dispatch_current(const RFNoc *noc, RFStore *db, void (*notify)(void *),
+                            void *context, int floor_current, int mess_current);
 #endif

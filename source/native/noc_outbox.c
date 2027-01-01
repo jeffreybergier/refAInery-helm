@@ -472,15 +472,10 @@ static int record(RFStore *db, const char *op, const char *wire, const char *rec
 
 int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
 {
-  return rf_noc_dispatch_notify(noc, db, NULL, NULL, 1);
+  return rf_noc_dispatch_current(noc, db, NULL, NULL, 1, 0);
 }
 
 #include "photo_wire.h"
-
-int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context, int floor_current)
-{
-  return rf_noc_dispatch_current(noc,db,notify,context,floor_current,0);
-}
 
 int rf_noc_dispatch_current(const RFNoc *noc,RFStore *db,void (*notify)(void *),void *context,int floor_current,int mess_current)
 {

@@ -1,12 +1,16 @@
+// @relation(RF-SW-HELM-029, scope=line, role=Implementation)
 /* One point-space layout for the native editor, SDL and hit testing. */
 typedef struct {
-  SDL_Rect field,send,pair,read,stamps;
-  SDL_Point check,smile;
+  SDL_Rect field,send,pair,read,photo,stamps;
+  SDL_Point check,landscape,smile;
 } ComposerLayout;
+
+static int photo_slot(const Pane *p)
+{ return p->photo_draft.allowed || p->photo_draft.key || p->picking; }
 
 static int compact_field_width(const App *app)
 {
-  return app->width-COMPOSE_BUTTON-COMPOSE_PAIR-4*COMPOSE_GAP;
+  return app->width-2*COMPOSE_BUTTON-(photo_slot(app->pane) ? COMPOSE_PAIR : COMPOSE_BUTTON)-5*COMPOSE_GAP;
 }
 
 static ComposerLayout composer_layout(const App *app)
@@ -21,25 +25,29 @@ static ComposerLayout composer_layout(const App *app)
     c.send.y+=extra;
     return c;
   }
-  /* Let Send move clear first. Then rotate the pair into the space below
-   * it. Split on the longer axis so even mid-turn a tap has one owner. */
+  c.read=(SDL_Rect){gap,y,side,side};
+  c.check=(SDL_Point){gap+side/2,y+side/2};
+  c.field.x+=side+gap;
+  /* Let Send move clear before sliding the picker(s) below it. */
   double t=SDL_max(0,extra-side-gap)/(double)(COMPOSE_PAIR-side);
-  int turn=(int)round((COMPOSE_PAIR-side)*t);
-  int pw=COMPOSE_PAIR-turn,ph=side+turn;
-  int x=c.send.x-gap-COMPOSE_PAIR+(int)round(COMPOSE_GROW*t);
-  c.field.w=x-2*gap;
-  c.pair=(SDL_Rect){x,y+h-ph,pw,ph};
-  c.read=c.stamps=c.pair;
-  if (pw>ph) {
-    c.read.w=pw/2;
-    c.stamps.x+=c.read.w; c.stamps.w-=c.read.w;
-  } else {
-    c.stamps.h=ph/2;
-    c.read.y+=c.stamps.h; c.read.h-=c.stamps.h;
+  int pair=photo_slot(p),span=pair ? COMPOSE_PAIR : side;
+  int turn=(int)round((span-side)*t);
+  int pw=span-turn,ph=side+turn;
+  int x=c.send.x-gap-span+(int)round((span+gap)*t);
+  c.field.w=SDL_min(x,c.send.x)-gap-c.field.x;
+  c.pair=c.stamps=(SDL_Rect){x,y+h-ph,pw,ph};
+  if (pair) {
+    c.photo=c.pair;
+    if (pw>ph) {
+      c.photo.w=pw/2;
+      c.stamps.x+=c.photo.w; c.stamps.w-=c.photo.w;
+    } else {
+      c.stamps.h=ph/2;
+      c.photo.y+=c.stamps.h; c.photo.h-=c.stamps.h;
+    }
   }
-  /* Move the upright glyphs continuously across the change of axis. */
-  int dx=(int)round(COMPOSE_PAIR/4*(1.-t)),dy=(int)round(COMPOSE_PAIR/4*t);
-  c.check=(SDL_Point){x+pw/2-dx,c.pair.y+ph/2+dy};
+  int dx=pair ? (int)round(COMPOSE_PAIR/4*(1.-t)) : 0,dy=pair ? (int)round(COMPOSE_PAIR/4*t) : 0;
+  c.landscape=(SDL_Point){x+pw/2-dx,c.pair.y+ph/2+dy};
   c.smile=(SDL_Point){x+pw/2+dx,c.pair.y+ph/2-dy};
   return c;
 }

@@ -126,7 +126,60 @@ var Module = {
     this.canvas.parentElement.append(field);
     return field;
   },
+  choosePhoto(token) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/heic,.heic';
+    let finished = false;
+    // RF_PICK_* from photo_input.h. The input never owns a message or a target.
+    const finish = (result, data = 0, n = 0, pixels = 0, w = 0, h = 0) => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('focus', focus);
+      if (!this.nocRevoked) this._rf_photo_complete(token, result, data, n, pixels, w, h);
+      input.value = '';
+    };
+    const focus = () => setTimeout(() => { if (!input.files.length) finish(0); }, 500);
+    input.oncancel = () => finish(0);
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file || finished) return finish(0);
+      if (file.size > 8388608) return finish(2);
+      this._rf_photo_complete(token, 5, 0, 0, 0, 0, 0);
+      let data, pixels, bitmap;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!bytes.length || !(data = this._malloc(bytes.length))) return finish(1);
+        this.HEAPU8.set(bytes, data);
+        const format = this._rf_browser_format(data, bytes.length);
+        if (!format) return finish(1);
+        try { bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
+        catch { return format === 3 ? finish(4, data, bytes.length) : finish(1); }
+        const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        const w = canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        const h = canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        pixels = this._malloc(w * h * 4);
+        if (!pixels) return finish(1);
+        this.HEAPU8.set(ctx.getImageData(0, 0, w, h).data, pixels);
+        finish(4, data, bytes.length, pixels, w, h);
+      } catch { finish(1); }
+      finally {
+        bitmap?.close();
+        if (pixels) this._free(pixels);
+        if (data) this._free(data);
+      }
+    };
+    window.addEventListener('focus', focus, {once: true});
+    try { if (input.showPicker) input.showPicker(); else input.click(); }
+    catch { finish(1); }
+  },
   observeViewport() {
+    for (const type of ['mouseup', 'touchend', 'keydown']) window.addEventListener(type, event => {
+      if (event.isTrusted && !this.nocRevoked && !this.canvas.hidden) this._rf_browser_gesture();
+    });
     const viewport = this.canvas.parentElement;
     const resize = () => this._rf_browser_resize(viewport.clientWidth, viewport.clientHeight);
     new ResizeObserver(resize).observe(viewport);

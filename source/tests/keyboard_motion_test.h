@@ -6,6 +6,7 @@ static SDL_Color composer_texture_ink(App *a,RFIcon icon)
 }
 
 /* Replay UIKit notifications on the shared renderer's clock. */
+// @relation(RF-SWT-HELM-027, scope=line, role=Test)
 static void check_keyboard_motion(void)
 {
   App *a=calloc(1,sizeof *a);
@@ -28,16 +29,25 @@ static void check_keyboard_motion(void)
   SDL_Rect initial=composer_box(a),button=queue_box(a);
   int bottom=initial.y+initial.h;
   CHECK(p->lv.pos>0 && bottom==button.y+button.h);
-  CHECK(a->height-footer_top(a)==44 && initial.w==204 && initial.h==36 && button.w==36);
+  CHECK(a->height-footer_top(a)==44 && initial.x==44 && initial.w==192 && initial.h==36 && button.w==36);
   SDL_Rect stamps,read;
   strcpy(p->read_target,"event20");
   CHECK(box_for(a,ELEM_PICKER,&stamps) && box_for(a,ELEM_MESS_READ,&read));
-  CHECK(read.x<stamps.x && stamps.x<button.x && stamps.y==read.y);
+  CHECK(read.x==4 && stamps.x==240 && stamps.y==read.y && !box_for(a,ELEM_ATTACH,&button));
+  p->photo_draft.allowed=1;
+  CHECK(composer_box(a).w==164 && box_for(a,ELEM_ATTACH,&button) && button.x==212);
+  CHECK(hit(a,243,button.y+8)==ELEM_ATTACH && hit(a,244,button.y+8)==ELEM_PICKER);
+  p->photo_draft.key=1;
+  CHECK(box_for(a,ELEM_REMOVE_IMAGE,&button) && box_for(a,ELEM_REVIEW_IMAGE,&initial));
+  CHECK(!box_for(a,ELEM_PICKER,&stamps) && !box_for(a,ELEM_COMPOSER,&initial));
+  p->photo_draft.allowed=0;
+  CHECK(!compose_ready(a) && box_for(a,ELEM_REMOVE_IMAGE,&button));
+  p->photo_draft.key=0; p->photo_draft.allowed=1;
   for (int i=0;i<=100;++i) {
     p->composer.phase=i/100.;
     ComposerLayout c=composer_layout(a);
     CHECK(!SDL_HasIntersection(&c.send,&c.pair) && !SDL_HasIntersection(&c.pair,&c.field));
-    CHECK(!SDL_HasIntersection(&c.read,&c.stamps));
+    CHECK(c.read.x==4 && !SDL_HasIntersection(&c.photo,&c.stamps));
   }
   p->composer.phase=0;
   for (int light=1;light>=0;--light) {
@@ -86,11 +96,12 @@ static void check_keyboard_motion(void)
   CHECK(editor_input(a,wrap,strlen(wrap),0));
   advance_effects(a,1900); advance_effects(a,2250); advance_effects(a,2600);
   SDL_Rect raised=composer_box(a);
-  CHECK(!animating(a) && raised.w==272 && raised.h==104 && a->height-footer_top(a)==112);
+  CHECK(!animating(a) && raised.w==232 && raised.h==104 && a->height-footer_top(a)==112);
   CHECK(box_for(a,ELEM_PICKER,&stamps) && box_for(a,ELEM_MESS_READ,&read));
   send=queue_box(a);
-  CHECK(send.y==raised.y && send.x==stamps.x && stamps.x==read.x);
-  CHECK(send.y+send.h<=stamps.y && stamps.y+stamps.h<=read.y && read.y+read.h==raised.y+raised.h);
+  CHECK(box_for(a,ELEM_ATTACH,&button) && button.x==stamps.x && read.x==4);
+  CHECK(send.y==raised.y && send.x==stamps.x && read.y==raised.y);
+  CHECK(send.y+send.h<=stamps.y && stamps.y+stamps.h<=button.y && button.y+button.h==raised.y+raised.h);
   CHECK(rf_list_y(&p->lv,p->count,CHAT_ESTIMATE)-(int)p->lv.pos==area_height(a));
   CHECK(keyboard_target(a,0,0,2700,400));
   activate_control(a,ELEM_QUEUE); /* Simulate notification during resign. */
@@ -163,6 +174,7 @@ static void check_keyboard_motion(void)
   RFSendArt art;
   CHECK(compose_stamp(p,&art) && !strcmp(art.pack,"sticker-42") && !strcmp(art.asset,"sticker_heart"));
   CHECK(box_for(a,ELEM_PICKERCLEAR,&stamps) && !box_for(a,ELEM_COMPOSER,&field));
+  CHECK(!box_for(a,ELEM_ATTACH,&button));
   activate_control(a,ELEM_PICKERCLEAR);
   CHECK(!p->artwork[0] && box_for(a,ELEM_PICKER,&stamps));
 
@@ -181,6 +193,53 @@ static void check_keyboard_motion(void)
   advance_effects(a,4400); advance_effects(a,4700);
   CHECK(!animating(a) && composer_box(a).h==36);
   stop_text(a);
+  // @relation(RF-SWT-HELM-030, scope=range_start, role=Test)
+  CHECK(!sqlite3_exec(a->store.db,"CREATE TABLE noc_intents(operation TEXT PRIMARY KEY,provider,account);"
+    "INSERT INTO noc_targets VALUES(1,'fixture','line','a',1);"
+    "INSERT INTO photo_grants VALUES('fixture','line','a')",NULL,NULL,NULL));
+  photo_draft_refresh(a);
+  const char *saved="雪\n◆";
+  strcpy(p->draft,saved); p->emoji_n=1; p->emoji_tokens[0].marker=5;
+  strcpy(p->emoji_tokens[0].pack,"emoji-test"); strcpy(p->emoji_tokens[0].asset,"grin");
+  activate_control(a,ELEM_ATTACH);
+  unsigned first=p->picking;
+  CHECK(first && !compose_ready(a));
+  rf_photo_complete(first,RF_PICK_CANCEL,NULL,0,NULL,0,0);
+  activate_control(a,ELEM_ATTACH);
+  CHECK(p->picking!=first);
+  rf_photo_complete(first,RF_PICK_INVALID,NULL,0,NULL,0,0);
+  CHECK(p->picking && !p->notice);
+  const unsigned char jpg[]={255,216,255,192,0,8,8,0,1,0,1,1,255,218,0,2,1,2,3,4,255,217};
+  const unsigned char pixel[]={50,90,140,255};
+  for (int i=0;i<2;i++) {
+    if (i) activate_control(a,ELEM_ATTACH);
+    rf_photo_complete(p->picking,RF_PICK_READY,jpg,sizeof jpg,pixel,1,1);
+    CHECK(p->photo_draft.key && photo_available(a) && compose_ready(a));
+    CHECK(box_for(a,ELEM_REVIEW_IMAGE,&field) && !box_for(a,ELEM_PICKER,&stamps));
+    activate_control(a,ELEM_REVIEW_IMAGE); CHECK(pane_layer(p)==PRESENT_PHOTO);
+    draw(a); activate_control(a,ELEM_PHOTO_DONE);
+    CHECK(!p->review_image && p->pending_n==2);
+    activate_control(a,i ? ELEM_QUEUE : ELEM_REMOVE_IMAGE);
+    CHECK(!p->photo_draft.key && !strcmp(p->draft,saved) && p->emoji_n==1 && p->emoji_tokens[0].marker==5);
+  }
+  activate_control(a,ELEM_QUEUE);
+  CHECK(p->pending_n==3 && p->win_pending[0].photo && !strcmp(p->draft,saved));
+  const unsigned char heic[]={0,0,0,20,'f','t','y','p','h','e','i','c',0,0,0,0,'m','i','f','1',
+    0,0,0,76,'m','e','t','a',0,0,0,0,
+    0,0,0,20,'h','d','l','r',0,0,0,0,0,0,0,0,'p','i','c','t',
+    0,0,0,14,'p','i','t','m',0,0,0,0,0,1,
+    0,0,0,16,'i','l','o','c',0,0,0,0,0,0,0,1,
+    0,0,0,14,'i','i','n','f',0,0,0,0,0,1,0,0,0,9,'m','d','a','t',1};
+  activate_control(a,ELEM_ATTACH);
+  rf_photo_complete(p->picking,RF_PICK_READY,heic,sizeof heic,NULL,0,0);
+  CHECK(p->photo_draft.key && !photo_available(a));
+  activate_control(a,ELEM_QUEUE);
+  CHECK(p->confirm_image && p->pending_n==3);
+  activate_control(a,ELEM_IMAGE_CANCEL);
+  CHECK(!p->confirm_image && p->photo_draft.key);
+  activate_control(a,ELEM_QUEUE); activate_control(a,ELEM_IMAGE_CONFIRM);
+  CHECK(!p->photo_draft.key && p->pending_n==4 && !strcmp(p->draft,saved));
+  // @relation(RF-SWT-HELM-030, scope=range_end)
   chat_clear(p);
   rf_store_close(&a->store);
   rf_ui_purge(&a->ui);

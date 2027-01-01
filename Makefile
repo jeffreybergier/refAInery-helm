@@ -115,7 +115,7 @@ test-floor-operator: build/floor-operator-test
 build/floor-operator-test: source/tests/floor_operator_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
-build/backfill-test: source/tests/backfill_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
+build/backfill-test: source/tests/backfill_test.c source/tests/image_send_test.h $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(NOC_FLAGS) $(DB_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(NOC_LIBS) $(DB_LIBS) -lm -o $@
 
 build/rec-test: source/tests/rec_test.c $(NOC_SYNC_CORE) source/shared/store.c $(HEADERS) $(NOC_HEADERS) | build

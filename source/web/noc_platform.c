@@ -44,6 +44,9 @@ EM_JS(void, rf_web_history, (const char *url, int replace), {
   Module.lastFragment = hash;
 });
 
+void rf_web_choose_photo(unsigned token)
+{ EM_ASM({ Module.choosePhoto($0); },token); }
+
 void rf_web_observe_viewport(void)
 {
   EM_ASM({ Module.observeViewport(); });

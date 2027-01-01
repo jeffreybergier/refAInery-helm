@@ -9,6 +9,7 @@ static int dismiss_id(const Pane *p)
     case PRESENT_CANCEL: return ELEM_KEEP;
     case PRESENT_TRASH: return ELEM_MAIL_CANCEL;
     case PRESENT_PHOTO: return ELEM_PHOTO_DONE;
+    case PRESENT_IMAGE_ACTION: return ELEM_IMAGE_CANCEL;
     case PRESENT_GOAL: return p->list_menu ? ELEM_LIST_DISMISS : ELEM_GOAL_CANCEL;
     case PRESENT_MENU: return ELEM_LIST_DISMISS;
     case PRESENT_REPLY: return ELEM_REPLYCLOSE;

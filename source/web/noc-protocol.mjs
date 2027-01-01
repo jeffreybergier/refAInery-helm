@@ -8,7 +8,7 @@ export async function readNoc(path, limit, copy, context, json, intent) {
   if (path.startsWith('/api/bunk/') && context.bunk !== true) return { ok: false };
   const stream = /^\/api\/sync(?:\?|$)/u.test(path);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), stream ? 1800 : 8000);
+  const timer = setTimeout(() => controller.abort(), stream ? 1800 : path === '/api/mess/send-image' ? 45000 : 8000);
   let status = 0, length = 0, reader;
   try {
     const response = await fetch(path, { credentials: 'same-origin', redirect: 'error',

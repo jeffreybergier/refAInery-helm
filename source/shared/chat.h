@@ -145,6 +145,7 @@ static int chat_art_height(const RFEntry *e, const RFSend *send)
 
 static void chat_flow(ChatFlow *f, const RFEntry *e, const RFSend *send, const char *text)
 {
+  if (send && send->photo) text="Photo";
   if (send && send->art_n) {
     if (send->art[0].sticker) return;
     size_t start = 0;
@@ -353,6 +354,7 @@ static void chat_measure(App *app, int area, int kept)
       w=SDL_min(limit,last->x+last->w+4);
     }
     if (art > w) w = art;
+    if (send && send->photo) w=156;
     if (w < 110) w = 110;
     if (floor && w < 172) w = 172;
     if (w > limit) w = limit;
@@ -570,7 +572,11 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     }
   } else if (send) strftime(label, sizeof label, "%H:%M", &tm);
   else strftime(label, sizeof label, e->edited ? "%H:%M · edited" : e->reply_to[0] ? "%H:%M · reply" : "%H:%M", &tm);
-  if (send && send->status==RF_UNKNOWN && !d.moving) { strcpy(label,"Status unknown"); more=0; }
+  if (send && send->photo) {
+    const char *status=send->status==RF_QUEUED ? "Queued" : send->status==RF_SENDING ? "Sending" :
+      send->status==RF_UNKNOWN ? "Status unknown" : send->status==RF_ACCEPTED ? "Matrix accepted" : "Not sent";
+    snprintf(label,sizeof label,"%s",status); more=0;
+  } else if (send && send->status==RF_UNKNOWN && !d.moving) { strcpy(label,"Status unknown"); more=0; }
   else if (e && doc && !floor && flow.clipped) { strcpy(label,"Read more"); more=1; }
   else if (doc && e && e->doc_state==RF_DOC_STALE && app->networked && !flow.clipped) {
     strcpy(label,"Offline copy · Not refreshed");

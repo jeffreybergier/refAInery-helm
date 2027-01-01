@@ -162,11 +162,11 @@ static void failed_confirmation(App *app,RFControls *pass)
   if (pass->paint) {
     surface(app,box,6,0);
     rf_label(&app->ui,"Message Not Sent",box.x+16,box.y+14,w-32,1,RF_NAV_TITLE);
-    rf_label(&app->ui,"Retry sending or delete the local copy?",box.x+16,box.y+44,w-32,2,RF_DETAIL);
+    rf_label(&app->ui,app->pane->failed_image ? "Photo rejected or expired. Delete the local copy?" : "Retry sending or delete the local copy?",box.x+16,box.y+44,w-32,2,RF_DETAIL);
     for (int i=0;i<3;i++) rf_fill(app->renderer,(SDL_Rect){box.x,box.y+86+46*i,w,1},app->theme->edge);
   }
   SDL_Rect row={box.x+4,box.y+87,w-8,45};
-  action_row(app,pass,row,ELEM_SEND_RETRY,"Retry",0,!app->networked);
+  action_row(app,pass,row,ELEM_SEND_RETRY,"Retry",0,app->pane->failed_image || !app->networked);
   row.y+=46;
   action_row(app,pass,row,ELEM_SEND_DELETE,"Delete",1,0);
   row.y+=46;

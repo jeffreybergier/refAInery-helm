@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BIND_TEXT(stmt, index, text) \
   sqlite3_bind_text((stmt), (index), (text), -1, SQLITE_STATIC)
@@ -41,6 +42,9 @@
 #define MESS_DOC_JOIN " LEFT JOIN documents d ON d.module=1 AND d.owner=e.thread AND d.id=e.id" \
   " AND d.box='' AND d.slot=-1 AND d.profile='rf-md-1'"
 #define MESS_ORDER " ORDER BY e.time DESC,e.id DESC"
+
+#include "photo_store.h"
+#include "photo_format.h"
 
 static const char *const schema =
   "BEGIN;"
@@ -154,6 +158,7 @@ static int open_store(RFStore *store, const char *path, int wait)
   if (rc == SQLITE_OK) rc = exec(store, "PRAGMA journal_mode=WAL;");
   if (rf_store_trace) rf_store_trace("wal");
   if (rc == SQLITE_OK) rc = exec(store, schema);
+  if (rc == SQLITE_OK) rc = exec(store, photo_schema);
   if (rf_store_trace) rf_store_trace("schema");
   if (rc == SQLITE_OK) rc = migrate(store);
   if (rc == SQLITE_OK) rc = exec(store, document_schema);
@@ -1904,6 +1909,19 @@ static int store_send_body(RFStore *store, const RFSend *send, const char *body,
   return rc;
 }
 
+void rf_operation_id(char operation[RF_OPERATION_SIZE],int64_t created)
+{
+  unsigned char uuid[16];
+  sqlite3_randomness(sizeof uuid,uuid);
+  uuid[6]=(uuid[6]&15)|0x40;
+  uuid[8]=(uuid[8]&63)|0x80;
+  int pos=snprintf(operation,RF_OPERATION_SIZE,"%013lld-",(long long)created*1000);
+  for (size_t i=0;i<sizeof uuid;i++) {
+    if (i==4 || i==6 || i==8 || i==10) operation[pos++]='-';
+    pos+=snprintf(operation+pos,3,"%02x",uuid[i]);
+  }
+}
+
 int rf_store_send(RFStore *store, const RFSend *send)
 {
   return store_send_body(store,send,send->text,sizeof send->text);
@@ -1979,7 +1997,7 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
   sqlite3_stmt *stmt = NULL;
   *count = 0;
   int rc = sqlite3_prepare_v2(store->db,
-    "SELECT operation,body,created,state,artwork FROM outbox "
+    "SELECT operation,body,created,state,artwork,EXISTS(SELECT 1 FROM photo_items p WHERE p.operation=outbox.operation) FROM outbox "
     "WHERE module=?1 AND thread=?2 AND (echo IS NULL OR NOT EXISTS "
     "(SELECT 1 FROM entries e WHERE e.module=?1 AND e.thread=?2 AND e.id=outbox.echo)) "
     /* Equal-second sends follow insertion order, not random operation IDs. */
@@ -1992,6 +2010,7 @@ int rf_store_outbox(RFStore *store, RFModule module, const char *thread,
   while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
     RFSend *row = &rows[*count];
     row->art_n = 0;
+    row->photo = sqlite3_column_int(stmt,5);
     row->module = module;
     row->created = sqlite3_column_int64(stmt, 2);
     row->status = (RFSendState)sqlite3_column_int(stmt, 3);

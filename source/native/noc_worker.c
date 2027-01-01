@@ -478,7 +478,9 @@ static int work(void *opaque)
        * on the first poll after returning from offline use. */
       int floor = rf_noc_poll(&noc, &db, RF_FLOOR, "");
       if (SDL_AtomicGet(&w->stop)) break;
-      if (!manual) (void)rf_noc_dispatch_notify(&noc, &db, publish_revision, w, floor==RF_CURRENT);
+      int mess = rf_noc_poll(&noc, &db, RF_MESS, "");
+      if (SDL_AtomicGet(&w->stop)) break;
+      if (!manual) (void)rf_noc_dispatch_current(&noc,&db,publish_revision,w,floor==RF_CURRENT,mess==RF_CURRENT);
       count_queues(w,&db);
       if (SDL_AtomicGet(&w->stop)) break;
       if (manual || SDL_GetTicks()-roots_poll>=60000u) {
@@ -486,7 +488,6 @@ static int work(void *opaque)
         else roots_poll=SDL_GetTicks()-50000u; /* Retry after ten seconds. */
       }
       if (SDL_AtomicGet(&w->stop)) break;
-      int mess = rf_noc_poll(&noc, &db, RF_MESS, "");
       backlog = floor > 0 || mess > 0;
       assets = mess > 0;
       SDL_LockMutex(w->lock);

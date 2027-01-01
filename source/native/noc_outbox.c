@@ -166,6 +166,7 @@ int rf_noc_failed_send(RFStore *db, RFModule module, const char *thread,
     "SELECT a.kind,a.path,EXISTS(SELECT 1 FROM noc_targets t JOIN noc_intents n "
     "ON n.operation=o.operation AND n.account=t.account AND n.provider=t.provider "
     "WHERE t.module=o.module AND t.id=o.thread AND t.enabled=1) "
+    "AND NOT EXISTS(SELECT 1 FROM photo_items WHERE operation=o.operation) "
     "FROM outbox o LEFT JOIN noc_compose_actions a USING(operation) "
     "WHERE o.operation=?1 AND o.module=?2 AND o.thread=?3 AND o.state=?4",-1,&q,NULL)==SQLITE_OK &&
     sqlite3_bind_text(q,1,operation,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
@@ -257,15 +258,7 @@ static int queue(RFStore *db, RFModule module, const char *thread, const char *t
     return 0;     /* FLOOR runs carry text only; artwork is a MESS concept */
   }
   RFSend send = { .module = module, .created = (int64_t)time(NULL) };
-  unsigned char uuid[16];
-  sqlite3_randomness(sizeof uuid, uuid);
-  uuid[6] = (uuid[6] & 15) | 0x40;
-  uuid[8] = (uuid[8] & 63) | 0x80;
-  int pos = snprintf(send.operation, sizeof send.operation, "%013lld-", (long long)send.created * 1000);
-  for (size_t i = 0; i < sizeof uuid; ++i) {
-    if (i == 4 || i == 6 || i == 8 || i == 10) send.operation[pos++] = '-';
-    pos += snprintf(send.operation + pos, 3, "%02x", uuid[i]);
-  }
+  rf_operation_id(send.operation,send.created);
   snprintf(send.thread, sizeof send.thread, "%s", thread);
   if (!options) snprintf(send.text, sizeof send.text, "%s", text);
   /* Persist the wire JSON array (ASCII-safe) beside the exact text; the render
@@ -482,25 +475,38 @@ int rf_noc_dispatch(const RFNoc *noc, RFStore *db)
   return rf_noc_dispatch_notify(noc, db, NULL, NULL, 1);
 }
 
+#include "photo_wire.h"
+
 int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *), void *context, int floor_current)
 {
+  return rf_noc_dispatch_current(noc,db,notify,context,floor_current,0);
+}
+
+int rf_noc_dispatch_current(const RFNoc *noc,RFStore *db,void (*notify)(void *),void *context,int floor_current,int mess_current)
+{
+  photo_expire(db);
+  int image=0,granted=0,known=0;
   sqlite3_stmt *q = NULL;
   char op[RF_OPERATION_SIZE], id[RF_ID_SIZE], path[RF_ID_SIZE + 64] = "", action[16]="";
   RFModule module = 0;
   RFSendState state = RF_QUEUED;
   int prompt = 0, steer = 0;
   char *wire = NULL;
-  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,provider,account,payload,a.kind,a.path,o.artwork "
+  if (sqlite3_prepare_v2(db->db, "SELECT o.operation,module,thread,body,state,n.provider,n.account,payload,a.kind,a.path,o.artwork,"
+      "p.key,g.room IS NOT NULL,n.receipt IS NOT NULL "
       "FROM outbox o JOIN noc_intents n USING(operation) LEFT JOIN noc_compose_actions a USING(operation) "
+      "LEFT JOIN photo_items p ON p.operation=o.operation LEFT JOIN photo_grants g ON g.room=o.thread "
+      "AND g.provider=n.provider AND g.account=n.account AND p.provider=n.provider AND p.account=n.account AND p.room=o.thread "
       "WHERE state IN(0,1,2) AND checked<?1 AND (a.kind IS NOT 'prompt' OR state!=2) "
       "AND ((o.module=3 AND NOT EXISTS (SELECT 1 FROM outbox prev WHERE prev.module=3 "
       "AND prev.state IN(0,1,2) AND prev.rowid<o.rowid)) OR (o.module=2 AND (o.thread='' OR ?2)) "
-      "OR (o.module=1 AND a.kind IS NULL AND EXISTS "
+      "OR (o.module=1 AND p.key IS NOT NULL AND (?3 OR state<>0)) "
+      "OR (o.module=1 AND p.key IS NULL AND a.kind IS NULL AND EXISTS "
       "(SELECT 1 FROM noc_targets t WHERE t.module=1 AND t.id=o.thread AND t.enabled=1 "
       "AND t.provider=n.provider AND t.account=n.account))) "
       "ORDER BY checked,created,o.rowid LIMIT 1", -1, &q, NULL) == SQLITE_OK &&
       sqlite3_bind_int64(q, 1, (sqlite3_int64)time(NULL) - 1) == SQLITE_OK &&
-      sqlite3_bind_int(q, 2, floor_current) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
+      sqlite3_bind_int(q, 2, floor_current) == SQLITE_OK && sqlite3_bind_int(q,3,mess_current)==SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
     snprintf(op, sizeof op, "%s", sqlite3_column_text(q, 0));
     snprintf(id, sizeof id, "%s", sqlite3_column_text(q, 2));
     module = (RFModule)sqlite3_column_int(q, 1);
@@ -513,13 +519,16 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
     }
     const char *text=(const char *)sqlite3_column_text(q,3);
     if (module==RF_REC && podcast_action(text)) snprintf(action,sizeof action,"%s",text);
-    if (!prompt || state == RF_QUEUED) wire = payload(q, module, prompt);
+    image=module==RF_MESS && sqlite3_column_type(q,11)!=SQLITE_NULL;
+    granted=mess_current && sqlite3_column_int(q,12);
+    known=sqlite3_column_int(q,13);
+    if (!image && (!prompt || state == RF_QUEUED)) wire = payload(q, module, prompt);
   }
   sqlite3_finalize(q);
   /* A prompt has no server-side replay key. After a crash or lost ACK, never repeat it. */
   if (prompt && state == RF_SENDING) return record(db, op, NULL, NULL, module, state, RF_UNKNOWN, NULL);
-  if (!wire) return 0;
-  // The exact immutable JSON and sending state are committed before any POST.
+  if (!wire && !image) return 0;
+  // The immutable JSON (or original image) and sending state precede any POST.
   if (!record(db, op, wire, NULL, module, state, RF_SENDING, NULL)) { cJSON_free(wire); return 0; }
   if (notify && state == RF_QUEUED) notify(context);
   RFResponse r = {0};
@@ -527,8 +536,14 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
   if ((module == RF_MESS || module==RF_REC) && state != RF_QUEUED) {
     snprintf(path, sizeof path, module==RF_REC ? "/api/rec/receipt?operationId=%s" : "/api/mess/send-status?operationId=%s", op);
     ok = rf_noc_request(noc, path, NULL, &r);
-    send = ok && r.status == 404;
+    send = ok && r.status == 404 && (!image || (mess_current && !known));
     if (send) { rf_noc_response_free(&r); path[0] = 0; }
+  }
+  int denied=image && send && !granted;
+  if (image && send) {
+    wire=granted ? photo_wire(db,op,id) : NULL;
+    if (!wire) send=0;
+    else strcpy(path,"/api/mess/send-image");
   }
   if (send) {
     if (!*path) {
@@ -541,7 +556,7 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
       prompt || steer ? rf_noc_request_kind(noc, path, prompt ? "submit" : "steer", wire, &r)
                          : rf_noc_request(noc, path, wire, &r);
   }
-  RFSendState next = RF_UNKNOWN;
+  RFSendState next = denied ? RF_FAILED : RF_UNKNOWN;
   const char *receipt = NULL;
   cJSON *value = NULL;
   if (ok && r.data && !memchr(r.data, 0, r.length) &&
@@ -549,7 +564,7 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
     value = cJSON_ParseWithOpts(r.data, NULL, 1);
     const char *status = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "status"));
     if (module==RF_REC) {
-      if (rec_ack(value,op,id,wire,action)) { next=RF_ACCEPTED; receipt=r.data; }
+      if (wire && rec_ack(value,op,id,wire,action)) { next=RF_ACCEPTED; receipt=r.data; }
     } else if (module == RF_MESS) {
       const char *operation = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "operationId"));
       const char *room = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "id"));
@@ -568,11 +583,15 @@ int rf_noc_dispatch_notify(const RFNoc *noc, RFStore *db, void (*notify)(void *)
       if (accepted) { next = RF_ACCEPTED; receipt = r.data; }
     }
   } else if (ok && send && (r.status == 400 || r.status == 401 || r.status == 403 || r.status == 409 ||
+                           (image && (r.status==413 || r.status==422)) ||
                            (*action && (r.status==404 || r.status==422))))
     next = RF_FAILED;
   const char *event = module==RF_REC && next==RF_ACCEPTED ?
     cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value,"cursor")) : module == RF_MESS && next == RF_ACCEPTED ?
     cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(value, "eventId")) : NULL;
+  if (image && next==RF_ACCEPTED && (!event || !*event || strlen(event)>=RF_ID_SIZE)) {
+    next=RF_UNKNOWN; event=NULL;
+  }
   int committed = record(db, op, NULL, receipt, module, RF_SENDING, next, event);
   cJSON_Delete(value);
   rf_noc_response_free(&r);

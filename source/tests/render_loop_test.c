@@ -726,7 +726,7 @@ int main(int argc, char **argv)
   CHECK(!box_for(app, ELEM_MESS_READ, &read));
   strcpy(app->pane->read_target,"$one");
   CHECK(box_for(app, ELEM_MESS_READ, &read));
-  CHECK(editor.x+editor.w<read.x && read.x+read.w==frame.x && frame.x+frame.w<send.x);
+  CHECK(read.x+read.w<editor.x && editor.x+editor.w<frame.x && frame.x+frame.w<send.x);
   CHECK(hit(app,read.x+1,read.y+1) == ELEM_MESS_READ);
   app->pane->read_target[0] = 0;
   CHECK(hit(app,read.x+1,read.y+1) == ELEM_NONE);

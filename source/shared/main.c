@@ -19,6 +19,7 @@
 #include "ui.h"
 #include "viewport.h"
 #include "store.h"
+#include "photo_input.h"
 
 #ifdef RF_NOC_CLIENT
 #include "noc_assets.h"
@@ -174,6 +175,10 @@ typedef struct {
   int video_dialog;
 #endif
   int can_queue, writing;
+  RFPhoto photo_draft;
+  unsigned picking;
+  int review_image,confirm_image,image_sources,failed_image,composer_focus;
+  Uint32 photo_sent;
   struct {
     int measured_width,expanded,moving;
     double phase,from;
@@ -362,6 +367,8 @@ typedef struct {
   RFSyncStatus sync;
 #endif
   int networked;
+  SDL_Texture *draft_texture;
+  sqlite3_int64 draft_texture_key;
   RFPresentation overlay;
   int sync_open, sync_level, sync_pressed;
   unsigned sync_details;
@@ -600,6 +607,8 @@ static void release_textures(App *app)
 #ifdef RF_HELM_MEDIA
   media_forget_art(app);
 #endif
+  destroy_texture(app->draft_texture);
+  app->draft_texture=NULL; app->draft_texture_key=0;
   rf_factory_clear(&app->factory);
   rf_ui_purge(&app->ui);
   for (int i = 0; i < MEDIA_CACHE; ++i) {
@@ -928,10 +937,15 @@ static int chat_composer(const Pane *p)
     !p->goal_open && (p->module==RF_MESS || p->module==RF_FLOOR);
 }
 
+static int has_chat_bar(const App *app,const Pane *p)
+{
+  return !app->networked || p->can_queue || (p->module==RF_MESS && (p->photo_draft.allowed || p->photo_draft.key));
+}
+
 static int mess_actions(const App *app)
 {
   const Pane *p=app->pane;
-  return chat_composer(p) && p->module==RF_MESS && (!app->networked || p->can_queue);
+  return chat_composer(p) && p->module==RF_MESS && has_chat_bar(app,p);
 }
 
 enum { COMPOSE_GAP=4, COMPOSE_BUTTON=36, COMPOSE_PAIR=64,
@@ -1002,7 +1016,7 @@ static int footer_top(const App *app)
     if (p->workspace==MESS_MENU ||
         (p->workspace>=MAIL_ACCOUNTS && p->workspace<MAIL_READ) ||
         (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
-    if (p->screen==DETAIL && (p->view_root[0] || !p->can_queue))
+    if (p->screen==DETAIL && (p->view_root[0] || !has_chat_bar(app,p)))
       return app->height-(tools_visible(app) && !floor_controls(app) ? CTRL_H+8 : 0);
     if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS) return app->height;
   }
@@ -1186,6 +1200,7 @@ typedef enum {
   ELEM_F_CONFIG=1800,ELEM_F_DETAILS,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
   ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,
+  ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
 
@@ -1908,11 +1923,17 @@ static void rf_compose_send(const App *app, char *text, size_t text_cap,
 static int composer_allowed(const App *app, const Pane *p)
 {
   if (floor_list(p)) return app->networked && !p->search_on;
-  return p->screen == DETAIL && (!app->networked || p->can_queue);
+  return p->screen == DETAIL && has_chat_bar(app,p);
 }
+
+#include "photo_draft.h"
 
 static int compose_ready(const App *app)
 {
+  const Pane *p=app->pane;
+  if (p->picking) return 0;
+  if (p->photo_draft.key) return mess_actions(app) && p->photo_draft.allowed && !p->view_root[0] && !p->composing;
+  if (app->networked && p->module==RF_MESS && !p->can_queue) return 0;
   /* Ready when there is sendable content: non-whitespace draft text, a
    * selected sticker (sent alone with an empty draft), or inline-emoji
    * placeholders. The IME composition must be settled. */
@@ -2243,6 +2264,8 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
 #endif
   long count = 0;
   if (p->module == RF_MESS) {
+    if (app->networked) photo_draft_refresh(app);
+    if (!p->can_queue && app->networked && app->text_pane==p) stop_text(app);
     p->image_mode=rf_store_pack_scope(&app->store,p->thread,p->pack_scope);
     char target[RF_ID_SIZE] = "";
     if (mess_actions(app) && rf_store_mess_target(&app->store,p->thread,target) != SQLITE_OK)
@@ -2581,6 +2604,7 @@ static int go(App *app, int next)
       app->panes[LIST].module==RF_BUNK) bunk_purge_text(app);
 #endif
   for (int i=discarded;i<=app->leaf;i++) {
+    app->panes[i].picking=0;
     if (app->panes[i].module==RF_BUNK) bunk_clear(&app->panes[i].bunk);
   }
   if (app->leaf>=discarded && leaf->mail.token[0]) {
@@ -2763,7 +2787,36 @@ static void activate_control(App *app, int id)
     app->dirty=1;
     return;
   }
+  Pane *compose=app->pane;
+  compose->composer_focus=0;
+  if (id==ELEM_ATTACH || id==ELEM_LIBRARY || id==ELEM_FILE || id==ELEM_IMAGE_CANCEL) {
+    compose->image_sources=compose->confirm_image=0;
+    if (id!=ELEM_IMAGE_CANCEL) photo_begin(app,id==ELEM_ATTACH ? -1 : id==ELEM_FILE);
+    app->dirty=1; return;
+  }
+  if (id==ELEM_REMOVE_IMAGE || id==ELEM_REVIEW_IMAGE) {
+    if (!compose->photo_draft.key) return;
+    if (id==ELEM_REVIEW_IMAGE) compose->review_image=1;
+    else if (rf_photo_remove(&app->store,compose->thread,&compose->photo_draft)) {
+      photo_draft_refresh(app); compose->notice=NULL;
+    } else compose->notice="Could not remove photo";
+    app->dirty=1; return;
+  }
+  if (id==ELEM_IMAGE_CONFIRM || (id==ELEM_QUEUE && compose->photo_draft.key)) {
+    if (!compose->photo_draft.key || !compose_ready(app) || (id==ELEM_IMAGE_CONFIRM && !compose->confirm_image)) return;
+    if (id==ELEM_QUEUE && !photo_available(app)) compose->confirm_image=1;
+    else {
+      compose->confirm_image=0;
+      if (rf_photo_queue(&app->store,compose->thread,&compose->photo_draft)) {
+        compose->photo_sent=SDL_GetTicks()+550;
+        compose->notice=NULL;
+        photo_draft_refresh(app); refresh_visible_detail(app);
+      } else compose->notice="Photo not queued · check access and storage";
+    }
+    app->dirty=1; return;
+  }
   if (id==ELEM_PHOTO_DONE) {
+    app->pane->review_image=0;
     app->pane->photo[0]=0;
 #ifdef RF_NOC_CLIENT
     app->pane->photo_source=0;
@@ -3093,6 +3146,7 @@ static void activate_control(App *app, int id)
       return;
     }
     if (id == ELEM_PICKER || id == ELEM_PICKERCLEAR) {
+      if (detail->photo_draft.key || detail->picking) return;
       if (id == ELEM_PICKERCLEAR) {
         app->pane->artwork[0] = '\0';
         app->pane->notice = "Sticker cleared";
@@ -3108,7 +3162,11 @@ static void activate_control(App *app, int id)
     }
   }
   if (id == ELEM_COMPOSER || id == ELEM_QUEUE) {
+    if (compose->photo_draft.key || compose->picking) return;
+    if (id==ELEM_QUEUE && compose->photo_sent && !SDL_TICKS_PASSED(SDL_GetTicks(),compose->photo_sent)) return;
+    compose->photo_sent=0;
     if (id == ELEM_COMPOSER) {
+      if (compose->module==RF_MESS && app->networked && !compose->can_queue) return;
       start_text(app, composer_box(app));
       app->pane->writing = 1;
     } else if (id == ELEM_QUEUE && compose_ready(app)) {
@@ -3154,12 +3212,14 @@ static void activate_control(App *app, int id)
           const RFSend *send=&p->win_pending[p->pending_n-1-q];
           if (send->status==RF_FAILED && app->networked) {
             suspend_editor(app);
+            p->failed_image=send->photo;
             strcpy(p->failed_operation,send->operation);
             app->dirty=1;
             return;
           }
           if (!floor) return;
           suspend_editor(app);
+          if (send->photo) return;
           reader->text = sqlite3_mprintf("%s",send->text);
           if (reader->text) {
             reader->version=version;
@@ -3775,7 +3835,10 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
   switch (event->type) {
     case SDL_APP_TERMINATING:
     case SDL_QUIT: return 0;
-    case SDL_APP_LOWMEMORY: release_textures(app); break;
+    case SDL_APP_LOWMEMORY:
+      release_textures(app);
+      if (!app->background && app->pane->photo_draft.key) photo_draft_refresh(app);
+      break;
     case SDL_APP_WILLENTERBACKGROUND:
       app->background = 1;
 #ifdef RF_HELM_MEDIA
@@ -3786,6 +3849,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       break;
     case SDL_APP_DIDENTERFOREGROUND:
       app->background = 0;
+      if (app->pane->photo_draft.key) photo_draft_refresh(app);
 #ifdef RF_NOC_CLIENT
       app->photo_check = 1;
 #endif
@@ -3913,6 +3977,25 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
         SDL_Rect card = card_box(app, event->key.keysym.sym-SDLK_1);
         click(app, card.x + 1, card.y + 1);
       }
+      else if (mess_actions(app) && !app->text_pane && event->key.keysym.sym==SDLK_TAB &&
+               (app->pane->photo_draft.key || app->pane->artwork[0] || app->pane->composer_focus ||
+                (event->key.keysym.mod & KMOD_SHIFT) || (app->networked && !app->pane->can_queue))) {
+        const int ids[]={ELEM_MESS_READ,ELEM_COMPOSER,ELEM_REVIEW_IMAGE,ELEM_ATTACH,ELEM_REMOVE_IMAGE,ELEM_PICKER,ELEM_PICKERCLEAR,ELEM_QUEUE};
+        int count=SDL_arraysize(ids),step=event->key.keysym.mod & KMOD_SHIFT ? -1 : 1;
+        int i=0; SDL_Rect b;
+        while (i<count && ids[i]!=app->pane->composer_focus) i++;
+        if (i==count) i=step>0 ? -1 : 0;
+        for (int k=0;k<count;k++) {
+          i=(i+step+count)%count;
+          if (box_for(app,ids[i],&b)) { app->pane->composer_focus=ids[i]; break; }
+        }
+        app->dirty=1;
+      }
+      else if (app->pane->composer_focus && !app->text_pane && !event->key.repeat &&
+               (event->key.keysym.sym==SDLK_RETURN || event->key.keysym.sym==SDLK_SPACE)) {
+        SDL_Rect b;
+        if (box_for(app,app->pane->composer_focus,&b)) activate_control(app,app->pane->composer_focus);
+      }
       else if (event->key.keysym.sym == SDLK_TAB && has_composer(app->pane) &&
                composer_allowed(app,app->pane) && !app->pane->writing) {
         SDL_Rect field = composer_box(app);
@@ -3940,7 +4023,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
                !(event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) {
         host_append(app, "\n");
       }
-      else if (event->key.keysym.sym == SDLK_RETURN && compose_ready(app) &&
+      else if (event->key.keysym.sym == SDLK_RETURN && !app->pane->photo_draft.key && compose_ready(app) &&
                (event->key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) {
         /* Queue via the same path as the button. */
         SDL_Rect queue = queue_box(app);
@@ -4542,6 +4625,21 @@ int rf_ios_keyboard(void *context,double fraction,double editor,Uint32 duration)
 #if defined(__EMSCRIPTEN__)
 #include "../web/wheel.h"
 static App *browser_app;
+
+/* SDL normally drains its queue on the next frame. Dispatch the already
+ * queued release/key within the trusted DOM gesture instead. */
+EMSCRIPTEN_KEEPALIVE void rf_browser_gesture(void)
+{
+  App *app=browser_app;
+  if (!app || !mess_actions(app) || !app->pane->photo_draft.allowed) return;
+  SDL_Event e;
+  while (SDL_PollEvent(&e)) if (!input(app,app->window,&e)) {
+    (void)SDL_PushEvent(&e); break;
+  }
+}
+
+EMSCRIPTEN_KEEPALIVE int rf_browser_format(const unsigned char *data,int n)
+{ return n>0 ? rf_photo_format(data,n) : 0; }
 #ifdef RF_HELM_MEDIA
 static EM_BOOL browser_visibility(int type,const EmscriptenVisibilityChangeEvent *event,void *data)
 {
@@ -4575,7 +4673,7 @@ EMSCRIPTEN_KEEPALIVE void rf_browser_submit(void)
   if (!app || !editor_visible(app) || app->text_pane->search_on) return;
   Pane *active = app->pane;
   app->pane = app->text_pane;
-  if (compose_ready(app)) activate_control(app, ELEM_QUEUE);
+  if (!app->pane->photo_draft.key && compose_ready(app)) activate_control(app, ELEM_QUEUE);
   app->pane = active;
 }
 
@@ -5130,6 +5228,7 @@ cleanup:
     loader_close(app->loader);
     rf_noc_worker_close(app->noc);
 #endif
+    if (photo_owner==app) photo_owner=NULL;
     rf_store_close(&app->store);
     release_textures(app);
     if (app->renderer) SDL_DestroyRenderer(app->renderer);

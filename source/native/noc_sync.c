@@ -402,33 +402,34 @@ int rf_noc_floor(const RFNoc *noc, RFStore *db)
 
 /* Only reconcile removals after a complete, non-stale catalog. Keep ids,
  * not JSON pages, and avoid temporary table writes on unchanged polls. */
-typedef struct { char **ids; size_t n, capacity; } RoomSet;
+typedef struct { char *id; int image; } RoomGrant;
+typedef struct { RoomGrant *ids; size_t n, capacity; } RoomSet;
 
-static int remember(RoomSet *rooms, const char *id)
+static int remember(RoomSet *rooms, const char *id,int image)
 {
   if (rooms->n == rooms->capacity) {
     size_t capacity = rooms->capacity ? rooms->capacity * 2 : 128;
     if (capacity > 8192) return 0; /* API: 64 pages of 100 rooms */
-    char **ids = realloc(rooms->ids, capacity * sizeof *ids);
+    RoomGrant *ids = realloc(rooms->ids, capacity * sizeof *ids);
     if (!ids) return 0;
     rooms->ids = ids;
     rooms->capacity = capacity;
   }
   char *copy = malloc(strlen(id) + 1);
   if (!copy) return 0;
-  rooms->ids[rooms->n++] = strcpy(copy, id);
+  rooms->ids[rooms->n++] = (RoomGrant){strcpy(copy,id),image};
   return 1;
 }
 
 static void release_rooms(RoomSet *rooms)
 {
-  for (size_t i = 0; i < rooms->n; ++i) free(rooms->ids[i]);
+  for (size_t i = 0; i < rooms->n; ++i) free(rooms->ids[i].id);
   free(rooms->ids);
 }
 
 static int room_compare(const void *left, const void *right)
 {
-  return strcmp(*(char *const *)left, *(char *const *)right);
+  return strcmp(((const RoomGrant *)left)->id,((const RoomGrant *)right)->id);
 }
 
 static int reconcile_rooms(RFStore *db, RoomSet *rooms)
@@ -442,14 +443,15 @@ static int reconcile_rooms(RFStore *db, RoomSet *rooms)
   if (rc == SQLITE_OK) while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
     const char *id = (const char *)sqlite3_column_text(q, 0);
     if (!id) break;
-    while (i < rooms->n && strcmp(rooms->ids[i], id) < 0) ++i;
-    if ((i == rooms->n || strcmp(rooms->ids[i], id)) && !remember(&gone, id)) break;
+    while (i < rooms->n && strcmp(rooms->ids[i].id, id) < 0) ++i;
+    if ((i == rooms->n || strcmp(rooms->ids[i].id, id)) && !remember(&gone, id,0)) break;
   }
   sqlite3_finalize(q);
   int ok = rc == SQLITE_DONE;
   for (i = 0; ok && i < gone.n; ++i) {
-    const char *id = gone.ids[i];
-    ok = by_id(db, "DELETE FROM entries WHERE module=1 AND thread=?1", id) &&
+    const char *id = gone.ids[i].id;
+    ok = by_id(db, "DELETE FROM photo_grants WHERE room=?1",id) &&
+      by_id(db, "DELETE FROM entries WHERE module=1 AND thread=?1", id) &&
       by_id(db, "DELETE FROM entry_meta WHERE module=1 AND thread=?1", id) &&
       by_id(db, "DELETE FROM reactions WHERE module=1 AND thread=?1", id) &&
       by_id(db, "DELETE FROM thread_replies WHERE module=1 AND thread=?1", id) &&
@@ -461,6 +463,19 @@ static int reconcile_rooms(RFStore *db, RoomSet *rooms)
       by_id(db, "DELETE FROM threads WHERE module=1 AND id=?1", id);
   }
   release_rooms(&gone);
+  // @relation(RF-SW-HELM-027, scope=line, role=Implementation)
+  /* Publish grants only after the final authoritative page. */
+  sqlite3_stmt *grant=NULL,*revoke=NULL;
+  ok=ok && sqlite3_prepare_v2(db->db,"INSERT INTO photo_grants SELECT id,provider,account FROM noc_targets "
+    "WHERE module=1 AND id=?1 AND provider<>'' AND account<>'' ON CONFLICT(room) DO UPDATE SET "
+    "provider=excluded.provider,account=excluded.account WHERE provider<>excluded.provider OR account<>excluded.account",
+    -1,&grant,NULL)==SQLITE_OK && sqlite3_prepare_v2(db->db,"DELETE FROM photo_grants WHERE room=?1",-1,&revoke,NULL)==SQLITE_OK;
+  for (i=0;ok && i<rooms->n;i++) {
+    sqlite3_stmt *s=rooms->ids[i].image ? grant : revoke;
+    ok=(!i || strcmp(rooms->ids[i-1].id,rooms->ids[i].id)) && sqlite3_reset(s)==SQLITE_OK &&
+      sqlite3_bind_text(s,1,rooms->ids[i].id,-1,SQLITE_STATIC)==SQLITE_OK && sqlite3_step(s)==SQLITE_DONE;
+  }
+  sqlite3_finalize(grant); sqlite3_finalize(revoke);
   return ok && sql(db,
     "DELETE FROM noc_assets WHERE room GLOB 'line-*' AND room NOT IN (SELECT pack_scope FROM threads WHERE module=1);"
     "DELETE FROM noc_packs WHERE room GLOB 'line-*' AND room NOT IN (SELECT pack_scope FROM threads WHERE module=1);"
@@ -508,7 +523,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
       cJSON_ArrayForEach(row, rows) {
         char title[RF_TITLE_SIZE];
         const char *id = str(row, "id");
-        if (!id || !*id || strlen(id) >= RF_ID_SIZE || !remember(rooms, id) ||
+        if (!id || !*id || strlen(id) >= RF_ID_SIZE || !remember(rooms,id,cJSON_IsTrue(get(row,"sendImage"))) ||
             !utf8_copy(title, sizeof title, str(row, "title")) ||
             rf_store_thread(db, RF_MESS, id, epoch(number(row, "timestamp")), title) != SQLITE_OK ||
             (str(row,"readEvent") && rf_store_mess_marker(db,id,str(row,"readEvent")) != SQLITE_OK) ||

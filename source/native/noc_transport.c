@@ -117,7 +117,7 @@ int rf_noc_request_kind(const RFNoc *noc, const char *path, const char *kind,
         !header(&headers, request_header)) goto done;
     SET(CURLOPT_POSTFIELDS, json);
   }
-  SET_ENDPOINT(stream ? 1800L : 8000L);
+  SET_ENDPOINT(stream ? 1800L : !strcmp(path,"/api/mess/send-image") ? 45000L : 8000L);
   SET(CURLOPT_WRITEFUNCTION, receive);
   RFDownload download={response,!strncmp(path,"/api/bunk/sync?",15) ||
     (strstr(path,"format=doc-v1") && !strstr(path,"/api/rec/media?"))

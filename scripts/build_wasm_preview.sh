@@ -53,8 +53,8 @@ done
 # HELM is served from a fixed route list; ship the notice in helm.js itself.
 { printf '/*\n'; cat "$date/LICENCE"; printf '\n*/\n'; } > "$src/c-dt-notice.js"
 emcc -O2 --extern-pre-js "$src/c-dt-notice.js" -isystem "$gfx" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -pthread -sUSE_SDL=2 \
-  -sPTHREAD_POOL_SIZE=4 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=67108864 -sABORTING_MALLOC=0 \
-  -sWASM_BIGINT=1 -sEXPORTED_FUNCTIONS=_main,_malloc \
+  -sPTHREAD_POOL_SIZE=4 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=134217728 -sABORTING_MALLOC=0 \
+  -sWASM_BIGINT=1 -sEXPORTED_FUNCTIONS=_main,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=HEAP32,HEAPU8,FS,addRunDependency,removeRunDependency,UTF8ToString \
   -isystem "$sqlite" -isystem "$cjson" -Isource/native -Isource/shared \
   $flags -DRF_NOC_CLIENT -DRF_HELM_MEDIA -DSTBI_NO_THREAD_LOCALS -DSTBI_NO_FAILURE_STRINGS \

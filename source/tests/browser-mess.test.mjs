@@ -45,7 +45,7 @@ async function waitFor(predicate, description) {
 
 for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS and FLOOR on ${trustedLocal ? 'trusted-local' : 'PAT-protected'} NOC`,
   { timeout: 60_000 }, async t => {
-  const seen = { sent: [], list: 0, history: [], media: [], stats: 0, tiers: [] };
+  const seen = { images: [], sent: [], list: 0, history: [], media: [], stats: 0, tiers: [] };
   let tokenValid = true, cachedOnly = false, reconciled = false;
   const pats = createPatStore(() => tokenValid ? [pat] : []);
   await pats.refresh();
@@ -79,7 +79,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
         seen.list++;
         if (cachedOnly) return {status: 503};
         return { result: { conversations: [{ id: room, title: 'Fixture MESS', timestamp: 1_750_000_000_000,
-          provider: 'matrix', account: 'fixture', sendText: true }], next: null } };
+          provider: 'matrix', account: 'fixture', sendText: true, sendImage: true }], next: null } };
       }
       if (method === 'mess.history') {
         seen.history.push(params.id);
@@ -89,6 +89,10 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
           media: { kind: 'image', name: 'photo.png', available: true },
           parts: [{ text: 'Shared MESS ' }, { emoji: '🎉', available: true }, { text: 'history' }],
         })], next: null } };
+      }
+      if (method === 'mess.sendImage') {
+        seen.images.push(params);
+        return {result: {status: 'matrix-accepted', operationId: params.operationId, id: room, eventId: '$photo'}};
       }
       if (method === 'mess.send') {
         seen.sent.push(params);
@@ -116,6 +120,18 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   const storage = join(helmDirectory,'noc-storage.mjs');
   await writeFile(storage,(await readFile(storage,'utf8'))
     .replace('navigator.storage?.persist?.().catch(() => {});',''));
+  // Synthetic chooser result in this throwaway bundle only. Exercise the
+  // production trusted gesture, browser decoder, SDL, SQLite and transport.
+  const boot = join(helmDirectory,'boot.js');
+  await writeFile(boot,(await readFile(boot,'utf8'))+`
+    HTMLInputElement.prototype.showPicker = function () {
+      if (!navigator.userActivation.isActive || this.multiple || this.type !== 'file') throw Error();
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob('${artwork}'), c=>c.charCodeAt(0))], 'fixture.png', {type:'image/png'}));
+      this.files = data.files;
+      this.dispatchEvent(new Event('change'));
+      document.body.dataset.photoChosen = '1';
+    };`);
   const listeners = await listenForWebListeners({ port: 0, localPort: 0, hub, pats, helmDirectory });
   t.after(listeners.close);
   const origin = `http://localhost:${listeners.web.port}`;
@@ -159,6 +175,27 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
     'the shared visual pipeline did not request the photo');
   await waitFor(() => seen.media.some(([, , part]) => Number(part) === 1), 'inline emoji not fetched');
   const titleIs = async title => (await pw('evaljs', tab, '({ title: document.title })')).title === title;
+  // @relation(RF-SWT-HELM-030, scope=line, role=Test)
+  const lastAction = async () => { await pw('press',tab,'Shift+Tab'); await pw('press',tab,'Enter'); };
+  await lastAction();
+  await waitFor(async () => (await pw('evaljs',tab,'({ok:document.body.dataset.photoChosen})')).ok, 'no trusted photo gesture');
+  await delay(1000);
+  assert.equal(seen.images.length,0);
+  cachedOnly=true;
+  const beforePhotoReload=seen.list;
+  await pw('goto',tab,'about:blank'); await pw('goto',tab,new URL(copied).origin+'/');
+  await waitFor(()=>seen.list>beforePhotoReload,'photo reload started');
+  await focus(); await pw('press',tab,'1');
+  await waitFor(()=>titleIs('MESS'),'cached MESS');
+  await pw('press',tab,'Enter'); await waitFor(()=>titleIs('All Chats'),'cached chats');
+  await pw('press',tab,'Enter'); await waitFor(()=>titleIs('Fixture MESS'),'photo draft reload');
+  await delay(500); await lastAction();
+  await delay(1000);
+  assert.equal(seen.images.length,0,'no image dispatch without a fresh grant');
+  cachedOnly=false;
+  await waitFor(()=>seen.images.length,'photo not queued after reload');
+  assert.deepEqual(seen.images.map(p=>[p.id,p.image]),[[room,artwork]]);
+  assert.equal(seen.sent.length,0);
   // Tab activates the editor on the next SDL frame. Do not send keystrokes
   // to the canvas, or read selectionStart, before the input adapter owns focus.
   const openEditor = async () => {
@@ -238,12 +275,21 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => seen.tiers.includes('2'), 'missing default conversation tier');
   await pw('press', tab, 's');
   await waitFor(() => seen.stats > 0, 'Stats did not reach NOC');
+  await delay(500); // Let the dashboard's entrance complete before dismissing.
   await pw('press', tab, 'Escape');
   // Non-instrumented builds have no frame probe. The dashboard retains
   // keyboard ownership through its 340 ms exit; don't send through it.
   await delay(500);
-  await pw('press', tab, 't');
-  await pw('press', tab, '4');
+  // Managed FLOOR exposes the four tier chips directly, not a T menu.
+  await pw('evaljs',tab,`(() => {
+    const host=document.querySelector('canvas').parentElement;
+    const aim=document.createElement('div'); aim.id='tier-aim';
+    Object.assign(aim.style,{position:'absolute',left:'327px',top:'121px',width:'2px',height:'2px'});
+    Object.assign(host.style,{position:'fixed',left:'0',top:'0',width:'375px',height:'640px'});
+    host.before(aim); aim.append(host); return true;
+  })()`);
+  await delay(500);
+  await pw('click',tab,'--selector','#tier-aim');
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
   // Reopen the actual address in a new document, without the system-test
   // input adapter or per-tab cache override. No implicit send or receipt.

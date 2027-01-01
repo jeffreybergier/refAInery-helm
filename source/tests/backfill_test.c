@@ -13,9 +13,27 @@
 #define KEY "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 static int calls, changed, fail, removed, empty, long_page;
 static RFStore db;
+static int image_grant=1,image_posts,image_checks,image_response,image_missing;
+static const char *image_status="matrix-accepted";
 
 int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFResponse *r)
 {
+  if (noc->origin && !strcmp(noc->origin,"images")) {
+    char reply[512];
+    if (!strcmp(path,"/api/mess/conversations")) {
+      snprintf(reply,sizeof reply,"{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"provider\":\"line\",\"account\":\"a\",\"sendImage\":%s}]}",image_grant ? "true" : "\"true\"");
+    } else if (body) {
+      assert(!strcmp(path,"/api/mess/send-image") && (image_posts || strlen(body)>11184810) && !strstr(body,"provider"));
+      assert(strstr(body,"\"image\":\"iVBORw0KGgo") && strstr(body,"\"id\":\"room\""));
+      ++image_posts; r->status=image_response; return image_response!=0;
+    } else {
+      const char *op=strstr(path,"operationId=");
+      assert(op && strstr(path,"send-status")); ++image_checks;
+      if (image_missing) { r->status=404; return 1; }
+      snprintf(reply,sizeof reply,"{\"operationId\":\"%s\",\"id\":\"room\",\"status\":\"%s\",\"eventId\":\"$image\"}",op+12,image_status);
+    }
+    r->status=200; r->length=strlen(reply); r->data=strdup(reply); return 1;
+  }
   if (!strcmp(path,"/api/roots")) {
     assert(!body && sqlite3_get_autocommit(db.db));
     r->data=strdup("{\"defaultRoot\":\"local\",\"roots\":[\"paid\",\"local\"],\"agents\":[{\"id\":\"worker\",\"thinkingLevels\":[\"off\",\"high\"],\"thinkingLevel\":\"high\"},{\"id\":\"paid\",\"name\":\"Paid\",\"allowedAgents\":[\"worker\"],\"thinkingLevels\":[\"high\",\"max\"],\"thinkingLevel\":\"high\"},{\"id\":\"local\",\"name\":\"Local\"}]}");
@@ -182,8 +200,11 @@ static int count(const char *query)
   return n;
 }
 
+#include "image_send_test.h"
+
 int main(void)
 {
+  image_sends();
   RFSend preview = { .artwork = "[{\"pack\":\"sticker-42\",\"asset\":\"heart\"}]" };
   rf_noc_project_art(&preview);
   assert(preview.art_n == 1 && preview.art[0].sticker && !strcmp(preview.art[0].asset, "heart"));

@@ -6,7 +6,8 @@
 
 static inline const char *rf_noc_intent(const char *path)
 {
-  return !strcmp(path, "/api/mess/send") ? "mess-send" :
+  return !strcmp(path, "/api/mess/send-image") ? "mess-send-image" :
+         !strcmp(path, "/api/mess/send") ? "mess-send" :
          !strcmp(path, "/api/requests") ? "submit" : "reply";
 }
 

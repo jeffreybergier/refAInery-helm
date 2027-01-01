@@ -40,6 +40,18 @@ typedef struct {
 typedef enum { RF_MESS = 1, RF_FLOOR = 2, RF_REC = 3, RF_BUNK = 4 } RFModule;
 typedef enum { RF_QUEUED, RF_SENDING, RF_UNKNOWN, RF_ACCEPTED, RF_FAILED } RFSendState;
 typedef struct { sqlite3 *db; } RFStore;
+
+enum { RF_JPEG=1, RF_PNG, RF_HEIC, RF_PHOTO_LIMIT=8388608, RF_PREVIEW_EDGE=1024 };
+typedef struct {
+  sqlite3_int64 key;
+  int allowed,format,size,w,h;
+  char provider[RF_ID_SIZE],account[RF_ID_SIZE];
+} RFPhoto;
+int rf_photo_format(const unsigned char *,size_t);
+int rf_photo_lookup(RFStore *,const char *,RFPhoto *);
+int rf_photo_save(RFStore *,const char *,const RFPhoto *,const void *,int,int,const void *,int,int);
+int rf_photo_remove(RFStore *,const char *,const RFPhoto *);
+int rf_photo_queue(RFStore *,const char *,const RFPhoto *);
 /* Cache stamps are comparable only within the same scope and open store. */
 typedef struct { sqlite3_int64 revision; int local, kind; } RFStoreVersion;
 RFStoreVersion rf_store_version(RFStore *store);
@@ -199,6 +211,7 @@ typedef struct {
    * empty text (a standalone sticker). */
   char artwork[RF_ART_SIZE];
   /* Display-only projection; never used for dispatch or reconciliation. */
+  int photo;
   RFSendArt art[16];
   size_t art_n;
 } RFSend;
@@ -367,6 +380,7 @@ int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread);
 int rf_store_cursor_get(RFStore *store, RFModule module, char *out);
 int rf_store_cursor_set(RFStore *store, RFModule module, const char *cursor);
+void rf_operation_id(char operation[RF_OPERATION_SIZE],int64_t created);
 int rf_store_send(RFStore *store, const RFSend *send);
 int rf_store_send_goal(RFStore *store, const RFSend *send, const char *goal);
 /* Guarded state transition. The allowed graph is the dispatch contract:

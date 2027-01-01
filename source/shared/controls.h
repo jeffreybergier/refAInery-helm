@@ -305,6 +305,30 @@ static int modal_controls(App *app, RFControls *pass)
     failed_confirmation(app,pass);
   } else if (p->cancel_armed || p->mail.confirming) {
     confirmation(app,pass);
+  } else if (p->image_sources || p->confirm_image) {
+    int w=SDL_min(336,app->width-24);
+    SDL_Rect b={(app->width-w)/2,app->height-158,w,146};
+    if (pass->paint) surface(app,b,6,0);
+    SDL_Rect row={b.x+4,b.y+4,w-8,46};
+    if (p->image_sources) action_row(app,pass,row,ELEM_LIBRARY,"Photo Library",0,0);
+    else if (pass->paint) rf_center_label(&app->ui,row,"Preview unavailable",14,app->theme->ink);
+    row.y+=46;
+    if (p->image_sources) action_row(app,pass,row,ELEM_FILE,"Choose File",0,0);
+    else action_row(app,pass,row,ELEM_IMAGE_CONFIRM,"Send without preview",0,!compose_ready(app));
+    row.y+=46;
+    action_row(app,pass,row,ELEM_IMAGE_CANCEL,"Cancel",0,0);
+  } else if (p->review_image) {
+    SDL_Rect frame={0,0,app->width,app->height};
+    if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);
+    if (modal_body_begin(app,pass,frame,"Photo",ELEM_PHOTO_DONE,0,0) && pass->paint) {
+      char info[64]; photo_label(&p->photo_draft,info);
+      frame.y=NAV_BAR_H; frame.h-=NAV_BAR_H+46;
+      if (photo_available(app)) photo_paint(app,frame);
+      else rf_center_label(&app->ui,frame,"Preview unavailable",15,app->theme->ink);
+      rf_center_label(&app->ui,(SDL_Rect){0,app->height-44,app->width,44},
+        p->photo_draft.allowed ? info : "Photo sending no longer permitted",14,app->theme->dim);
+      body_end(app,pass);
+    }
   } else if (p->photo[0]) {
     SDL_Rect frame={0,0,app->width,app->height};
     if (pass->paint) rf_fill(app->renderer,frame,app->theme->soot);

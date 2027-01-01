@@ -108,10 +108,10 @@ def build():
     libraries = [CORE / 'lib' / name for name in
                  ('libsqlite3.a', 'libcjson.a', 'libcurl.a', 'libssl.a', 'libcrypto.a', 'libz.a')]
     network_frameworks = ['-framework', 'SystemConfiguration', '-framework', 'Security']
-    frameworks = (*SDL_FRAMEWORKS, 'CoreText', 'CoreMedia', 'MediaPlayer')
+    frameworks = (*SDL_FRAMEWORKS, 'CoreText', 'CoreMedia', 'MediaPlayer', 'ImageIO', 'AssetsLibrary')
     sources = [ROOT / 'source' / 'shared' / (name + '.c')
                for name in ('main', 'ui', 'store', 'viewport', 'listview', 'theme', 'session_model', 'markdown')]
-    sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m'))
+    sources.extend(ROOT / 'source' / 'iOS' / name for name in ('text_coretext.c', 'composer.m', 'window.m', 'photo_picker.m'))
     sources.extend([*native, *DATE_SOURCES, ROOT / 'source/native/noc_media.c', ROOT / 'source/native/noc_worker.c',
                     ROOT / 'source/native/noc_platform.c'])
 
@@ -229,6 +229,7 @@ def build():
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': BUNDLE_ID,
         'CFBundleDisplayName': NAME, 'CFBundleName': NAME,
+        'NSPhotoLibraryUsageDescription': 'Choose a photo to review and send in a MESS conversation.',
         'CFBundleExecutable': NAME, 'CFBundlePackageType': 'APPL',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
         'MinimumOSVersion': '5.0', 'UIDeviceFamily': [1],

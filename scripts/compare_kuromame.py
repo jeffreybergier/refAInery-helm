@@ -25,7 +25,7 @@ def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
     ipa_paths = tuple(f'build/ios-bench{suffix}/HELMbench.ipa'
-                      for suffix in ('', '-deep', '-large', '-artwork', '-replay', '-extras', '-extras-player'))
+                      for suffix in ('', '-deep', '-large', '-artwork', '-heavy', '-replay', '-extras', '-extras-player'))
     ipa = next((i for i, line in enumerate(lines)
                 if len(parts := line.split(maxsplit=1)) == 2 and
                 any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)
@@ -124,14 +124,17 @@ def compare_dirs(dir_a, dir_b, *, artwork=False):
         raise ValueError('run filenames differ between directories')
     first = next(iter(runs_a.values()))
     sequence = rec_benchmark.action_sequence(first)
-    for directory, runs, version in ((dir_a, runs_a, 'v12'), (dir_b, runs_b, 'v13')):
+    before, after = first['version'], next(iter(runs_b.values()))['version']
+    if artwork and (before, after) not in (('v12', 'v13'), ('v12', 'v14'), ('v14', 'v15')):
+        raise ValueError('--artwork requires v12 → v13/v14 or v14 → v15')
+    for directory, runs, version in ((dir_a, runs_a, before), (dir_b, runs_b, after)):
         expected = run_key(first)
         if artwork:
             expected = run_key(dict(first, version=version))
         for name, run in runs.items():
             if artwork:
                 if run['version'] != version:
-                    raise ValueError('--artwork requires v12 large before v13 artwork')
+                    raise ValueError('--artwork requires one version per directory')
                 rec_benchmark.check_current_journey(run)
             if run_key(run) != expected:
                 raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or trace version differ')
@@ -152,7 +155,7 @@ def compare_dirs(dir_a, dir_b, *, artwork=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--artwork', action='store_true', help='compare matched v12 large and v13 artwork runs')
+    parser.add_argument('--artwork', action='store_true', help='compare matched v12 → v13/v14 or v14 → v15 artwork runs')
     parser.add_argument('dir_a', type=Path)
     parser.add_argument('dir_b', type=Path)
     args = parser.parse_args(argv)

@@ -9,6 +9,8 @@ static int bench_ios_path(char *path, size_t cap, const char *pref, const char *
   const char *variant="extras-player";
 #elif defined(RF_BENCH_EXTRAS)
   const char *variant="extras";
+#elif defined(RF_BENCH_HEAVY)
+  const char *variant="heavy";
 #elif defined(RF_BENCH_ARTWORK)
   const char *variant="artwork";
 #elif defined(RF_BENCH_LARGE)
@@ -80,8 +82,10 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #ifdef RF_BENCH_DEEP
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
-#ifdef RF_BENCH_ARTWORK
-#define BENCH_TRACE_VERSION "v13"
+#ifdef RF_BENCH_HEAVY
+#define BENCH_TRACE_VERSION "v15"
+#elif defined(RF_BENCH_ARTWORK)
+#define BENCH_TRACE_VERSION "v14"
 #elif defined(RF_BENCH_LARGE)
 #define BENCH_TRACE_VERSION "v12"
 #elif defined(RF_BENCH_REPLAY)
@@ -319,6 +323,9 @@ typedef struct {
 #ifdef RF_BENCH_DEEP
   BenchViewport viewport;
 #endif
+#ifdef RF_BENCH_ARTWORK
+  BenchArtFrame art;
+#endif
 } BenchFrame;
 
 static struct {
@@ -371,6 +378,15 @@ static int bench_phases(const BenchStep *s)
   return s->target==ELEM_BACK ? rf_motion_slide_phases(s->kind==BENCH_ROOM) : RF_PUSH_PHASES;
 }
 
+#ifdef RF_BENCH_ARTWORK
+#define ART_FORMAT "%llu %llu %llu %llu %llu "
+#define ART_VALUES(f) (unsigned long long)(f)->art.ticks[0],(unsigned long long)(f)->art.ticks[1], \
+  (unsigned long long)(f)->art.ticks[2],(unsigned long long)(f)->art.ticks[3],(unsigned long long)(f)->art.ticks[4],
+#else
+#define ART_FORMAT ""
+#define ART_VALUES(f)
+#endif
+
 static void bench_flush(App *app)
 {
   SDL_RendererInfo info={0};
@@ -380,9 +396,12 @@ static void bench_flush(App *app)
        BENCH_EPISODES,(unsigned long long)rec_bench.clock_ns,BENCH_GOALS,
        BENCH_SESSIONS,BENCH_MESSAGES,BENCH_PLAYLISTS,BENCH_VIDEOS);
 #ifdef RF_BENCH_ARTWORK
+  bench_art_stop();
   boot("perf: artwork %u %u %u %u %u %u %u %u %u %u %u\n",bench_art.podcast,bench_art.youtube,bench_art.errors,
        bench_art.draws[0],bench_art.attempts[0],bench_art.draws[1],bench_art.attempts[1],
        bench_art.draws[2],bench_art.attempts[2],bench_art.draws[3],bench_art.attempts[3]);
+  boot("perf: cache %lld\n",(long long)bench_art.bytes);
+  art_report();
 #endif
   for (unsigned i=0; i<rec_bench.n; ++i) {
     const BenchFrame *f=&rec_bench.frames[i];
@@ -394,7 +413,7 @@ static void bench_flush(App *app)
       if (!i || rec_bench.frames[i-1].action!=j)
         boot("perf: action %s 0 0 deep %d %d %d\n",s->name,leg->aim,leg->min_refills,leg->required_marks);
       const BenchViewport *v=&f->viewport;
-      boot("perf: frame %llu %llu %llu %llu %d %d %u %u %d %d %d %d %d %d\n",
+      boot("perf: frame " ART_FORMAT "%llu %llu %llu %llu %d %d %u %u %d %d %d %d %d %d\n",ART_VALUES(f)
            (unsigned long long)f->elapsed,(unsigned long long)f->update,
            (unsigned long long)f->draw,(unsigned long long)f->present,
            f->slide,f->pos,f->sql,f->bakes,f->state,v->first,v->end,v->window,v->missing,v->marks);
@@ -405,7 +424,7 @@ static void bench_flush(App *app)
       const char *kind=s->kind==BENCH_TAP ? "tap" : s->kind==BENCH_DRAG ? "drag" : "slide";
       boot("perf: action %s %d %d %s\n",s->name,bench_phases(s),s->delay_ms,kind);
     }
-    boot("perf: frame %llu %llu %llu %llu %d %d %u %u %d\n",
+    boot("perf: frame " ART_FORMAT "%llu %llu %llu %llu %d %d %u %u %d\n",ART_VALUES(f)
          (unsigned long long)f->elapsed,(unsigned long long)f->update,
          (unsigned long long)f->draw,(unsigned long long)f->present,
          f->slide,f->pos,f->sql,f->bakes,f->state);
@@ -527,9 +546,13 @@ static void bench_tick(App *app, Uint32 now)
   if (!rec_bench.action && rec_bench.state==PAUSE && !SDL_TICKS_PASSED(now,rec_bench.due)) return;
   if (app->background) { bench_error(app,"not foreground"); return; }
   if (app->multi || app->width>=app->height) { bench_error(app,"not portrait"); return; }
+#ifdef RF_BENCH_ARTWORK
+  art_frame=(BenchArtFrame){0};
+#endif
   rec_bench.tick=SDL_GetPerformanceCounter();
 #ifdef RF_BENCH_ARTWORK
   media_art_take(app);
+  art_elapsed(ART_DRAIN,rec_bench.tick);
 #endif
   const BenchStep *s=bench_step(rec_bench.action);
   int deep=s->kind==BENCH_DEEP_DRAG, drag=deep || s->kind==BENCH_DRAG;
@@ -668,6 +691,9 @@ static void bench_present(App *app, Uint64 drawing, Uint64 ready)
   if (s->target==ELEM_FINISH && app->fade) settled=0;
 #endif
   f.state=settled ? 2 : content;
+#ifdef RF_BENCH_ARTWORK
+  f.art=art_frame;
+#endif
   rec_bench.frames[rec_bench.n++]=f;
   ui_sql=0;
 #ifdef RF_BENCH_DEEP

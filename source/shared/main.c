@@ -625,6 +625,13 @@ static void release_textures(App *app)
 }
 
 #ifdef RF_NOC_CLIENT
+#ifdef RF_BENCH_ARTWORK
+#include "../tests/bench_art_cost.h"
+#else
+#define art_create SDL_CreateTexture
+#define art_upload SDL_UpdateTexture
+#define art_evict SDL_DestroyTexture
+#endif
 /* Partition the byte budget so opening a picker cannot evict chat art. */
 static int texture_slot(SDL_Texture **textures, const unsigned *ticks, const int *widths,
                         const int *heights, int count, int w, int h, size_t budget)
@@ -643,7 +650,7 @@ static int texture_slot(SDL_Texture **textures, const unsigned *ticks, const int
     if (oldest < 0) return -1;
     slot = oldest;
     used -= (size_t)widths[slot] * heights[slot] * 4;
-    destroy_texture(textures[slot]); textures[slot] = NULL;
+    art_evict(textures[slot]); textures[slot] = NULL;
   }
   return slot;
 }
@@ -660,9 +667,9 @@ static int media_cache_find(const App *app, const char *key)
 static int media_upload(App *app, const char *key, unsigned char *rgba, int w, int h, int slot)
 {
   if (slot < 0) { free(rgba); return -1; }
-  SDL_Texture *tex = SDL_CreateTexture(app->renderer, SDL_PIXELFORMAT_ABGR8888,
-                                       SDL_TEXTUREACCESS_STATIC, w, h);
-  int ok = tex && SDL_UpdateTexture(tex, NULL, rgba, (size_t)w * 4) == 0;
+  SDL_Texture *tex = art_create(app->renderer, SDL_PIXELFORMAT_ABGR8888,
+                                 SDL_TEXTUREACCESS_STATIC, w, h);
+  int ok = tex && art_upload(tex, NULL, rgba, (size_t)w * 4) == 0;
   free(rgba);
   if (!ok) {
     boot("media: upload failed: %s\n", SDL_GetError());

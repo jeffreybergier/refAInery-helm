@@ -184,7 +184,7 @@ static void media_art_request(App *app,const RFMediaKey *key)
 #else
   if (rf_media_worker_artwork(app->media_worker,key)!=RF_MEDIA_PENDING) return;
 #endif
-  if (app->media_art[slot].texture) SDL_DestroyTexture(app->media_art[slot].texture);
+  if (app->media_art[slot].texture) art_evict(app->media_art[slot].texture);
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
   rf_media_platform_artwork((unsigned)slot,NULL,NULL,0,0);
 #endif
@@ -220,12 +220,12 @@ static void media_art_take(App *app)
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
         rf_media_platform_artwork((unsigned)slot,&key,pixels,w,h);
 #endif
-        SDL_Texture *texture=SDL_CreateTexture(app->renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,w,h);
-        if (texture && SDL_UpdateTexture(texture,NULL,pixels,w*4)!=0) {
+        SDL_Texture *texture=art_create(app->renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STATIC,w,h);
+        if (texture && art_upload(texture,NULL,pixels,w*4)!=0) {
           SDL_DestroyTexture(texture);
           texture=NULL;
         }
-        if (app->media_art[slot].texture) SDL_DestroyTexture(app->media_art[slot].texture);
+        if (app->media_art[slot].texture) art_evict(app->media_art[slot].texture);
         app->media_art[slot].texture=texture;
 #ifdef RF_BENCH_ARTWORK
         if (texture) bench_art.youtube++; else bench_art.errors++;

@@ -108,9 +108,9 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-TRACE_VARIANTS = {'v13': 'artwork', 'v12': 'large', 'v11': 'large', 'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
+TRACE_VARIANTS = {'v15': 'heavy', 'v14': 'artwork', 'v13': 'artwork', 'v12': 'large', 'v11': 'large', 'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
                   'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
-CURRENT_VERSIONS = {'artwork': 'v13', 'large': 'v12', 'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
+CURRENT_VERSIONS = {'heavy': 'v15', 'artwork': 'v14', 'large': 'v12', 'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
 EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
                       'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
                       'news-all', 'news-unread', 'news-history')
@@ -130,7 +130,7 @@ COVERAGE_CHECKPOINTS = {
     'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
     'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
 }
-COVERAGE_COUNTS = {'v13': 61, 'v12': 61, 'v11': 55, 'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+COVERAGE_COUNTS = {'v15': 61, 'v14': 61, 'v13': 61, 'v12': 61, 'v11': 55, 'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
 
 # Current acceptance contracts, not a list of every C action. Historical v2
 # also used shorter journeys, so never infer current coverage from its header.
@@ -157,7 +157,7 @@ CURRENT_JOURNEYS['v11'] = (
     CURRENT_JOURNEYS['v3'][1])
 
 
-CURRENT_JOURNEYS['v13'] = CURRENT_JOURNEYS['v12'] = (
+CURRENT_JOURNEYS['v15'] = CURRENT_JOURNEYS['v14'] = CURRENT_JOURNEYS['v13'] = CURRENT_JOURNEYS['v12'] = (
     (('up-next', 'slide'), ('stress-queue-out', 'deep'), ('stress-queue-back', 'deep'),
      ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag'), ('stress-episodes-out', 'deep'),
      ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'), ('stress-markdown-end', 'deep'),
@@ -220,6 +220,38 @@ def artwork_stats(record):
     return stats
 
 
+ART_MAIN = ('lock', 'create', 'upload', 'evict', 'drain')
+
+
+def artwork_profile(lines, art, hz, heavy):
+    if len(lines) < 10 or lines[1][0] != 'cache':
+        raise ValueError('missing artwork cache size')
+    _, size = lines.pop(1)
+    art['cache_bytes'] = int(size)
+    if not (int(size) >= 400_000_000 if heavy else 0 < int(size) < 400_000_000):
+        raise ValueError('wrong artwork cache size')
+    costs = art['costs'] = {}
+    for op in ('read', 'decode', *ART_MAIN):
+        tag, name, count, total, peak = lines.pop(1)
+        count, total, peak = map(int, (count, total, peak))
+        if (tag, name) != ('cost', op) or count <= 0 or not 0 < peak <= total <= peak * count:
+            raise ValueError('invalid artwork cost')
+        costs[op] = dict(count=count, mean_ms=round(total*1000/hz/count, 5), max_ms=round(peak*1000/hz, 5))
+    uploads = art['podcast_uploads'] + art['youtube_uploads']
+    if (costs['read']['count'] != costs['decode']['count'] or costs['read']['count'] < uploads or
+            costs['create']['count'] != uploads or costs['upload']['count'] != uploads):
+        raise ValueError('inconsistent artwork counts')
+
+
+def artwork_frames(result, frames, timings, hz):
+    # Gaps end at the later presentation. The first sample is input latency,
+    # not an inter-frame gap. Keep the exact frame, not independent maxima.
+    index = max(range(1, len(frames)), key=lambda i: frames[i][0]-frames[i-1][0], default=0)
+    result['worst_gap_frame'] = index
+    result['worst_gap_art_ms'] = dict(zip(ART_MAIN, (round(t*1000/hz, 5) for t in timings[index]), strict=True))
+    result['peak_art_ms'] = {key: round(max(t)*1000/hz, 5) for key, t in zip(ART_MAIN, zip(*timings), strict=True)}
+
+
 def summarize(log, expected_variant=None, *, expected_version=None):
     lines = [s.split()[1:] for s in log.splitlines() if s.startswith('perf: ')]
     for line in lines:
@@ -237,12 +269,12 @@ def summarize(log, expected_variant=None, *, expected_version=None):
         raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
     if expected_variant and variant != expected_variant:
         raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
-    deep = variant in ('deep', 'replay', 'large', 'artwork')
-    art = artwork_stats(lines.pop(1)) if variant == 'artwork' else None
+    deep = variant in ('deep', 'replay', 'large', 'artwork', 'heavy')
+    art = artwork_stats(lines.pop(1)) if variant in ('artwork', 'heavy') else None
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
         fixture = dict(zip(dimensions, map(int, version[1:]), strict=True))
-        if trace_version in ('v12', 'v13') and (int(size), *fixture.values()) != (32768, 1024, 2144, 26385, 64, 1024):
+        if trace_version in ('v12', 'v13', 'v14', 'v15') and (int(size), *fixture.values()) != (32768, 1024, 2144, 26385, 64, 1024):
             raise ValueError('incomplete large fixture')
         if trace_version == 'v11' and (int(size), fixture['playlists'], fixture['videos']) != (16384, 16, 512):
             raise ValueError('incomplete large REC fixture')
@@ -253,15 +285,26 @@ def summarize(log, expected_variant=None, *, expected_version=None):
     hz = int(hz)
     if hz <= 0:
         raise ValueError('invalid timer')
-    actions, frames = [], []
+    profiled = trace_version in ('v14', 'v15')
+    if profiled:
+        artwork_profile(lines, art, hz, variant == 'heavy')
+    actions, frames, timings = [], [], []
     current = None
     for tag, *values in lines[1:]:
         if tag == 'frame' and current:
+            if profiled:
+                costs = tuple(map(int, values[:len(ART_MAIN)]))
+                if len(costs) != len(ART_MAIN) or min(costs) < 0:
+                    raise ValueError('invalid frame artwork timings')
+                timings.append(costs)
+                values = values[len(ART_MAIN):]
             frames.append(tuple(map(int, values)))
             continue
         if current:
             actions.append(action(*current, frames, hz))
-            frames = []
+            if profiled:
+                artwork_frames(actions[-1], frames, timings, hz)
+            frames, timings = [], []
         if tag == 'end':
             break
         if tag != 'action':
@@ -303,8 +346,10 @@ def report(path, data):
     if data.get('variant') in ('extras', 'extras-player'):
         print(f"{data['variant']} {data['version']}: {len(data['actions'])} actions")
     if 'artwork' in data:
-        print('artwork: ' + ' '.join(f'{k}={v}' for k, v in data['artwork'].items()))
-    if data.get('variant') in ('deep', 'replay', 'large', 'artwork'):
+        print('artwork: ' + ' '.join(f'{k}={v}' for k, v in data['artwork'].items() if k != 'costs'))
+        for name, cost in data['artwork'].get('costs', {}).items():
+            print(f"  {name}: {cost['count']} calls, mean {cost['mean_ms']} ms, max {cost['max_ms']} ms")
+    if data.get('variant') in ('deep', 'replay', 'large', 'artwork', 'heavy'):
         print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
     for a in data['actions']:

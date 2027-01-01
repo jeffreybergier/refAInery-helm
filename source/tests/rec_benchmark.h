@@ -9,6 +9,8 @@ static int bench_ios_path(char *path, size_t cap, const char *pref, const char *
   const char *variant="extras-player";
 #elif defined(RF_BENCH_EXTRAS)
   const char *variant="extras";
+#elif defined(RF_BENCH_PREPARED)
+  const char *variant="prepared";
 #elif defined(RF_BENCH_HEAVY)
   const char *variant="heavy";
 #elif defined(RF_BENCH_ARTWORK)
@@ -82,7 +84,9 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #ifdef RF_BENCH_DEEP
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
-#ifdef RF_BENCH_HEAVY
+#ifdef RF_BENCH_PREPARED
+#define BENCH_TRACE_VERSION "v16"
+#elif defined(RF_BENCH_HEAVY)
 #define BENCH_TRACE_VERSION "v15"
 #elif defined(RF_BENCH_ARTWORK)
 #define BENCH_TRACE_VERSION "v14"
@@ -400,6 +404,9 @@ static void bench_flush(App *app)
   boot("perf: artwork %u %u %u %u %u %u %u %u %u %u %u\n",bench_art.podcast,bench_art.youtube,bench_art.errors,
        bench_art.draws[0],bench_art.attempts[0],bench_art.draws[1],bench_art.attempts[1],
        bench_art.draws[2],bench_art.attempts[2],bench_art.draws[3],bench_art.attempts[3]);
+#ifdef RF_BENCH_PREPARED
+  boot("perf: variants %d %lld %d\n",bench_art.variants,(long long)bench_art.variant_bytes,bench_art.misses);
+#endif
   boot("perf: cache %lld\n",(long long)bench_art.bytes);
   art_report();
 #endif

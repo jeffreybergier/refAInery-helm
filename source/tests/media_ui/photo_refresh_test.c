@@ -263,6 +263,7 @@ static void stalled_sync(RFNocWorker *w)
   snprintf(cover.event,sizeof cover.event,"podart:%064x",2);
   assert(!sqlite3_exec(db.db,"INSERT INTO rec_podcasts(stage,id,artwork) VALUES(0,printf('%064x',1),printf('%064x',2))",NULL,NULL,NULL));
   assert(rf_asset_save(&db,&cover,image,sizeof image-1,1,RF_VISUAL_BYTES));
+  assert(rf_image_prepare(&db,&cover));
   RFAsset stale=cover;
   snprintf(stale.event,sizeof stale.event,"podart:%064x",3);
   assert(rf_asset_save(&db,&stale,image,sizeof image-1,1,RF_VISUAL_BYTES));
@@ -311,6 +312,15 @@ static void stalled_sync(RFNocWorker *w)
     SDL_Delay(5);
   }
   assert(received==RF_POD_PREVIEW && pixels && pixels[0]==0xd6);
+  free(pixels);
+  /* A player also reads its retained original without waiting for HTTP. */
+  assert(rf_noc_worker_media_request(w,cover.room,cover.event,-1));
+  pixels=NULL;
+  for (int i=0;i<200;++i) {
+    if (rf_noc_worker_media_take(w,NULL,NULL,&received,&pixels,NULL,NULL,NULL,NULL)) break;
+    SDL_Delay(5);
+  }
+  assert(received==-1 && pixels && pixels[0]==0xd6);
   free(pixels);
   /* A revoked cached key cannot surface or fall back to HTTP. Queue a
    * valid disk-only read behind it as a barrier on the same decoder. */

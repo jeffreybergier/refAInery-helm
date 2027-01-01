@@ -53,6 +53,50 @@ var Module = {
     })().catch(error => Module.storageError(error.message === 'already open' ?
       'HELM is open in another tab. Close it and reload.' : 'Cannot open HELM. Check your connection and browser storage, then reload.'));
   }],
+  imageJob(blob, edge) {
+    if (!this.codec) {
+      const jobs = new Map();
+      const worker = new Worker('./noc-worker.mjs', {type: 'module'});
+      const close = () => {
+        worker.terminate();
+        this.codec = null;
+        for (const job of jobs.values()) job.resolve(null);
+        jobs.clear();
+      };
+      worker.onerror = worker.onmessageerror = close;
+      worker.onmessage = ({data: {id, image, invalid}}) => {
+        const job = jobs.get(id);
+        jobs.delete(id);
+        if (invalid) job?.reject(new Error('Invalid image'));
+        else job?.resolve(image);
+      };
+      this.codec = {worker, jobs, close, next: 1};
+    }
+    const codec = this.codec, id = codec.next++;
+    const timeout = setTimeout(codec.close, 15000);
+    return new Promise((resolve, reject) => {
+      codec.jobs.set(id, {resolve, reject});
+      codec.worker.postMessage({id, blob, edge});
+    }).finally(() => { clearTimeout(timeout); codec.jobs.delete(id); });
+  },
+  async imageDecode(ptr, length, edge, out, capacity, mailbox) {
+    const slot = mailbox >>> 2;
+    let status = 2;
+    try {
+      if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function') { status = 3; return; }
+      const image = await this.imageJob(new Blob([new Uint8Array(this.HEAPU8.subarray(ptr, ptr + length))]), edge);
+      if (!image) { status = 3; return; }
+      if (this.nocRevoked || image.data.length > capacity) return;
+      this.HEAPU8.set(image.data, out);
+      this.HEAP32[slot + 1] = image.width;
+      this.HEAP32[slot + 2] = image.height;
+      status = 1;
+    } catch { /* Invalid data is not a capability fallback. */ }
+    finally {
+      Atomics.store(this.HEAP32, slot, status);
+      Atomics.notify(this.HEAP32, slot);
+    }
+  },
   nocRequest(path, body, limit, mailbox, json, intent) {
     import('./noc-worker.mjs').then(
       bridge => bridge.request(this, path, body, limit, mailbox, json, intent),
@@ -150,28 +194,24 @@ var Module = {
       if (!file || finished) return finish(0);
       if (file.size > 8388608) return finish(2);
       this._rf_photo_complete(token, 5, 0, 0, 0, 0, 0);
-      let data, pixels, bitmap;
+      let data, pixels;
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (!bytes.length || !(data = this._malloc(bytes.length))) return finish(1);
         this.HEAPU8.set(bytes, data);
         const format = this._rf_browser_format(data, bytes.length);
         if (!format) return finish(1);
-        try { bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
+        let image;
+        try { image = await this.imageJob(file, 1024); }
         catch { return format === 3 ? finish(4, data, bytes.length) : finish(1); }
-        const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
-        const canvas = document.createElement('canvas');
-        const w = canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        const h = canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(bitmap, 0, 0, w, h);
+        if (!image) return finish(4, data, bytes.length);
+        const {width: w, height: h} = image;
         pixels = this._malloc(w * h * 4);
         if (!pixels) return finish(1);
-        this.HEAPU8.set(ctx.getImageData(0, 0, w, h).data, pixels);
+        this.HEAPU8.set(image.data, pixels);
         finish(4, data, bytes.length, pixels, w, h);
       } catch { finish(1); }
       finally {
-        bitmap?.close();
         if (pixels) this._free(pixels);
         if (data) this._free(data);
       }

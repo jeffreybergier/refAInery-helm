@@ -28,6 +28,10 @@ int rf_rec_cursor_valid(const char *cursor,int continuation)
 // @relation(RF-SW-REC-008, scope=range_start, role=Implementation)
 int rf_rec_init(RFStore *db)
 {
+  if (sqlite3_table_column_metadata(db->db,NULL,"noc_assets","content",NULL,NULL,NULL,NULL,NULL)!=SQLITE_OK) {
+    int upgrade=rf_assets_upgrade(db);
+    if (upgrade!=SQLITE_OK) return upgrade;
+  }
   int rc=rf_store_begin(db);
   if (rc!=SQLITE_OK) return rc;
   int ok=sql(db,
@@ -76,8 +80,12 @@ static int rec_row(RFStore *db,const cJSON *row,int stage)
       stage,id,str(row,"ref"),state,str_or(descriptor,"revision"))) return 0;
   int64_t stamp=number(row,"published");
   if (!stamp) stamp=number(row,"received");
-  return podcast_item_row(db,row,stage,id) &&
-    mail_sql(db,"INSERT OR REPLACE INTO rec_items VALUES(%d,%Q,%Q,%lld,%Q,%Q,%Q,%Q,%Q,%Q,%d)",
+  if (!podcast_item_row(db,row,stage,id)) return 0;
+  if (!stage && !mail_sql(db,"DELETE FROM noc_assets WHERE room=%Q AND part=-1 AND event GLOB 'podart:*' "
+      "AND event!='podart:'||%Q;INSERT OR IGNORE INTO noc_assets(room,event,part,kind) "
+      "SELECT id,'podart:'||artwork,-1,1 FROM rec_podcasts WHERE stage=0 AND id=%Q AND artwork!=''",
+      id,str_or(row,"artwork"),id)) return 0;
+  return mail_sql(db,"INSERT OR REPLACE INTO rec_items VALUES(%d,%Q,%Q,%lld,%Q,%Q,%Q,%Q,%Q,%Q,%d)",
     stage,id,str(row,"source"),(long long)stamp,title,str_or(row,"author"),str_or(row,"url"),
     str_or(row,"summary"),str_or(row,"kind"),str(row,"ref"),cJSON_IsTrue(get(row,"read")));
 }
@@ -118,7 +126,11 @@ static int rec_publish_snapshot(RFStore *db)
     "UPDATE rec_sources SET stage=0;UPDATE rec_folders SET stage=0;UPDATE rec_state SET stage=0,next=NULL;"
     "UPDATE rec_config SET stage=0;UPDATE rec_news_known SET stage=0;UPDATE rec_shows SET stage=0;"
     "UPDATE rec_show_folders SET stage=0;UPDATE rec_pod_order SET stage=0;"
-    "UPDATE rec_pod_state SET stage=0;UPDATE rec_pod_schema SET ready=1");
+    "UPDATE rec_pod_state SET stage=0;UPDATE rec_pod_schema SET ready=1;"
+    "DELETE FROM noc_assets WHERE event GLOB 'podart:*' AND NOT EXISTS(SELECT 1 FROM rec_podcasts "
+    "WHERE stage=0 AND id=room AND 'podart:'||artwork=event);"
+    "INSERT OR IGNORE INTO noc_assets(room,event,part,kind) SELECT id,'podart:'||artwork,-1,1 "
+    "FROM rec_podcasts WHERE stage=0 AND artwork!=''");
 }
 #undef REC_PUBLISH_ROWS
 #undef REC_STAGED
@@ -213,6 +225,13 @@ retry_batch:;
         int state=sqlite3_column_int(s,2);
         ok=(!state || (state==(int)wire_state(value) && !strcmp(revision,str_or(value,"revision")))) &&
           publish_doc(db,RF_REC,id,ref,"",-1,ref,value,1,"","");
+        const cJSON *asset;
+        cJSON_ArrayForEach(asset,get(value,"assets")) {
+          if (!ok) break;
+          char event[140];
+          sqlite3_snprintf(sizeof event,event,"rec:%s:%s",ref,cJSON_GetStringValue(asset));
+          ok=rf_asset_schedule(db,id,event,-1,RF_ORIGINAL);
+        }
         found=1;
         rc=SQLITE_OK;
       }

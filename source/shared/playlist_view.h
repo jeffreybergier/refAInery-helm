@@ -67,6 +67,12 @@ static void video_prepare(App *app,Pane *p,RFMediaPane *v)
   }
   for (int i=(int)visible.first-v->first;i<v->loaded && i+v->first<(int)visible.end;i++)
     media_art_request(app,&v->videos[i].label.artwork);
+  /* Stay inside the mounted keyset window. Neither prediction may fetch. */
+  for (int distance=0;distance<3;++distance) {
+    int next=(int)visible.end-v->first+distance,prior=(int)visible.first-v->first-distance-1;
+    if (next>=0 && next<v->loaded) media_art_queue(app,&v->videos[next].label.artwork,1);
+    if (prior>=0 && prior<v->loaded) media_art_queue(app,&v->videos[prior].label.artwork,1);
+  }
 }
 
 /* Prefer a word break for spaced titles. Leave unbroken scripts and long

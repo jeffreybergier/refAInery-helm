@@ -229,6 +229,7 @@ static void podcast_projection(void)
   assert(scalar(&db,"SELECT ref='" AUDIO "' AND mime='audio/mpeg' AND bytes=123 AND duration=900 "
     "AND artwork='" REF "' AND season=1 AND episode=2 AND read_at=11 AND expires=22 AND eligible=1 "
     "AND position=20 AND listened=5 AND completed=0 AND ordinal=1 FROM rec_podcasts WHERE stage=0")==1);
+  assert(scalar(&db,"SELECT count(*) FROM noc_assets WHERE room='" ITEM "' AND event='podart:" REF "' AND part=-1 AND due=0")==1);
   assert(scalar(&db,"SELECT seen FROM rec_visible")==1);
   assert(scalar(&db,"SELECT seen=1 AND history=5 FROM rec_list_keys")==1);
   exec(&db,"DELETE FROM rec_pending WHERE op='newer'");

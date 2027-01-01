@@ -7,9 +7,13 @@ build_env=(-e HELM_BENCHMARK=rec)
 ipa=build/ios-bench/HELMbench.ipa
 if [[ ${HELM_BENCH_DEEP:-} == 1 && ${HELM_BENCH_EXTRAS:-} == 1 ]]; then
   echo 'Select only one HELMbench variant' >&2; exit 2
-elif [[ ${HELM_BENCH_ARTWORK:-} == 1 || ${HELM_BENCH_HEAVY:-} == 1 ]]; then
+elif [[ ${HELM_BENCH_ARTWORK:-} == 1 || ${HELM_BENCH_HEAVY:-} == 1 || ${HELM_BENCH_PREPARED:-} == 1 ]]; then
   [[ ${HELM_BENCH_LARGE:-} != 1 && ${HELM_BENCH_DEEP:-} != 1 && ${HELM_BENCH_EXTRAS:-} != 1 && ${HELM_BENCH_REPLAY:-} != 1 ]] || exit 2
-  if [[ ${HELM_BENCH_HEAVY:-} == 1 ]]; then
+  if [[ ${HELM_BENCH_PREPARED:-} == 1 ]]; then
+    [[ ${HELM_BENCH_ARTWORK:-} != 1 && ${HELM_BENCH_HEAVY:-} != 1 ]] || exit 2
+    variant=prepared
+    build_env+=(-e HELM_BENCH_PREPARED=1)
+  elif [[ ${HELM_BENCH_HEAVY:-} == 1 ]]; then
     [[ ${HELM_BENCH_ARTWORK:-} != 1 ]] || exit 2
     variant=heavy
     build_env+=(-e HELM_BENCH_HEAVY=1)
@@ -63,10 +67,11 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     if info['CFBundleIdentifier'] != 'test.refainery.helmbench' or info['CFBundleExecutable'] != 'HELMbench':
         sys.exit('Refusing non-benchmark IPA')
     if (info.get('HELMbenchReplay', False) is not (sys.argv[2] == 'replay') or
-            info.get('HELMbenchHeavy', False) is not (sys.argv[2] == 'heavy') or
-            info.get('HELMbenchArtwork', False) is not (sys.argv[2] in ('artwork', 'heavy')) or
-            info.get('HELMbenchLarge', False) is not (sys.argv[2] in ('large', 'artwork', 'heavy')) or
-            info.get('HELMbenchDeep', False) is not (sys.argv[2] in ('deep', 'replay', 'large', 'artwork', 'heavy')) or
+            info.get('HELMbenchPrepared', False) is not (sys.argv[2] == 'prepared') or
+            info.get('HELMbenchHeavy', False) is not (sys.argv[2] in ('heavy', 'prepared')) or
+            info.get('HELMbenchArtwork', False) is not (sys.argv[2] in ('artwork', 'heavy', 'prepared')) or
+            info.get('HELMbenchLarge', False) is not (sys.argv[2] in ('large', 'artwork', 'heavy', 'prepared')) or
+            info.get('HELMbenchDeep', False) is not (sys.argv[2] in ('deep', 'replay', 'large', 'artwork', 'heavy', 'prepared')) or
             info.get('HELMbenchExtras', False) is not (sys.argv[2] in ('extras', 'extras-player')) or
             info.get('HELMbenchPlayers', False) is not (sys.argv[2] == 'extras-player')):
         sys.exit(f'IPA benchmark variant does not match {sys.argv[2]}')
@@ -75,7 +80,7 @@ PY
 # The heavy database and its WAL are written before the app starts timing.
 # Leave room for the poll commands and shutdown in the outer SSH timeout.
 phone_timeout=275
-if [[ $variant == heavy ]]; then phone_timeout=460; fi
+if [[ $variant == heavy || $variant == prepared ]]; then phone_timeout=460; fi
 phone() {
   timeout "$phone_timeout" ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes kuromame '
     set -e
@@ -158,7 +163,7 @@ for ((i=1; i<=runs; ++i)); do
     i=0
     # Allow startup, the bounded 220 s sweep, and buffered trace export.
     polls=245
-    if [ "$variant" = heavy ]; then polls=380; fi
+    if [ "$variant" = heavy ] || [ "$variant" = prepared ]; then polls=380; fi
     while [ "$i" -lt "$polls" ]; do
       fresh=
       for log in /var/mobile/Containers/Data/Application/*/Documents/test.refainery.helmbench.trace; do

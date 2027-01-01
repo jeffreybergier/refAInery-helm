@@ -1,5 +1,5 @@
 #import <UIKit/UIKit.h>
-#import <ImageIO/ImageIO.h>
+#include "image_apple.h"
 #import <AssetsLibrary/AssetsLibrary.h>
 #include "window.h"
 #include "photo_input.h"
@@ -13,7 +13,7 @@
   NSURL *url;
   UIImage *image;
   NSData *bytes;
-  void *pixels;
+  unsigned char *pixels;
   int width,height,result;
 }
 - (void)finish;
@@ -91,31 +91,9 @@ static void restore_view(void)
   if ([bytes length]>RF_PHOTO_LIMIT) return RF_PICK_LARGE;
   int format=rf_photo_format([bytes bytes],[bytes length]);
   if (!format) return RF_PICK_INVALID;
-  CGImageSourceRef source=CGImageSourceCreateWithData((CFDataRef)bytes,NULL);
-  if (!source) return format==RF_HEIC ? RF_PICK_READY : RF_PICK_INVALID;
-  NSDictionary *options=[NSDictionary dictionaryWithObjectsAndKeys:
-    (id)kCFBooleanTrue,(id)kCGImageSourceCreateThumbnailFromImageAlways,
-    (id)kCFBooleanTrue,(id)kCGImageSourceCreateThumbnailWithTransform,
-    [NSNumber numberWithInt:RF_PREVIEW_EDGE],(id)kCGImageSourceThumbnailMaxPixelSize,nil];
-  CGImageRef thumb=CGImageSourceGetCount(source)==1 ? CGImageSourceCreateThumbnailAtIndex(source,0,(CFDictionaryRef)options) : NULL;
-  CFRelease(source);
-  if (!thumb) return RF_PICK_INVALID;
-  width=(int)CGImageGetWidth(thumb); height=(int)CGImageGetHeight(thumb);
-  if (width>0 && height>0 && width<=RF_PREVIEW_EDGE && height<=RF_PREVIEW_EDGE) pixels=calloc((size_t)width*height,4);
-  CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
-  CGContextRef context=pixels && rgb ? CGBitmapContextCreate(pixels,width,height,8,4*width,rgb,
-    kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big) : NULL;
-  if (rgb) CGColorSpaceRelease(rgb);
-  if (context) {
-    CGContextDrawImage(context,CGRectMake(0,0,width,height),thumb);
-    CGContextRelease(context);
-    /* SDL textures use straight alpha. */
-    unsigned char *p=pixels;
-    for (int i=0;i<width*height;i++,p+=4) if (p[3] && p[3]!=255)
-      for (int k=0;k<3;k++) p[k]=(unsigned char)(p[k]*255/p[3]);
-  }
-  CGImageRelease(thumb);
-  return context ? RF_PICK_READY : RF_PICK_INVALID;
+  if (apple_image([bytes bytes],[bytes length],RF_PREVIEW_EDGE*RF_PREVIEW_EDGE,
+                  RF_PREVIEW_EDGE,&pixels,&width,&height)) return RF_PICK_READY;
+  return format==RF_HEIC ? RF_PICK_READY : RF_PICK_INVALID;
 }
 - (void)prepare
 {

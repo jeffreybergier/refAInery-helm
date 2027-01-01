@@ -787,6 +787,7 @@ static void startup_recovers_after_writer_releases(RFNocProfile *p)
   rf_store_close(&peer);
 }
 
+// @relation(RF-SWT-HELM-IMG-001, scope=line, role=Test)
 static void artwork_sync(RFNocProfile *p)
 {
   RFStore db={0}; RFMediaWorker *w=NULL;
@@ -797,6 +798,16 @@ static void artwork_sync(RFNocProfile *p)
   /* No UI, no list, no foreground artwork requests. */
   for (int n=0;n<200 && SDL_AtomicGet(&art_requests)<2;n++) SDL_Delay(10);
   assert(SDL_AtomicGet(&art_requests)==2 && !SDL_AtomicGet(&pulls));
+  sqlite3_stmt *ready=NULL;
+  assert(sqlite3_prepare_v2(db.db,"SELECT count(*) FROM noc_variants WHERE version=1 AND role=2",-1,&ready,NULL)==SQLITE_OK);
+  int prepared=0;
+  for (int i=0;i<100 && prepared!=2;++i) {
+    SDL_Delay(10);
+    if (sqlite3_step(ready)==SQLITE_ROW) prepared=sqlite3_column_int(ready,0);
+    sqlite3_reset(ready);
+  }
+  sqlite3_finalize(ready);
+  assert(prepared==2);
   fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
   fetch_artwork(w,"rca_cover",RF_MEDIA_OK);
   assert(SDL_AtomicGet(&art_requests)==2);
@@ -814,6 +825,16 @@ static void artwork_sync(RFNocProfile *p)
   wait_current(w);
   SDL_Delay(300);
   assert(SDL_AtomicGet(&art_requests)==2);
+  RFMediaKey predicted={"rec","rca_fixture"},got={0};
+  assert(rf_media_worker_artwork_ahead(w,&predicted)==RF_MEDIA_PENDING);
+  unsigned char *rgba=NULL;
+  int width,height;
+  RFMediaResult miss=RF_MEDIA_PENDING;
+  for (int i=0;i<100;++i) {
+    if (rf_media_worker_artwork_take(w,&got,&rgba,&width,&height,&miss)==RF_MEDIA_OK) break;
+    SDL_Delay(10);
+  }
+  assert(miss==RF_MEDIA_MISSING && !rgba && SDL_AtomicGet(&art_requests)==2);
   fetch_artwork(w,"rca_fixture",RF_MEDIA_OK);
   assert(SDL_AtomicGet(&art_requests)==3);
   close_worker(w);

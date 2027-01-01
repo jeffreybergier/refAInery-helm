@@ -84,11 +84,11 @@ static void fixture(const char *prefs)
   int64_t source=photo_result(worker,&line,-1,1);
   assert(photo_result(worker,&line,RF_PHOTO_FULL,0)==source);
   assert(photo_result(worker,&line,-1,1)==source);
-  /* Corrupt one thumbnail, not the parent. Fall back locally and rebuild
-   * in the idle worker without changing the grant or downloading again. */
+  /* Promote local repair and publish the committed thumbnail, never pixels
+   * from an independent resize of the full viewer image. */
   assert(!sqlite3_exec(db.db,"UPDATE noc_thumbnails SET body=zeroblob(length(body)) "
     "WHERE content=(SELECT content FROM noc_assets WHERE room='!helm-line:fixture.test' AND part=-1 LIMIT 1)",NULL,NULL,NULL));
-  assert(photo_result(worker,&line,-1,0)==source);
+  assert(photo_result(worker,&line,-1,1)==source);
   int64_t ticket=0;
   char *preview=NULL;
   for (int i=0;i<100 && !preview;++i) {

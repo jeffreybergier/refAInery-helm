@@ -85,15 +85,37 @@ size_t rf_media_pixels(const unsigned char *bytes, size_t length)
   return (size_t)w * (size_t)h;
 }
 
-int rf_media_decode(const unsigned char *bytes, size_t length, size_t max_pixels,
-                    unsigned char **rgba, int *width, int *height)
+#if defined(RF_IOS_JPEG) || defined(RF_MAC)
+#include "image_apple.h"
+#elif defined(__EMSCRIPTEN__)
+int web_image(const unsigned char *,size_t,size_t,int,unsigned char **,int *,int *);
+#endif
+
+// @relation(RF-SW-HELM-IMG-003, scope=line, role=Implementation)
+int rf_image_decode(const unsigned char *bytes,size_t length,size_t max_pixels,int edge,
+                    unsigned char **rgba,int *width,int *height)
 {
   *rgba = NULL;
   *width = 0;
   *height = 0;
   size_t pixels = rf_media_pixels(bytes, length);
-  if (!pixels || pixels > max_pixels) return 0;
+  if (!pixels || pixels > max_pixels || edge<0) return 0;
   int w = 0, h = 0, channels = 0;
+#if defined(RF_IOS_JPEG) || defined(RF_MAC) || defined(__EMSCRIPTEN__)
+  /* Never retry a native rejection with a different decoder. Legacy TGA,
+   * GIF and test PNM retain the existing portable format policy. */
+  if (length>=8 && ((bytes[0]==255 && bytes[1]==216) || !memcmp(bytes,"\x89PNG\r\n\x1a\n",8))) {
+    if (!stbi_info_from_memory(bytes,(int)length,&w,&h,&channels)) return 0;
+    int bound=w>h ? w : h;
+    if (edge && bound>edge) bound=edge;
+#ifdef __EMSCRIPTEN__
+    int native=web_image(bytes,length,pixels,bound,rgba,width,height);
+    if (native>=0) return native;
+#else
+    return apple_image(bytes,length,pixels,bound,rgba,width,height);
+#endif
+  }
+#endif
   unsigned char *raw = stbi_load_from_memory(bytes, (int)length, &w, &h,
                                              &channels, 4);
   if (!raw) return 0;
@@ -101,30 +123,25 @@ int rf_media_decode(const unsigned char *bytes, size_t length, size_t max_pixels
     stbi_image_free(raw);
     return 0;
   }
+  if (edge && (w>edge || h>edge)) {
+    thumbnail(raw,&w,&h,edge);
+    unsigned char *small=realloc(raw,(size_t)w*h*4);
+    if (small) raw=small;
+  }
   *rgba = raw;
   *width = w;
   *height = h;
   return 1;
 }
 
-#ifdef RF_IOS_JPEG
-#include "../iOS/podcast_jpeg.inc"
-#endif
+int rf_media_decode(const unsigned char *bytes,size_t length,size_t max_pixels,
+                    unsigned char **rgba,int *width,int *height)
+{ return rf_image_decode(bytes,length,max_pixels,0,rgba,width,height); }
 
 int rf_podcast_decode(const unsigned char *bytes,size_t length,size_t max_pixels,
                       unsigned char **rgba,int *width,int *height)
 {
-#ifdef RF_IOS_JPEG
-  if (bytes && length>=2 && bytes[0]==0xff && bytes[1]==0xd8) {
-    size_t pixels=rf_media_pixels(bytes,length);
-    if (pixels && pixels<=max_pixels && ios_jpeg(bytes,length,max_pixels,RF_POD_EDGE,rgba,width,height)) return 1;
-  }
-#endif
-  if (!rf_media_decode(bytes,length,max_pixels,rgba,width,height)) return 0;
-  rf_podcast_thumbnail(*rgba,width,height);
-  unsigned char *small=realloc(*rgba,(size_t)*width * *height * 4);
-  if (small) *rgba=small;
-  return 1;
+  return rf_image_decode(bytes,length,max_pixels,RF_POD_EDGE,rgba,width,height);
 }
 
 #include "attachment_decode.h"

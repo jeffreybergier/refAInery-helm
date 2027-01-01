@@ -2,6 +2,7 @@
 #include "noc_assets.h"
 #include "noc_outbox.h"
 #include "noc_media.h"
+#include "image_pipeline.h"
 #include "noc_media_path.h"
 #include "noc_transport.h"
 #include "noc_platform.h"
@@ -173,46 +174,83 @@ static int displayable(const char *bytes, size_t length)
   return ok;
 }
 
+/* One acquisition for idle queue heads and promoted UI requests. Never
+ * hand transient network pixels to the renderer. The sync thread owns
+ * transfer, validation and commit; the local reader can run independently. */
+static int image_grant(RFStore *db,const RFAsset *key)
+{
+  if (!strncmp(key->event,"podart:",7)) return podcast_allowed(db,key->room,key->event);
+  if (!strncmp(key->event,"rec:",4)) {
+    if (strlen(key->event)!=133) return 0;
+    char ref[65]; memcpy(ref,key->event+4,64); ref[64]=0;
+    return rf_rec_asset(db,key->room,ref,key->event+69);
+  }
+  return 1;
+}
+
+// @relation(RF-SW-HELM-IMG-001, scope=line, role=Implementation)
+static int sync_image(const RFNoc *noc,RFStore *db,RFAsset *key,int64_t source,int64_t now)
+{
+  int64_t due=0;
+  int listed=rf_art_due(db,key,&due);
+  int rec=!strncmp(key->event,"rec:",4) || !strncmp(key->event,"podart:",7);
+  if (!image_grant(db,key)) {
+    if (listed) (void)rf_asset_defer(db,key,-1);
+    return 0;
+  }
+  if (key->part==-1 && !source && !rec && !rf_pack_media_event_is(key->event)) return 0;
+  if (rf_asset_share(db,key)) return rf_image_prepare(db,key);
+  if (rf_image_stored(db,key)) {
+    if (!key->check_cached) return 1;
+    size_t n=0;
+    char *bytes=rf_asset_read(db,key,0,&n);
+    int valid=displayable(bytes,n);
+    free(bytes);
+    if (valid) return rf_asset_defer(db,key,-1);
+  }
+  if (due==-2 || due>now) return 0;
+  if (!listed && !rf_asset_schedule(db,key->room,key->event,key->part,key->kind)) return 0;
+  if (listed && due==-1 && !rf_asset_defer(db,key,0)) return 0;
+  char path[4096];
+  RFResponse response={0};
+  int issue=0,ok=0;
+  if (rf_media_request_path(path,sizeof path,key->room,key->event,key->part) &&
+      rf_noc_request(noc,path,NULL,&response)) {
+    issue=(int)response.status;
+    if (issue==200 && image_grant(db,key)) {
+      int w,h;
+      unsigned char *rgba=NULL;
+      issue=RF_IMAGE_DECODE;
+      if (rf_media_decode((const unsigned char *)response.data,response.length,RF_DECODE_BYTES/4,&rgba,&w,&h)) {
+        int64_t limit=key->kind==RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
+        issue=RF_IMAGE_WRITE;
+        ok=source ? save_photo_preview(db,key,&response,now,limit,source,rgba,&w,&h) :
+          rf_asset_save(db,key,response.data,response.length,now,limit);
+        free(rgba);
+        if (ok && !source) (void)rf_image_prepare(db,key);
+      }
+    }
+  }
+  rf_noc_response_free(&response);
+  if (!ok) (void)rf_asset_fail(db,key,now,issue);
+  return ok;
+}
+
 /* Reading a catalog never provisions a pack. */
 static int enrich(RFNocWorker *w, const RFNoc *noc, RFStore *db, int64_t now)
 {
   RFAsset key;
   if (!rf_asset_next(db, now, &key)) return 0;
-  if (rf_asset_share(db, &key)) return 1;
   int ok = 0;
+  if ((!strncmp(key.event,"podart:",7) || !strncmp(key.event,"rec:",4)) &&
+      (w->sync.rec.state==RF_UNAUTHORIZED || w->sync.rec_absent)) return 0;
   if (key.kind == RF_CATALOG) ok = rf_noc_packs(noc, db, key.room);
   else if (key.kind == RF_PACK) ok = rf_noc_pack_assets(noc, db, key.room, key.event);
   else {
-    char path[4096];
-    RFResponse response = {0};
-    int64_t source = key.part == -1 ? rf_asset_photo_acquire(db, &key) : 0;
-    if (source && key.check_cached) {
-      size_t size;
-      char *old = rf_asset_read(db, &key, 0, &size);
-      int valid = displayable(old, size);
-      free(old);
-      if (valid) return rf_asset_defer(db, &key, -1);
-    }
-    int issue = 0;
-    if ((source || key.part != -1) &&
-        rf_media_request_path(path, sizeof path, key.room, key.event, key.part) &&
-        rf_noc_request(noc, path, NULL, &response)) {
-      issue = (int)response.status;
-      if (issue == 200) {
-        issue = RF_IMAGE_DECODE;
-        unsigned char *rgba=NULL;
-        int width,height;
-        if (rf_media_decode((const unsigned char *)response.data,response.length,
-                            RF_DECODE_BYTES/4,&rgba,&width,&height)) {
-          issue = RF_IMAGE_WRITE;
-          ok = source ? save_photo_preview(db,&key,&response,now,RF_VISUAL_BYTES,source,rgba,&width,&height) :
-            rf_asset_save(db, &key, response.data, response.length, now, RF_VISUAL_BYTES);
-          free(rgba);
-        }
-      }
-    }
-    rf_noc_response_free(&response);
-    return ok || rf_asset_fail(db, &key, now, issue);
+    int64_t source=key.part==-1 && strncmp(key.event,"rec:",4) && strncmp(key.event,"podart:",7) ?
+      rf_asset_photo_acquire(db,&key) : 0;
+    int64_t due=0;
+    return sync_image(noc,db,&key,source,now) || (rf_art_due(db,&key,&due) && (due<0 || due>now));
   }
   int account = rf_pack_scope_valid(key.room);
   /* A grouped sheet can already be visible when a legacy room manifest
@@ -667,81 +705,18 @@ static int work(void *opaque)
     int fetch=image_claim(w,0,&job);
     SDL_UnlockMutex(w->lock);
     if (fetch) {
-      const char *req_thread=job.thread, *req_event=job.event;
-      int full=job.part==RF_PHOTO_FULL;
-      int preview=job.part==RF_POD_PREVIEW && !strncmp(req_event,"podart:",7);
-      int req_part=full || preview ? -1 : job.part;
+      RFAsset key={.part=(job.part==RF_PHOTO_FULL || job.part==RF_POD_PREVIEW) ? -1 : job.part};
+      strcpy(key.room,job.thread); strcpy(key.event,job.event);
+      key.kind=rf_asset_kind(&db,&key);
+      int podcast=!strncmp(key.event,"podart:",7);
+      int photo=key.part==-1 && !podcast && strncmp(key.event,"rec:",4) && !rf_pack_media_event_is(key.event);
       RFImageResult result={0};
-      int publish=0;
-      /* 4096 keeps every encoded room/pack/asset triple (worst case ~3.8 KB)
-       * inside the buffer, matching the pack catalog paths in noc_sync.c. */
-      char path[4096];
-      if (rf_media_request_path(path, sizeof path, req_thread, req_event,
-                                req_part)) {
-        int rec=!strncmp(req_event,"rec:",4), podcast=!strncmp(req_event,"podart:",7);
-        if (rec) {
-          char ref[65];
-          memcpy(ref,req_event+4,64);
-          ref[64]=0;
-          if (!rf_rec_asset(&db,req_thread,ref,req_event+69)) goto image_done;
-        }
-        if (podcast) {
-          /* Podcast artwork has its own item-scoped key, not a document
-           * asset. Revalidate before reading even an already-cached copy. */
-          if (!podcast_allowed(&db,req_thread,req_event)) goto image_done;
-        }
-        RFAsset key = { .part = req_part };
-        memcpy(key.room, req_thread, sizeof key.room);
-        memcpy(key.event, req_event, sizeof key.event);
-        int64_t photo_source = 0;
-        if (req_part == -1 && !rec && !podcast && !rf_pack_media_event_is(req_event)) {
-          photo_source = rf_asset_photo_acquire(&db, &key);
-          if (!photo_source) goto image_done;
-        }
-        RFResponse response = { 0 };
-        int64_t now = (int64_t)time(NULL);
-        response.data = rf_asset_read(&db, &key, now, &response.length);
-        if (!response.data) {
-          key.kind = rf_asset_kind(&db, &key);
-          if (rf_asset_share(&db, &key))
-            response.data = rf_asset_read(&db, &key, now, &response.length);
-        }
-        unsigned char *rgba = NULL;
-        int rw = 0, rh = 0;
-        if (response.data && !rf_media_decode((const unsigned char *)response.data, response.length,
-                                               RF_DECODE_BYTES / 4, &rgba, &rw, &rh) && !rec && !podcast) {
-          /* A legacy original can be too large. Keep it on disk until a
-           * replacement has decoded and committed under the same grant. */
-          rf_noc_response_free(&response);
-          key.kind = rf_asset_kind(&db, &key);
-        }
-        int64_t due = -1;
-        if (!response.data && !rec && !podcast) (void)rf_art_due(&db, &key, &due);
-        if (!response.data && due != -2 && due <= now && rf_noc_request(&noc, path, NULL, &response) &&
-            response.status == 200 && rf_media_decode((const unsigned char *)response.data, response.length,
-                                                       RF_DECODE_BYTES / 4, &rgba, &rw, &rh)) {
-          int64_t limit = key.kind == RF_ORIGINAL ? RF_ORIGINAL_BYTES : RF_VISUAL_BYTES;
-          if (photo_source && !full)
-            (void)save_photo_preview(&db,&key,&response,now,limit,photo_source,rgba,&rw,&rh);
-          else if (photo_source)
-            (void)rf_asset_photo_save(&db, &key, response.data, response.length, now, limit, photo_source);
-          else (void)rf_asset_save(&db, &key, response.data, response.length, now, limit);
-        }
-        if (rgba && preview) rf_podcast_thumbnail(rgba,&rw,&rh);
-        if (rgba && !rec && !podcast && !full) {
-          if (req_part >= 0 || rf_pack_media_event_is(req_event)) rf_pack_thumbnail(rgba,&rw,&rh);
-          else rf_chat_thumbnail(rgba,&rw,&rh);
-        }
-        rf_noc_response_free(&response);
-        /* A failed photo must leave the loading state too. */
-        publish=rgba || req_part==-1;
-        result.rgba=rgba;
-        result.w=rw;
-        result.h=rh;
-        result.photo_source=photo_source;
+      if (photo) result.photo_source=rf_asset_photo_acquire(&db,&key);
+      if (sync_image(&noc,&db,&key,result.photo_source,time(NULL)) && image_grant(&db,&key)) {
+        if (photo) (void)cached_photo(&db,&job,&result);
+        else (void)cached_artwork(&db,&job,&result);
       }
-image_done:
-      image_finish(w,&job,publish ? &result : NULL);
+      image_finish(w,&job,result.rgba || key.part==-1 ? &result : NULL);
     }
     /* Keep mail and history moving independently of the artwork backlog. */
     ++turns;
@@ -751,6 +726,7 @@ image_done:
       int result=rf_rec_step(&noc,&db,rec_catalog,module==RF_REC ? selected : "");
       rec_more=result==2;
       rec_bodies=result>0 || (rec_catalog && result==0);
+      if (result>=0) assets=1; /* REC does not depend on a successful MESS poll. */
       SDL_LockMutex(w->lock);
       int changed=0;
       /* A timeout or a cached body is not evidence that rejected
@@ -775,6 +751,8 @@ image_done:
     }
     if (assets && !pending && !fetch)
       assets = enrich_burst(w, &noc, &db, module, selected);
+    else if (assets && !pending && fetch && turns%16==0 && !SDL_AtomicGet(&w->stop))
+      (void)enrich(w,&noc,&db,time(NULL)); /* Continuous visible demand must not starve the durable queue. */
     int catalog=SDL_GetTicks()-mail_poll>=60000u || SDL_AtomicGet(&w->mail_refresh);
     if ((catalog || mail_work) && !pending && !fetch && (!backlog || turns%3!=0) && !SDL_AtomicGet(&w->stop)) {
       if (catalog) SDL_AtomicSet(&w->mail_refresh,0);
@@ -975,7 +953,7 @@ static int image_request(RFNocWorker *w,const char *thread,const char *event,int
         w->m_ready[i].part == part) rc = 1;
   int capacity = (int)SDL_arraysize(w->m_req);
   int local=w->photo_thread && (part==RF_POD_PREVIEW || ((part==-1 || part==RF_PHOTO_FULL) &&
-    strncmp(event,"rec:",4) && strncmp(event,"podart:",7) && !rf_pack_media_event_is(event)));
+    !rf_pack_media_event_is(event)));
   if (!rc && !speculative && w->m_req_n==capacity) {
     for (int i=capacity-1;i>=0;--i) if (w->m_req[i].speculative && w->m_req[i].state==IMAGE_LOCAL) {
       image_remove(w,i);

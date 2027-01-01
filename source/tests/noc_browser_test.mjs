@@ -19,7 +19,28 @@ test('attachment download waits for activation and releases a private byte snaps
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())],[1,0,255]);
   release(); assert.equal(blob,null);
 });
-import { request } from '../web/noc-worker.mjs';
+import { request, raster } from '../web/noc-worker.mjs';
+
+// @relation(RF-SWT-HELM-IMG-003, scope=line, role=Test)
+test('image bridge distinguishes unavailable codecs from rejected input and closes bitmaps', async t => {
+  const oldBitmap = globalThis.createImageBitmap, oldCanvas = globalThis.OffscreenCanvas;
+  t.after(() => { globalThis.createImageBitmap = oldBitmap; globalThis.OffscreenCanvas = oldCanvas; });
+  globalThis.createImageBitmap = undefined;
+  assert.equal(await raster({}, 128), null);
+  let closed = 0;
+  globalThis.createImageBitmap = async (file, options) => {
+    assert.equal(options.imageOrientation, 'from-image');
+    if (file.invalid) throw new Error('corrupt');
+    return {...file, close() { ++closed; }};
+  };
+  globalThis.OffscreenCanvas = class {
+    getContext() { return {drawImage() {}, getImageData(x,y,w,h) { return [w,h]; }}; }
+  };
+  assert.deepEqual(await raster({width:384,height:216},128), [128,72]);
+  assert.deepEqual(await raster({width:10,height:8},128), [10,8]);
+  await assert.rejects(raster({invalid:true},128), /corrupt/);
+  assert.equal(closed,2);
+});
 import { readMedia } from '../web/media-http.mjs';
 import { mirror } from '../web/noc-storage.mjs';
 

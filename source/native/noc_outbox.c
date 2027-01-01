@@ -49,6 +49,7 @@ int rf_noc_outbox_upgrade(RFStore *db)
   rc = rf_rec_init(db);
   if (rc != SQLITE_OK) return rc;
   rc = sqlite3_exec(db->db,
+    "INSERT OR IGNORE INTO noc_variant_cursor VALUES(2,0);"
     "CREATE TABLE IF NOT EXISTS noc_goal_catalog(singleton INTEGER PRIMARY KEY,agents TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_goal_settings(singleton INTEGER PRIMARY KEY,settings TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS noc_roots(id TEXT PRIMARY KEY,name TEXT NOT NULL,preferred INTEGER NOT NULL);"

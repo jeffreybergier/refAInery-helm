@@ -1,0 +1,13 @@
+# HELM image synchronization and display
+
+`noc_assets` owns source identity, original bytes, retry deadlines and retention. Podcast publication and document hydration schedule authorized artwork without waiting for a page visit. MESS and listed media use their owning synchronization lanes. Foreground work uses the same lane and the same source record as discovery, not a second HTTP client. Predicted reads cannot start a transfer. Playable media, attachment download decisions and draft lifetimes remain outside this mechanism.
+
+`image_store.inc` adds `noc_variants` keyed by immutable `noc_bytes` content. The current mapping uses one prepared purpose per source plus the retained original. Pack aliases share their derivative. Version zero is pending; version one with a NULL body means the original already satisfies the recipe. Replacing the final source reference deletes its derivative. A non-reused ticket conditions publication; storage accounting and trimming commit with the derivative. Metadata migration checkpoints advance in batches of 128. Visible work can process a source before the cursor reaches it. Corrupt derivative reads invalidate the ticket's ready state and retry preparation locally.
+
+`image_pipeline.h` owns bounded recipes and committed reads. List and pack images fit 128 px; video thumbnails fit 320 px with a 256² area ceiling; chat and document images fit 384 px. The player retains its original. Granted MESS photos keep their generation-aware `noc_thumbnails` storage. Do not replace grant checks with a content hash. Private picker and mail previews use the codec without entering shared received-asset storage.
+
+`rf_image_decode` checks dimensions before native dispatch. Apple JPEG/PNG decoding uses ImageIO/CoreGraphics. Browser decode pthreads submit asynchronous worker jobs; unsupported capability allows portable decoding, not an alternative interpretation after rejection. Portable encoding produces JPEG or alpha-preserving RLE TGA. Workers own CPU buffers until handoff. GPU uploads and texture lifetime belong to the renderer.
+
+## Evidence boundaries
+
+`make test analyze` exercises asset lifetime, photo repair, stalled synchronization, synthetic media transport, codec dispatch and benchmark validation. [Prepared benchmark](kuromame.md#prepared-artwork-v16) checks SQLite variant reads and scrolling with cold textures. Neither builds nor mocked browser APIs establish visual parity. The production video lane still serializes some work with transport; the prepared benchmark does not measure that contention. End-to-end restart, interrupted migration, storage pressure and cross-platform pixel checks require separate evidence.

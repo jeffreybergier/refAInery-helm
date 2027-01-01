@@ -238,8 +238,30 @@ static void thumbnails(void)
   rf_store_close(&db);
 }
 
+// @relation(RF-SWT-HELM-IMG-002, scope=line, role=Test)
+static void variants(void)
+{
+  assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_assets_init(&db));
+  RFAsset art={.room="",.event="rca_cover",.part=RF_ART_PART,.kind=RF_VISUAL};
+  assert(rf_asset_save(&db,&art,bytes,4,10,20));
+  assert(scalar("SELECT count(*) FROM noc_variants WHERE version=0")==1);
+  int64_t ticket=scalar("SELECT id FROM noc_variants");
+  assert(rf_variant_finish(&db,ticket,"small",5));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=0")==9);
+  assert(!rf_variant_finish(&db,ticket,"late",4));
+  assert(rf_asset_save(&db,&art,bytes,4,11,20));
+  assert(!rf_variant_finish(&db,ticket,"old",3));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=0")==4);
+  assert(scalar("SELECT count(*) FROM noc_variants")==1);
+  assert(rf_variant_finish(&db,scalar("SELECT id FROM noc_variants"),NULL,0));
+  assert(scalar("SELECT total FROM noc_usage WHERE kind=0")==4);
+  assert(rf_assets_clear(&db) && !scalar("SELECT count(*) FROM noc_variants"));
+  rf_store_close(&db);
+}
+
 int main(void)
 {
+  variants();
   thumbnails();
   display_upgrade();
   download_priority();

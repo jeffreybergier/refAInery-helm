@@ -4,6 +4,7 @@
 #error Artwork fixtures require the isolated large benchmark
 #endif
 #include "media_lane.h"
+#include "image_pipeline.h"
 
 enum { ART_QUEUE, ART_ALL, ART_CATALOG, ART_PLAYLIST };
 typedef struct {
@@ -13,7 +14,8 @@ typedef struct {
 } BenchImage;
 static struct {
   RFStore reader;
-  sqlite3_int64 bytes;
+  sqlite3_int64 bytes,variant_bytes;
+  int variants,misses;
   SDL_Thread *thread;
   SDL_mutex *lock;
   SDL_cond *wake;
@@ -62,7 +64,7 @@ static int bench_art_request(const char *room,const char *event,int speculative)
   }
   /* Video uses four admission slots in the native worker; the podcast
    * queue has 32. A full queue is retried by the next visible-row pass. */
-  int ok=i<(int)SDL_arraysize(bench_art.jobs) && (*room || i<4);
+  int ok=i<(int)SDL_arraysize(bench_art.jobs) && (*room || i<(speculative ? 3 : 4));
   if (ok && i==bench_art.count) {
     BenchImage *image=&bench_art.jobs[bench_art.count++];
     *image=(BenchImage){.asset.part=*room ? -1 : RF_ART_PART,.speculative=speculative};
@@ -74,9 +76,6 @@ static int bench_art_request(const char *room,const char *event,int speculative)
   SDL_UnlockMutex(bench_art.lock);
   return ok;
 }
-
-static int bench_art_submit(const char *room,const char *event)
-{ return bench_art_request(room,event,0); }
 
 static int bench_art_decode(void *unused)
 {
@@ -97,13 +96,25 @@ static int bench_art_decode(void *unused)
     SDL_UnlockMutex(bench_art.lock);
     size_t size=0;
     Uint64 start=SDL_GetPerformanceCounter();
+#ifdef RF_BENCH_PREPARED
+    int role,ready;
+    int64_t ticket;
+    char *bytes=rf_variant_read(&bench_art.reader,&image.asset,time(NULL),&size,&ticket,&role,&ready);
+    if (!ready || !bytes) ++bench_art.misses;
+#else
     char *bytes=rf_asset_read(&bench_art.reader,&image.asset,time(NULL),&size);
+#endif
     art_elapsed(ART_READ,start);
     start=SDL_GetPerformanceCounter();
+#ifdef RF_BENCH_PREPARED
+    if (bytes && ready) (void)rf_media_decode((unsigned char *)bytes,size,RF_CHAT_EDGE*RF_CHAT_EDGE,
+                                              &image.rgba,&image.width,&image.height);
+#else
     if (bytes && image.asset.part==-1)
       (void)rf_podcast_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height);
     else if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height))
       rf_media_thumbnail(image.rgba,&image.width,&image.height);
+#endif
     art_elapsed(ART_DECODE,start);
     free(bytes);
     SDL_LockMutex(bench_art.lock);
@@ -243,7 +254,7 @@ static int bench_art_start(App *app,const char *path,int youtube_count)
     "INSERT INTO noc_bytes(id,body) SELECT -a.id,p.jpeg FROM noc_assets a JOIN patterns p "
     "ON p.id=(a.id%16)+16*(a.part=-4) WHERE a.event GLOB 'podart:*' OR a.event GLOB 'rca_*';"
     "UPDATE noc_assets SET content=-id,size=(SELECT length(body) FROM noc_bytes WHERE id=-noc_assets.id) "
-    "WHERE event GLOB 'podart:*' OR event GLOB 'rca_*';DROP TABLE patterns;COMMIT;",NULL,NULL,NULL)==SQLITE_OK;
+    "WHERE event GLOB 'podart:*' OR event GLOB 'rca_*';COMMIT;",NULL,NULL,NULL)==SQLITE_OK;
   if (!ok) { sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL); return 0; }
   sqlite3_stmt *sum=NULL;
   ok=sqlite3_prepare_v2(db,"SELECT sum(size) FROM noc_assets WHERE event GLOB 'podart:*' OR event GLOB 'rca_*'",
@@ -251,6 +262,34 @@ static int bench_art_start(App *app,const char *path,int youtube_count)
   if (ok) bench_art.bytes=sqlite3_column_int64(sum,0);
   sqlite3_finalize(sum);
   if (!ok) return 0;
+#ifdef RF_BENCH_PREPARED
+  /* Same 32 source patterns as v15. Run the production recipe once per
+   * pattern, persist one physical derivative per key. Never warm textures. */
+  sqlite3_stmt *patterns=NULL,*put=NULL;
+  ok=sqlite3_exec(db,"BEGIN",NULL,NULL,NULL)==SQLITE_OK &&
+    sqlite3_prepare_v2(db,"SELECT id,jpeg FROM patterns",-1,&patterns,NULL)==SQLITE_OK &&
+    sqlite3_prepare_v2(db,"UPDATE noc_variants SET body=?1,version=1 WHERE (-content%16)+16*(role=2)=?2",-1,&put,NULL)==SQLITE_OK;
+  while (ok && sqlite3_step(patterns)==SQLITE_ROW) {
+    int i=sqlite3_column_int(patterns,0);
+    unsigned char *encoded=NULL;
+    size_t n=0;
+    ok=rf_image_recipe(i<16 ? RF_VARIANT_LIST : RF_VARIANT_VIDEO,sqlite3_column_blob(patterns,1),
+       (size_t)sqlite3_column_bytes(patterns,1),&encoded,&n) && n &&
+       sqlite3_bind_blob(put,1,encoded,(int)n,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_bind_int(put,2,i)==SQLITE_OK &&
+       sqlite3_step(put)==SQLITE_DONE && sqlite3_reset(put)==SQLITE_OK;
+    free(encoded);
+  }
+  sqlite3_finalize(patterns); sqlite3_finalize(put);
+  if (!ok || sqlite3_exec(db,"UPDATE noc_assets SET size=size+(SELECT length(body) FROM noc_variants WHERE content=noc_assets.content) "
+      "WHERE content<0;COMMIT",NULL,NULL,NULL)!=SQLITE_OK) { (void)sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL); return 0; }
+  sum=NULL;
+  ok=sqlite3_prepare_v2(db,"SELECT count(*),sum(length(body)) FROM noc_variants WHERE version=1 AND length(body)>0",-1,&sum,NULL)==SQLITE_OK &&
+     sqlite3_step(sum)==SQLITE_ROW;
+  if (ok) { bench_art.variants=sqlite3_column_int(sum,0); bench_art.variant_bytes=sqlite3_column_int64(sum,1); }
+  sqlite3_finalize(sum);
+  if (!ok || bench_art.variants!=6157) return 0;
+#endif
+  if (sqlite3_exec(db,"DROP TABLE patterns",NULL,NULL,NULL)!=SQLITE_OK) return 0;
   if (sqlite3_open_v2(path,&bench_art.reader.db,SQLITE_OPEN_READWRITE,NULL)!=SQLITE_OK) return 0;
   bench_art.wake_event=SDL_RegisterEvents(1);
   if (bench_art.wake_event==(Uint32)-1) return 0;

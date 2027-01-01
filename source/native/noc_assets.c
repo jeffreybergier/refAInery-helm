@@ -8,6 +8,7 @@ _Static_assert(RF_ORIGINAL == 1 && RF_RECENT_PHOTO == 5, "Photo storage identifi
 enum { PHOTO_WINDOW = 60 * 86400 };
 static int photo_upgrade(RFStore *db);
 static int thumbnail_upgrade(RFStore *db);
+static int variant_upgrade(RFStore *db);
 
 /* Separate the payload so touching LRU metadata never rewrites a large blob.
  * A zero-sized, unscheduled row remembers eviction: replaying a history page
@@ -48,6 +49,7 @@ int rf_assets_upgrade(RFStore *db)
     "WHERE content=old.content); END;", NULL, NULL, NULL);
   if (rc == SQLITE_OK) rc = photo_upgrade(db);
   if (rc == SQLITE_OK) rc = thumbnail_upgrade(db);
+  if (rc == SQLITE_OK) rc = variant_upgrade(db);
   if (rc != SQLITE_OK || sqlite3_table_column_metadata(db->db, NULL, "noc_assets", "failures",
       NULL, NULL, NULL, NULL, NULL) == SQLITE_OK) return rc;
   /* Previous clients accepted a header alone, even for a 12 MP original.
@@ -325,7 +327,9 @@ static int asset_next(RFStore *db, int64_t now, RFAsset *out, int media)
     "SELECT room,event,part,kind FROM noc_assets WHERE part=-4 AND due>=0 AND due<=?1 ORDER BY due,id LIMIT 1" :
     /* Recent photos, received artwork, catalog/manifest discovery, owned packs. */
     "SELECT room,event,part,kind,size>0 AND due=0 FROM noc_assets WHERE id=coalesce("
-    NEXT_CHAT(5) "," NEXT_CHAT(0) "," NEXT_CHAT(3) "," NEXT_CHAT(4) "," NEXT_CHAT(2) ")",
+    NEXT_CHAT(5) "," NEXT_CHAT(0) "," NEXT_CHAT(3) "," NEXT_CHAT(4) "," NEXT_CHAT(2) ","
+    "(SELECT id FROM noc_assets WHERE kind=1 AND part=-1 AND due>=0 AND due<=?1 "
+    "AND (event GLOB 'podart:*' OR event GLOB 'rec:*') ORDER BY due,id LIMIT 1))",
     -1, &s, NULL) == SQLITE_OK && sqlite3_bind_int64(s, 1, now) == SQLITE_OK &&
     sqlite3_step(s) == SQLITE_ROW;
   if (ok) {
@@ -372,7 +376,7 @@ int rf_asset_fail(RFStore *db, const RFAsset *key, int64_t now, int issue)
   int ok = sqlite3_prepare_v2(db->db,
     "UPDATE noc_assets SET issue=?5,failures=failures+?6,due=CASE "
     "WHEN NOT ?6 THEN ?4+300 WHEN failures>=3 THEN -2 ELSE ?4+300*(failures+1) END "
-    "WHERE room=?1 AND event=?2 AND part=?3 AND part<>-4 AND kind IN (0,2,5) AND due>=0",
+    "WHERE room=?1 AND event=?2 AND part=?3 AND part<>-4 AND kind IN (0,1,2,5) AND due>=0",
     -1, &s, NULL) == SQLITE_OK && bind(s, key->room, key->event, key->part) &&
     sqlite3_bind_int64(s,4,now) == SQLITE_OK && sqlite3_bind_int(s,5,issue) == SQLITE_OK &&
     sqlite3_bind_int(s,6,image) == SQLITE_OK && sqlite3_step(s) == SQLITE_DONE;
@@ -464,6 +468,7 @@ int rf_assets_age_photos(RFStore *db, int64_t now, int64_t historical_limit)
 }
 
 #include "noc_thumbnails.inc"
+#include "image_store.inc"
 
 static int asset_save(RFStore *db, const RFAsset *key, const char *bytes, size_t size,
                       int64_t now, int64_t limit, int64_t photo_source,

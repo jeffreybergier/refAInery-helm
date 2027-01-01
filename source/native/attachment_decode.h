@@ -70,12 +70,8 @@ const char *rf_attachment_decode(const unsigned char *s,size_t n,unsigned char *
     /* Charge transient planes too, not just the final RGBA texture. */
     RFDecodeBudget budget={112u*1024*1024,0};
     if ((size_t)width>budget.remaining/4/(size_t)height) { *external=1; return NULL; }
-#ifdef RF_IOS_JPEG
-    if (jpeg && (width>RF_MAIL_EDGE || height>RF_MAIL_EDGE) &&
-        ios_jpeg(s,n,RF_MAIL_EDGE*RF_MAIL_EDGE,RF_MAIL_EDGE,out,w,h)) return NULL;
-#endif
     if (!budget_set(&budget)) { *external=1; return NULL; }
-    int ok=rf_media_decode(s,n,(size_t)width*height,out,w,h);
+    int ok=rf_image_decode(s,n,(size_t)width*height,RF_MAIL_EDGE,out,w,h);
     budget_set(NULL);
     if (!ok) {
       if (!budget.refused) return "Corrupt image";

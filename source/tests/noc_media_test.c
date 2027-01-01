@@ -146,6 +146,9 @@ int main(void)
   check_attachment();
   unsigned char *rgba = NULL;
   int w = 0, h = 0;
+  assert(!rf_image_decode(png,sizeof png,15,2,&rgba,&w,&h) && !rgba);
+  assert(rf_image_decode(png,sizeof png,16,2,&rgba,&w,&h) && w==2 && h==2); free(rgba);
+  assert(rf_image_decode(png,sizeof png,16,128,&rgba,&w,&h) && w==4 && h==4); free(rgba);
   assert(rf_media_decode(png, sizeof png, 1024 * 1024, &rgba, &w, &h) == 1);
   assert(w == 4 && h == 4 && rgba);
   assert(rgba[0] == 0xd6 && rgba[1] == 0x89 && rgba[2] == 0x3e && rgba[3] == 0xff);

@@ -156,8 +156,12 @@ static void media_action(App *app,RFMediaPane *v,int index,RFMediaAction action)
 }
 
 // @relation(RF-SW-MEDIA-HELM-002, RF-SW-MEDIA-HELM-003, RF-SW-MEDIA-HELM-025, scope=range_start, role=Implementation)
-static void media_art_request(App *app,const RFMediaKey *key)
+// @relation(RF-SW-HELM-IMG-004, scope=line, role=Implementation)
+static void media_art_queue(App *app,const RFMediaKey *key,int predicted)
 {
+#if defined(RF_BENCH_ARTWORK) && !defined(RF_BENCH_PREPARED)
+  if (predicted) return; /* Historical controls request only visible rows. */
+#endif
   /* A saved grant permits local artwork even when the latest pull failed.
    * The worker alone decides whether a miss may go to the network. */
 #ifndef RF_BENCH_ARTWORK
@@ -172,7 +176,10 @@ static void media_art_request(App *app,const RFMediaKey *key)
   for (size_t i=0;i<SDL_arraysize(app->media_art);i++) {
     if (rf_media_ui_key_equal(&app->media_art[i].key,key)) {
       app->media_art[i].last_frame=app->frame;
-      return;
+      if (predicted || !app->media_art[i].predicted || app->media_art[i].texture || app->media_art[i].pending) return;
+      /* A disk-only miss must not suppress subsequent visible promotion. */
+      slot=i;
+      break;
     }
     if (app->media_art[i].pending) continue;
     unsigned age=app->media_art[i].key.id[0] ? app->frame-app->media_art[i].last_frame : UINT_MAX;
@@ -180,9 +187,11 @@ static void media_art_request(App *app,const RFMediaKey *key)
   }
   if (slot==SDL_arraysize(app->media_art)) return;
 #ifdef RF_BENCH_ARTWORK
-  if (!rf_media_wire_key(key,"rca_") || !bench_art_submit("",key->id)) return;
+  if (!rf_media_wire_key(key,"rca_") || !bench_art_request("",key->id,predicted)) return;
 #else
-  if (rf_media_worker_artwork(app->media_worker,key)!=RF_MEDIA_PENDING) return;
+  RFMediaResult admission=predicted ? rf_media_worker_artwork_ahead(app->media_worker,key) :
+    rf_media_worker_artwork(app->media_worker,key);
+  if (admission!=RF_MEDIA_PENDING) return;
 #endif
   if (app->media_art[slot].texture) art_evict(app->media_art[slot].texture);
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
@@ -190,9 +199,13 @@ static void media_art_request(App *app,const RFMediaKey *key)
 #endif
   app->media_art[slot].texture=NULL;
   app->media_art[slot].pending=1;
+  app->media_art[slot].predicted=predicted;
   app->media_art[slot].last_frame=app->frame;
   app->media_art[slot].key=*key;
 }
+
+static void media_art_request(App *app,const RFMediaKey *key)
+{ media_art_queue(app,key,0); }
 
 static void media_art_take(App *app)
 {
@@ -671,6 +684,10 @@ static void media_prepare(App *app)
   for (size_t i=visible.first;i<visible.end && i<(size_t)v->n;i++) {
     int source=v->lines[i].source;
     if (source>=0 && (v->lines[i].kind==MV_ROW || v->lines[i].kind==MV_INFO)) media_art_request(app,&v->rows[source].entry.label.artwork);
+  }
+  if (v->table==RF_MEDIA_PLAYLISTS) for (size_t i=visible.end;i<visible.end+4 && i<(size_t)v->n;i++) {
+    int source=v->lines[i].source;
+    if (source>=0 && v->lines[i].kind==MV_ROW) media_art_queue(app,&v->rows[source].entry.label.artwork,1);
   }
 }
 

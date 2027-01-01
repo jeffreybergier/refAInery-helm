@@ -1,5 +1,7 @@
 /* Included by media_worker.c. Only the worker accesses SQLite and decodes
  * pixels. Background sync never occupies a foreground result slot. */
+#include "image_pipeline.h"
+
 static void artwork_counts(Engine *e)
 {
   RFArtworkCounts counts={0};
@@ -55,8 +57,14 @@ static RFMediaResult artwork_download(Engine *e,ArtSlot *art,const RFAsset *key,
     r=RF_MEDIA_CORRUPT;
     if ((png || jpeg) && !strcmp(length,response.content_length) && artwork_decode(bytes,response.length,art)) {
       r=RF_MEDIA_OK;
-      if (listed && !rf_asset_save(&e->lane.db,key,(const char *)bytes,response.length,time(NULL),RF_VISUAL_BYTES))
-        r=RF_MEDIA_IO;
+      /* Unlisted, explicitly resolved items have no persistent grant. */
+      if (listed) {
+        free(art->rgba); art->rgba=NULL;
+        RFStore *db=&e->lane.db;
+        int64_t due=0;
+        if (!rf_art_due(db,key,&due) || !rf_asset_save(db,key,(const char *)bytes,response.length,time(NULL),RF_VISUAL_BYTES) ||
+            !rf_image_prepare(db,key)) r=RF_MEDIA_IO;
+      }
     }
   }
   free(bytes);
@@ -71,14 +79,12 @@ static RFMediaResult artwork(Engine *e,ArtSlot *art,int background)
   RFAsset key={.kind=RF_VISUAL,.part=RF_ART_PART};
   strcpy(key.event,art->key.id); /* wire IDs are limited to 128 bytes */
   RFStore *db=&e->lane.db;
-  if (!background) {
-    size_t size=0;
-    unsigned char *bytes=(unsigned char *)rf_asset_read(db,&key,time(NULL),&size);
-    if (bytes) {
-      int ok=artwork_decode(bytes,size,art);
-      free(bytes);
-      if (ok) return RF_MEDIA_OK;
-    }
+  if (!background && rf_image_load(db,&key,&art->rgba,&art->width,&art->height)) return RF_MEDIA_OK;
+  if (art->local_only) return RF_MEDIA_MISSING;
+  if (rf_image_stored(db,&key)) {
+    if (background && rf_image_prepare(db,&key)) { (void)rf_asset_defer(db,&key,-1); return RF_MEDIA_OK; }
+    if (background) (void)rf_asset_defer(db,&key,time(NULL)+300);
+    return RF_MEDIA_IO;
   }
   if (e->connection!=RF_MEDIA_CURRENT) return RF_MEDIA_OFFLINE;
   int64_t retry=0;
@@ -94,8 +100,9 @@ static RFMediaResult artwork(Engine *e,ArtSlot *art,int background)
     e->need_catalog=1;
   }
   if (!background) artwork_counts(e);
-  /* A failed disk write must not discard a valid visible image. */
-  return art->rgba ? RF_MEDIA_OK : r;
+  if (r==RF_MEDIA_OK && listed && !background && !rf_image_load(db,&key,&art->rgba,&art->width,&art->height))
+    return RF_MEDIA_IO;
+  return r;
 }
 
 /* Called only from the remote lane's idle path, one bounded raster per turn. */

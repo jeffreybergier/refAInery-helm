@@ -65,6 +65,18 @@ char *rf_thumbnail_read(RFStore *db, const RFAsset *key, int64_t source, int64_t
   return bytes;
 }
 
+int64_t rf_thumbnail_pending(RFStore *db,int64_t source)
+{
+  sqlite3_stmt *s=NULL;
+  int64_t ticket=0;
+  if (source && sqlite3_prepare_v2(db->db,"SELECT t.id FROM noc_photo_sources p JOIN noc_assets a ON a.id=p.asset "
+      "JOIN noc_thumbnails t ON t.content=a.content WHERE p.generation=?1 AND t.version<?2",-1,&s,NULL)==SQLITE_OK &&
+      sqlite3_bind_int64(s,1,source)==SQLITE_OK && sqlite3_bind_int(s,2,THUMB_VERSION)==SQLITE_OK &&
+      sqlite3_step(s)==SQLITE_ROW) ticket=sqlite3_column_int64(s,0);
+  sqlite3_finalize(s);
+  return ticket;
+}
+
 char *rf_thumbnail_next(RFStore *db, int64_t *ticket, size_t *size)
 {
   sqlite3_stmt *s=NULL;

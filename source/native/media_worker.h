@@ -47,6 +47,7 @@ void rf_media_worker_foreground(RFMediaWorker *, int foreground);
 RFMediaWorkerStatus rf_media_worker_status(RFMediaWorker *);
 RFMediaResult rf_media_worker_take(RFMediaWorker *, RFMediaOutcome *);
 RFMediaResult rf_media_worker_artwork(RFMediaWorker *, const RFMediaKey *);
+RFMediaResult rf_media_worker_artwork_ahead(RFMediaWorker *, const RFMediaKey *);
 RFMediaResult rf_media_worker_artwork_take(RFMediaWorker *, RFMediaKey *,
     unsigned char **rgba, int *width, int *height, RFMediaResult *);
 void rf_media_worker_stop(RFMediaWorker *);

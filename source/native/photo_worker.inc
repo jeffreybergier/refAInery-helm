@@ -86,15 +86,9 @@ static int thumbnail_backfill(RFStore *db)
   size_t size=0,length=0;
   char *data=rf_thumbnail_next(db,&ticket,&size);
   if (!data) return 0;
-  int w=0,h=0;
-  unsigned char *rgba=NULL,*preview=NULL;
-  if ((size<3 || memcmp(data,"GIF",3)) &&
-      rf_media_decode((const unsigned char *)data,size,RF_DECODE_BYTES/4,&rgba,&w,&h) &&
-      (w>RF_CHAT_EDGE || h>RF_CHAT_EDGE)) {
-    rf_chat_thumbnail(rgba,&w,&h);
-    preview=rf_thumbnail_encode(rgba,w,h,&length);
-  }
-  free(rgba);
+  unsigned char *preview=NULL;
+  if (size<3 || memcmp(data,"GIF",3))
+    (void)rf_image_recipe(RF_VARIANT_CHAT,(unsigned char *)data,size,&preview,&length);
   free(data);
   int ok=rf_thumbnail_finish(db,ticket,preview,length,RF_ORIGINAL_BYTES);
   free(preview);
@@ -111,19 +105,23 @@ static int podcast_allowed(RFStore *db,const char *thread,const char *event)
   return allowed;
 }
 
-static int cached_podcast(RFStore *db,const RFImageJob *job,RFImageResult *out)
+static int image_grant(RFStore *,const RFAsset *);
+
+static int cached_artwork(RFStore *db,const RFImageJob *job,RFImageResult *out)
 {
-  RFAsset key={.part=-1};
+  RFAsset key={.part=job->part==RF_POD_PREVIEW ? -1 : job->part};
   memcpy(key.room,job->thread,sizeof key.room);
   memcpy(key.event,job->event,sizeof key.event);
-  size_t size=0;
-  if (!podcast_allowed(db,key.room,key.event)) return 0;
-  char *data=rf_asset_read(db,&key,time(NULL),&size);
-  if (!data) return 0;
+  if (!image_grant(db,&key)) return 0;
   out->timing.read=SDL_GetTicks();
-  int ok=(size<3 || memcmp(data,"GIF",3)) && rf_podcast_decode((unsigned char *)data,size,
-    RF_DECODE_BYTES/4,&out->rgba,&out->w,&out->h);
-  free(data);
+  int ok=0;
+  if (job->part==-1 && !strncmp(key.event,"podart:",7)) {
+    size_t size=0;
+    char *bytes=rf_asset_read(db,&key,time(NULL),&size);
+    if (bytes) ok=rf_media_decode((unsigned char *)bytes,size,RF_DECODE_BYTES/4,&out->rgba,&out->w,&out->h);
+    free(bytes);
+  } else ok=rf_image_load(db,&key,&out->rgba,&out->w,&out->h);
+  if (ok && !image_grant(db,&key)) { free(out->rgba); out->rgba=NULL; return 0; }
   out->timing.ready=out->timing.decoded=SDL_GetTicks();
   return ok;
 }
@@ -137,6 +135,10 @@ static int cached_photo(RFStore *db, const RFImageJob *job, RFImageResult *out)
   if (!out->photo_source) return 0;
   size_t length=0;
   if (job->part!=RF_PHOTO_FULL) {
+    if (rf_asset_kind(db,&key)==RF_VISUAL) {
+      /* Stickers carry a chat grant but use the shared visual recipe. */
+      return rf_image_load(db,&key,&out->rgba,&out->w,&out->h);
+    }
     int64_t ticket=0;
     char *preview=rf_thumbnail_read(db,&key,out->photo_source,time(NULL),&length,&ticket);
     if (preview) {
@@ -164,16 +166,30 @@ static int cached_photo(RFStore *db, const RFImageJob *job, RFImageResult *out)
     return 0;
   }
   out->timing.read=SDL_GetTicks();
+  if (job->part!=RF_PHOTO_FULL) {
+    int64_t ticket=rf_thumbnail_pending(db,out->photo_source);
+    if (ticket) {
+      unsigned char *preview=NULL;
+      size_t n=0;
+      int prepared=rf_image_recipe(RF_VARIANT_CHAT,(unsigned char *)data,length,&preview,&n);
+      if (prepared) prepared=rf_thumbnail_finish(db,ticket,preview,n,RF_ORIGINAL_BYTES);
+      free(preview);
+      if (n) {
+        free(data);
+        if (!prepared) return 0;
+        data=rf_thumbnail_read(db,&key,out->photo_source,0,&length,&ticket);
+        if (!data) return 0;
+        out->timing.thumbnail=1;
+      }
+    }
+  }
   int ok=rf_media_decode((const unsigned char *)data,length,RF_DECODE_BYTES/4,
                          &out->rgba,&out->w,&out->h);
   free(data);
   if (!ok) return 0;
   out->timing.decoded=SDL_GetTicks();
   if (job->part!=RF_PHOTO_FULL && (out->w>RF_CHAT_EDGE || out->h>RF_CHAT_EDGE)) {
-    rf_chat_thumbnail(out->rgba,&out->w,&out->h);
-    /* In-place downsampling otherwise retains up to 4 MiB per tiny preview. */
-    unsigned char *small=realloc(out->rgba,(size_t)out->w*out->h*4);
-    if (small) out->rgba=small;
+    free(out->rgba); out->rgba=NULL; return 0;
   }
   out->timing.ready=SDL_GetTicks();
   return 1;
@@ -203,12 +219,17 @@ static int photo_work(void *opaque)
     if (!db.db && rf_store_connect(&db,w->profile.db)==SQLITE_OK)
       sqlite3_busy_timeout(db.db,0);
     if (maintenance) {
-      idle=db.db && thumbnail_backfill(&db) ? 250 : 10000;
+      RFAsset key={0};
+      int more=db.db && (rf_variant_seed(&db) || thumbnail_backfill(&db) ||
+        (rf_variant_next(&db,&key) && rf_image_prepare(&db,&key)));
+      idle=more ? 20 : 2000;
       continue;
     }
     idle=500;
     RFImageResult out={.timing={.queued=job.queued,.started=started}};
-    int hit=db.db && (job.part==RF_POD_PREVIEW ? cached_podcast(&db,&job,&out) : cached_photo(&db,&job,&out));
+    int artwork=job.part==RF_POD_PREVIEW || (job.part==-1 &&
+      (!strncmp(job.event,"podart:",7) || !strncmp(job.event,"rec:",4)));
+    int hit=db.db && (artwork ? cached_artwork(&db,&job,&out) : cached_photo(&db,&job,&out));
     image_finish(w,&job,hit ? &out : NULL);
   }
   rf_store_close(&db);

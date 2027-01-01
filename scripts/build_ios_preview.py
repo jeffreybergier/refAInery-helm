@@ -30,7 +30,10 @@ NAME = 'refAInery'
 BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
 REPLAY = REC_BENCH and os.environ.get('HELM_BENCH_REPLAY') == '1'
-HEAVY = REC_BENCH and os.environ.get('HELM_BENCH_HEAVY') == '1'
+PREPARED = REC_BENCH and os.environ.get('HELM_BENCH_PREPARED') == '1'
+if PREPARED and os.environ.get('HELM_BENCH_HEAVY') == '1':
+    sys.exit('Select only one HELMbench variant')
+HEAVY = PREPARED or (REC_BENCH and os.environ.get('HELM_BENCH_HEAVY') == '1')
 if HEAVY and os.environ.get('HELM_BENCH_ARTWORK') == '1':
     raise SystemExit('Select only one HELMbench variant')
 ARTWORK = HEAVY or (REC_BENCH and os.environ.get('HELM_BENCH_ARTWORK') == '1')
@@ -49,7 +52,7 @@ if PLAYER_BENCH and not EXTRAS_BENCH:
     raise SystemExit('HELM_BENCH_PLAYERS requires HELM_BENCHMARK=rec and HELM_BENCH_EXTRAS=1')
 if REC_BENCH:
     suffix = next((name for enabled, name in (
-        (PLAYER_BENCH, '-extras-player'), (REPLAY, '-replay'), (HEAVY, '-heavy'), (ARTWORK, '-artwork'), (LARGE, '-large'),
+        (PLAYER_BENCH, '-extras-player'), (REPLAY, '-replay'), (PREPARED, '-prepared'), (HEAVY, '-heavy'), (ARTWORK, '-artwork'), (LARGE, '-large'),
         (DEEP_BENCH, '-deep'), (EXTRAS_BENCH, '-extras')) if enabled), '')
     OUT = ROOT / f'build/ios-bench{suffix}'
     NAME = 'HELMbench'
@@ -171,6 +174,8 @@ def build():
             flags.append('-DRF_BENCH_ARTWORK')
         if HEAVY:
             flags.append('-DRF_BENCH_HEAVY')
+        if PREPARED:
+            flags.append('-DRF_BENCH_PREPARED')
         if EXTRAS_BENCH:
             flags.append('-DRF_BENCH_EXTRAS')
         if PLAYER_BENCH:
@@ -258,6 +263,7 @@ def build():
         **({'HELMbenchLarge': True} if LARGE else {}),
         **({'HELMbenchArtwork': True} if ARTWORK else {}),
         **({'HELMbenchHeavy': True} if HEAVY else {}),
+        **({'HELMbenchPrepared': True} if PREPARED else {}),
         **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
         **({'HELMbenchPlayers': True} if PLAYER_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',

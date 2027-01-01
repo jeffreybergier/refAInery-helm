@@ -49,7 +49,7 @@ typedef struct {
   RFMediaKey key;
   unsigned char *rgba;
   RFMediaResult result;
-  int width, height, state;
+  int width, height, state, local_only;
 } ArtSlot;
 
 struct RFMediaWorker {
@@ -803,9 +803,10 @@ static int thread_main(void *context)
     ArtSlot *art=NULL;
     if (!have_mail && !stop && w->art_waiting) {
       for (int i=0;i<ART_SLOTS;i++) if (w->art[i].state==ART_QUEUED) {
-        art=&w->art[i]; art->state=ART_LOADING; --w->art_waiting;
-        break;
+        art=&w->art[i];
+        if (!art->local_only) break;
       }
+      if (art) { art->state=ART_LOADING; --w->art_waiting; }
     }
     if (!stop && !have_mail && !reconcile && !gen && !art && (!ready || !active(w)))
       SDL_CondWaitTimeout(w->wake,w->mutex,200);
@@ -1086,7 +1087,7 @@ RFMediaResult rf_media_worker_take(RFMediaWorker *w,RFMediaOutcome *out)
   return r;
 }
 
-RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
+static RFMediaResult queue_art(RFMediaWorker *w,const RFMediaKey *key,int local_only)
 {
   if (!w || !key || !key_terminated(key) || !rf_media_wire_key(key,"rca_")) return RF_MEDIA_INVALID;
   SDL_LockMutex(w->mutex);
@@ -1095,13 +1096,14 @@ RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
   else if (w->status.access!=RF_ACCESS_CONFIRMED) r=RF_MEDIA_DENIED;
   else {
     ArtSlot *slot=NULL;
+    int free_slots=0;
     for (int i=0;i<ART_SLOTS;i++) {
-      if (w->art[i].state==ART_FREE) { if (!slot) slot=&w->art[i]; }
+      if (w->art[i].state==ART_FREE) { ++free_slots; if (!slot) slot=&w->art[i]; }
       else if (same_key(&w->art[i].key,key)) { SDL_UnlockMutex(w->mutex); return RF_MEDIA_PENDING; }
     }
-    if (!slot) r=RF_MEDIA_BUSY;
+    if (!slot || (local_only && free_slots<=1)) r=RF_MEDIA_BUSY;
     else {
-      *slot=(ArtSlot){.key=*key,.state=ART_QUEUED};
+      *slot=(ArtSlot){.key=*key,.state=ART_QUEUED,.local_only=local_only};
       ++w->art_waiting;
       SDL_CondSignal(w->wake);
     }
@@ -1109,6 +1111,12 @@ RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
   SDL_UnlockMutex(w->mutex);
   return r;
 }
+
+RFMediaResult rf_media_worker_artwork(RFMediaWorker *w,const RFMediaKey *key)
+{ return queue_art(w,key,0); }
+
+RFMediaResult rf_media_worker_artwork_ahead(RFMediaWorker *w,const RFMediaKey *key)
+{ return queue_art(w,key,1); }
 
 RFMediaResult rf_media_worker_artwork_take(RFMediaWorker *w,RFMediaKey *key,unsigned char **rgba,
     int *width,int *height,RFMediaResult *result)

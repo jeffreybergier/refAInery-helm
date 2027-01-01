@@ -91,7 +91,9 @@ class TestCompareKuromame(unittest.TestCase):
         self.assertTrue(cmp.compare_dirs(b, c, artwork=True)[0])
         old = self.dir_with('old', current_journey('historical-art'), target=TARGET.replace('ios-bench/', 'ios-bench-artwork/'))
         self.assertTrue(cmp.compare_dirs(a, old, artwork=True)[0])
-        for left, right in ((b, a), (a, a), (b, b), (c, b), (old, c)):
+        prepared = self.dir_with('prepared', current_journey('prepared'), target=TARGET.replace('ios-bench/', 'ios-bench-prepared/'))
+        self.assertTrue(cmp.compare_dirs(c, prepared, artwork=True)[0])
+        for left, right in ((b, a), (a, a), (b, b), (c, b), (old, c), (prepared, c), (b, prepared)):
             with self.assertRaisesRegex(ValueError, 'artwork'):
                 cmp.compare_dirs(left, right, artwork=True)
 

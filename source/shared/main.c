@@ -355,7 +355,7 @@ typedef struct {
     RFMediaKey key;
     SDL_Texture *texture;
     unsigned last_frame;
-    int pending;
+    int pending,predicted;
   } media_art[RF_MEDIA_ARTWORK_SLOTS];
 #endif
   struct RFListLoader *loader;

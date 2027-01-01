@@ -17,7 +17,7 @@ Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt
 Before publishing `summary.json`, the runner requires the current header and
 complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126),
 extras-player v9 (154), [renderer replay](../tasks/floor-conversation/verification.md) v10 (53),
-[large REC and FLOOR](#large-rec-and-floor-workload-v12) v12 (61), or [artwork](#cached-rec-artwork-v14-and-v15) v14/v15 (61). Each trace must contain unique declarations, the expected
+[large REC and FLOOR](#large-rec-and-floor-workload-v12) v12 (61), or [artwork](#cached-rec-artwork-v14-and-v15) v14/v15 or [prepared](#prepared-artwork-v16) v16 (61). Each trace must contain unique declarations, the expected
 ordered milestones and final steps, and both working stall controls. All launches
 must have identical ordered action declarations (names, kinds, slide phases, stall
 delays and deep targets). Rejected captures keep their raw logs but get no summary.
@@ -103,7 +103,7 @@ HELM_BENCH_ARTWORK=1 bash scripts/bench_kuromame.sh 3  # AFTER
 python3 -B scripts/compare_kuromame.py --artwork "$BEFORE" "$AFTER" > build/artwork.tsv
 ```
 
-Set `BEFORE` and `AFTER` to the respective evidence directories. The explicit `--artwork` mode accepts v12 → v14 (or historical v12 → v13) and v14 → v15. It keeps the normal device, fixture, journey, controls and gesture checks. Without it, comparison still requires identical trace versions.
+Set `BEFORE` and `AFTER` to the respective evidence directories. The explicit `--artwork` mode accepts v12 → v14 (or historical v12 → v13) and v14 → v15 or v15 → v16. It keeps the normal device, fixture, journey, controls and gesture checks. Without it, comparison still requires identical trace versions.
 
 - **Standard artwork (v14, same workload as v13).** Before timing, generate 16 patterns each at 256×256 (podcast covers) and 320×180 (YouTube). Store separate compressed blobs for each covered key in the normal SQLite asset cache: the first 1,024 and last 512 active podcast rows with artwork, all 64 playlist covers and all 1,024 videos in the selected playlist. No textures are preloaded. Neither seeding nor filesystem cache coldness is measured.
 - **Heavy artwork (v15).** Use `HELM_BENCH_HEAVY=1` alone instead of `HELM_BENCH_ARTWORK=1`, with v14 as BEFORE. Separate `ios-bench-heavy` IPA and `helmbench-heavy.sqlite`. The front podcast range extends to 5,120 rows. Width varies from 336 to 384 pixels, with deterministic RGB grain, square covers and 16:9 thumbnails. Require at least 400 MB of compressed data (allow space for both database and WAL). This jointly stresses decode, texture budgets and cache size; it does not isolate any one of them. No production assets are used.
@@ -114,13 +114,25 @@ Set `BEFORE` and `AFTER` to the respective evidence directories. The explicit `-
 
 Before, between and after the long swipes on Up Next and All Episodes, the artwork builds check the visible keyed covers twice in each existing 700 ms pause, about 200 ms apart. Both samples must have every eligible cover resident, with no additional podcast uploads between samples. A failed check aborts the sweep. `stationary:` lines in new raw logs show the counts. The probe does not request images, change recency, or force a redraw. Earlier v14/v15 traces lack this gate; compare the same gestures and fixture sizes, not historical stationary checks.
 
-The worker reduces list covers to at most 128 pixels per side after decoding. The player requests a separate full-size texture from the same compressed asset. Neither the 24 preview slots nor the byte budget increased. The isolated decoder uses the same list decode routine, not the player path. On iOS it requests a bounded ImageIO JPEG thumbnail, with the portable decoder and box filter as fallback. Production uses the local photo worker for cached podcast covers, rechecking item and artwork identity. Only a visible request can send a preview miss to sync. A prediction never starts a download. Expect some extra uploads for nearby rows that never enter the viewport. Compare coverage, stationary checks, uploads and frame gaps together.
+The v14/v15 controls request a bounded podcast thumbnail from an original on each cache miss. The player uses a separate full-size texture. Neither the 24 preview slots nor the byte budget increased. Compare coverage, stationary checks, uploads and frame gaps together.
+
+## Prepared artwork (v16)
+
+```sh
+HELM_BENCH_PREPARED=1 make -j4 bench-rec
+HELM_BENCH_PREPARED=1 bash scripts/bench_kuromame.sh 3
+python3 -B scripts/compare_kuromame.py --artwork "$HEAVY" "$PREPARED"
+```
+
+Use this mode alone. It uses `ios-bench-prepared` and `helmbench-prepared.sqlite`. Keep the original v15 inputs, controls and gestures. Before timing, process each of 32 patterns once with the production recipe, persisting distinct derivative bodies for 5,069 podcast and 1,088 YouTube keys. No texture warming. `perf: variants` reports prepared count, additional compressed bytes and unprepared reads. Reject incomplete libraries and any unprepared read. The worker reads the prepared SQLite rows and decodes them without resizing. Video lookahead is enabled here, not on the historical controls; the comparison measures the combined change, not the isolated effect of resizing.
+
+This is a synthetic steady-state display test. It does not time first synchronization, per-item preparation, migration or network contention. The isolated worker is not the production sync scheduler. Stationary gates cover podcasts only; report video draw coverage independently. See [image storage and scheduling](images.md).
 
 ### Reading the artwork timings
 
 `perf: cache` gives compressed bytes. `perf: cost` gives operation, count, total ticks and peak ticks over the run, including pauses. `summary.json` converts to mean and max milliseconds. Worker `read` includes SQLite lookup, copying and cache touch; `decode` includes video resizing. These run concurrently, not on the render thread. `lock` times main-thread queue mutex acquisition. `create`, `upload` and `evict` time SDL texture creation, update and eviction calls, not asynchronous GPU completion. `drain` times the entire per-tick result handoff including any nested operations; **do not sum** these columns.
 
-For v14/v15 only, those five main-thread tick totals prefix each `perf: frame` record in that order. `worst_gap_frame` is the zero-based later frame of the largest inter-presentation gap (frame zero for a single sample); `worst_gap_art_ms` reports its actual operations. `peak_art_ms` instead gives independent per-action maxima. A long update with a short drain does not by itself implicate the decoder or GPU. Check coverage and upload counts for churn as well as gaps.
+For v14/v15/v16, those five main-thread tick totals prefix each `perf: frame` record in that order. `worst_gap_frame` is the zero-based later frame of the largest inter-presentation gap (frame zero for a single sample); `worst_gap_art_ms` reports its actual operations. `peak_art_ms` instead gives independent per-action maxima. A long update with a short drain does not by itself implicate the decoder or GPU. Check coverage and upload counts for churn as well as gaps.
 
 ## Optional deep-scroll stress
 

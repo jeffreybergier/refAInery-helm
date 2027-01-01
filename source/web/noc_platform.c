@@ -5,6 +5,7 @@
 
 #include <emscripten.h>
 #include <emscripten/threading.h>
+#include "image_bridge.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

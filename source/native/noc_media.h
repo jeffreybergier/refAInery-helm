@@ -24,6 +24,9 @@ unsigned char *rf_thumbnail_encode(const unsigned char *rgba, int w, int h, size
 const char *rf_attachment_decode(const unsigned char *bytes,size_t n,
                                  unsigned char **out,int *width,int *height,int *external);
 size_t rf_media_pixels(const unsigned char *bytes, size_t length);
+/* Validate source limits before dispatch. edge=0 requests original dimensions. */
+int rf_image_decode(const unsigned char *bytes,size_t length,size_t max_pixels,int edge,
+                    unsigned char **rgba,int *width,int *height);
 
 /* Decode artwork on a worker. Only the render loop wraps the result in a
  * texture. Returns 1 and a caller-owned RGBA buffer (free() it) on success,

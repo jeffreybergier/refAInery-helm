@@ -104,6 +104,9 @@ def make_journey(version, milestones, total, tail):
 
 
 def current_journey(variant):
+    if variant == 'prepared':
+        return current_journey('heavy').replace('v15', 'v16').replace(
+            'perf: cache', 'perf: variants 6157 75000000 0\nperf: cache')
     if variant in ('artwork', 'heavy', 'historical-art'):
         header, body = current_journey('large').split('\n', 1)
         version = {'historical-art': 'v13', 'artwork': 'v14', 'heavy': 'v15'}[variant]
@@ -276,6 +279,17 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual(bench.summarize(historical, 'extras-player', expected_version='v5')['version'], 'v5')
         with self.assertRaisesRegex(ValueError, 'expected v9 benchmark, got v5'):
             bench.summarize(historical, 'extras-player', expected_version='v9')
+
+    # @relation(RF-SWT-HELM-IMG-004, scope=line, role=Test)
+    def test_prepared_requires_complete_persistent_variants(self):
+        trace = current_journey('heavy').replace('v15', 'v16')
+        with self.assertRaises(ValueError):
+            bench.summarize(trace, 'prepared')
+        trace = trace.replace('perf: cache', 'perf: variants 6157 75000000 0\nperf: cache')
+        self.assertEqual(bench.summarize(trace, 'prepared')['artwork']['variant_bytes'], 75000000)
+        for invalid in ('6156 75000000 0', '6157 0 0', '6157 75000000 1'):
+            with self.assertRaises(ValueError):
+                bench.summarize(trace.replace('6157 75000000 0', invalid))
 
     def test_artwork_profile(self):
         self.assertNotIn('costs', bench.summarize(current_journey('historical-art'))['artwork'])

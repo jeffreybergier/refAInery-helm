@@ -110,12 +110,15 @@ def current_journey(variant):
             ('floor-pi-session', 'slide'), ('mess-thread-scroll', 'drag'), ('mail-reader-scroll', 'drag'),
             ('bunk-agenda-scroll', 'drag'), ('news-article-scroll', 'drag'), ('youtube-rec-job-detail', 'slide'),
         ), 113, (('sync-status', 'tap'), ('sync-done', 'tap')))
-    if variant == 'deep':
-        return make_journey('v3', (
+    if variant in ('deep', 'large'):
+        large = variant == 'large'
+        prefix = (('up-next', 'slide'), ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag')) if large else ()
+        trace = make_journey('v11' if large else 'v3', (*prefix,
             ('stress-episodes-out', 'deep'), ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'),
             ('stress-markdown-end', 'deep'), ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'),
             ('stress-goals-back', 'deep'),
-        ), 53, (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide')))
+        ), 55 if large else 53, (('floor-sessions-scroll', 'drag'), ('floor-home', 'slide')))
+        return trace.replace('6144 125', '16384 125').replace(' 32 96\n', ' 16 512\n') if large else trace
     extras = (*((n, 'tap') for n in COVERAGE), ('podcast-scroll-to-shows', 'drag'),
               *((n, 'tap') for n in PHOTO_STEPS), ('mail-thread-next', 'tap'))
     themes = (('home-use-cleanroom', 'tap'), ('home-use-after-hours', 'tap'))
@@ -259,6 +262,13 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual(bench.summarize(historical, 'extras-player', expected_version='v5')['version'], 'v5')
         with self.assertRaisesRegex(ValueError, 'expected v9 benchmark, got v5'):
             bench.summarize(historical, 'extras-player', expected_version='v9')
+
+    def test_large_requires_large_fixture_not_a_relabelled_deep_run(self):
+        trace = current_journey('large')
+        self.assertEqual(bench.summarize(trace, 'large')['variant'], 'large')
+        for small in (trace.replace('16384 125', '6144 125'), trace.replace(' 16 512', ' 32 96')):
+            with self.assertRaisesRegex(ValueError, 'large REC'):
+                bench.summarize(small, 'large')
 
     def test_deep_counts_missing_presents_even_after_readiness(self):
         data = bench.summarize(DEEP_TRACE)

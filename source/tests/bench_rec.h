@@ -9,10 +9,14 @@
 #ifdef RF_BENCH_EXTRAS
 #define BENCH_DEVICE_JOB "ytj_bench_device"
 #define BENCH_POD_PLAYED 1
+#elif defined(RF_BENCH_LARGE)
+#include "bench_large.h"
 #else
 #define BENCH_POD_PLAYED 0
 #endif
+#ifndef RF_BENCH_LARGE
 enum { BENCH_EPISODES=6144, BENCH_PLAYLISTS=32, BENCH_VIDEOS=96, BENCH_HISTORY=16 };
+#endif
 
 static int bench_youtube_seed(App *app)
 {
@@ -20,6 +24,9 @@ static int bench_youtube_seed(App *app)
   RFMediaStore *writer=NULL;
   int ok=rf_media_disk_open(&disk,"helmbench-fixture")==RF_MEDIA_OK &&
     rf_media_store_open(&writer,&app->store,disk)==RF_MEDIA_OK;
+#ifdef RF_BENCH_LARGE
+  if (ok) ok=bench_large_catalog(writer);
+#else
   for (int i=0; ok && i<BENCH_PLAYLISTS; ++i) {
     RFMediaRow row={.key.scope="rec",.refresh=RF_MEDIA_REFRESH_CURRENT,
       .playlist_kind=RF_MEDIA_PLAYLIST_ORDINARY,.entry_count=i==0 ? BENCH_VIDEOS : 0};
@@ -55,6 +62,7 @@ static int bench_youtube_seed(App *app)
     }
 #endif
   }
+#endif
   if (ok) {
     RFMediaRow job={.key={"rec",BENCH_JOB},.entry.label.title=BENCH_JOB_TITLE,
       .activity_ms=1704153600000LL,.state=RF_MEDIA_JOB_FAILED,.job_failure=RF_MEDIA_JOB_NO_SPACE};
@@ -71,6 +79,9 @@ static int bench_youtube_seed(App *app)
 
 static int bench_rec_seed(App *app)
 {
+#ifdef RF_BENCH_LARGE
+  return bench_large_podcasts(app->store.db) && bench_youtube_seed(app) && bench_large_check(app->store.db);
+#else
   char *sql=sqlite3_mprintf(
     "BEGIN;INSERT OR REPLACE INTO rec_pod_state VALUES(0,'configured',1);"
     "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64) "
@@ -86,6 +97,7 @@ static int bench_rec_seed(App *app)
   int ok=sql && sqlite3_exec(app->store.db,sql,NULL,NULL,NULL)==SQLITE_OK;
   sqlite3_free(sql);
   return ok && bench_youtube_seed(app);
+#endif
 }
 
 static int bench_rec_route(const Pane *p, RFWorkspace workspace, RFDestination route)
@@ -102,18 +114,30 @@ static int bench_podcasts(App *app)
 {
   const Pane *p=app->pane;
   return bench_rec_route(p,REC_SOURCES,LINK_REC_PODCASTS) && p->rec.podcast && p->rec.n &&
-    !strcmp(p->rec.rows[0].id,"up-next") && p->count>=64;
+    !strcmp(p->rec.rows[0].id,"up-next") &&
+#ifdef RF_BENCH_LARGE
+    p->count==40+(int)SDL_arraysize(rec_podcast_menu);
+#else
+    p->count>=64;
+#endif
 }
 
-static int bench_episodes(App *app)
+static int bench_episode_list(App *app, const char *scope, int expected)
 {
   const Pane *p=app->pane;
   if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast ||
-      strcmp(p->thread,"up-next") || p->count!=BENCH_EPISODES-BENCH_POD_PLAYED) return 0;
+      strcmp(p->thread,scope) || p->count!=expected) return 0;
   RFRange rows=rf_list_range(&p->lv,list_height(app),row_height(app),total_rows(app));
   return bench_window_contains(rows,p->rec.first,p->rec.n) &&
     !strncmp(p->rec.rows[rows.first-(size_t)p->rec.first].title,"Synthetic episode ",18);
 }
+
+#ifdef RF_BENCH_LARGE
+static int bench_large_all(App *app) { return bench_episode_list(app,"all",LARGE_ACTIVE); }
+static int bench_episodes(App *app) { return bench_episode_list(app,"up-next",LARGE_QUEUE); }
+#else
+static int bench_episodes(App *app) { return bench_episode_list(app,"up-next",BENCH_EPISODES-BENCH_POD_PLAYED); }
+#endif
 
 static int bench_notes(App *app)
 {

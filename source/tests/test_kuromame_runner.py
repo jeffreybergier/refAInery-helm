@@ -20,6 +20,7 @@ class TestKuromameRunner(unittest.TestCase):
         for mode, flags in (
             ({}, []),
             ({'HELM_BENCH_DEEP': '1'}, ['-e', 'HELM_BENCH_DEEP=1']),
+            ({'HELM_BENCH_LARGE': '1'}, ['-e', 'HELM_BENCH_LARGE=1']),
             ({'HELM_BENCH_EXTRAS': '1'}, ['-e', 'HELM_BENCH_EXTRAS=1']),
             ({'HELM_BENCH_EXTRAS': '1', 'HELM_BENCH_PLAYERS': '1'},
              ['-e', 'HELM_BENCH_EXTRAS=1', '-e', 'HELM_BENCH_PLAYERS=1']),
@@ -63,7 +64,8 @@ class TestKuromameRunner(unittest.TestCase):
         with zipfile.ZipFile(ipa_dir / 'HELMbench.ipa', 'w') as ipa:
             ipa.writestr('Payload/HELMbench.app/Info.plist', plistlib.dumps({
                 'CFBundleIdentifier': 'test.refainery.helmbench', 'CFBundleExecutable': 'HELMbench',
-                'HELMbenchDeep': deep, 'HELMbenchExtras': extras, 'HELMbenchPlayers': players,
+                'HELMbenchDeep': deep or variant == 'large', 'HELMbenchLarge': variant == 'large',
+                'HELMbenchExtras': extras, 'HELMbenchPlayers': players,
             }))
         subprocess.run(['git', 'init', '-q', str(work)], check=True)
         subprocess.run(['git', '-C', str(work), '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
@@ -112,6 +114,7 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
         env = {k: v for k, v in os.environ.items() if not k.startswith('HELM_BENCH_')}
         env.update(PATH=f'{host_bin}:{env["PATH"]}', WORK=str(work), TRACE=str(trace),
                    XDG_RUNTIME_DIR=str(work), TMPDIR=str(work),
+                   HELM_BENCH_LARGE=str(int(variant == 'large')),
                    HELM_BENCH_DEEP=str(int(deep)), HELM_BENCH_EXTRAS=str(int(extras)),
                    HELM_BENCH_PLAYERS=str(int(players)), LISTING_FAILS='1' if listing_fails else '')
         runs = '2' if second_log is not None else '1'
@@ -130,7 +133,7 @@ os.execv('/bin/sh', ['/bin/sh', '-c', script])
             self.assertFalse((work / 'active').exists())
 
     def test_reuse_accepts_only_the_current_trace_for_each_variant(self):
-        for variant, version in (('standard', 'v2'), ('deep', 'v3'), ('extras', 'v8'), ('extras-player', 'v9')):
+        for variant, version in (('standard', 'v2'), ('deep', 'v3'), ('large', 'v11'), ('extras', 'v8'), ('extras-player', 'v9')):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as path:
                 result, evidence, trace = self.run_on_minimal_phone(Path(path), variant=variant)
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -9,6 +9,8 @@ static int bench_ios_path(char *path, size_t cap, const char *pref, const char *
   const char *variant="extras-player";
 #elif defined(RF_BENCH_EXTRAS)
   const char *variant="extras";
+#elif defined(RF_BENCH_LARGE)
+  const char *variant="large";
 #elif defined(RF_BENCH_REPLAY)
   const char *variant="replay";
 #elif defined(RF_BENCH_DEEP)
@@ -76,7 +78,9 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #ifdef RF_BENCH_DEEP
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
-#ifdef RF_BENCH_REPLAY
+#ifdef RF_BENCH_LARGE
+#define BENCH_TRACE_VERSION "v11"
+#elif defined(RF_BENCH_REPLAY)
 #define BENCH_TRACE_VERSION "v10"
 #else
 #define BENCH_TRACE_VERSION "v3"
@@ -121,8 +125,15 @@ static const BenchStep journey_controls[] = {
   {"up-next", BENCH_SLIDE, ELEM_ROWS, bench_episodes, 0, 0},
   {"notes", BENCH_SLIDE, ELEM_ROWS, bench_notes, 0, 0},
   {"back-to-episodes", BENCH_SLIDE, ELEM_BACK, bench_episodes, 0, 0},
+#ifdef RF_BENCH_LARGE
+  {"queue-back", BENCH_SLIDE, ELEM_BACK, bench_podcasts, 0, 0},
+  {"podcast-all-episodes", BENCH_SLIDE, ELEM_ROWS+2, bench_large_all, 0, 0},
+  {"scroll-all", BENCH_DRAG, BENCH_SWIPE_UP, bench_large_all, 0, 0},
+  {"control-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_large_all, 0, 100},
+#else
   {"scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_episodes, 0, 0},
   {"control-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_episodes, 0, 100},
+#endif
   STRESS("episodes-out", DEEP_POD_OUT, 0)
   STRESS("episodes-back", DEEP_POD_BACK, 0)
   {"back-to-podcasts", BENCH_SLIDE, ELEM_BACK, bench_podcasts, 0, 0},

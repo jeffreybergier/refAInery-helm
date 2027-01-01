@@ -15,8 +15,9 @@ The default command runs `podman compose run --rm -e HELM_BENCHMARK=rec ios-prev
 Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt` (device, checkout status and IPA hash), `run-*.log` (raw samples), and `summary.json` together. `--reuse` records the **current checkout**, not necessarily the source of the cached binary; match the IPA hash. A missing fresh trace, wrong route, empty fixture, stationary scroll, lost foreground, buffer overflow or failed delay control invalidates a run. An organically slow action is a measurement if the expected content still appears and settles within the 10 s action deadline and the complete sweep fits in 220 s. On a benchmark error, keep the partial trace and error line; they are not a baseline.
 
 Before publishing `summary.json`, the runner requires the current header and
-complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126), or
-extras-player v9 (154), or the opt-in [pre-merged renderer replay](../tasks/floor-conversation/verification.md) v10 (53). Each trace must contain unique declarations, the expected
+complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126),
+extras-player v9 (154), [renderer replay](../tasks/floor-conversation/verification.md) v10 (53),
+or [large REC](#large-rec-workload-v11) v11 (55). Each trace must contain unique declarations, the expected
 ordered milestones and final steps, and both working stall controls. All launches
 must have identical ordered action declarations (names, kinds, slide phases, stall
 delays and deep targets). Rejected captures keep their raw logs but get no summary.
@@ -55,7 +56,7 @@ performance rows and totals. In the TSV, `a_` is BEFORE and `b_` is AFTER:
 
 ## What runs
 
-The test seeds committed SQLite projections in HELMbench's own sandbox. The four phone variants use distinct fixture database names and reset that variant's database and SQLite sidecars before seeding on every launch. The runner verifies the fresh trace's process ID and database path and stops HELMbench after each launch, including errors. On the host, `make bench-rec` uses SDL dummy video at the phone's logical size and a temporary database/media directory under `build/`. Both use the normal list prefetcher. The first open is process-cold, **not** a cold filesystem cache: seeding runs on every launch.
+The test seeds committed SQLite projections in HELMbench's own sandbox. The phone variants use distinct fixture database names and reset that variant's database and SQLite sidecars before seeding on every launch. The runner verifies the fresh trace's process ID and database path and stops HELMbench after each launch, including errors. On the host, `make bench-rec` uses SDL dummy video at the phone's logical size and a temporary database/media directory under `build/`. Both use the normal list prefetcher. The first open is process-cold, **not** a cold filesystem cache: seeding runs on every launch.
 
 After the home animation, the driver sends pointer down/up through the normal shared touch router:
 
@@ -73,6 +74,22 @@ Two **positive controls**, excluded from performance comparisons:
 
 - `control-scroll`: block the UI thread for 100 ms during the second drag. The trace must include a corresponding gap. Look at **max**, not only p99: a single missed beat can fall beyond p99.
 - `control-back`: block for 220 ms after the Back action starts, longer than the 167 ms slide. The summary must show a delayed response and zero intermediate phases. Compare with `back-to-rec`.
+
+## Large REC workload (v11)
+
+`HELM_BENCH_LARGE=1` selects a 55-action variant of the deep journey with its own `helmbench-large.sqlite` and `build/ios-bench-large/HELMbench.ipa`. Use this flag alone. Compare v11 against v11; the existing v3 run remains a separate control.
+
+```sh
+HELM_BENCH_LARGE=1 make -j4 bench-rec
+HELM_BENCH_LARGE=1 bash scripts/bench_kuromame.sh 3
+```
+
+The workload exaggerates patterns from aggregate cache statistics, not personal content. No input files, account or NOC are required. The seed checks the stored counts before timing.
+
+- **Podcasts:** 16,384 episodes, 14,336 across 40 active shows with uneven sizes, 24 inactive shows, 640 cached notes and a sparse 16-episode Up Next queue. Most unseen rows belong to inactive shows. Open Up Next and notes, then return to Podcasts and open All. The drag, stall control and `stress-episodes-*` legs now exercise **All**, not Up Next. The viewport probe checks newest-first dates with ascending IDs within ties.
+- **YouTube:** 16 populated playlists, 1,141 memberships and 927 unique videos. The first playlist has 512 videos (`videos` in the trace header). Later lists reuse some of them. Both media lists mix short and long multilingual titles. The deep movement targets, reverse legs, stall controls and time limits are unchanged.
+
+This measures offline list work, not total device storage, artwork decoding, download activity, sync contention or cold filesystem I/O. The large fixture is intentionally larger than the observed catalogs; it is not a replica of a particular database.
 
 ## Optional deep-scroll stress
 

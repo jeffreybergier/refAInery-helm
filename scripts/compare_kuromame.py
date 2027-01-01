@@ -25,7 +25,7 @@ def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
     ipa_paths = tuple(f'build/ios-bench{suffix}/HELMbench.ipa'
-                      for suffix in ('', '-deep', '-replay', '-extras', '-extras-player'))
+                      for suffix in ('', '-deep', '-large', '-replay', '-extras', '-extras-player'))
     ipa = next((i for i, line in enumerate(lines)
                 if len(parts := line.split(maxsplit=1)) == 2 and
                 any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)

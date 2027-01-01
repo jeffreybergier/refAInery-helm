@@ -8,20 +8,34 @@ enum { DEEP_STROKE_MS=200, DEEP_MAX_STROKES=40, DEEP_MIN_ROWS=12 };
 static BenchViewport deep_episodes(const App *app)
 {
   const Pane *p=app->pane;
-  if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast || strcmp(p->thread,"up-next"))
+#ifdef RF_BENCH_LARGE
+  const char *scope="all";
+  const int expected=LARGE_ACTIVE;
+#else
+  const char *scope="up-next";
+  const int expected=BENCH_EPISODES;
+#endif
+  if (p->module!=RF_REC || p->workspace!=REC_ITEMS || !p->rec.podcast || strcmp(p->thread,scope))
     return (BenchViewport){.missing=1,.wrong=1};
   BenchViewport v=deep_list_rows(app);
   v.window=p->rec.first;
-  v.missing |= p->count!=BENCH_EPISODES;
+  v.missing |= p->count!=expected;
   for (int i=v.first;i<v.end;++i) {
     int slot=i-p->rec.first;
     if (slot<0 || slot>=p->rec.n || !*p->rec.rows[slot].id || !*p->rec.rows[slot].title) {
       v.missing=1;
       continue;
     }
-    char id[65], title[64];
+    char id[65], title[192];
+#ifdef RF_BENCH_LARGE
+    /* All sorts newest first, then ascending ID within each date. */
+    int episode=LARGE_ACTIVE-4*(i/4+1)+i%4+1;
+    snprintf(id,sizeof id,"%064x",1000u+(unsigned)episode);
+    snprintf(title,sizeof title,"Synthetic episode %04d: Test broadcast%s",episode,episode%5 ? "" : LARGE_EP_SUFFIX);
+#else
     snprintf(id,sizeof id,"%064x",1001u+(unsigned)i);
     snprintf(title,sizeof title,"Synthetic episode %04d: Test broadcast",i+1);
+#endif
     const RFRecRow *row=&p->rec.rows[slot];
     v.wrong |= strcmp(id,row->id)!=0 || strcmp(title,row->title)!=0;
   }
@@ -44,10 +58,14 @@ static BenchViewport deep_playlist(const App *app)
       v.missing=1;
       continue;
     }
-    char id[32], item[32], title[64];
+    char id[32], item[32], title[192];
     snprintf(id,sizeof id,"yte_bench_%03d",i);
     snprintf(item,sizeof item,"ytv_bench_%03d",i);
+#ifdef RF_BENCH_LARGE
+    bench_large_title(title,sizeof title,i);
+#else
     snprintf(title,sizeof title,"Synthetic video %03d: Observatory camera",i);
+#endif
     const RFMediaVideo *row=&playlist->videos[slot];
     v.wrong |= strcmp(id,row->occurrence.id)!=0 || strcmp(item,row->label.item.id)!=0 ||
       row->ordinal!=(uint64_t)i || strcmp(title,row->label.title)!=0;

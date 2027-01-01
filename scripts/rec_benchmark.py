@@ -108,9 +108,9 @@ def action(name, phases, stall, kind, spec, frames, hz):
     return result
 
 
-TRACE_VARIANTS = {'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
+TRACE_VARIANTS = {'v11': 'large', 'v10': 'replay', 'v2': 'standard', 'v3': 'deep', 'v4': 'extras', 'v5': 'extras-player',
                   'v6': 'extras', 'v7': 'extras-player', 'v8': 'extras', 'v9': 'extras-player'}
-CURRENT_VERSIONS = {'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
+CURRENT_VERSIONS = {'large': 'v11', 'replay': 'v10', 'standard': 'v2', 'deep': 'v3', 'extras': 'v8', 'extras-player': 'v9'}
 EXTRAS_CHECKPOINTS = ('floor-all', 'floor-combined-detail', 'floor-run-detail', 'floor-job-detail',
                       'bunk-prev-month', 'bunk-next-month', 'bunk-select-month',
                       'news-all', 'news-unread', 'news-history')
@@ -130,7 +130,7 @@ COVERAGE_CHECKPOINTS = {
     'v8': EXTRAS_CHECKPOINTS + PHOTO_LEG,
     'v9': EXTRAS_CHECKPOINTS + PHOTO_LEG + EXPANDED_PLAYER,
 }
-COVERAGE_COUNTS = {'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
+COVERAGE_COUNTS = {'v11': 55, 'v10': 53, 'v2': 113, 'v3': 53, 'v4': 91, 'v5': 110, 'v6': 116, 'v7': 144, 'v8': 126, 'v9': 154}
 
 # Current acceptance contracts, not a list of every C action. Historical v2
 # also used shorter journeys, so never infer current coverage from its header.
@@ -152,6 +152,9 @@ CURRENT_JOURNEYS = {
 
 
 CURRENT_JOURNEYS['v10'] = CURRENT_JOURNEYS['v3']
+CURRENT_JOURNEYS['v11'] = (
+    (('up-next', 'slide'), ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag'), *CURRENT_JOURNEYS['v3'][0]),
+    CURRENT_JOURNEYS['v3'][1])
 
 
 def require_action_count(version, actions):
@@ -210,10 +213,12 @@ def summarize(log, expected_variant=None, *, expected_version=None):
         raise ValueError(f'expected {expected_version} benchmark, got {trace_version}')
     if expected_variant and variant != expected_variant:
         raise ValueError(f'expected {expected_variant} benchmark, got {variant}')
-    deep = variant in ('deep', 'replay')
+    deep = variant in ('deep', 'replay', 'large')
     if version:
         dimensions = ('goals', 'sessions', 'messages', 'playlists', 'videos')
         fixture = dict(zip(dimensions, map(int, version[1:]), strict=True))
+        if variant == 'large' and (int(size), fixture['playlists'], fixture['videos']) != (16384, 16, 512):
+            raise ValueError('incomplete large REC fixture')
         if variant == 'replay' and fixture['messages'] != 24933:
             raise ValueError('incomplete FLOOR replay')
         if min(fixture.values()) <= 0:
@@ -268,7 +273,7 @@ def report(path, data):
         print('fixture: ' + ' '.join(f'{key}={n}' for key, n in data['fixture'].items()))
     if data.get('variant') in ('extras', 'extras-player'):
         print(f"{data['variant']} {data['version']}: {len(data['actions'])} actions")
-    if data.get('variant') in ('deep', 'replay'):
+    if data.get('variant') in ('deep', 'replay', 'large'):
         print(f"deep scroll: {data['missing_content_frames']} presented frames with missing viewport content")
     print('action                       first   ready     end    gap p95/p99/max   >16.67/miss  all max  to-ready max  peak update/draw/present   SQL bakes  slide or travel')
     for a in data['actions']:

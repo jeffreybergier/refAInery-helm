@@ -282,6 +282,7 @@ static int migrate_floor(RFStore *store)
 {
   static const struct { const char *name,*drop,*create; } triggers[]={
     FLOOR_MODULE(entries) FLOOR_MODULE(entry_meta) FLOOR_MODULE(documents)
+    FLOOR_MODULE(chat_flags) FLOOR_MODULE(chat_heads)
     FLOOR_MODULE(threads) FLOOR_MODULE(thread_replies) FLOOR_MODULE(noc_targets)
     FLOOR_CHANGES(sessions,"","","") FLOOR_CHANGES(requests,"","","")
     FLOOR_CHANGES(floor_view,"","","")
@@ -296,7 +297,12 @@ static int migrate_floor(RFStore *store)
   };
   int rc=rf_store_begin(store);
   if (rc!=SQLITE_OK) return rc;
-  rc=exec(store,"CREATE TABLE IF NOT EXISTS mail_counts(a TEXT,f TEXT,unread INTEGER,PRIMARY KEY(a,f));"
+  rc=exec(store,"CREATE TABLE IF NOT EXISTS chat_heads(module INTEGER,thread TEXT,revision INTEGER,token TEXT,PRIMARY KEY(module,thread));"
+    "CREATE TABLE IF NOT EXISTS chat_flags(module INTEGER,thread TEXT,event TEXT,scope TEXT,reader TEXT,name TEXT,grouped INTEGER,"
+    "PRIMARY KEY(module,thread,event,scope,reader));"
+    "CREATE TRIGGER IF NOT EXISTS chat_forget AFTER DELETE ON threads WHEN old.module=1 BEGIN "
+    "DELETE FROM chat_heads WHERE module=1 AND thread=old.id;DELETE FROM chat_flags WHERE module=1 AND thread=old.id; END;"
+    "CREATE TABLE IF NOT EXISTS mail_counts(a TEXT,f TEXT,unread INTEGER,PRIMARY KEY(a,f));"
     "CREATE TABLE IF NOT EXISTS noc_targets(module INTEGER,id TEXT,provider TEXT,account TEXT,"
     "enabled INTEGER,PRIMARY KEY(module,id));"
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
@@ -1522,7 +1528,7 @@ static int save_receipt(RFStore *store, const char *thread, const char *event, i
     return SQLITE_RANGE;
   sqlite3_stmt *stmt = NULL;
   int rc = sqlite3_prepare_v2(store->db,
-    synced ? "UPDATE threads SET synced_event=?1 WHERE module=?2 AND id=?3 AND synced_event<>?1" :
+    synced ? "UPDATE threads SET synced_event=?1,receipt_event='' WHERE module=?2 AND id=?3 AND (synced_event<>?1 OR receipt_event=?1)" :
              "UPDATE threads SET receipt_event=?1 WHERE module=?2 AND id=?3 AND receipt_event<>?1",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, event);
@@ -1536,6 +1542,8 @@ int rf_store_mess_seen(RFStore *store, const char *thread, const char *event)
 
 int rf_store_mess_marker(RFStore *store, const char *thread, const char *event)
 { return save_receipt(store,thread,event,1); }
+
+#include "chat_flags.h"
 
 int rf_store_thread_meta(RFStore *store, RFModule module, const char *id,
                          const char *provider, const char *kind, int unread)

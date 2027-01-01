@@ -114,7 +114,8 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
     json = long_page ? "{\"conversations\":[{\"id\":\"deep\",\"title\":\"Deep\"}]}" :
       empty == 1 ? "{\"stale\":true,\"conversations\":[]}" :
       empty == 2 ? "{\"conversations\":[]}" : changed ? "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"historyRevision\":2}]}" :
-      "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001}]}";
+      "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"receiptRevision\":3,"
+      "\"receipts\":[{\"reader\":\"@ken:test\",\"event\":\"$one\",\"name\":\"Ken\",\"scope\":\"\"}]}]}";
   } else if (!strcmp(path, "/api/sync")) {
     json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"keepForever\":false,\"expiringSince\":1700000000000,\"deleteAt\":1700864000000,\"managed\":{\"depth\":1}}}]}\n\n";
   } else if (!strcmp(path, "/api/sync?cursor=b")) {
@@ -479,6 +480,7 @@ int main(void)
   rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_mess(&noc, &db) && rf_noc_floor(&noc, &db));
+  assert(count("SELECT count(*) FROM chat_flags WHERE thread='room' AND event='$one' AND name='Ken'")==1);
   assert(count("SELECT count(*) FROM sessions WHERE key='" KEY "' AND deadline=1700864000 AND keep=0")==1);
   fail = 1;
   assert(rf_noc_backfill(&noc, &db, 101, &change));

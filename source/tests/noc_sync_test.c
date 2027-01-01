@@ -114,6 +114,10 @@ int main(int argc, char **argv)
     CHECK(rf_store_entries_at(&store, RF_MESS, room, 0, entries, 3, &n) == SQLITE_OK && n == 3);
     /* Newest first: multi-part, denied media, then the original message. */
     CHECK(!strcmp(entries[0].id, "$helm-multi"));
+    RFChatFlag positions[3];
+    rf_chat_flags(&store,RF_MESS,room,"",entries,n,positions);
+    CHECK(positions[0].seen && !positions[0].count && !positions[1].seen && !positions[1].count);
+    CHECK(positions[2].count==1 && !strcmp(positions[2].names[0],"Ken"));
     CHECK(!entries[0].from_me && entries[2].from_me);
     CHECK(!strcmp(entries[1].id, "$helm-denied"));
     CHECK(!strcmp(entries[2].id, "$helm-test"));

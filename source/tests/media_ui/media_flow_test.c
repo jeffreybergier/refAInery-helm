@@ -1304,6 +1304,11 @@ int main(int argc,char **argv)
   assert(app->renderer);
   app->theme=&rf_after_hours;
   layout(app,app->window);
+  RFListView receipts={.offset={0,104},.bubble={130},.flags={24}};
+  assert(chat_bubble(&receipts,0,1,320,0).h==76);
+  RFChatFlag names={.seen=1,.grouped=1,.count=9,.names={"Alex","Ken","Yuki"}};
+  assert(chat_badges(&names,320,0)>0 && chat_badges(&names,320,0)<=RF_BADGES);
+  assert(chat_badges(&names,180,1)==0);
   RFMediaDisk *disk=NULL;
   RFMediaStore *projector=NULL;
   char dbpath[1024];

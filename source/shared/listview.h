@@ -30,7 +30,7 @@ typedef struct {
   /* Measured prefix sums for a bounded window. Outside this
    * interval use the model estimate; snapshots copy the geometry by value. */
   long first;
-  int measured, offset[73], bubble[72], day[72], date[72], name[72];
+  int measured, offset[73], bubble[72], flags[72], day[72], date[72], name[72];
 } RFListView;
 
 int rf_list_y(const RFListView *view, long row, int estimate);

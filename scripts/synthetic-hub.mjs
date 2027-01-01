@@ -290,7 +290,9 @@ const hub = {
       return result ? {result} : {status:404};
     }
     if (method === 'mess.conversations') return { result: { conversations: [
-      { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true },
+      { id: room, title: 'Fixture MESS', provider: 'matrix', account: 'fixture', sendText: true,
+        ...(!browser && {readEvent:multiEvent, receiptRevision:1,
+          receipts:[{reader:'@ken:fixture.test',name:'Ken',event:'$helm-test',scope:'main'}]}) },
       // --- service-filter fixture: conversations spanning LINE and iMessage ---
       { id: lineRoom, title: 'Fixture LINE', provider: 'line', account: 'fixture',
         sendText: true, sendArtwork: true, timestamp: 800, ...(autoScope && { packScope: autoScope }) },

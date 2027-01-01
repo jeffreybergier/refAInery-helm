@@ -150,6 +150,22 @@ static void check_mess_load(void)
   prepare_rows(app);
   CHECK(p->win_first==0 && !strcmp(rf_md_copy(&p->documents[0],0),"Editednote"));
 
+  /* One shared divider; a reader moving must not move my marker or lose the tail. */
+  mess_sql(&writer,"UPDATE threads SET synced_event='m128' WHERE id='room';"
+    "INSERT INTO chat_flags VALUES(1,'room','m128','main','@ken','Ken',1),"
+    "(1,'room','m128','main','@alex','Alex',1);");
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  CHECK(p->flags[0].seen && p->flags[0].count==2 && p->lv.flags[p->count-1-p->lv.first]==24);
+  activate_control(app,ELEM_FLAGS);
+  CHECK(p->reader.text && strstr(p->reader.text,"Ken") && strstr(p->reader.text,"Alex"));
+  reader_close(&p->reader);
+  mess_sql(&writer,"UPDATE chat_flags SET event='m127' WHERE reader='@ken';");
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  CHECK(p->flags[0].seen && p->flags[0].count==1 && !p->flags[1].seen && p->flags[1].count==1);
+  CHECK(p->lv.pos==rf_list_max(&p->lv,&model,area_height(app)));
+
   /* An edit to an overlapping row invalidates reuse even before the
    * normal poll refresh. Keep its id/time but replace body and reactions. */
   overlap_slot=p->win_n-5;

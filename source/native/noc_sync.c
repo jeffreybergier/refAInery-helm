@@ -286,6 +286,8 @@ static int floor_retire(RFStore *db)
 {
   return sql(db,
     "DELETE FROM floor_gone WHERE id IN (SELECT key FROM sessions);"
+    "DELETE FROM chat_heads WHERE module=2 AND thread IN (SELECT id FROM floor_gone);"
+    "DELETE FROM chat_flags WHERE module=2 AND thread IN (SELECT id FROM floor_gone);"
     "DELETE FROM noc_statistics WHERE session IN (SELECT id FROM floor_gone);"
     "DELETE FROM floor_view WHERE id IN (SELECT id FROM floor_gone);"
     "DELETE FROM floor_live WHERE NOT EXISTS(SELECT 1 FROM requests WHERE id=floor_live.id);"
@@ -343,6 +345,8 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
     ok = rf_store_thread(db, RF_FLOOR, key, epoch(number(session, "modified")), title) == SQLITE_OK &&
       rf_store_session(db, &full) == SQLITE_OK && save_retention(db,key,session) && floor_run(db,key,session) &&
       schedule_history(db, RF_FLOOR, key, number(session, "modified"));
+    /* Confirmation and read changes can advance a feed revision without an append. */
+    if (ok && !snapshot) ok=by_id(db,"UPDATE noc_history_jobs SET dirty=(page!=''),due=0 WHERE module=2 AND id=?1",key);
   }
   if (!snapshot) cJSON_ArrayForEach(row, removed) {
     const char *key = cJSON_GetStringValue(row);
@@ -503,6 +507,7 @@ static int stage_pack_scope(RFStore *db, const char *room, const cJSON *row)
 }
 
 // @relation(RF-SW-HELM-008, scope=line, role=Implementation)
+#include "chat_receipts.h"
 static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failure)
 {
   char cursor[3 * RF_ID_SIZE] = "";
@@ -526,7 +531,7 @@ static int mess_pages(const RFNoc *noc, RFStore *db, RoomSet *rooms, int *failur
         if (!id || !*id || strlen(id) >= RF_ID_SIZE || !remember(rooms,id,cJSON_IsTrue(get(row,"sendImage"))) ||
             !utf8_copy(title, sizeof title, str(row, "title")) ||
             rf_store_thread(db, RF_MESS, id, epoch(number(row, "timestamp")), title) != SQLITE_OK ||
-            (str(row,"readEvent") && rf_store_mess_marker(db,id,str(row,"readEvent")) != SQLITE_OK) ||
+            (authoritative && !mess_receipts(db,id,row)) ||
             !schedule_history(db, RF_MESS, id, number(row, "historyRevision") ?
                               number(row, "historyRevision") : number(row, "timestamp")) ||
             !save_target(db, RF_MESS, id, str(row, "provider"), str(row, "account"),
@@ -984,7 +989,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
   int ok = (module!=RF_FLOOR || floor_present(db,thread)) &&
     (!replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread));
-  if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view);
+  if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view) && floor_receipts(db,thread,document);
   const cJSON *item;
   int64_t last_line = 0;
   const int64_t now = time(NULL);

@@ -111,6 +111,17 @@ typedef struct {
   char parts[RF_TEXT_SIZE];
   char reply_to[RF_ID_SIZE];
 } RFEntry;
+
+#define RF_BADGES 3
+typedef struct {
+  int seen, count, grouped;
+  unsigned colors[RF_BADGES];
+  char names[RF_BADGES][RF_TITLE_SIZE];
+} RFChatFlag;
+void rf_chat_flags(RFStore *,RFModule,const char *,const char *,const RFEntry *,size_t,RFChatFlag *);
+/* Caller frees the full, plain-text reader list with sqlite3_free. */
+char *rf_chat_readers(RFStore *,RFModule,const char *,const char *,const RFEntry *);
+int rf_chat_read_token(RFStore *,const char *,char token[44]);
 /* Compact FLOOR pages: visit contiguous authorized slots for the selected
  * rows. Text is borrowed; a rejected piece stops only its own card. */
 #define RF_FLOOR_PREVIEW_BYTES 8192

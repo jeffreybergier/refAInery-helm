@@ -960,6 +960,21 @@ int main(void)
   RFStore store;
   OK(rf_store_open(&store, path));
   test_windows(&store);
+  {
+    RFEntry e={.id="$item"}; RFChatFlag flag;
+    OK(rf_store_thread(&store,RF_MESS,"!receipts",0,"Example"));
+    OK(rf_store_mess_seen(&store,"!receipts","$item"));
+    OK(sqlite3_exec(store.db,"INSERT INTO chat_flags VALUES(1,'!receipts','$item','main','@a','Alex',1),"
+      "(1,'!receipts','$item','main','@b','Alex',1),(1,'!receipts','$item','$root','@c','Ken',1)",NULL,NULL,NULL));
+    rf_chat_flags(&store,RF_MESS,"!receipts","",&e,1,&flag);
+    assert(flag.seen && flag.count==2 && strcmp(flag.names[0],flag.names[1]));
+    rf_chat_flags(&store,RF_MESS,"!receipts","$root",&e,1,&flag);
+    assert(flag.count==1 && !strcmp(flag.names[0],"Ken"));
+    e.redacted=1;
+    rf_chat_flags(&store,RF_MESS,"!receipts","",&e,1,&flag);
+    assert(!flag.seen && !flag.count);
+    OK(sqlite3_exec(store.db,"DELETE FROM threads WHERE id='!receipts'",NULL,NULL,NULL));
+  }
   test_sessions(&store);
   test_rich_meta(&store);
   test_reply_lookup(&store);

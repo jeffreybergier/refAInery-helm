@@ -140,6 +140,7 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
             next:start+30<messages.length ? String(start+30) : null}};
         }
         const response = await base.callModule(role, method, input);
+        if (method === 'mess.history' && input.id === lineRoom) record({kind:'line-history'});
         if (method === 'mess.history' && input.id === lineRoom && incoming)
           response.result.messages.unshift(messageDocument(incoming));
         if (method === 'mess.history' && input.id === room && echo) {
@@ -156,6 +157,10 @@ export async function services({bunk, floor, markdown, chatDocument, documentPro
           const line = conversations.find(r => r.id === lineRoom);
           line.title = 'Fixture LINE (LINE)';
           line.unread = true;
+          if (fixture.state.readers) {
+            fixture.state.readerPoll=(fixture.state.readerPoll ?? 0)+1;
+            Object.assign(line, fixture.state.readers);
+          }
           if (incoming) line.historyRevision = 912;
           conversations.push(...[ [archive,'Archive',history.length], [photos,'Photos',1] ].map(([id,title,revision]) =>
             ({id,title,provider:'matrix',account:'fixture',timestamp:500+revision,historyRevision:revision,sendText:false})));

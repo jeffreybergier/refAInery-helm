@@ -163,6 +163,15 @@ On first launch enter your HTTPS NOC origin (for example `https://noc.example.co
 
 Tap the sync icon → **Account** to replace the token or sign out. Sign out before changing servers. Signing out deletes the Keychain item, not local caches or pending sends. A different token selects a separate cache; settle pending work before rotating. The normal IPA does not read or remove old `noc.profile` files. Discard legacy test containers and revoke their tokens.
 
+## Reading positions in chat
+
+**Seen** on the left marks your confirmed position. Opening a chat never moves
+it. A MESS **Read** flag on the right marks the other person's reported
+position. In groups, tap a divider with names or `+N` to see all readers at
+that message. A missing flag does not mean unread. Older FLOOR marks may lack
+an exact position. **In context** applies only to the indicated steering or
+wrap-up instruction and confirms preparation for a model request, not a reply.
+
 ## File-based fixtures on the disposable VM
 
 Only use `podman compose run --rm -e HELM_FILE_FIXTURE=1 ios-preview` for the following legacy test flow. This replaces the normal IPA with a fixture build that bypasses Keychain but includes the same media

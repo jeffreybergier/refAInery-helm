@@ -205,6 +205,8 @@ typedef struct {
   unsigned copy_token;
   int open_body;
   char reactions[WIN_ROWS][RF_REACTION_LABEL];
+  RFChatFlag flags[WIN_ROWS];
+  char read_token[44];
   int chat_width;
   RFStoreVersion chat_version;
   RFReading reading;
@@ -1199,7 +1201,7 @@ typedef enum {
   ELEM_PLAYER_RATE_OPTION = 1700,
   ELEM_F_CONFIG=1800,ELEM_F_DETAILS,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
   ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
-  ELEM_F_TAB=1820,ELEM_F_ROW=1840,
+  ELEM_F_TAB=1820,ELEM_F_ROW=1840,ELEM_FLAGS=1920,
   ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
   ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
 } Elem;
@@ -1435,6 +1437,14 @@ refill:
     p->win_older=older;
     p->chat_version=version;
     if (chat) {
+      if (p->pressed>=ELEM_FLAGS && p->pressed<ELEM_FLAGS+WIN_ROWS) p->pressed=ELEM_NONE;
+      rf_chat_flags(&app->store,p->module,p->thread,p->view_root,p->win_entries,got,p->flags);
+      if (floor) {
+        char token[44];
+        if (!rf_chat_read_token(&app->store,p->thread,token)) token[0]=0;
+        if (p->pressed==ELEM_TOOL0 && strcmp(p->read_token,token)) p->pressed=ELEM_NONE;
+        strcpy(p->read_token,token);
+      }
       if (mess && !p->view_root[0])
         rf_store_mess_reactions(&app->store,p->thread,p->win_entries,got,p->reactions);
       else memset(p->reactions,0,got*sizeof *p->reactions);
@@ -1681,7 +1691,11 @@ static void tool_action(App *app, int tool)
       break;
     // @relation(RF-SW-HELM-025, scope=range_end)
     case 0:
-      (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/read", app->pane->thread);
+      if (!*p->read_token || current.tip || !rf_store_same_version(p->chat_version,rf_store_floor_version(&app->store))) {
+        p->notice="Refresh the latest transcript before marking seen";
+        return;
+      }
+      (void)snprintf(path, sizeof path, "/api/pi-sessions/%s/read?at=%s", p->thread,p->read_token);
       kind = "read";
       break;
     case 1:
@@ -1969,6 +1983,13 @@ static int hit(App *app, int x, int y)
         (p->bunk.kind!=LINK_CONTACT || x<app->width-78 || i<0 || i>=p->bunk.length ||
          !p->bunk.lines[i].label)) return ELEM_NONE;
     if (i>=0 && row_source(app).kind==RF_ROWS_ENTRIES) {
+      long slot=p->count-1-i-p->win_first, index=i-p->lv.first;
+      if (slot>=0 && slot<p->win_n && index>=0 && index<p->lv.measured && p->lv.flags[index]) {
+        int end=list_top(app)+rf_list_y(visible,i,CHAT_ESTIMATE)-(int)visible->pos+
+          p->lv.offset[index+1]-p->lv.offset[index];
+        if (y>=end-p->lv.flags[index]) return y<end && p->flags[slot].grouped && p->flags[slot].count ?
+          ELEM_FLAGS+(int)slot : ELEM_NONE;
+      }
       if ((p->module==RF_MESS || i>=p->count) && !chat_bubble_hit(app,visible,i,x,y)) return ELEM_NONE;
       /* A transient gap beside an agent card is not part of its hit target. */
       if (p->motion.gap || p->motion.closing) {
@@ -2910,6 +2931,14 @@ static void activate_control(App *app, int id)
     return;
   }
   Pane *detail = app->pane;
+  if (id>=ELEM_FLAGS && id<ELEM_FLAGS+WIN_ROWS && detail->screen==DETAIL && !pane_layer(detail)) {
+    int slot=id-ELEM_FLAGS;
+    if (slot>=detail->win_n || !detail->flags[slot].grouped) return;
+    reader->text=rf_chat_readers(&app->store,detail->module,detail->thread,detail->view_root,detail->win_entries+slot);
+    if (reader->text) suspend_editor(app);
+    app->dirty=1;
+    return;
+  }
   if (floor_controls(app) && !pane_layer(detail) && id==ELEM_FOLD) {
     floor_fold(app,!detail->folded);
     return;
@@ -3427,7 +3456,7 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       app->pane->hover = mouse ? id : ELEM_NONE;
       app->dirty = 1;
 #ifdef __IPHONEOS__
-      if (!pane_layer(app->pane) && app->pane->writing && has_composer(app->pane) &&
+      if (!(id>=ELEM_FLAGS && id<ELEM_FLAGS+WIN_ROWS) && !pane_layer(app->pane) && app->pane->writing && has_composer(app->pane) &&
           y >= list_top(app) && y < composer_box(app).y && id != ELEM_PICKER && id != ELEM_MESS_READ) {
         stop_text(app);
         return;

@@ -371,7 +371,8 @@ static void chat_measure(App *app, int area, int kept)
     int h = CHAT_MIN_HEIGHT + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
     if (doc) h=CHAT_MIN_HEIGHT+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
     if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
-    v->offset[i+1] = v->offset[i] + h;
+    v->flags[i]=e && (p->flags[k].seen || p->flags[k].count) ? 24 : 0;
+    v->offset[i+1] = v->offset[i] + h + v->flags[i];
   }
   rf_markdown_clear(&tapped);
   double prior = v->pos;
@@ -396,13 +397,63 @@ static void chat_measure(App *app, int area, int kept)
 static SDL_Rect chat_bubble(const RFListView *v,int i,int mine,int width,int y)
 {
   int w=v->bubble[i],date=v->date[i] ? 25 : 0;
-  return (SDL_Rect){mine ? width-14-w : 14,y+date,w,v->offset[i+1]-v->offset[i]-4-date};
+  return (SDL_Rect){mine ? width-14-w : 14,y+date,w,v->offset[i+1]-v->offset[i]-4-date-v->flags[i]};
 }
 
 static SDL_Color chat_mix(SDL_Color a,SDL_Color b,double t)
 {
   return (SDL_Color){(Uint8)round(a.r+(b.r-a.r)*t),(Uint8)round(a.g+(b.g-a.g)*t),
                      (Uint8)round(a.b+(b.b-a.b)*t),255};
+}
+
+/* Leave room for the personal marker, the context label and an overflow badge.
+ * Badges that cannot fit in full remain available in the reader list. */
+static int chat_badges(const RFChatFlag *f,int width,int floor)
+{
+  int left=width-28-(f->seen ? (floor ? 98 : 56) : 0)-(floor ? 84 : 0);
+  int n=0;
+  for (;n<f->count && n<RF_BADGES;n++) {
+    int w=rf_text_measure(f->names[n],12,1)+18;
+    if (w+(n+1<f->count ? 52 : 0)>left) break;
+    left-=w;
+  }
+  return n;
+}
+
+static void chat_flag(App *a,const char *name,int x,int y,int w,SDL_Color color,const RFTheme *t)
+{
+  rf_round_fill(&a->ui,(SDL_Rect){x,y,w,19},chat_mix(t->plate,color,.16),7,0);
+  rf_text_draw(&a->ui,name,x+6,y+2,w-12,12,1,1,color);
+}
+
+static void chat_divider(App *a,const RFEntry *e,const RFChatFlag *f,int floor,int x,int y,int width,const RFTheme *t)
+{
+  rf_fill(a->renderer,(SDL_Rect){x+10,y+9,width-20,1},t->edge);
+  if (f->seen) {
+    char seen[40]="Seen";
+    if (floor && group_view(a->pane)) snprintf(seen,sizeof seen,"Seen · %.6s",*e->origin ? e->origin : a->pane->thread);
+    chat_flag(a,seen,x+14,y,floor ? 94 : 48,t->dim,t);
+  }
+  if (!f->count) return;
+  int right=x+width-14;
+  if (floor || !f->grouped) {
+    int w=floor ? 80 : 48;
+    chat_flag(a,floor ? "In context" : "Read",right-w,y,w,t->signal,t);
+    right-=w+4;
+    if (!f->grouped) return;
+  }
+  int n=chat_badges(f,width,floor);
+  if (n<f->count) {
+    char more[16]; snprintf(more,sizeof more,"+%d",f->count-n);
+    chat_flag(a,more,right-48,y,48,t->signal,t);
+    right-=52;
+  }
+  for (int j=n-1;j>=0;j--) {
+    int w=rf_text_measure(f->names[j],12,1)+14;
+    SDL_Color color=chat_mix(t->signal,t->brass,(f->colors[j]%7)/6.0);
+    chat_flag(a,f->names[j],right-w,y,w,color,t);
+    right-=w+4;
+  }
 }
 
 static ChatDelivery chat_style(const Pane *p,const RFSend *s,const RFEntry *e)
@@ -459,6 +510,7 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   Pane *p=app->pane;
   ChatDelivery d=chat_style(rc->outgoing ? NULL : p,send,e);
   int x=dx+bubble.x-(int)round(d.left*CHAT_GUTTER),w=bubble.w,bottom=bubble.y+bubble.h;
+  if (v->flags[i] && e && !rc->outgoing) chat_divider(app,e,p->flags+k,floor,dx,bottom+3,width,theme);
   struct tm tm = chat_time(e ? (floor ? e->occurred_ms : e->key.time) : send->created);
   char label[128] = "";
   if (v->date[i]) {

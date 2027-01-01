@@ -45,8 +45,14 @@ int main(void)
   RFNoc n={0};
   assert(rf_store_open(&db,":memory:")==SQLITE_OK && rf_noc_outbox_init(&db));
   sql("INSERT INTO sessions(key,title,modified) VALUES('" KEY "','Pi',1)");
-  detail="{\"entries\":[],\"cursor\":\"a\",\"followup\":\"idle\"}";
+  detail="{\"entries\":[],\"cursor\":\"a\",\"followup\":\"idle\",\"seenLine\":7,\"seenKind\":\"steering\","
+    "\"readToken\":\"0123456789012345678901234567890123456789012\",\"confirmations\":[{\"line\":7,\"requestId\":\"request-test\","
+    "\"operationId\":\"op1\",\"targets\":[{\"id\":\"agent-1\",\"title\":\"Developer\"}]}]}";
   assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
+  RFEntry e={.id="7:000000",.card="steering",.key.time=7}; RFChatFlag f;
+  rf_chat_flags(&db,RF_FLOOR,KEY,"",&e,1,&f);
+  assert(f.seen && f.count==1 && !strcmp(f.names[0],"Developer"));
+  char token[44]; assert(rf_chat_read_token(&db,KEY,token));
   assert(rf_noc_can_queue(&db,RF_FLOOR,KEY));
   /* An explicit rejection can be retried; a lost prompt ACK never can. */
   assert(rf_noc_queue_floor_action(&db,RF_NOC_PROMPT,KEY,NULL,NULL,"test prompt"));

@@ -382,6 +382,26 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
   });
 });
 
+test('receipt-only refresh combines Seen and Read, then groups peers without a write', {timeout:45000}, async () => {
+  await withBrowser(async ({driver:d,fixture:f}) => {
+    const event='$helm-svc', peer=name=>({reader:`@${name}:test`,name,event,scope:''});
+    // Establish the history revision before opening the room. The first selected
+    // head and the initial backfill are independent of receipt-only updates.
+    f.state.readers={readEvent:event,historyRevision:800,receiptRevision:1,receipts:[peer('Ken')]};
+    await d.open('Fixture LINE');
+    const markers=await d.wait(s=>s.labels.some(l=>l.text==='Seen') && s.labels.some(l=>l.text==='Read'),'shared divider');
+    assert.equal(markers.labels.find(l=>l.text==='Seen').y,markers.labels.find(l=>l.text==='Read').y);
+    const histories=()=>f.events.filter(e=>e.kind==='line-history').length;
+    const poll=f.state.readerPoll;
+    await d.wait(()=>f.state.readerPoll>poll,'initial selected-room history has settled');
+    const downloaded=histories();
+    f.state.readers={readEvent:event,historyRevision:800,receiptRevision:2,receiptGroup:true,receipts:['Ken','Alice','Yuki','Alex','Ben'].map(peer)};
+    await d.wait(s=>s.labels.some(l=>/^\+\d+$/.test(l.text)) && s.labels.some(l=>l.text==='Alice'),'group badges and overflow');
+    assert.equal(f.events.filter(e=>e.kind==='mess.read').length,0);
+    assert.equal(histories(),downloaded,'a receipt update does not download unchanged chat history');
+  });
+});
+
 test('only Read acknowledges the selected room, and failed receipts remain actionable', {timeout:45000}, async () => {
   await withBrowser(async ({driver:d,fixture:f}) => {
     const receipts = () => f.events.filter(e => e.kind === 'mess.read');
@@ -394,7 +414,8 @@ test('only Read acknowledges the selected room, and failed receipts remain actio
     await d.wait(s => button(s)?.disabled === false, 'opening again leaves unread');
     assert.equal(receipts().length,0);
     await d.click('Read');
-    await d.wait(s => button(s)?.disabled && receipts().length === 1,'receipt submitted');
+    await d.wait(s => button(s)?.disabled && receipts().length === 1 && s.labels.some(l=>l.text==='Seen'),
+      'receipt confirmed and Seen displayed before leaving the chat');
     await d.click('< Back');
     await d.click('Fixture LINE');
     await d.wait(s => button(s)?.disabled,'acknowledged room stays read');

@@ -163,6 +163,28 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
 });
 // @relation(RF-SYST-HELM-009, scope=range_end)
 
+test('FLOOR shows a confirmed steering marker and Seen on the same card', {timeout:45000}, async()=>{
+  const sample=floorSample();
+  const floor=(method,input)=>{
+    const reply=sample(method,input);
+    if (method==='floor.sessionOperation' && input.op==='detail' && reply.result) {
+      const doc=reply.result;
+      for (const card of doc.entries) if (card.line===101)
+        Object.assign(card,{kind:'steering',actor:'user',partKey:'steering:0',title:'Operator steering'});
+      Object.assign(doc,{seenLine:101,seenKind:'steering',confirmations:[{line:101,requestId:'request-demo-0',
+        operationId:'example',targets:[{id:'agent-001',title:'Engineer'}]}]});
+    }
+    return reply;
+  };
+  await withBrowser(async ({driver:d,fixture:f})=>{
+    await d.resize(320,640);
+    await d.click('FLOOR'); await d.click(/^Restore offline/);
+    const receipt=await d.label('In context');
+    assert.ok(receipt.labels.some(l=>l.text.startsWith('Seen') && l.y===receipt.labels.find(r=>r.text==='In context').y));
+    assert.equal(f.events.filter(e=>e.op==='read').length,0);
+  },{floor});
+});
+
 test('running root can steer but cannot reply; a historical tip is read-only', {timeout:60000}, async()=>{
   const sample=floorSample();
   const floor=(method,input)=>{

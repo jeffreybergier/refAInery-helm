@@ -426,6 +426,20 @@ static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistor
   return backlog;
 }
 
+/* Only catalogs with the new receipt contract can certify that a marker
+ * change left the selected room's history unchanged. Older peers still poll. */
+static sqlite3_int64 room_stamp(RFStore *db,const char *id)
+{
+  sqlite3_stmt *s=NULL;
+  sqlite3_int64 stamp=0;
+  if (sqlite3_prepare_v2(db->db,"SELECT j.stamp FROM noc_history_jobs j JOIN chat_heads h "
+      "ON h.module=j.module AND h.thread=j.id WHERE j.module=1 AND j.id=?1 AND h.revision>0",
+      -1,&s,NULL)==SQLITE_OK && sqlite3_bind_text(s,1,id,-1,SQLITE_STATIC)==SQLITE_OK &&
+      sqlite3_step(s)==SQLITE_ROW) stamp=sqlite3_column_int64(s,0);
+  sqlite3_finalize(s);
+  return stamp;
+}
+
 static int work(void *opaque)
 {
   RFNocWorker *w = opaque;
@@ -461,6 +475,7 @@ static int work(void *opaque)
   RFNoc noc = { w->profile.origin, w->profile.pat, w->profile.ca, rf_noc_reads_create() };
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
+  sqlite3_int64 loaded_stamp=0;
   char previous[RF_ID_SIZE] = "";
   int backlog = 0, assets = 0;
   unsigned turns = 0;
@@ -506,7 +521,10 @@ static int work(void *opaque)
     if (!SDL_AtomicGet(&w->stop) && (module==RF_FLOOR || module==RF_MESS) && *selected &&
         (poll || module != previous_module || strcmp(selected, previous))) {
       int job=module==RF_FLOOR && !strncmp(selected,"request-",8);
-      int result = job ? RF_CURRENT : rf_noc_poll(&noc,&db,module,selected);
+      sqlite3_int64 stamp=module==RF_MESS ? room_stamp(&db,selected) : 0;
+      int unchanged=!manual && stamp>0 && stamp==loaded_stamp && module==previous_module && !strcmp(selected,previous);
+      int result = job || unchanged ? RF_CURRENT : rf_noc_poll(&noc,&db,module,selected);
+      loaded_stamp=result==RF_CURRENT ? stamp : 0;
       if (module==RF_FLOOR && !SDL_AtomicGet(&w->stop)) {
         if (!job && result==RF_CURRENT) (void)rf_noc_schedule_group(&db,selected);
         int live=rf_floor_live(&noc,&db,selected);

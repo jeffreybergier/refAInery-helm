@@ -1526,6 +1526,9 @@ static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw);
 #include "roster.h"
 #include "mail_view.h"
 #ifdef RF_HELM_MEDIA
+#ifdef RF_BENCH_ARTWORK
+#include "../tests/bench_artwork.h"
+#endif
 #include "media_view.h"
 #endif
 #ifdef __EMSCRIPTEN__
@@ -5242,6 +5245,9 @@ start_session: ;
     if (woke && !input(app, window, &event)) break;
   }
 cleanup:
+#ifdef RF_BENCH_ARTWORK
+  bench_art_close();
+#endif
 #ifdef RF_IOS_BACKGROUND
   rf_ios_background_stop();
 #endif

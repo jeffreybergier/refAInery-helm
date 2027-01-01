@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import compare_kuromame as cmp
-from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PHOTO_STEPS, PLAYER, supplemental_trace
+from test_rec_benchmark import COVERAGE, EXPANDED_PLAYER, PHOTO_STEPS, PLAYER, current_journey, supplemental_trace
 
 TARGET = '''reuse=no host checkout at run time:
 0123456789abcdef0123456789abcdef01234567
@@ -80,6 +80,16 @@ class TestCompareKuromame(unittest.TestCase):
         raw = out.getvalue()
         rows = csv.DictReader(io.StringIO(raw), delimiter='\t')
         return {(r['scope'], r['name']): r for r in rows}, raw, err.getvalue()
+
+    def test_artwork_comparison_is_opt_in_and_directional(self):
+        a = self.dir_with('a', current_journey('large'), target=TARGET.replace('ios-bench/', 'ios-bench-large/'))
+        b = self.dir_with('b', current_journey('artwork'), target=TARGET.replace('ios-bench/', 'ios-bench-artwork/'))
+        with self.assertRaisesRegex(ValueError, 'version'):
+            cmp.compare_dirs(a, b)
+        self.assertTrue(cmp.compare_dirs(a, b, artwork=True)[0])
+        for left, right in ((b, a), (a, a), (b, b)):
+            with self.assertRaisesRegex(ValueError, 'artwork'):
+                cmp.compare_dirs(left, right, artwork=True)
 
     def test_adjacent_taps_never_drop_post_ready_gap(self):
         a = self.dir_with('a', trace())

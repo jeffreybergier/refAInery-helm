@@ -109,8 +109,17 @@ static void video_draw(App *app,RFMediaPane *v,int row,SDL_Rect b,RFState state)
     double scale=fmin((double)thumb.w/w,(double)thumb.h/h);
     int tw=(int)(w*scale),th=(int)(h*scale);
     SDL_Rect dst={thumb.x+(thumb.w-tw)/2,mid-th/2,tw,th};
+#ifdef RF_BENCH_ARTWORK
+    bench_art_draw(ART_PLAYLIST,SDL_RenderCopy(app->renderer,image,NULL,&dst)==0);
+#else
     SDL_RenderCopy(app->renderer,image,NULL,&dst);
-  } else rf_icon(ui,RF_ICON_PLAY,thumb.x+thumb.w/2,mid,t->dim);
+#endif
+  } else {
+#ifdef RF_BENCH_ARTWORK
+    bench_art_draw(ART_PLAYLIST,0);
+#endif
+    rf_icon(ui,RF_ICON_PLAY,thumb.x+thumb.w/2,mid,t->dim);
+  }
   int left=thumb.x+thumb.w+10, width=right-20-left;
   rf_fill(app->renderer,(SDL_Rect){left,b.y,b.x+b.w-left,1},t->edge);
   if (width>0) {

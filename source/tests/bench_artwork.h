@@ -1,0 +1,196 @@
+/* Offline v13 only. Model the two foreground cache paths, not a sync worker.
+ * The render thread owns textures; only the decoder touches its connection. */
+#if !defined(RF_REC_BENCHMARK) || !defined(RF_BENCH_LARGE) || defined(RF_IOS_ACCOUNT)
+#error Artwork fixtures require the isolated large benchmark
+#endif
+#include "media_lane.h"
+
+enum { ART_QUEUE, ART_ALL, ART_CATALOG, ART_PLAYLIST };
+typedef struct {
+  RFAsset asset;
+  unsigned char *rgba;
+  int width,height;
+} BenchImage;
+static struct {
+  RFStore reader;
+  SDL_Thread *thread;
+  SDL_mutex *lock;
+  SDL_cond *wake;
+  int stop;
+  Uint32 wake_event;
+  /* [0,ready) holds results. Keep the in-flight key in the queue for
+   * deduplication. Limit decoded handoff to four images, even on fast hosts. */
+  BenchImage jobs[32];
+  int count,ready;
+  unsigned podcast,youtube,errors,draws[4],attempts[4];
+} bench_art;
+
+static void bench_art_draw(int surface,int loaded)
+{
+  bench_art.attempts[surface]++;
+  if (loaded) bench_art.draws[surface]++;
+}
+
+static int bench_art_submit(const char *room,const char *event)
+{
+  if (!bench_art.thread || strlen(event)>=sizeof bench_art.jobs[0].asset.event ||
+      strlen(room)>=sizeof bench_art.jobs[0].asset.room) return 0;
+  SDL_LockMutex(bench_art.lock);
+  int i=0;
+  for (;i<bench_art.count;i++) {
+    RFAsset *key=&bench_art.jobs[i].asset;
+    if (!strcmp(key->room,room) && !strcmp(key->event,event)) break;
+  }
+  /* Video uses four admission slots in the native worker; the podcast
+   * queue has 32. A full queue is retried by the next visible-row pass. */
+  int ok=i<(int)SDL_arraysize(bench_art.jobs) && (*room || i<4);
+  if (ok && i==bench_art.count) {
+    BenchImage *image=&bench_art.jobs[bench_art.count++];
+    *image=(BenchImage){.asset.part=*room ? -1 : RF_ART_PART};
+    strcpy(image->asset.room,room);
+    strcpy(image->asset.event,event);
+    SDL_CondSignal(bench_art.wake);
+  }
+  SDL_UnlockMutex(bench_art.lock);
+  return ok;
+}
+
+static int bench_art_decode(void *unused)
+{
+  (void)unused;
+  SDL_LockMutex(bench_art.lock);
+  for (;;) {
+    while (!bench_art.stop && (bench_art.ready==bench_art.count || bench_art.ready==4))
+      SDL_CondWait(bench_art.wake,bench_art.lock);
+    if (bench_art.stop) break;
+    BenchImage image=bench_art.jobs[bench_art.ready];
+    SDL_UnlockMutex(bench_art.lock);
+    size_t size=0;
+    char *bytes=rf_asset_read(&bench_art.reader,&image.asset,time(NULL),&size);
+    if (bytes && rf_media_decode((unsigned char *)bytes,size,512u*512u,&image.rgba,&image.width,&image.height)
+        && image.asset.part==RF_ART_PART) rf_media_thumbnail(image.rgba,&image.width,&image.height);
+    free(bytes);
+    SDL_LockMutex(bench_art.lock);
+    bench_art.jobs[bench_art.ready++]=image;
+    SDL_UnlockMutex(bench_art.lock);
+    SDL_Event event={.type=bench_art.wake_event};
+    SDL_PushEvent(&event);
+    SDL_LockMutex(bench_art.lock);
+  }
+  SDL_UnlockMutex(bench_art.lock);
+  return 0;
+}
+
+static int bench_art_take(BenchImage *image)
+{
+  SDL_LockMutex(bench_art.lock);
+  int ok=bench_art.ready>0;
+  if (ok) {
+    *image=bench_art.jobs[0];
+    --bench_art.ready;
+    memmove(bench_art.jobs,bench_art.jobs+1,(size_t)--bench_art.count*sizeof *image);
+    SDL_CondSignal(bench_art.wake);
+  }
+  SDL_UnlockMutex(bench_art.lock);
+  return ok;
+}
+
+/* Use the same cache insertion functions as the networked UI. A successful
+ * take with no video result means the podcast texture was handled here. */
+static RFMediaResult bench_art_receive(App *app,RFMediaKey *key,unsigned char **pixels,int *w,int *h)
+{
+  BenchImage image;
+  if (!bench_art_take(&image)) return RF_MEDIA_EMPTY;
+  if (image.asset.part==-1) {
+    char cache_key[MEDIA_KEY_SIZE];
+    if (!image.rgba || rf_media_key_of(cache_key,sizeof cache_key,image.asset.room,image.asset.event,-1)) {
+      free(image.rgba);
+      bench_art.errors++;
+    } else if (media_cache_put(app,cache_key,image.rgba,image.width,image.height)<0) bench_art.errors++;
+    else bench_art.podcast++;
+    return RF_MEDIA_OK;
+  }
+  rf_media_wire_set_key(key,image.asset.event);
+  *pixels=image.rgba; *w=image.width; *h=image.height;
+  if (!image.rgba) bench_art.errors++;
+  return RF_MEDIA_OK;
+}
+
+static void bench_art_close(void)
+{
+  if (bench_art.thread) {
+    SDL_LockMutex(bench_art.lock);
+    bench_art.stop=1;
+    SDL_CondSignal(bench_art.wake);
+    SDL_UnlockMutex(bench_art.lock);
+    SDL_WaitThread(bench_art.thread,NULL);
+  }
+  for (int i=0;i<bench_art.ready;i++) free(bench_art.jobs[i].rgba);
+  if (bench_art.wake) SDL_DestroyCond(bench_art.wake);
+  if (bench_art.lock) SDL_DestroyMutex(bench_art.lock);
+  if (bench_art.reader.db) sqlite3_close(bench_art.reader.db);
+  memset(&bench_art,0,sizeof bench_art);
+}
+
+/* One physical compressed blob per cached key. Cycle a small deterministic
+ * palette of original patterns to keep setup off the measured critical path. */
+static unsigned char *bench_jpeg(int w,int h,int seed,size_t *size)
+{
+  unsigned char *rgba=malloc((size_t)w*h*4);
+  if (!rgba) return NULL;
+  for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
+    unsigned char *p=rgba+4*(y*w+x);
+    int band=((x+y+seed*17)/32)%2;
+    p[0]=(unsigned char)(x+seed*23); p[1]=(unsigned char)(y+band*80);
+    p[2]=(unsigned char)(seed*43+((x/16)^(y/16))*7); p[3]=255;
+  }
+  unsigned char *jpeg=rf_thumbnail_encode(rgba,w,h,size);
+  free(rgba);
+  return jpeg;
+}
+
+static int bench_art_start(App *app,const char *path,int youtube_count)
+{
+  if (app->noc || app->media_worker || !path || !*path) return 0;
+  sqlite3 *db=app->store.db;
+  sqlite3_stmt *insert=NULL;
+  int ok=sqlite3_exec(db,"BEGIN;CREATE TEMP TABLE patterns(id INTEGER PRIMARY KEY,jpeg BLOB);",NULL,NULL,NULL)==SQLITE_OK &&
+    sqlite3_prepare_v2(db,"INSERT INTO patterns VALUES(?1,?2)",-1,&insert,NULL)==SQLITE_OK;
+  for (int i=0;ok && i<32;i++) {
+    size_t size=0;
+    unsigned char *jpeg=bench_jpeg(i<16 ? 256 : 320,i<16 ? 256 : 180,i,&size);
+    ok=jpeg && sqlite3_bind_int(insert,1,i)==SQLITE_OK &&
+      sqlite3_bind_blob(insert,2,jpeg,(int)size,SQLITE_TRANSIENT)==SQLITE_OK &&
+      sqlite3_step(insert)==SQLITE_DONE && sqlite3_reset(insert)==SQLITE_OK;
+    free(jpeg);
+  }
+  sqlite3_finalize(insert);
+  /* Cache both ends of the podcast library, every playlist cover and the
+   * complete selected playlist. A journey outside this cache fails closed. */
+  if (ok) ok=sqlite3_exec(db,
+    "INSERT INTO noc_assets(room,event,part,kind,due) SELECT id,'podart:'||artwork,-1,0,-1 FROM ("
+    "SELECT id,artwork,row_number() OVER (ORDER BY id) AS n,count(*) OVER () AS total FROM rec_podcasts "
+    "WHERE stage=0 AND id IN (SELECT id FROM rec_items WHERE source IN (SELECT id FROM rec_shows WHERE active=1))) "
+    "WHERE artwork!='' AND (n<=1024 OR n>total-512);",NULL,NULL,NULL)==SQLITE_OK;
+  sqlite3_stmt *covers=NULL;
+  if (ok) ok=sqlite3_prepare_v2(db,
+    "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i+1<?1) "
+    "INSERT INTO noc_assets(room,event,part,kind,due) SELECT '',printf('rca_%064x',i),-4,0,-1 FROM n;",
+    -1,&covers,NULL)==SQLITE_OK && sqlite3_bind_int(covers,1,youtube_count)==SQLITE_OK &&
+    sqlite3_step(covers)==SQLITE_DONE && sqlite3_changes(db)==youtube_count;
+  sqlite3_finalize(covers);
+  if (ok) ok=sqlite3_exec(db,
+    "INSERT INTO noc_bytes(id,body) SELECT -a.id,p.jpeg FROM noc_assets a JOIN patterns p "
+    "ON p.id=(a.id%16)+16*(a.part=-4) WHERE a.event GLOB 'podart:*' OR a.event GLOB 'rca_*';"
+    "UPDATE noc_assets SET content=-id,size=(SELECT length(body) FROM noc_bytes WHERE id=-noc_assets.id) "
+    "WHERE event GLOB 'podart:*' OR event GLOB 'rca_*';DROP TABLE patterns;COMMIT;",NULL,NULL,NULL)==SQLITE_OK;
+  if (!ok) { sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL); return 0; }
+  if (sqlite3_open_v2(path,&bench_art.reader.db,SQLITE_OPEN_READWRITE,NULL)!=SQLITE_OK) return 0;
+  bench_art.wake_event=SDL_RegisterEvents(1);
+  if (bench_art.wake_event==(Uint32)-1) return 0;
+  app->media_status.access=RF_ACCESS_CONFIRMED;
+  bench_art.lock=SDL_CreateMutex();
+  bench_art.wake=SDL_CreateCond();
+  if (bench_art.lock && bench_art.wake) bench_art.thread=SDL_CreateThread(bench_art_decode,"Fixture artwork",NULL);
+  return bench_art.thread!=NULL;
+}

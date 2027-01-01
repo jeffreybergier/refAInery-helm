@@ -104,6 +104,9 @@ def make_journey(version, milestones, total, tail):
 
 
 def current_journey(variant):
+    if variant == 'artwork':
+        header, body = current_journey('large').split('\n', 1)
+        return header.replace(' v12 ', ' v13 ') + '\nperf: artwork 380 232 0 450 510 340 417 8 16 721 850\n' + body
     if variant == 'standard':
         return make_journey('v2', (
             ('youtube-playlist-scroll', 'drag'), ('floor-markdown', 'tap'), ('floor-markdown-warm', 'tap'),
@@ -266,6 +269,18 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual(bench.summarize(historical, 'extras-player', expected_version='v5')['version'], 'v5')
         with self.assertRaisesRegex(ValueError, 'expected v9 benchmark, got v5'):
             bench.summarize(historical, 'extras-player', expected_version='v9')
+
+    def test_artwork_requires_upload_churn_and_draws_on_each_surface(self):
+        trace = current_journey('artwork')
+        data = bench.summarize(trace, 'artwork')
+        self.assertEqual(data['artwork']['podcast_uploads'], 380)
+        self.assertEqual(data['artwork']['playlist_draws'], 721)
+        record = trace.splitlines()[1]
+        for bad in ('', record.replace('380', '0'), record.replace('232', '1'), record.replace(' 0 ', ' 1 '),
+                    record.replace('450', '0'), record.replace('340', '0'), record.replace(' 8 ', ' 0 '),
+                    record.replace('721', '0'), record.replace('850', '50')):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'artwork'):
+                bench.summarize(trace.replace(record + '\n', bad + '\n'), 'artwork')
 
     def test_large_requires_large_fixture_not_a_relabelled_deep_run(self):
         trace = current_journey('large')

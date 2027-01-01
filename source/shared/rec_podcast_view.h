@@ -42,7 +42,13 @@ static int podcast_picture(App *a,const char *id,const RFPodEpisode *e,int reque
   snprintf(event,sizeof event,"podart:%s",e->artwork);
   if (rf_media_key_of(key,sizeof key,id,event,-1)) return -1;
   int slot=media_cache_find(a,key);
-  if (slot<0 && request && !media_failed(a,key)) rf_noc_worker_media_request(a->noc,id,event,-1);
+  if (slot<0 && request && !media_failed(a,key)) {
+#ifdef RF_BENCH_ARTWORK
+    (void)bench_art_submit(id,event);
+#else
+    rf_noc_worker_media_request(a->noc,id,event,-1);
+#endif
+  }
   return slot;
 }
 

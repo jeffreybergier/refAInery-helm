@@ -9,6 +9,8 @@ static int bench_ios_path(char *path, size_t cap, const char *pref, const char *
   const char *variant="extras-player";
 #elif defined(RF_BENCH_EXTRAS)
   const char *variant="extras";
+#elif defined(RF_BENCH_ARTWORK)
+  const char *variant="artwork";
 #elif defined(RF_BENCH_LARGE)
   const char *variant="large";
 #elif defined(RF_BENCH_REPLAY)
@@ -78,7 +80,9 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #ifdef RF_BENCH_DEEP
 #include "bench_deep.h"
 #define STRESS(name, leg, layer) {"stress-" name, BENCH_DEEP_DRAG, leg, NULL, layer, 0},
-#ifdef RF_BENCH_LARGE
+#ifdef RF_BENCH_ARTWORK
+#define BENCH_TRACE_VERSION "v13"
+#elif defined(RF_BENCH_LARGE)
 #define BENCH_TRACE_VERSION "v12"
 #elif defined(RF_BENCH_REPLAY)
 #define BENCH_TRACE_VERSION "v10"
@@ -340,6 +344,9 @@ static int bench_seed(App *app, const char *path)
 #ifdef RF_BENCH_LARGE
   if (!bench_large_check(store->db)) return 0;
 #endif
+#ifdef RF_BENCH_ARTWORK
+  if (!bench_art_start(app,path,BENCH_VIDEOS+BENCH_PLAYLISTS)) return 0;
+#endif
 #ifdef RF_BENCH_EXTRAS
   if (!bench_extras_seed(store) || !bench_photo_seed(app)) return 0;
 #endif
@@ -372,6 +379,11 @@ static void bench_flush(App *app)
        info.name,!!(info.flags & SDL_RENDERER_PRESENTVSYNC),app->width,app->height,
        BENCH_EPISODES,(unsigned long long)rec_bench.clock_ns,BENCH_GOALS,
        BENCH_SESSIONS,BENCH_MESSAGES,BENCH_PLAYLISTS,BENCH_VIDEOS);
+#ifdef RF_BENCH_ARTWORK
+  boot("perf: artwork %u %u %u %u %u %u %u %u %u %u %u\n",bench_art.podcast,bench_art.youtube,bench_art.errors,
+       bench_art.draws[0],bench_art.attempts[0],bench_art.draws[1],bench_art.attempts[1],
+       bench_art.draws[2],bench_art.attempts[2],bench_art.draws[3],bench_art.attempts[3]);
+#endif
   for (unsigned i=0; i<rec_bench.n; ++i) {
     const BenchFrame *f=&rec_bench.frames[i];
     unsigned j=f->action;
@@ -410,6 +422,9 @@ static void bench_complete(App *app)
     (void)rf_media_session_command(app->media_session,&(RFMediaCommand){.kind=RF_MEDIA_STOP});
     if (app->player.open) player_done(app);
   }
+#endif
+#ifdef RF_BENCH_ARTWORK
+  bench_art_close();
 #endif
   rec_bench.state=FINISHED;
 #ifdef __IPHONEOS__
@@ -513,6 +528,9 @@ static void bench_tick(App *app, Uint32 now)
   if (app->background) { bench_error(app,"not foreground"); return; }
   if (app->multi || app->width>=app->height) { bench_error(app,"not portrait"); return; }
   rec_bench.tick=SDL_GetPerformanceCounter();
+#ifdef RF_BENCH_ARTWORK
+  media_art_take(app);
+#endif
   const BenchStep *s=bench_step(rec_bench.action);
   int deep=s->kind==BENCH_DEEP_DRAG, drag=deep || s->kind==BENCH_DRAG;
   if (now-rec_bench.sweep_ms>=BENCH_SWEEP_MS) { bench_error(app,"sweep exceeded deadline"); return; }

@@ -30,7 +30,10 @@ NAME = 'refAInery'
 BUNDLE_ID = 'test.refainery.foundry'
 REC_BENCH = os.environ.get('HELM_BENCHMARK') == 'rec'
 REPLAY = REC_BENCH and os.environ.get('HELM_BENCH_REPLAY') == '1'
-LARGE = REC_BENCH and os.environ.get('HELM_BENCH_LARGE') == '1'
+ARTWORK = REC_BENCH and os.environ.get('HELM_BENCH_ARTWORK') == '1'
+if ARTWORK and os.environ.get('HELM_BENCH_LARGE') == '1':
+    raise SystemExit('Select only one HELMbench variant')
+LARGE = ARTWORK or (REC_BENCH and os.environ.get('HELM_BENCH_LARGE') == '1')
 if LARGE and (REPLAY or os.environ.get('HELM_BENCH_DEEP') == '1'):
     raise SystemExit('Select only one HELMbench variant')
 DEEP_BENCH = LARGE or REPLAY or (REC_BENCH and os.environ.get('HELM_BENCH_DEEP') == '1')
@@ -43,7 +46,7 @@ if PLAYER_BENCH and not EXTRAS_BENCH:
     raise SystemExit('HELM_BENCH_PLAYERS requires HELM_BENCHMARK=rec and HELM_BENCH_EXTRAS=1')
 if REC_BENCH:
     suffix = next((name for enabled, name in (
-        (PLAYER_BENCH, '-extras-player'), (REPLAY, '-replay'), (LARGE, '-large'),
+        (PLAYER_BENCH, '-extras-player'), (REPLAY, '-replay'), (ARTWORK, '-artwork'), (LARGE, '-large'),
         (DEEP_BENCH, '-deep'), (EXTRAS_BENCH, '-extras')) if enabled), '')
     OUT = ROOT / f'build/ios-bench{suffix}'
     NAME = 'HELMbench'
@@ -161,6 +164,8 @@ def build():
             flags.append('-DRF_BENCH_REPLAY')
         if LARGE:
             flags.append('-DRF_BENCH_LARGE')
+        if ARTWORK:
+            flags.append('-DRF_BENCH_ARTWORK')
         if EXTRAS_BENCH:
             flags.append('-DRF_BENCH_EXTRAS')
         if PLAYER_BENCH:
@@ -246,6 +251,7 @@ def build():
         **({'HELMbenchDeep': True} if DEEP_BENCH else {}),
         **({'HELMbenchReplay': True} if REPLAY else {}),
         **({'HELMbenchLarge': True} if LARGE else {}),
+        **({'HELMbenchArtwork': True} if ARTWORK else {}),
         **({'HELMbenchExtras': True} if EXTRAS_BENCH else {}),
         **({'HELMbenchPlayers': True} if PLAYER_BENCH else {}),
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait',

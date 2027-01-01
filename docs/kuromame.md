@@ -17,7 +17,7 @@ Each invocation prints a new `build/kuromame/<run>/` directory. Keep `target.txt
 Before publishing `summary.json`, the runner requires the current header and
 complete journey: standard v2 (113 actions), deep v3 (53), extras v8 (126),
 extras-player v9 (154), [renderer replay](../tasks/floor-conversation/verification.md) v10 (53),
-or [large REC and FLOOR](#large-rec-and-floor-workload-v12) v12 (61). Each trace must contain unique declarations, the expected
+[large REC and FLOOR](#large-rec-and-floor-workload-v12) v12 (61), or [artwork](#cached-rec-artwork-v13) v13 (61). Each trace must contain unique declarations, the expected
 ordered milestones and final steps, and both working stall controls. All launches
 must have identical ordered action declarations (names, kinds, slide phases, stall
 delays and deep targets). Rejected captures keep their raw logs but get no summary.
@@ -91,6 +91,23 @@ No private data, replay file, account or NOC is required. The deep-scroll probes
 - **FLOOR:** 1,024 managed goals, 1,024 standalone Pi sessions and 96 delegates (2,144 sessions total). The selected goal interleaves 272 rounds from the lead and every worker, then a 40-section Markdown report. HELM merges 26,385 entries from 97 separate transcripts. Deep-scroll that conversation, open the Agents sheet, select and scroll a 272-message worker, then open and scroll a 2,048-message standalone Pi session. These are genuine session rows and documents, not the pre-merged replay.
 
 This measures offline list work, not total device storage, artwork decoding, download activity, sync contention or cold filesystem I/O. The large fixture is intentionally larger than the observed catalogs; it is not a replica of a particular database.
+
+## Cached REC artwork (v13)
+
+Use `HELM_BENCH_ARTWORK=1` alone. It repeats the v12 workload, with the same journeys, identities and movement targets, in `helmbench-artwork.sqlite`. Keep v12 as the no-art control. For a paired phone comparison, use the same checkout, device, orientation and number of launches:
+
+```sh
+HELM_BENCH_ARTWORK=1 make -j4 bench-rec                 # host smoke test only
+HELM_BENCH_LARGE=1 bash scripts/bench_kuromame.sh 3    # BEFORE
+HELM_BENCH_ARTWORK=1 bash scripts/bench_kuromame.sh 3  # AFTER
+python3 -B scripts/compare_kuromame.py --artwork "$BEFORE" "$AFTER" > build/artwork.tsv
+```
+
+Set `BEFORE` and `AFTER` to the respective evidence directories. The explicit `--artwork` mode accepts only v12 → v13 and keeps the normal device, fixture, journey, controls and gesture checks. Without it, comparison still requires identical trace versions.
+
+- **Cold textures, cached JPEGs.** Before timing, generate 16 patterns each at 256×256 (podcast covers) and 320×180 (YouTube). Store separate compressed blobs for each covered key in the normal SQLite asset cache: the first 1,024 and last 512 active podcast rows with artwork, all 64 playlist covers and all 1,024 videos in the selected playlist. No textures are preloaded. Neither seeding nor filesystem cache coldness is measured.
+- **While scrolling.** Visible rows request images on demand. An isolated decoder thread reads local assets, updates their cache usage and decodes pixels. The renderer uploads them via the normal podcast preview and YouTube texture caches. The reverse legs revisit evicted entries. There is no NOC profile, network fallback, live sync, player or background downloader. The shared test decoder models local cache work, not production worker scheduling or network latency.
+- **Evidence.** `summary.json` includes successful texture uploads, errors, and per-surface `draws` and `attempts` (eligible row draws, not distinct items or display frames). Their difference counts placeholder draws, including initial loads. This is separate from the deep probe's missing text/row count. A valid capture requires more uploads than the respective 24/64 cache slots, no recorded decode/upload errors and textured draws on **each** of Up Next, All, the YouTube catalog and playlist. Review coverage alongside frame gaps: a low draw ratio can look deceptively fast.
 
 ## Optional deep-scroll stress
 

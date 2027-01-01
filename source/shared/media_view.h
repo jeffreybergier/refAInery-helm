@@ -160,7 +160,10 @@ static void media_art_request(App *app,const RFMediaKey *key)
 {
   /* A saved grant permits local artwork even when the latest pull failed.
    * The worker alone decides whether a miss may go to the network. */
-  if (!app->media_worker || !key->id[0] || app->background || app->media_status.access!=RF_ACCESS_CONFIRMED) return;
+#ifndef RF_BENCH_ARTWORK
+  if (!app->media_worker) return;
+#endif
+  if (!key->id[0] || app->background || app->media_status.access!=RF_ACCESS_CONFIRMED) return;
   /* Every visible pane prepares against the same frame. Never evict a
    * request already seen on this pass, even if all slots are in demand:
    * each completion would otherwise trigger the next round of misses. */
@@ -176,7 +179,11 @@ static void media_art_request(App *app,const RFMediaKey *key)
     if (age>oldest) { oldest=age; slot=i; }
   }
   if (slot==SDL_arraysize(app->media_art)) return;
+#ifdef RF_BENCH_ARTWORK
+  if (!rf_media_wire_key(key,"rca_") || !bench_art_submit("",key->id)) return;
+#else
   if (rf_media_worker_artwork(app->media_worker,key)!=RF_MEDIA_PENDING) return;
+#endif
   if (app->media_art[slot].texture) SDL_DestroyTexture(app->media_art[slot].texture);
 #if defined(__IPHONEOS__) || defined(__EMSCRIPTEN__)
   rf_media_platform_artwork((unsigned)slot,NULL,NULL,0,0);
@@ -189,13 +196,21 @@ static void media_art_request(App *app,const RFMediaKey *key)
 
 static void media_art_take(App *app)
 {
+#ifndef RF_BENCH_ARTWORK
   if (!app->media_worker) return;
+#endif
   for (int i=0;i<16;i++) {
     RFMediaKey key={0};
     unsigned char *pixels=NULL;
     int w=0,h=0;
     RFMediaResult result=RF_MEDIA_EMPTY;
+#ifdef RF_BENCH_ARTWORK
+    if (bench_art_receive(app,&key,&pixels,&w,&h)!=RF_MEDIA_OK) break;
+    if (!key.id[0]) continue;
+    result=pixels ? RF_MEDIA_OK : RF_MEDIA_CORRUPT;
+#else
     if (rf_media_worker_artwork_take(app->media_worker,&key,&pixels,&w,&h,&result)!=RF_MEDIA_OK) break;
+#endif
     for (size_t slot=0;slot<SDL_arraysize(app->media_art);slot++) {
       if (!rf_media_ui_key_equal(&app->media_art[slot].key,&key)) continue;
       app->media_art[slot].pending=0;
@@ -212,6 +227,9 @@ static void media_art_take(App *app)
         }
         if (app->media_art[slot].texture) SDL_DestroyTexture(app->media_art[slot].texture);
         app->media_art[slot].texture=texture;
+#ifdef RF_BENCH_ARTWORK
+        if (texture) bench_art.youtube++; else bench_art.errors++;
+#endif
       }
       break;
     }
@@ -707,6 +725,9 @@ static void media_draw(App *app,Pane *p,int row,int x,int y,int width,RFState st
         break;
       }
     }
+#ifdef RF_BENCH_ARTWORK
+    if (v->table==RF_MEDIA_PLAYLISTS && key->id[0]) bench_art_draw(ART_CATALOG,cell.image==CELL_RASTER);
+#endif
   }
   rf_cell_draw(&app->ui,box,cell,line->kind==MV_INFO ? RF_STATE_NORMAL : state);
 }

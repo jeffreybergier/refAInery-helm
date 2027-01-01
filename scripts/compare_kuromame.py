@@ -25,7 +25,7 @@ def device_identity(directory):
     lines = (directory / 'target.txt').read_text().splitlines()
     lines = [line.strip() for line in lines if line.strip()]
     ipa_paths = tuple(f'build/ios-bench{suffix}/HELMbench.ipa'
-                      for suffix in ('', '-deep', '-large', '-replay', '-extras', '-extras-player'))
+                      for suffix in ('', '-deep', '-large', '-artwork', '-replay', '-extras', '-extras-player'))
     ipa = next((i for i, line in enumerate(lines)
                 if len(parts := line.split(maxsplit=1)) == 2 and
                 any(parts[1] == path or parts[1].endswith('/' + path) for path in ipa_paths)), None)
@@ -112,7 +112,7 @@ def row(scope, name, a, b, **info):
                 **{f'b_{key}': value for key, value in b.items()})
 
 
-def compare_dirs(dir_a, dir_b):
+def compare_dirs(dir_a, dir_b, *, artwork=False):
     dir_a, dir_b = Path(dir_a), Path(dir_b)
     identity = device_identity(dir_a)
     if identity != device_identity(dir_b):
@@ -124,9 +124,16 @@ def compare_dirs(dir_a, dir_b):
         raise ValueError('run filenames differ between directories')
     first = next(iter(runs_a.values()))
     sequence = rec_benchmark.action_sequence(first)
-    for directory, runs in ((dir_a, runs_a), (dir_b, runs_b)):
+    for directory, runs, version in ((dir_a, runs_a, 'v12'), (dir_b, runs_b, 'v13')):
+        expected = run_key(first)
+        if artwork:
+            expected = run_key(dict(first, version=version))
         for name, run in runs.items():
-            if run_key(run) != run_key(first):
+            if artwork:
+                if run['version'] != version:
+                    raise ValueError('--artwork requires v12 large before v13 artwork')
+                rec_benchmark.check_current_journey(run)
+            if run_key(run) != expected:
                 raise ValueError(f'{directory}/{name}.log: renderer, vsync, size, episodes, fixture or trace version differ')
             if rec_benchmark.action_sequence(run) != sequence:
                 raise ValueError(f'{directory}/{name}.log: action order, kind, controls, phases or deep targets differ')
@@ -145,11 +152,12 @@ def compare_dirs(dir_a, dir_b):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--artwork', action='store_true', help='compare matched v12 large and v13 artwork runs')
     parser.add_argument('dir_a', type=Path)
     parser.add_argument('dir_b', type=Path)
     args = parser.parse_args(argv)
     try:
-        rows, (name, model, version), controls = compare_dirs(args.dir_a, args.dir_b)
+        rows, (name, model, version), controls = compare_dirs(args.dir_a, args.dir_b, artwork=args.artwork)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(f'{name} {model} iOS {version}. Times are app-side, not display scanout.\n'

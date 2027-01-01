@@ -74,6 +74,10 @@ static int bench_large_catalog(RFMediaStore *writer)
       .playlist_kind=RF_MEDIA_PLAYLIST_ORDINARY,.entry_count=(uint64_t)entries};
     snprintf(list.key.id,sizeof list.key.id,"ytp_bench_%02d",p);
     snprintf(list.entry.label.title,sizeof list.entry.label.title,"Synthetic playlist %02d: Field recordings",p);
+#ifdef RF_BENCH_ARTWORK
+    strcpy(list.entry.label.artwork.scope,"rec");
+    snprintf(list.entry.label.artwork.id,sizeof list.entry.label.artwork.id,"rca_%064x",BENCH_VIDEOS+p);
+#endif
     ok=bench_add_media(writer,batch,RF_MEDIA_PLAYLISTS,&list);
     for (int j=0;ok && j<entries;++j) {
       /* Every third entry in later lists also occurs in the first. */
@@ -83,6 +87,12 @@ static int bench_large_catalog(RFMediaStore *writer)
       snprintf(item.key.id,sizeof item.key.id,"ytv_bench_%03d",i);
       bench_large_title(item.entry.label.title,sizeof item.entry.label.title,i);
       item.entry.label.item=item.key;
+#ifdef RF_BENCH_ARTWORK
+      strcpy(item.entry.label.artwork.scope,"rec");
+      /* The range immediately after the first playlist is reserved for covers. */
+      snprintf(item.entry.label.artwork.id,sizeof item.entry.label.artwork.id,"rca_%064x",
+               i<BENCH_VIDEOS ? i : i+BENCH_PLAYLISTS);
+#endif
       RFMediaRow member={.key.scope="rec",.playlist=list.key,.ordinal=(uint64_t)j,.entry=item.entry};
       snprintf(member.key.id,sizeof member.key.id,"yte_bench_%03d",p*BENCH_VIDEOS+j);
       ok=(shared || bench_add_media(writer,batch,RF_MEDIA_ITEMS,&item)) &&

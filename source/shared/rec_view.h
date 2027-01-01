@@ -333,6 +333,9 @@ static void rec_draw(App *a,Pane *p,int row,int x,int y,int width,RFState state)
           cell.value=count;
         }
         int art=podcast_picture(a,r->id,&r->episode,0);
+#ifdef RF_BENCH_ARTWORK
+        if (r->episode.artwork[0]) bench_art_draw(!strcmp(p->thread,"up-next") ? ART_QUEUE : ART_ALL,art>=0);
+#endif
         if (art>=0) { cell.image=CELL_RASTER; cell.texture=a->media_tex[art]; }
       }
 #endif

@@ -1703,7 +1703,7 @@ int main(int argc, char **argv)
   RFActionLayout titled=action_layout(app,&goal_sheet);
   CHECK(titled.group.y==plain.group.y-ACTION_HEADER && titled.dismiss.y==plain.dismiss.y);
   CHECK(pane_layer(app->pane)==PRESENT_ACTIONS && box_for(app,ELEM_TOOL0+2,&frame));
-  CHECK(!box_for(app,ELEM_TOOL0,&frame));
+  CHECK(!box_for(app,ELEM_TOOL0,&frame)); /* Request-only row has no receipt. */
   activate_control(app,ELEM_TOOL0+2);
   CHECK(pane_layer(app->pane)==PRESENT_CANCEL);
   CHECK(rf_store_cursor_set(&app->store,RF_FLOOR,"11111111-1111-1111-1111-111111111111:2")==SQLITE_OK);
@@ -1758,6 +1758,10 @@ int main(int argc, char **argv)
   int index = 0;
   while (index < app->pane->count && !app->pane->smodel.units[index].has_session) ++index;
   CHECK(index < app->pane->count);
+  activate_control(app,ELEM_STATUS_BASE+index);
+  goal_sheet=pane_actions(app,goal_expiry);
+  CHECK(box_for(app,ELEM_TOOL0,&frame) && !strcmp(goal_sheet.items[0].title,"Mark as Unread"));
+  activate_control(app,ELEM_MENU_CLOSE);
   activate_control(app, ELEM_ROWS + index);
   CHECK(!strcmp(app->pane->thread, "root"));
   // @relation(RF-SWT-HELM-012, scope=range_start, role=Test)

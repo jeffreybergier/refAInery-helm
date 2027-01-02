@@ -365,6 +365,11 @@ static void progress_visibility(void)
       RFSessionQuery q={.scope=RF_SCOPE_MENU};
       assert(!rf_session_build(rows,4,NULL,0,&q,&model));
       assert(model.badges[RF_SCOPE_PROGRESS]==visible && model.badges[RF_SCOPE_PI]==1);
+      q.scope=RF_SCOPE_MANAGED;
+      assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.count==1);
+      assert(!strcmp(model.units[0].read_key,"root") && model.units[0].unread==unread);
+      q.scope=RF_SCOPE_PI;
+      assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.count==1 && !*model.units[0].read_key);
       q.scope=RF_SCOPE_PROGRESS;
       assert(!rf_session_build(rows,4,NULL,0,&q,&model));
       assert(model.count==(size_t)visible && (!visible || model.units[0].managed));

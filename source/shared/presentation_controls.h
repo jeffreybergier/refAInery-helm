@@ -144,7 +144,8 @@ static RFActionSheet pane_actions(const App *app,char expiry[40])
   if (!goal) items[sheet.count++]=(RFActionItem){.id=ELEM_F_DETAILS,.title=p->request_only ? "Request State" : "Details & Filters"};
   if (app->networked) {
     if (goal ? !!*p->goal_action.read_key : !p->request_only)
-      items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0,.title="Mark as Read"};
+      items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0,
+        .title=goal && p->goal_action.mark_unread ? "Mark as Unread" : "Mark as Read"};
     if (!goal && !p->request_only && p->access.retention) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+5,
       .title=p->access.keep ? "Stop Keeping Forever" : "Keep Forever"};
     if (p->can_wrap) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+1,.title="Wrap Up"};

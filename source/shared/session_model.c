@@ -193,8 +193,10 @@ static void write_unit(RFUnit *u, const Ordered *order)
     u->can_cancel = !r->cancel;
     if (r->cancel) status="cancelling";
   }
-  const char *read_key=s ? s->key : it->unread_child;
-  if (it->managed && it->unread && read_key && strlen(read_key)<sizeof u->read_key)
+  /* A child can identify an unread group for acknowledgement, but only
+   * a managed root can be marked unread. */
+  const char *read_key=s && s->is_root && managed_session(s) ? s->key : it->unread_child;
+  if (it->managed && read_key && strlen(read_key)<sizeof u->read_key)
     strcpy(u->read_key,read_key);
   copy_text(u->key, sizeof u->key, it->key);
   copy_text(u->title, sizeof u->title, *title ? title : "(untitled)");

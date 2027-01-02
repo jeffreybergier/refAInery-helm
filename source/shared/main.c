@@ -246,6 +246,7 @@ typedef struct {
   struct {
     char selection[RF_ID_SIZE], cursor[RF_CURSOR_SIZE];
     char read_key[65];
+    int mark_unread;
   } goal_action;
   RFSessionQuery built_query;
   char built_search[RF_SMALL_SIZE];
@@ -1731,7 +1732,8 @@ static void tool_action(App *app, int tool)
     case 0:
       if (goal) {
         if (strlen(p->goal_action.read_key)!=64 || !*p->goal_action.cursor) return;
-        snprintf(path,sizeof path,"/api/pi-sessions/%s/read?goal=%.52s",p->goal_action.read_key,p->goal_action.cursor);
+        snprintf(path,sizeof path,"/api/pi-sessions/%s/read?%s=%.52s",p->goal_action.read_key,
+          p->goal_action.mark_unread ? "unreadGoal" : "goal",p->goal_action.cursor);
         kind="read";
         break;
       }
@@ -2239,8 +2241,7 @@ static void sessions_rebuild(App *app)
   if (!same && p->pressed>=ELEM_STATUS_BASE) p->pressed=ELEM_NONE;
   if (!same && rc==SQLITE_OK) for (size_t i=0;i<p->smodel.count;++i) {
     RFUnit *u=&p->smodel.units[i];
-    /* Queue-only requests need no per-row lookup. A read, active root also
-     * needs the current run, cancellation and historical-tip checks. */
+    /* Only check cancellation here when it would be the sole action. */
     if (u->can_cancel && u->has_session && !*u->read_key)
       u->can_cancel=rf_floor_access(&app->store,u->session_key).cancel;
   }

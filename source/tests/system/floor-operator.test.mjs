@@ -85,6 +85,12 @@ test('managed status buttons separate goal actions from navigation and acknowled
       commands.push({method,...input});
       return {result:{accepted:true}};
     }
+    if (method==='floor.sessionOperation' && input.op==='unread-goal') {
+      reads.push(input);
+      root.session.unread=true;
+      for (const r of group) { r.revision+='-unread'; r.goalRevision='c'.repeat(64); }
+      return {result:{marked:1}};
+    }
     if (method==='floor.sessionOperation' && input.op==='read-goal') {
       reads.push(input);
       for (const r of group) { r.session.unread=false; r.revision+='-read'; r.goalRevision='b'.repeat(64); }
@@ -118,7 +124,16 @@ test('managed status buttons separate goal actions from navigation and acknowled
     assert.notEqual(commands[1].operationId,commands[0].operationId);
     await d.press('Escape'); await d.click('Managed Sessions');
     const managed=await d.label('Blocked');
-    assert.ok(!match(managed,'Blocked','controls'),'read inactive status is plain text');
+    assert.ok(match(managed,'Blocked','controls'),'read inactive status remains actionable');
+    await d.click('Blocked');
+    const undo=await d.label('Mark as Unread');
+    assert.ok(!match(undo,'Mark as Read','controls') && !match(undo,'Cancel Goal','controls'));
+    await d.click('Mark as Unread');
+    await d.wait(()=>reads.length===2,'one unread operation');
+    assert.deepEqual(reads[1],{op:'unread-goal',key:root.session.key,query:`at=${'b'.repeat(64)}`});
+    await d.press('Escape'); await d.click('In Progress'); await d.click('Blocked');
+    assert.ok(!match(await d.label('Mark as Read'),'Mark as Unread','controls'));
+    await d.click('Dismiss');
     await d.click(/^Choose a retention/); await d.label('Oldest First');
   },{floor});
 });

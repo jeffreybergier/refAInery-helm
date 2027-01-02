@@ -80,6 +80,7 @@ static void goal_status_action(App *app,int id)
     p->can_cancel=live.cancel && !strcmp(live.request,u->request_id);
     p->can_wrap=live.wrap && !strcmp(live.request,u->request_id);
     strcpy(p->goal_action.read_key,u->read_key);
+    p->goal_action.mark_unread=!u->unread;
     if (!p->can_cancel && !p->can_wrap && !*p->goal_action.read_key) return;
     strcpy(p->goal_action.selection,target);
     strcpy(p->request_id,u->request_id);

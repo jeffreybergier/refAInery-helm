@@ -10,7 +10,7 @@ enum { RF_URL_SIZE = 32 + 4 * RF_ID_SIZE };
 typedef enum {
   LINK_HOME, LINK_MESS, LINK_CHATS, LINK_LINE, LINK_MESSAGES, LINK_ROOM, LINK_MESSAGE, LINK_THREAD, LINK_REPLY,
   LINK_MAIL, LINK_ACCOUNT, LINK_FOLDER, LINK_EMAIL, LINK_FLOOR, LINK_JOB, LINK_RUN,
-  LINK_SESSION, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
+  LINK_SESSION, LINK_STATS, LINK_CARD, LINK_REC, LINK_REC_SCOPE, LINK_ARTICLE,
   LINK_REC_NEWS, LINK_REC_YOUTUBE, LINK_REC_PLAYLIST, LINK_REC_VIDEO,
   LINK_REC_DOWNLOADS, LINK_REC_HISTORY, LINK_REC_NOW, LINK_REC_OCCURRENCE,
   LINK_REC_PODCASTS, LINK_REC_POD_SCOPE, LINK_REC_EPISODE, LINK_REC_POD_SETTINGS,
@@ -18,8 +18,8 @@ typedef enum {
 } RFDestination;
 /* Fragment options are separate from source IDs. Zero means absent; each
  * nonzero value is one plus its model enum. Table order is canonical. */
-typedef enum { RF_PARAM_SCOPE, RF_PARAM_TIER, RF_PARAM_ORDER, RF_PARAM_ERRORS, RF_PARAM_COUNT } RFRouteParam;
-typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; unsigned params[RF_PARAM_COUNT]; } RFRoute;
+typedef enum { RF_PARAM_SCOPE, RF_PARAM_TIER, RF_PARAM_ORDER, RF_PARAM_ERRORS, RF_PARAM_TAB, RF_PARAM_SORT, RF_PARAM_COUNT } RFRouteParam;
+typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; unsigned params[RF_PARAM_COUNT]; char from_stats[65]; } RFRoute;
 static const struct {
   RFRouteParam param;
   RFDestination first,last;
@@ -37,14 +37,24 @@ static const struct {
   {RF_PARAM_ORDER,LINK_JOB,LINK_CARD,1,"order=oldest"},
   {RF_PARAM_ORDER,LINK_JOB,LINK_CARD,2,"order=newest"},
   {RF_PARAM_ERRORS,LINK_JOB,LINK_CARD,1,"errors=0"},
-  {RF_PARAM_ERRORS,LINK_JOB,LINK_CARD,2,"errors=1"}
+  {RF_PARAM_ERRORS,LINK_JOB,LINK_CARD,2,"errors=1"},
+  {RF_PARAM_TAB,LINK_STATS,LINK_STATS,1,"tab=overview"},
+  {RF_PARAM_TAB,LINK_STATS,LINK_STATS,2,"tab=usage"},
+  {RF_PARAM_TAB,LINK_STATS,LINK_STATS,3,"tab=tools"},
+  {RF_PARAM_TAB,LINK_STATS,LINK_STATS,4,"tab=agents"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,1,"sort=cost"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,2,"sort=tokens"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,3,"sort=duration"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,4,"sort=calls"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,5,"sort=errors"},
+  {RF_PARAM_SORT,LINK_SESSION,LINK_CARD,6,"sort=timeline"}
 };
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/line",0}, {"/mess/messages",0},
   {"/mess/chats",1}, {"/mess/chats",2},
   {"/mess/threads",2}, {"/mess/threads",3}, {"/mess/mail",0}, {"/mess/mail",1},
   {"/mess/mail",2}, {"/mess/mail",3}, {"/floor",0}, {"/floor/jobs",1},
-  {"/floor/runs",1}, {"/floor/sessions",1}, {"/floor/entries",3},
+  {"/floor/runs",1}, {"/floor/sessions",1}, {"/floor/sessions",1}, {"/floor/entries",3},
   {"/rec",0}, {"/rec/feeds",1}, {"/rec/items",1},
   {"/rec/news",0}, {"/rec/youtube",0}, {"/rec/youtube/playlists",2},
   {"/rec/media",2}, {"/rec/downloads",0}, {"/rec/history",0}, {"/rec/now-playing",0},
@@ -178,6 +188,15 @@ static int route_segment(const char **cursor,char *out)
   return route_encoding(out)==1+encoded;
 }
 
+// @relation(RF-SW-HELM-039, scope=range_start, role=Implementation)
+static inline int route_stats_valid(const RFRoute *r)
+{
+  unsigned tab=r->params[RF_PARAM_TAB],sort=r->params[RF_PARAM_SORT];
+  if (*r->from_stats && ((r->kind!=LINK_SESSION && r->kind!=LINK_CARD) || !rf_rec_id(r->from_stats))) return 0;
+  if (!sort) return 1;
+  if (r->kind!=LINK_STATS) return *r->from_stats!=0;
+  return tab==4 || (tab==3 && (sort==4 || sort==5));
+}
 static inline int route_options(const char *s,RFRoute *r)
 {
   unsigned seen=0;
@@ -185,6 +204,12 @@ static inline int route_options(const char *s,RFRoute *r)
     ++s;
     size_t n=strcspn(s,"&"), key=strcspn(s,"=&");
     if (key>=n || s[key]!='=') return 0;
+    if (key==9 && !strncmp(s,"fromStats=",10)) {
+      if (*r->from_stats || n!=74) return 0;
+      memcpy(r->from_stats,s+10,64);
+      s+=n;
+      continue;
+    }
     RFRouteParam param=RF_PARAM_COUNT;
     for (size_t i=0;i<sizeof rf_options/sizeof *rf_options;++i) {
       const char *token=rf_options[i].token;
@@ -192,7 +217,7 @@ static inline int route_options(const char *s,RFRoute *r)
       param=rf_options[i].param;
       if (n==strlen(token) && !memcmp(s,token,n)) { r->params[param]=rf_options[i].value; break; }
     }
-    if (param==RF_PARAM_COUNT || (seen & (1u<<param)) || (param==RF_PARAM_SCOPE && !r->params[param])) return 0;
+    if (param==RF_PARAM_COUNT || (seen & (1u<<param)) || ((param==RF_PARAM_SCOPE || param>=RF_PARAM_TAB) && !r->params[param])) return 0;
     seen|=1u<<param;
     s+=n;
   }
@@ -212,8 +237,12 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
       ++s;
       if (!route_segment(&s,r->id[i])) return 0;
     }
+    if (k==LINK_STATS) {
+      if (strncmp(s,"/stats",6)) continue;
+      s+=6;
+    }
     if ((*s && *s!='?') || i!=rf_paths[k].count) continue;
-    if (!route_options(s,r)) return 0;
+    if (!route_options(s,r) || !route_stats_valid(r)) return 0;
     return rf_route_media_valid(r) && rf_route_podcast_valid(r) && rf_route_bunk_valid(r) &&
       (k!=LINK_CARD || (r->id[1][0]>='1' && r->id[1][0]<='4' && !r->id[1][1]));
   }
@@ -249,6 +278,11 @@ static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
     }
     if (bits) out[n++]=route_alphabet[(acc<<(6-bits))&63];
   }
+  if (!route_stats_valid(r)) return 0;
+  if (r->kind==LINK_STATS) {
+    if (n+6>=RF_URL_SIZE) return 0;
+    memcpy(out+n,"/stats",6); n+=6;
+  }
   size_t pending=0;
   for (int i=0;i<RF_PARAM_COUNT;++i) pending+=r->params[i]!=0;
   char separator='?';
@@ -262,8 +296,15 @@ static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
     separator='&';
     --pending;
   }
+  if (*r->from_stats) {
+    if (n+75>=RF_URL_SIZE) return 0;
+    out[n++]=separator;
+    memcpy(out+n,"fromStats=",10); n+=10;
+    memcpy(out+n,r->from_stats,64); n+=64;
+  }
   out[n]=0;
   return !pending;
 }
+// @relation(RF-SW-HELM-039, scope=range_end)
 // @relation(RF-SW-HELM-018, scope=range_end)
 #endif

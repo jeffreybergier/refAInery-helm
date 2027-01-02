@@ -280,7 +280,9 @@ test('FLOOR timeline releases clicks and drags back to scrolling and buttons', a
       await d.wait(s=>pos(s)<80,`${gesture} seeks toward the beginning`);
       await d.wheel(600);
       await d.wait(s=>pos(s)>80 && enabled(s,'View'),`scroll after timeline ${gesture}`,3000);
-      await d.click('Stats'); await d.label('Overview'); await d.click('Done');
+      await d.click('Stats'); await d.label('Overview');
+      await d.click(gesture==='drag' ? 'Close detail' : '< Back');
+      await d.wait(s=>s.leaf===3 && enabled(s,'Stats'),'restore lead after Stats');
       assert.ok(!enabled(await d.state(),'Show Controls'));
     }
   },{floor:floorSample(),documentProbe:true});
@@ -306,22 +308,12 @@ test('FLOOR prevents another tier request while loading', async()=>{
 
 test('FLOOR uses a Stats button and shared equal-width top tabs with checked menus', async()=>{
   await withBrowser(async ({driver:d})=>{
-    async function check(names) {
-      const s=await d.label(names[0]);
-      for (const name of names) {
-        const box=match(s,name,'controls'), label=match(s,name);
-        assert.ok(Math.abs(label.x+label.w/2-box.x-box.w/2)<=2,`${name} horizontal center`);
-        assert.ok(Math.abs(label.y+label.h/2-box.y-box.h/2)<=2,`${name} vertical center`);
-      }
-      const {x,y,w}=match(s,names[0],'controls');
-      const soot=[25,25,44]; // After Hours: the canvas shows through only at the corner.
-      assert.ok(await d.count(soot,{x,y,w:2,h:2}),`${names[0]} rounded corner`);
-      assert.equal(await d.count(soot,{x:x+Math.floor(w/2),y,w:2,h:2}),0);
-    }
     await d.resize(375,640); await openRestore(d);
     assert.ok(!enabled(await d.state(),'More'));
-    await check(['Stats']);
     const lead=await d.label('2 Chat');
+    const stats=match(lead,'Stats','controls'), timeline=match(lead,'Timeline','controls');
+    assert.equal(stats.y,timeline.y); assert.equal(stats.h,timeline.h);
+    assert.ok(timeline.x+timeline.w<=stats.x);
     for (const name of ['Mark as Read','2 Chat','View','Actions']) assert.equal(match(lead,name,'controls').h,44);
     await d.click('Stats');
     const overview=await d.label('Overview');
@@ -336,11 +328,35 @@ test('FLOOR uses a Stats button and shared equal-width top tabs with checked men
       const tab=match(tabs,title,'controls');
       assert.ok(tab.h===44 && Math.abs(tab.w-375/4)<1);
     }
-    // The underlying transcript also has a Timeline control.
+    assert.ok(tabs.leaf===4 && enabled(tabs,'< Back') && !enabled(tabs,'Done'));
+    assert.match(await d.fragment(),/\/stats\?.*tab=agents&sort=cost/);
     assert.ok(!enabled(tabs,'Cost'));
     await d.click('Agents'); assert.ok(match(await d.label('Cost'),'Cost','controls').selected);
     await d.press('Escape'); await d.wait(s=>enabled(s,'Agents') && !enabled(s,'Cost'),'cancel menu only');
   },{floor:floorSample()});
+});
+
+test('Statistics history restores the originating job, active order and validated lead', {timeout:80000},async()=>{
+  const floor=floorSample();
+  const rows=floor('floor.sessionSnapshot').result.rows.map(r=>r.session);
+  const root=rows.find(s=>s.managed?.requestId==='request-demo-0' && s.managed.isRoot);
+  const child=rows.find(s=>s.managed?.parentKey===root.key);
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(375,640); await openRestore(d); await d.label('2 Chat');
+    const job=await d.fragment();
+    await d.press('s'); await d.label('Overview');
+    const url=await d.fragment();
+    assert.ok(url.startsWith(`#/floor/sessions/${root.key}/stats?`) && url.endsWith('&tab=overview'));
+    await d.read('(history.back(),true)'); await d.wait(s=>s.leaf===3 && enabled(s,'Stats'),'lead');
+    assert.equal(await d.fragment(),job);
+    await d.read('(history.forward(),true)'); await d.label('Overview');
+    assert.equal(await d.fragment(),url);
+    const tools=url.replace('tab=overview','tab=tools&sort=errors');
+    await d.reload(tools); await d.label('Most Errors'); assert.equal(await d.fragment(),tools);
+    await d.press('Escape'); await d.wait(s=>s.leaf===3 && enabled(s,'Stats'),'lead after cold Stats');
+    await d.reload(url.replace(root.key,child.key)); await d.label('Link unavailable');
+    await d.reload(`#/floor/sessions/${child.key}?sort=cost&fromStats=${root.key}`); await d.label('Link unavailable');
+  },{floor});
 });
 
 test('transcript URL overrides are temporary and setting changes replace history', {timeout:60000}, async()=>{
@@ -507,15 +523,29 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
     for (const sort of ['Tokens','Duration','Tool Calls','Timeline','Cost','Errors']) { await d.click('Agents'); await d.click(sort); }
     await d.click('Review main for HELM 89');
     const last=[...members.keys()].at(-1);
-    await d.wait(s=>!enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
+    await d.wait(s=>s.leaf===5 && !enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
       f.events.some(e=>e.key===last && e.tier==='4'),'last agent in Thinking');
     assert.ok(!(await d.state()).controls.some(c=>c.text==='Actions'));
-    assert.ok(!enabled(await d.state(),'Stats'));
+    const delegate=await d.state();
+    assert.ok(!enabled(delegate,'Stats'));
+    const wide=match(delegate,'Timeline','controls'), narrow=match(header,'Timeline','controls');
+    assert.ok(wide.w>narrow.w && wide.y===narrow.y && wide.h===narrow.h);
+    const ranked=await d.fragment();
+    assert.ok(ranked.endsWith(`&sort=errors&fromStats=${last}`));
+    await d.click('< Back');
+    await d.wait(s=>s.leaf===4 && match(s,/^89 Agents.*Errors/),'Back restores ranking');
+    const ranking=await d.fragment();
+    await d.reload(ranked);
+    await d.wait(s=>s.leaf===5 && enabled(s,'4 Thinking'),'cold ranked delegate');
+    await d.click('< Back'); await d.label(/^89 Agents.*Errors/);
+    assert.equal(await d.fragment(),ranking);
     await d.click('< Back');
     await d.wait(s=>s.leaf===3 && enabled(s,'4 Thinking'),'Back restores lead and tier');
     await d.click('Stats'); await d.click('Usage'); await d.label('Token Mix');
-    await d.click('Agents'); await d.label(/^89 Agents/); await d.click('Done');
-    assert.deepEqual(f.events.filter(e=>e.op==='statistics').map(e=>e.key),[root.key,root.key]);
+    await d.click('Agents'); await d.label(/^89 Agents/); await d.click('< Back');
+    const inspected=f.events.filter(e=>e.op==='statistics');
+    // Returning after a committed FLOOR update may refresh the ranking.
+    assert.ok(inspected.length>=3 && inspected.length<=4 && inspected.every(e=>e.key===root.key));
     assert.ok(!f.events.some(e=>['steer','reply','prompt','cancel','wrap'].includes(e.op)));
   },{floor});
 });

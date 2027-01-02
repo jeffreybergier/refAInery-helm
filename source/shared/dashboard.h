@@ -5,6 +5,7 @@
 // @relation(RF-SW-HELM-024, scope=range_start, role=Implementation)
 static const char *const rank_names[]={"Cost","Tokens","Duration","Tool Calls","Errors","Timeline"};
 static const char *const token_names[]={"Uncached Input","Output Incl. Reasoning","Cache Reads","Cache Writes","Reasoning Within Output","Total Tokens"};
+enum { STATS_AGENT_HEIGHT=124 };
 static int stats_top(const Pane *p)
 {
   if (p->session_managed) return NAV_BAR_H+46+(p->stats_tab==2 ? 30 : 0);
@@ -15,7 +16,7 @@ static int stats_height(const Pane *p)
 {
   const RFSummary *s=&p->stats.scope[p->stats_scope];
   switch (p->stats_tab) {
-    case 3: return p->stats.agents*124+48;
+    case 3: return p->stats.agents*STATS_AGENT_HEIGHT+48;
     case 2: return (s->tools+1)*40+12;
     case 1: return 415+(p->session_managed ? 140 : 0)+s->models*64+(p->stats_model>=0 ? 156 : 0);
     default: return 532+(p->stats_coverage ? 118 : 0)+s->spans*26+s->models*64;
@@ -25,6 +26,15 @@ static int stats_max(const App *app)
 {
   const Pane *p=app->pane;
   return p->stats_ready ? SDL_max(0,stats_top(p)+stats_height(p)-stats_bottom(app)) : 0;
+}
+static inline void stats_restore_anchor(Pane *p,int height)
+{
+  if (!p->stats_ready || p->stats_tab!=3 || !*p->stats_anchor) return;
+  for (int i=0;i<p->stats.agents;i++) if (!strcmp(p->stats.agent[i].key,p->stats_anchor)) {
+    int limit=SDL_max(0,stats_top(p)+stats_height(p)-height+4);
+    p->stats_scroll=SDL_clamp(i*STATS_AGENT_HEIGHT-p->stats_offset,0,limit);
+    return;
+  }
 }
 static int stats_rank(const void *a,const void *b)
 {
@@ -315,9 +325,9 @@ static void stats_agents(App *a,RFControls *pass,const RFSummary *s,int y)
     stat_label(a,title,16,y,w-32,RF_CAPTION);
   }
   y+=30;
-  for (int i=SDL_max(0,(stats_top(p)-y)/124);i<p->stats.agents && y+i*124<stats_bottom(a);i++) {
+  for (int i=SDL_max(0,(stats_top(p)-y)/STATS_AGENT_HEIGHT);i<p->stats.agents && y+i*STATS_AGENT_HEIGHT<stats_bottom(a);i++) {
     RFAgentCount *r=p->stats.agent+i;
-    int pos=y+124*i;
+    int pos=y+STATS_AGENT_HEIGHT*i;
     SDL_Rect box={10,pos,w-20,118};
     if (*r->key) stats_hit(a,pass,ELEM_ROWS+i,box);
     if (!pass->paint) continue;
@@ -365,8 +375,11 @@ static void dashboard(App *a,RFControls *pass)
   SDL_Rect frame={0,0,w,a->height};
   if (pass->paint) rf_fill(a->renderer,frame,a->theme->soot);
   int managed=p->session_managed;
-  modal_header(a,pass,frame,managed ? "Statistics" : *p->title ? p->title : "Untitled Session",
-               ELEM_STATCLOSE,0,0,managed ? "All Agents" : "Statistics");
+  if (managed) {
+    if (pass->paint) nav_heading(a,frame,"Statistics",heading_box(a).x,16,"All Agents");
+    if (a->multi) header_button(a,pass,0,ELEM_BACK,"Close detail");
+    else rf_control(pass,(RFControl){.id=ELEM_BACK,.frame=back_box(),.title="< Back",.style=RF_NAVIGATION});
+  } else modal_header(a,pass,frame,*p->title ? p->title : "Untitled Session",ELEM_STATCLOSE,0,0,"Statistics");
   if (!p->stats_ready) {
     if (pass->paint) rf_label(&a->ui,p->stats_loading ? "Loading statistics…" : "Statistics unavailable. Close and retry.",20,85,w-40,2,RF_DETAIL);
     return;

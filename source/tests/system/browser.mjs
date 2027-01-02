@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { services } from './services.mjs';
 import { pixels } from './evidence.mjs';
 
-const fragmentPattern=/^#\/[a-zA-Z0-9._~/-]*(?:\?[a-z]+=[a-z0-9_-]+(?:&[a-z]+=[a-z0-9_-]+)*)?$/;
+const fragmentPattern=/^#\/[a-zA-Z0-9._~/-]*(?:\?[a-zA-Z]+=[a-z0-9_-]+(?:&[a-zA-Z]+=[a-z0-9_-]+)*)?$/;
 
 async function pw(...args) {
   const {stdout} = await promisify(execFile)(join(homedir(),'.local/bin/pw'),args,

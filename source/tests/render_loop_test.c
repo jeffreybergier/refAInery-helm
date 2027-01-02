@@ -265,6 +265,9 @@ static void check_routes(void)
     "/mess/mail/a/~SU4vQk9Y", "/mess/mail/a/~SU4vQk9Y/~6ZuqIyU", "/mess/mail/~fllR", "/mess/mail/~JTJG", "/floor",
     "/floor?scope=progress", "/floor?scope=managed", "/floor?scope=pi", "/floor?scope=all",
     "/floor/jobs/job?scope=managed&tier=3&order=newest&errors=1",
+    "/floor/sessions/lead/stats?scope=managed&tier=3&order=newest&errors=1&tab=agents&sort=timeline",
+    "/floor/sessions/lead/stats?tab=tools&sort=calls",
+    "/floor/entries/s/2/body?sort=cost&fromStats=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "/floor/sessions/child?tier=2&order=oldest&errors=0",
     "/floor/jobs/request?scope=progress", "/floor/runs/run?scope=managed", "/floor/sessions/s?scope=pi",
     "/floor/entries/s/2/~NDU6MDAwMDAx?scope=all", "/floor/sessions/~YT9i?scope=pi",
@@ -283,6 +286,9 @@ static void check_routes(void)
     "/mess/mail/~AA", "/mess/mail/~wIA", "/mess/mail/%2F", "/mess/", "/mess/chats//e", "/mess/mail/a/b/c/d", "/floor/jobs/%00", "/floor/jobs/%",
     "/floor/jobs/%GG", "/mess/mail/%0A", "/mess/mail/%C0%80", "/floor/entries/s/5/x", "/floor/jobs/a?token=x",
     "/floor?", "/floor?scope=", "/floor?scope=x", "/floor?scope=pi&scope=pi", "/floor?scope=all&",
+    "/floor/sessions/s/stats?tab=tools&sort=cost", "/floor/sessions/s/stats?tab=overview&sort=errors",
+    "/floor/sessions/s/stats?tab=usage&tab=agents", "/floor/sessions/s?fromStats=002",
+    "/floor/sessions/s?sort=cost", "/floor/jobs/x?tab=usage", "/floor/sessions/s/stats?tab=invalid",
     "/floor/jobs/request?tier=2&tier=3", "/floor?errors=0", "/floor/sessions/key?keep=1",
     "/floor?scope=pi&token=a", "/mess?scope=managed", "/floor/jobs/?scope=progress"};
   for (size_t i=0;i<SDL_arraysize(bad);++i) CHECK(!rf_route_parse(bad[i],&r));
@@ -1864,6 +1870,9 @@ int main(int argc, char **argv)
   CHECK(box_for(app,ELEM_SHOW_OPTION,&frame) && !box_for(app,ELEM_F_USAGE,&frame));
   activate_control(app,ELEM_LIST_DISMISS);
   activate_control(app,ELEM_TOOL0+3);
+  CHECK(app->leaf==CHAT_DEPTH+1 && app->pane!=parent && !parent->stats_open);
+  CHECK(box_for(app,ELEM_BACK,&frame) && !box_for(app,ELEM_STATCLOSE,&frame));
+  Pane *stats_pane=app->pane;
   app->pane->stats_ready=1;
   CHECK(box_for(app,ELEM_STATS_TAB+3,&frame) && !box_for(app,ELEM_F_RESPONSES,&frame));
   CHECK(!box_for(app,ELEM_COMBINED,&frame) && !box_for(app,ELEM_SINGLE,&frame));
@@ -1901,10 +1910,10 @@ int main(int argc, char **argv)
   stat_number(metric,-1,0); CHECK(!strcmp(metric,"—"));
   duration_text(metric,sizeof metric,8072000); CHECK(!strcmp(metric,"2h 14m 32s"));
   RFAgentCount ranks[]={{.badge=1,.cost=1.001},{.badge=2,.cost=1.002},{.badge=3,.cost=-1}};
-  parent->stats.agent=ranks; parent->stats.agents=3; parent->agent_order=0;
-  stats_sort(parent);
+  stats_pane->stats.agent=ranks; stats_pane->stats.agents=3; stats_pane->agent_order=0;
+  stats_sort(stats_pane);
   CHECK(ranks[0].badge==2 && ranks[2].badge==3);
-  parent->stats.agent=NULL; parent->stats.agents=0;
+  stats_pane->stats.agent=NULL; stats_pane->stats.agents=0;
   // @relation(RF-SWT-HELM-038, scope=range_end)
   parent->agent_count=2;
   CHECK(!stats_single_lead(parent));
@@ -1912,7 +1921,8 @@ int main(int argc, char **argv)
   CHECK(stats_single_lead(parent) && parent->stats.agents==1 && parent->stats.agent->badge==1);
   rf_statistics_clear(&parent->stats);
   CHECK(pane_layer(app->pane)==PRESENT_STATS);
-  activate_control(app,ELEM_STATCLOSE);
+  activate_control(app,ELEM_BACK);
+  CHECK(app->pane==parent);
   CHECK(rf_store_entry(&app->store, RF_FLOOR, "root", "a", 1, "User", "first") == SQLITE_OK);
   CHECK(rf_store_entry(&app->store, RF_FLOOR, "root", "b", 2, "Agent", "last") == SQLITE_OK);
   CHECK(rf_store_entry(&app->store, RF_FLOOR, "root", "c", 2, "Agent", "same line continuation") == SQLITE_OK);

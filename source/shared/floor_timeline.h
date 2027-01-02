@@ -21,7 +21,10 @@ static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw)
 
 // @relation(RF-SW-HELM-023, scope=range_start, role=Implementation)
 static SDL_Rect timeline_box(const App *a)
-{ return (SDL_Rect){RF_BAR_MARGIN,NAV_BAR_H,a->width-RF_BAR_MARGIN-(a->pane->access.root ? 66 : RF_BAR_MARGIN),46}; }
+{
+  int trailing=a->pane->access.root ? 78 : RF_BAR_MARGIN;
+  return (SDL_Rect){RF_BAR_MARGIN,NAV_BAR_H,a->width-RF_BAR_MARGIN-trailing,46};
+}
 
 static void floor_seek(App *a,int x)
 {
@@ -74,7 +77,19 @@ static void floor_timeline(App *a,RFControls *pass)
   rf_control(pass,(RFControl){.id=ELEM_VIEW,.title="View",.frame=transcript_slot(a,2),
     .style=RF_SELECTOR,.size=size,.selected=!!p->list_menu});
   rf_control(pass,(RFControl){.id=ELEM_TIMELINE,.frame=box,.title="Timeline",.style=RF_CUSTOM});
-  if (p->access.root) rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={a->width-62,box.y+3,56,38},.title="Stats",.style=RF_COMPACT});
+  if (p->access.root) {
+    int x=box.x+box.w;
+    SDL_Rect link={x,box.y,a->width-x,box.h};
+    RFState state=rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame=link,.title="Stats",.style=RF_CUSTOM});
+    if (pass->paint) {
+      SDL_Color ink=state==RF_STATE_NORMAL ? theme->brass : theme->ink;
+      link.x+=pass->dx;
+      rf_fill(a->renderer,(SDL_Rect){link.x+4,link.y+6,1,link.h-12},theme->edge);
+      rf_icon(&a->ui,RF_ICON_INLINE_NEXT,link.x+link.w-12,link.y+link.h/2,ink);
+      link.x+=6; link.w-=24;
+      rf_center_label(&a->ui,link,"Stats",15,ink);
+    }
+  }
   if (!pass->paint) return;
   box.x+=pass->dx;
   const RFFloorTimeline *r=&p->timeline;

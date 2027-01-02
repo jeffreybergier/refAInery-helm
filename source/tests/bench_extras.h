@@ -215,8 +215,8 @@ static int extra_stats_offline(App *app)
   const Pane *p=app->pane;
   /* There is no committed statistics projection. Exercise the real offline
    * screen, not a manufactured worker reply or directly populated chart. */
-  return bench_chat(app) && p->stats_open && !p->stats_ready && !p->stats_loading &&
-    !app->noc && app->height-p->presentation.offset>=129 && extra_control(app,ELEM_STATCLOSE);
+  return p->floor_destination==LINK_STATS && p->stats_open && !p->stats_ready && !p->stats_loading &&
+    !app->noc && app->height>=129 && extra_control(app,ELEM_BACK);
 }
 
 static int extra_podcast_list(App *app,const char *scope,const char *title,int count,int first,
@@ -375,8 +375,8 @@ static const BenchStep journey_extras[] = {
   TAP("floor-oldest-first",ELEM_SORT_OPTION,bench_chat,0),
   TAP("floor-tiers",ELEM_TIER,bench_tiers,PRESENT_MENU),
   TAP("floor-chat-tier",ELEM_TIER2,bench_chat,0),
-  TAP("floor-statistics-offline",ELEM_TOOL0+3,extra_stats_offline,PRESENT_STATS),
-  TAP("floor-statistics-done",ELEM_STATCLOSE,bench_chat,0),
+  {"floor-statistics-offline",BENCH_SLIDE,ELEM_TOOL0+3,extra_stats_offline,PRESENT_STATS,0},
+  SLIDE("floor-statistics-back",ELEM_BACK,bench_chat),
   SLIDE("floor-select-participant",BENCH_DELEGATE,extra_child),
   SLIDE("floor-participant-back-to-lead",ELEM_BACK,bench_chat),
   SLIDE("floor-lead-back-to-goals",ELEM_BACK,bench_goals),

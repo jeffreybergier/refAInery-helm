@@ -131,11 +131,12 @@ typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
  * Home → MESS → chat scope/inbox → detail, or Mailboxes → account → folder → reader.
  * Home → FLOOR → session collection → detail. */
+enum { STATS_QUEUED=2 };
 enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
 #ifdef RF_HELM_MEDIA
-  LAST_DEPTH = READER_DEPTH+1 /* REC item and job details. */
+  LAST_DEPTH = READER_DEPTH+2 /* Allow a Statistics stop before nested agents. */
 #else
-  LAST_DEPTH = READER_DEPTH
+  LAST_DEPTH = READER_DEPTH+1
 #endif
 };
 
@@ -272,7 +273,8 @@ typedef struct {
   RFStatistics stats;
   int stats_open, stats_loading, stats_ready, stats_scroll, stats_scope, bucket, span;
   int stats_tab, stats_menu, agent_order, tool_order, stats_model, stats_coverage, lead_only;
-  char stats_key[RF_ID_SIZE];
+  char stats_key[RF_ID_SIZE], from_stats[65], stats_anchor[65];
+  int stats_offset, stats_editor;
   RFFloorTimeline timeline;
   int scrubbing, seek_x, seek_pending;
   int tier, tier_open, tier_pending, newest;
@@ -2504,6 +2506,7 @@ static void land_delegation(App *app)
 static void refresh_visible_detail(App *app)
 {
   Pane *p = app->pane;
+  if (p->floor_destination==LINK_STATS) return;
   RFStoreVersion version=floor_chat(p) ? rf_store_floor_version(&app->store) : (RFStoreVersion){0};
   int tier=p->tier,tip=p->access.tip;
   RowCtx rc = { .app = app };
@@ -2637,6 +2640,7 @@ static int draft_flush(App *app)
   Pane *p = app->pane;
   p->composer.measured_width=-1;
   if (p->workspace==MAIL_READ) return mail_save(app,p);
+  if (p->floor_destination==LINK_STATS) return 1;
   if (p->screen != DETAIL && !(floor_list(p) && app->networked)) return 1;
   if (!p->draft[0]) p->emoji_n = 0;
   char bindings[sizeof p->emoji_tokens + 16*RF_ARTWORK_MAX + 1] = "";
@@ -2843,6 +2847,17 @@ static int go(App *app, int next)
   app->hovered = NULL;
   app->leaf = next;
   app->pane = &app->panes[next];
+#ifdef RF_NOC_CLIENT
+  if (!push && app->pane->floor_destination==LINK_STATS && app->pane->stats_ready &&
+      !app->pane->stats_loading && app->noc &&
+      !rf_store_same_version(app->pane->chat_version,rf_store_floor_version(&app->store)))
+    app->pane->stats_loading=STATS_QUEUED;
+#endif
+  if (!push && next==CHAT_DEPTH && origin->module==RF_FLOOR &&
+      app->panes[CHAT_DEPTH+1].floor_destination==LINK_STATS && app->panes[CHAT_DEPTH+1].stats_editor) {
+    app->resume_editor=app->pane;
+    app->panes[CHAT_DEPTH+1].stats_editor=0;
+  }
   if (push) {
     free(app->pane->timeline.keys);
     rf_statistics_clear(&app->pane->stats);
@@ -3198,7 +3213,9 @@ static void activate_control(App *app, int id)
     app->dirty = 1;
     return;
   }
-  if (detail->stats_open) { dashboard_action(app,id); return; }
+  if (detail->stats_open && (detail->floor_destination!=LINK_STATS || id!=ELEM_BACK || detail->stats_menu)) {
+    dashboard_action(app,id); return;
+  }
   if (id == ELEM_MENU_CLOSE) {
     detail->more_open = detail->agents_open = detail->cancel_armed = 0;
     rf_session_clear(&detail->smodel);
@@ -3371,7 +3388,10 @@ static void activate_control(App *app, int id)
       app->dirty = 1;
       return;
     }
-    if (id==ELEM_TOOL0+3 && detail->session_managed && !detail->access.root) return;
+    if (id==ELEM_TOOL0+3 && detail->session_managed) {
+      if (detail->access.root) open_statistics(app,NULL);
+      return;
+    }
     if (id == ELEM_TIER || id == ELEM_ORDER || id == ELEM_TOOL0 + 3) {
       suspend_editor(app);
       if (id == ELEM_TIER) {
@@ -3394,13 +3414,8 @@ static void activate_control(App *app, int id)
         detail->stats_open = 1;
         detail->stats_scroll = detail->stats_scope = detail->stats_ready = detail->stats_tab = 0;
         detail->stats_menu=detail->stats_coverage=0;
-        if (detail->session_managed) detail->agent_order=detail->tool_order=0;
         detail->bucket = detail->span = detail->stats_model = -1;
         snprintf(detail->stats_key,sizeof detail->stats_key,"%s",detail->thread);
-        if (detail->session_managed) {
-          load_agents(app);
-          rf_session_clear(&detail->smodel);
-        }
 #ifdef RF_NOC_CLIENT
         detail->stats_loading = rf_noc_worker_action(app->noc, "statistics", detail->stats_key, NULL);
 #endif
@@ -4417,6 +4432,8 @@ static void advance_effects(App *app, Uint32 now)
     }
     app->pane=pane;
 #ifdef RF_NOC_CLIENT
+    if (pane->stats_loading==STATS_QUEUED && (i==app->leaf || app->multi) && !rf_noc_worker_busy(app->noc))
+      pane->stats_loading=rf_noc_worker_action(app->noc,"statistics",pane->stats_key,NULL);
     if (pane->projection_queued && !rf_noc_worker_busy(app->noc)) {
       char body[16];
       snprintf(body,sizeof body,"%d:%d",pane->tier_pending,pane->pending_errors);
@@ -4606,7 +4623,10 @@ static int advance(App *app, int snapshot_chat)
         if (p->module == RF_MESS && !strcmp(report->session,p->thread))
           p->notice = !strcmp(app->outcome_buf,"READ CONFIRMED") ? NULL : "Read not confirmed — check before retrying";
       } else if (!strncmp(app->outcome_buf,"STATISTICS ",11)) {
-        if (p->stats_open && p->stats_loading && !strcmp(report->session,p->stats_key)) {
+        if (app->leaf>CHAT_DEPTH && app->panes[CHAT_DEPTH+1].floor_destination==LINK_STATS)
+          p=&app->panes[CHAT_DEPTH+1];
+        if (p->stats_open && p->stats_loading==1 && !strcmp(report->session,p->stats_key)) {
+          if (p->floor_destination==LINK_STATS) p->chat_version=rf_store_floor_version(&app->store);
           p->stats_loading=0;
           p->stats_ready=!!report->count;
           rf_statistics_clear(&p->stats);
@@ -4616,6 +4636,7 @@ static int advance(App *app, int snapshot_chat)
           if (p->stats_ready && p->session_managed && !p->stats.combined)
             p->stats_ready=stats_single_lead(p);
           stats_sort(p);
+          stats_restore_anchor(p,app->height);
         }
         rf_statistics_clear(&report->stats);
       } else {
@@ -4666,6 +4687,15 @@ static int advance(App *app, int snapshot_chat)
     for (int i=LIST; i<=app->leaf; ++i) {
       app->pane = &app->panes[i];
       if (app->pane->screen==LIST && (app->pane->workspace==CHAT_LIST || app->pane->workspace==FLOOR_MENU)) refresh_list(app);
+      if (app->pane->floor_destination==LINK_STATS) {
+        Pane *stats=app->pane;
+        RFFloorAccess access=rf_floor_access(&app->store,stats->thread);
+        if (access.removed || !access.root) {
+          stats->access.removed=1;
+          stats->stats_menu=stats->stats_ready=stats->stats_loading=0;
+          rf_statistics_clear(&stats->stats);
+        }
+      }
       if (app->pane->workspace==MESS_MENU) rf_store_chat_counts(&app->store,&app->pane->mail.chats);
     }
     app->pane = &app->panes[app->leaf];

@@ -18,7 +18,7 @@ static int dismiss_id(const Pane *p)
     case PRESENT_ACTIONS: return pane_action_dismiss(p);
     case PRESENT_AGENTS: return ELEM_MENU_CLOSE;
     case PRESENT_TEXT: return p->mail.token[0] ? ELEM_MAIL_CANCEL : ELEM_CLOSE_TEXT;
-    case PRESENT_STATS: return ELEM_STATCLOSE;
+    case PRESENT_STATS: return p->floor_destination==LINK_STATS ? ELEM_BACK : ELEM_STATCLOSE;
     case PRESENT_FLOOR: return ELEM_F_DONE;
     default: return ELEM_NONE;
   }
@@ -30,7 +30,7 @@ static void dismiss_presentation(App *app,int id,Uint32 now)
 {
   RFPresentation *layer=app_layer(app) ? &app->overlay : &app->pane->presentation;
   if (layer->dismiss) return;
-  if (!app_layer(app) && (app->pane->goal_open || app->pane->stats_menu)) { activate_control(app,id); return; }
+  if (!app_layer(app) && (app->pane->goal_open || app->pane->stats_menu || app->pane->floor_destination==LINK_STATS)) { activate_control(app,id); return; }
   if (!app->animate_feedback || !layer->kind || layer->moving) {
     activate_control(app,id);
     return;
@@ -43,7 +43,8 @@ static void dismiss_presentation(App *app,int id,Uint32 now)
 static void tick_presentation(App *app,RFPresentation *layer,int kind,Uint32 now)
 {
   if (kind!=layer->kind) {
-    *layer=(RFPresentation){.kind=kind,.start=now,.moving=kind && app->animate_feedback};
+    int stack=kind==PRESENT_STATS && app->pane->floor_destination==LINK_STATS;
+    *layer=(RFPresentation){.kind=kind,.start=now,.moving=kind && !stack && app->animate_feedback};
     app->dirty=1;
   }
   if (!layer->moving) return;

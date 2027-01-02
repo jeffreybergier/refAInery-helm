@@ -143,6 +143,22 @@ static const char *pane_heading(const App *app,const View *v,char caption[RF_TIT
 static void draw_screen(App *app, const View *v, int dx, double exitp, int live)
 {
   const RFTheme *theme = app->theme;
+  /* Managed Statistics shares dashboard input and scrolling with Pi, but
+   * travels horizontally with its own pane, including during a pop. */
+  if (v->module==RF_FLOOR && v->depth==CHAT_DEPTH+1 && app->panes[v->depth].floor_destination==LINK_STATS) {
+    Pane *saved=app->pane;
+    app->pane=&app->panes[v->depth];
+    SDL_Rect old;
+    SDL_RenderGetViewport(app->renderer,&old);
+    SDL_Rect shifted=old;
+    shifted.x+=dx;
+    SDL_RenderSetViewport(app->renderer,&shifted);
+    RFControls stats=paint_pass(app,0);
+    dashboard(app,&stats);
+    SDL_RenderSetViewport(app->renderer,&old);
+    app->pane=saved;
+    return;
+  }
   if (v->screen != HOME) {
     SDL_Rect box=heading_box(app);
     char caption[RF_TITLE_SIZE];
@@ -210,7 +226,7 @@ static View live_view(App *app)
 static const char *history_hint(const App *app)
 {
   const Pane *p=app->pane;
-  if (p->screen!=DETAIL || p->request_only || p->view_root[0] || p->count || p->pending_n) return NULL;
+  if (p->floor_destination==LINK_STATS || p->screen!=DETAIL || p->request_only || p->view_root[0] || p->count || p->pending_n) return NULL;
   int health=p->module==RF_FLOOR ? app->sync.floor.state : app->sync.mess.state;
   int history=app->sync.history.state;
   int chat=p->module==RF_MESS;
@@ -301,7 +317,9 @@ static void draw_pane(App *app)
     p->toast_until=SDL_GetTicks()+4000;
   } else if (!p->notice) p->toast[0]=0;
   int layer=pane_layer(p);
-  if (layer) {
+  if (layer==PRESENT_STATS && p->floor_destination==LINK_STATS) {
+    /* Already painted as a stack screen. */
+  } else if (layer) {
     int dim=layer!=PRESENT_MENU && layer!=PRESENT_TEXT && layer!=PRESENT_STATS && layer!=PRESENT_PHOTO;
     SDL_Rect previous=layer_begin(app,&p->presentation,dim);
     RFControls pass=paint_pass(app,0);

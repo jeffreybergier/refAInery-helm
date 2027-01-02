@@ -336,7 +336,28 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   assert(!strcmp(a->pane->thread,"rev-child"));
   activate_control(a,ELEM_BACK);
   assert(a->pane==p);
-  assert(!sqlite3_exec(a->store.db,"DELETE FROM sessions WHERE key='rev-nested'; UPDATE sessions SET m_request='',m_agent='',m_parent='',unread=0;",NULL,NULL,NULL));
+  // @relation(RF-SWT-HELM-039, scope=range_start, role=Test)
+  activate_control(a,ELEM_BACK);
+  #define RANKED_KEY "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  assert(!sqlite3_exec(a->store.db,"UPDATE sessions SET key='" RANKED_KEY "' WHERE key='rev-child';"
+    "UPDATE sessions SET m_parent='" RANKED_KEY "' WHERE key='rev-nested'",NULL,NULL,NULL));
+  sessions_rebuild(a);
+  const char *via="/floor/sessions/rev-nested?scope=all&tier=3&order=newest&errors=1&sort=duration&fromStats=" RANKED_KEY;
+  assert(rf_route_parse(via,&link) && navigation_floor_target(a,&link,&list->smodel)==1);
+  assert(a->leaf==CHAT_DEPTH+3 && navigation_url(a->pane,url) && !strcmp(url,via));
+  activate_control(a,ELEM_BACK);
+  assert(!strcmp(a->pane->thread,RANKED_KEY));
+  activate_control(a,ELEM_BACK);
+  assert(a->pane->stats_open && a->pane->stats_tab==3 && a->pane->agent_order==2);
+  assert(navigation_url(a->pane,url) && strstr(url,"/rev-fixture/stats?") && strstr(url,"tab=agents&sort=duration"));
+  activate_control(a,ELEM_BACK);
+  assert(a->pane==p && p->newest);
+  activate_control(a,ELEM_BACK);
+  assert(rf_route_parse("/floor/sessions/rev-fixture?scope=all",&link));
+  assert(navigation_floor_target(a,&link,&list->smodel)==1 && a->pane==p && !p->newest);
+  assert(!sqlite3_exec(a->store.db,"UPDATE sessions SET key='rev-child' WHERE key='" RANKED_KEY "'; DELETE FROM sessions WHERE key='rev-nested'; UPDATE sessions SET m_request='',m_agent='',m_parent='',unread=0;",NULL,NULL,NULL));
+  #undef RANKED_KEY
+  // @relation(RF-SWT-HELM-039, scope=range_end)
   /* Keep exercising aggregate cache invalidation without a picker. */
   p->lead_only=0;
   refresh_visible_detail(a);

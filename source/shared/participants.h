@@ -37,6 +37,44 @@ static void load_agents(App *app)
 }
 
 // @relation(RF-SW-HELM-036, scope=range_start, role=Implementation)
+// @relation(RF-SW-HELM-039, scope=range_start, role=Implementation)
+/* A separate pane owns the rollup, never a second draft or chat window. */
+static int open_statistics(App *app,const RFRoute *route)
+{
+  Pane *lead=app->pane;
+  if (depth_of(app,lead)!=CHAT_DEPTH || !lead->session_managed || !lead->access.root ||
+      lead->request_only || lead->access.removed) return 0;
+  int editing=app->text_pane==lead && !lead->composing;
+  if (!go(app,CHAT_DEPTH+1)) return 0;
+  Pane *p=app->pane;
+  p->floor_destination=LINK_STATS;
+  p->stats_editor=editing;
+  p->stats_open=p->session_managed=1;
+  p->access=lead->access;
+  p->tier=lead->tier_pending ? lead->tier_pending : lead->tier;
+  if (lead->tier_pending) p->access.hide_errors=!lead->pending_errors;
+  p->newest=lead->newest;
+  p->bucket=p->span=p->stats_model=-1;
+  strcpy(p->thread,lead->thread);
+  strcpy(p->group,lead->group);
+  strcpy(p->stats_key,lead->thread);
+  strcpy(p->title,"Statistics");
+  if (route) {
+    int tab=route->params[RF_PARAM_TAB],sort=route->params[RF_PARAM_SORT];
+    p->stats_tab=*route->from_stats ? 3 : tab ? tab-1 : 0;
+    if (p->stats_tab==3 && sort) p->agent_order=sort-1;
+    if (p->stats_tab==2) p->tool_order=sort==5;
+    strcpy(p->stats_anchor,route->from_stats);
+  }
+  load_agents(app);
+  rf_session_clear(&p->smodel);
+#ifdef RF_NOC_CLIENT
+  if (app->noc) p->stats_loading=STATS_QUEUED; /* Issue when visible and the link worker is free. */
+#endif
+  select_screen(app);
+  return 1;
+}
+
 /* Build the same verified path for a card, Stats selection or cold URL. Do
  * not use roster order or depth as a substitute for a parent identity. */
 static int agent_path(App *app,const RFSessionModel *model,int root,const char *key,
@@ -66,11 +104,20 @@ static int agent_path(App *app,const RFSessionModel *model,int root,const char *
   RFUnit unit=*lead;
   Pane *from=app->pane;
   RFFloorPreferences inherit={from->tier,from->newest,!from->access.hide_errors};
+  /* Verify the entire recorded chain before dropping unvisited parents. */
+  const char *entry=route ? route->from_stats : from->floor_destination==LINK_STATS ? key : from->from_stats;
+  int ranked=*entry!=0;
+  if (ranked) {
+    while (count && strcmp(chain[count-1].key,entry)) --count;
+    if (!count || !lead->managed || count+CHAT_DEPTH+1>LAST_DEPTH || strlen(entry)>64) return 0;
+  }
   if (route) {
     RFDestination kind=*unit.request_id ? LINK_JOB : *unit.run_id ? LINK_RUN : LINK_SESSION;
-    if (!open_unit_at(app,&unit,kind,CHAT_DEPTH,NULL,NULL)) return 0;
+    if (!open_unit_at(app,&unit,kind,CHAT_DEPTH,ranked ? route : NULL,NULL)) return 0;
+    if (ranked && !open_statistics(app,route)) return 0;
   } else if (strcmp(app->panes[CHAT_DEPTH].thread,unit.session_key)) return 0;
-  int depth=CHAT_DEPTH;
+  int depth=CHAT_DEPTH+ranked;
+  if (ranked && app->panes[depth].floor_destination!=LINK_STATS) return 0;
   while (count) {
     const RFUnitChild *c=&chain[--count];
     ++depth;
@@ -82,7 +129,11 @@ static int agent_path(App *app,const RFSessionModel *model,int root,const char *
     unit.has_request=0;
     unit.has_session=1;
     app->pane=&app->panes[depth-1];
-    if (!open_unit_at(app,&unit,LINK_SESSION,depth,count ? NULL : route,route ? NULL : &inherit)) return 0;
+    if (!open_unit_at(app,&unit,LINK_SESSION,depth,count && !ranked ? NULL : route,route ? NULL : &inherit)) return 0;
+    if (ranked) {
+      strcpy(app->pane->from_stats,entry);
+      app->pane->agent_order=app->panes[CHAT_DEPTH+1].agent_order;
+    }
   }
   if (app->leaf>depth) {
     app->pane=&app->panes[app->leaf];
@@ -96,6 +147,7 @@ static int agent_path(App *app,const RFSessionModel *model,int root,const char *
   return 1;
 }
 
+// @relation(RF-SW-HELM-039, scope=range_end)
 static void select_agent_at(App *app, int n, int lead_only, int landing)
 {
   Pane *p = app->pane;
@@ -219,12 +271,14 @@ static void dashboard_action(App *app, int id)
       return;
     }
     p->stats_tab=id-ELEM_STATS_TAB;
+    p->stats_anchor[0]=0;
     p->stats_scroll=0;
     p->presentation.touch=(RFTouch){0};
   } else if (id>=ELEM_STATS_SORT && id<ELEM_STATS_SORT+6) {
     if (p->stats_tab==3) p->agent_order=id-ELEM_STATS_SORT;
     else p->tool_order=id-ELEM_STATS_SORT;
     stats_sort(p);
+    p->stats_anchor[0]=0;
     p->presentation.touch=(RFTouch){0};
     p->stats_scroll=0;
   } else if (id==ELEM_COVERAGE) p->stats_coverage=!p->stats_coverage;
@@ -239,11 +293,20 @@ static void dashboard_action(App *app, int id)
     for (int i=0;i<p->agent_count;++i) {
       const char *target = i ? p->smodel.children[p->agent_begin+i-1].key : p->smodel.units[p->agent_root].session_key;
       if (strcmp(key,target)) continue;
-      p->stats_open=0;
+      if (p->floor_destination==LINK_STATS) {
+        if (!i) {
+          rf_session_clear(&p->smodel);
+          if (go(app,CHAT_DEPTH)) select_screen(app);
+          return;
+        }
+        strcpy(p->stats_anchor,key);
+        p->stats_offset=(id-ELEM_ROWS)*STATS_AGENT_HEIGHT-p->stats_scroll;
+      } else p->stats_open=0;
       select_agent(app,i,1);
       return;
     }
     rf_session_clear(&p->smodel);
+    p->notice="Agent transcript unavailable";
   }
 }
 #endif

@@ -47,6 +47,18 @@ static int navigation_url(const Pane *p,char *url)
       r.params[RF_PARAM_ORDER]=1+p->newest;
       r.params[RF_PARAM_ERRORS]=1+(p->tier_pending ? p->pending_errors : !p->access.hide_errors);
     }
+    if (p->floor_destination==LINK_STATS) {
+      r.kind=LINK_STATS;
+      strcpy(r.id[0],p->stats_key);
+      r.params[RF_PARAM_TAB]=p->stats_tab+1;
+      if (p->stats_tab==2) r.params[RF_PARAM_SORT]=4+p->tool_order;
+      if (p->stats_tab==3) r.params[RF_PARAM_SORT]=1+p->agent_order;
+      return rf_route_format(&r,url);
+    }
+    if (*p->from_stats) {
+      strcpy(r.from_stats,p->from_stats);
+      r.params[RF_PARAM_SORT]=1+p->agent_order;
+    }
     if (p->screen==LIST) r.kind=LINK_FLOOR;
     else if (*reader->selection) {
       r.kind=LINK_CARD;
@@ -157,6 +169,12 @@ static int navigation_floor_target(App *app,const RFRoute *r,const RFSessionMode
     const RFUnit *u=&model->units[i];
     const char *key=r->kind==LINK_JOB ? u->request_id : r->kind==LINK_RUN ? u->run_id : u->session_key;
     if (strcmp(key,r->id[0])) continue;
+    if (*r->from_stats) return 0;
+    if (r->kind==LINK_STATS) {
+      if (!u->managed || !u->has_session) return 0;
+      RFDestination kind=*u->request_id ? LINK_JOB : *u->run_id ? LINK_RUN : LINK_SESSION;
+      return open_unit_at(app,u,kind,CHAT_DEPTH,r,NULL) && open_statistics(app,r);
+    }
     if (!open_unit_at(app,u,r->kind==LINK_CARD ? LINK_SESSION : r->kind,CHAT_DEPTH,r,NULL)) return 0;
     return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
   }
@@ -385,7 +403,8 @@ static void navigation_tick(App *app)
       if (app->panes[app->leaf].module==RF_FLOOR && app->panes[app->leaf].session_managed) {
         RFRoute before,after;
         if (rf_route_parse(current,&before) && rf_route_parse(url,&after) && before.kind==after.kind &&
-            before.params[RF_PARAM_SCOPE]==after.params[RF_PARAM_SCOPE] && !memcmp(before.id,after.id,sizeof before.id))
+            before.params[RF_PARAM_SCOPE]==after.params[RF_PARAM_SCOPE] && !strcmp(before.from_stats,after.from_stats) &&
+            !memcmp(before.id,after.id,sizeof before.id))
           replace=1;
       }
       app->navigation.write(url,replace);
@@ -418,7 +437,7 @@ static void navigation_tick(App *app)
       player_done(app);
     }
 #endif
-    if (!result && r->kind>=LINK_JOB && r->kind<=LINK_SESSION) {
+    if (!result && r->kind>=LINK_JOB && r->kind<=LINK_STATS) {
       for (int i=app->leaf-1;i>=CHAT_DEPTH;--i) {
         Pane *ancestor=&app->panes[i];
         char prior[RF_URL_SIZE];

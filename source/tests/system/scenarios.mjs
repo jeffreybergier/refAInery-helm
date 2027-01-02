@@ -531,7 +531,7 @@ add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({dri
 add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');
   assert.ok(has(stats,'5s') && has(stats,'Cost: Not Recorded'));
-  await capture('stats'); await d.click('Done'); await d.wait(s=>!has(s,'SESSION STATISTICS'),'stats dismissed');
+  await capture('stats'); await d.click('< Back'); await d.wait(s=>s.leaf===3 && has(s,'Stats'),'lead restored');
   assert.deepEqual(f.events.filter(e=>e.op && e.op!=='detail').map(e=>e.op),['statistics']);
 });
 add('HELM-FLOOR-006','Queue a managed reply only to the selected synthetic session',detail,async ({driver:d,fixture:f})=>{

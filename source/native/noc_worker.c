@@ -639,12 +639,11 @@ static int work(void *opaque)
         /* The slot remains exclusively owned until outcome consumption. */
         int ok = rf_noc_mail(&noc, &db, &w->mail);
         snprintf(result, sizeof result, "%s", ok==2 ? "MAIL CACHED" : ok ? "MAIL READY" : "MAIL FAILED");
-      } else if (!strcmp(kind,"floor-config") || !strcmp(kind,"responses")) {
-        int catalog=!strcmp(kind,"floor-config");
-        int ok=catalog ? rf_floor_config(&noc,&db) : rf_floor_responses(&noc,&db,path,atoi(body));
+      } else if (!strcmp(kind,"responses")) {
+        int ok=rf_floor_responses(&noc,&db,path,atoi(body));
         snprintf(report->session,sizeof report->session,"%s",path);
         report->count=ok;
-        snprintf(result,sizeof result,"%s",catalog ? "FLOOR CATALOG" : "FLOOR RESPONSES");
+        snprintf(result,sizeof result,"FLOOR RESPONSES");
       } else if (!strcmp(kind,"floor-view")) {
         int tip,hide,usage;
         int ok=sscanf(body,"%d:%d:%d",&tip,&hide,&usage)==3 && rf_floor_view(&noc,&db,path,tip,hide,usage);

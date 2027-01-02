@@ -17,8 +17,6 @@ int rf_noc_request(const RFNoc *n,const char *path,const char *body,RFResponse *
   const char *json=detail;
   if (!strcmp(path,"/api/request-state/" JOB))
     json="{\"id\":\"" JOB "\",\"runId\":\"run\",\"status\":\"running\",\"canSteer\":true,\"canWrapUp\":true,\"timeBoundStage\":\"grace\",\"steering\":[{\"kind\":\"steer\",\"targets\":[{\"id\":\"agent-002\",\"state\":\"delivered\"}]}]}";
-  else if (!strcmp(path,"/api/status")) json="{\"available\":true,\"enabled\":true,\"busy\":true,\"halted\":false}";
-  else if (!strcmp(path,"/api/config")) json="{\"agents\":[{\"id\":\"root\",\"availableTools\":[\"read\"]}],\"skills\":[{\"name\":\"cocoa\"}]}";
   else if (!strcmp(path,"/api/pi-sessions/" KEY "/statistics/responses?offset=50"))
     json="{\"responses\":[{\"line\":51,\"model\":\"test-model\",\"usage\":{\"tokens\":{\"input\":11},\"cost\":{\"total\":0.02}}}],\"nextOffset\":null}";
   else if (!strcmp(path,"/api/pi-sessions/" KEY "/statistics"))
@@ -133,7 +131,6 @@ int main(void)
   RFFloorPanel panel={.section=FLOOR_INFO};
   rf_floor_lines(&db,KEY,&panel);
   assert(panel.count>=2 && strstr(panel.rows[panel.count-1].detail,"rows."));
-  assert(rf_floor_config(&n,&db) && contains("cocoa") && contains("read"));
   assert(rf_noc_statistics(&n,&db,KEY) && contains("example") && contains("OpenRouter"));
   assert(rf_floor_responses(&n,&db,KEY,50) && contains("test-model"));
   rf_store_close(&db); puts("FLOOR operator checks passed");

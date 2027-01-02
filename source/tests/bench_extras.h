@@ -117,10 +117,11 @@ static int extra_sort_menu(App *app,int previous,int next)
 {
   const Pane *p=app->pane;
   RFMenuItem items[RF_ROOT_LIMIT];
-  if (!sessions_mode(app) || p->list_menu!=ELEM_SORT || (int)p->q.sort!=previous) return 0;
+  if (!sessions_mode(app) || p->list_menu!=ELEM_VIEW || (int)p->q.sort!=previous) return 0;
   RFMenu menu=floor_menu(p,items);
-  return menu.count==2 && items[previous].checked && !items[next].checked &&
-    !strcmp(items[0].title,"Newest") && !strcmp(items[1].title,"Oldest") &&
+  return menu.count==4 && items[previous].checked && !items[next].checked &&
+    items[2].checked==!p->q.unread && items[3].checked==p->q.unread &&
+    !strcmp(items[0].title,"Newest First") && !strcmp(items[1].title,"Oldest First") &&
     extra_control(app,ELEM_SORT_OPTION+next);
 }
 
@@ -382,11 +383,13 @@ static const BenchStep journey_extras[] = {
   TAP("goal-thinking-picker",ELEM_LEVEL+1,extra_level,PRESENT_GOAL),
   TAP("goal-select-thinking",ELEM_ROOT_OPTION+1,extra_level_set,PRESENT_GOAL),
   TAP("goal-cancel",ELEM_GOAL_CANCEL,bench_goals,0),
-  TAP("floor-sort-menu",ELEM_SORT,extra_sort_old,PRESENT_MENU),
+  TAP("floor-sort-menu",ELEM_VIEW,extra_sort_old,PRESENT_MENU),
   TAP("floor-oldest",ELEM_SORT_OPTION+RF_SORT_OLDEST,extra_oldest,0),
-  TAP("floor-unread-on",ELEM_UNREAD,extra_unread,0),
-  TAP("floor-unread-off",ELEM_UNREAD,extra_oldest,0),
-  TAP("floor-sort-restore-menu",ELEM_SORT,extra_sort_new,PRESENT_MENU),
+  TAP("floor-show-unread",ELEM_VIEW,extra_sort_new,PRESENT_MENU),
+  TAP("floor-unread-on",ELEM_SHOW_OPTION+1,extra_unread,0),
+  TAP("floor-show-all",ELEM_VIEW,extra_sort_new,PRESENT_MENU),
+  TAP("floor-unread-off",ELEM_SHOW_OPTION,extra_oldest,0),
+  TAP("floor-sort-restore-menu",ELEM_VIEW,extra_sort_new,PRESENT_MENU),
   TAP("floor-newest",ELEM_SORT_OPTION+RF_SORT_NEWEST,bench_goals,0),
   SLIDE("extras-floor-goal",ELEM_ROWS,bench_chat),
   TAP("floor-more",ELEM_MORE,extra_more,PRESENT_ACTIONS),

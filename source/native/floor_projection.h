@@ -160,36 +160,3 @@ int rf_floor_live(const RFNoc *noc,RFStore *db,const char *selection)
   cJSON_Delete(doc);
   return finish(db,ok && floor_end(&rows));
 }
-
-int rf_floor_config(const RFNoc *noc,RFStore *db)
-{
-  cJSON *status=json_get(noc,"/api/status"), *config=json_get(noc,"/api/config");
-  const cJSON *pi=get(config,"pi"),*item;
-  int ok=(status || config) && rf_store_begin(db)==SQLITE_OK;
-  if (ok) {
-    FloorRows rows={db,"",FLOOR_CONFIG,0,0};
-    floor_line(&rows,"Coordinator",status ? "Enabled: %s · Busy: %s · Halted: %s" : "Unavailable",
-      floor_yes(status,"enabled"),floor_yes(status,"busy"),floor_yes(status,"halted"));
-    if (!config) floor_line(&rows,"Catalog Unavailable","Check server status");
-    else {
-      floor_line(&rows,"Pi / Default Agent","%s · %s",str_or(pi,"version"),str_or(config,"rootAgent"));
-      floor_line(&rows,"Tool Catalog","%s · %s",str_or(config,"toolCatalogVersion"),str_or(get(pi,"catalog"),"probedAt"));
-      if (!cJSON_IsArray(get(config,"tools"))) floor_line(&rows,"Tool Probe Unavailable","Check server status");
-    }
-    cJSON_ArrayForEach(item,get(config,"agents")) {
-      floor_line(&rows,str_or(item,"name"),"%s · %s · %s",str_or(item,"id"),cJSON_IsTrue(get(item,"root")) ? "Root" : "Worker",str_or(item,"model"));
-      floor_array(&rows,"May Delegate To",get(item,"allowedAgents"));
-      floor_array(&rows,"Tool",get(item,"availableTools"));
-      floor_array(&rows,"Skill",get(item,"skills"));
-    }
-    for (int i=0;i<2;i++) {
-      floor_line(&rows,i ? "Skills" : "Tools","%d entries",cJSON_GetArraySize(get(config,i ? "skills" : "tools")));
-      cJSON_ArrayForEach(item,get(config,i ? "skills" : "tools")) {
-        floor_line(&rows,str_or(item,"name"),"%s %s",str_or(item,"invocation"),str_or(item,"description"));
-        floor_array(&rows,"Granted To",get(item,"grantedBy"));
-      }
-    }
-    ok=finish(db,floor_end(&rows));
-  }
-  cJSON_Delete(config); cJSON_Delete(status); return ok;
-}

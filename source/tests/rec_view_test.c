@@ -199,8 +199,11 @@ static void check_history_states(App *a)
   assert(!history_hint(a));
   /* 640x1136 at 2x, excluding the 20-point status bar. */
   a->width=320; a->height=548;
-  assert(hit(a,38,505)==ELEM_NEW_GOAL);
-  assert(hit(a,47,520)==ELEM_SORT);
+  assert(footer_top(a)==496);
+  assert(hit(a,38,520)==ELEM_F_READ);
+  assert(hit(a,166,520)==ELEM_VIEW);
+  assert(hit(a,243,520)==ELEM_NEW_GOAL);
+  assert(hit(a,292,520)==ELEM_FIND);
   /* A focus left over from a larger menu must not slide past the last choice. */
   RFMenuItem items[]={{.id=ELEM_SORT_OPTION},{.id=ELEM_SORT_OPTION+1}};
   RFMenu menu={.items=items,.count=2,.focus=2,.fullscreen=1};
@@ -284,6 +287,17 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   }
   Pane *list=a->pane;
   assert(list->q.scope==RF_SCOPE_ALL);
+  activate_control(a,ELEM_VIEW);
+  RFMenuItem options[RF_ROOT_LIMIT];
+  RFMenu view=floor_menu(list,options);
+  assert(view.count==4 && options[0].checked && !options[1].checked && options[2].checked && !options[3].checked);
+  activate_control(a,options[1].id);
+  activate_control(a,ELEM_VIEW);
+  activate_control(a,options[3].id);
+  assert(!list->list_menu && list->q.sort==RF_SORT_OLDEST && list->q.unread && !list->count);
+  activate_control(a,ELEM_VIEW);
+  activate_control(a,options[2].id);
+  assert(list->q.sort==RF_SORT_OLDEST && !list->q.unread && list->count==1);
   activate_control(a,ELEM_ROWS);
   Pane *p=a->pane;
   assert(a->leaf==CHAT_DEPTH && p->can_queue && p->tier==4 && p->count==1 && p->lead_only);

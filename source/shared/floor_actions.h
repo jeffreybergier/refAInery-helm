@@ -16,15 +16,14 @@ static void floor_open(App *app,int section,int offset)
   p->presentation.touch=(RFTouch){0};
   RFFloorPanel *panel=&p->panel;
   panel->section=section;
-  panel->first=panel->confirm=panel->failed=panel->pending=0;
+  panel->first=panel->failed=panel->pending=0;
   panel->offset=offset;
   floor_reload(app);
 #ifdef RF_NOC_CLIENT
-  if (section==FLOOR_CONFIG || section==FLOOR_RESPONSES) {
+  if (section==FLOOR_RESPONSES) {
     char value[32];
     snprintf(value,sizeof value,"%d",offset);
-    int config=section==FLOOR_CONFIG;
-    panel->pending=rf_noc_worker_action(app->noc,config ? "floor-config" : "responses",config ? "" : p->thread,value);
+    panel->pending=rf_noc_worker_action(app->noc,"responses",p->thread,value);
     panel->failed=!panel->pending;
   }
 #endif
@@ -64,18 +63,25 @@ static int floor_action(App *app,int id)
 {
   Pane *p=app->pane;
   if (p->module!=RF_FLOOR) return 0;
+  if (p->confirm_read_all) {
+    p->confirm_read_all=0;
+#ifdef RF_NOC_CLIENT
+    if (id==ELEM_F_CONFIRM && sessions_mode(app))
+      p->notice=rf_noc_worker_action(app->noc,"read","/api/pi-sessions/read",NULL) ? "Marking all sessions read…" : "Busy — try again";
+#endif
+    app->dirty=1;
+    return 1;
+  }
+  if (id==ELEM_F_READ && sessions_mode(app) && !p->search_on && !pane_layer(p)) {
+    suspend_editor(app);
+    p->confirm_read_all=app->dirty=1;
+    return 1;
+  }
   RFFloorPanel *panel=&p->panel;
-  if (!panel->section && (id<ELEM_F_CONFIG || id>ELEM_F_RESPONSES)) return 0;
+  if (!panel->section && (id<ELEM_F_DETAILS || id>ELEM_F_RESPONSES)) return 0;
   app->dirty=1;
   if (id==ELEM_F_DONE) floor_close(app);
-  else if (id==ELEM_F_CONFIG) floor_open(app,FLOOR_CONFIG,0);
-  else if (id==ELEM_F_READ || id==ELEM_F_KEEP) panel->confirm=id==ELEM_F_READ;
-  else if (id==ELEM_F_CONFIRM && panel->confirm) {
-#ifdef RF_NOC_CLIENT
-    p->notice=rf_noc_worker_action(app->noc,"read","/api/pi-sessions/read",NULL) ? "Marking all sessions read…" : "Busy — try again";
-#endif
-    floor_close(app);
-  } else if (id==ELEM_F_DETAILS) floor_open(app,p->request_only ? FLOOR_LIVE : FLOOR_INFO,0);
+  else if (id==ELEM_F_DETAILS) floor_open(app,p->request_only ? FLOOR_LIVE : FLOOR_INFO,0);
   else if (id==ELEM_F_AGENT) {
     stop_agent_search(app);
     p->agents_open=0;

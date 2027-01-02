@@ -225,6 +225,15 @@ class TestCurrentJourneyCLI(unittest.TestCase):
 
 
 class TestBenchmark(unittest.TestCase):
+    def test_floor_view_steps(self):
+        run = bench.summarize(current_journey('extras'), 'extras')
+        steps = run['actions']
+        steps[1:1] = [dict(name=name, kind='tap') for name in ('floor-show-unread', 'floor-show-all')]
+        bench.check_current_journey(run)
+        steps.pop(1)
+        with self.assertRaises(ValueError):
+            bench.check_current_journey(run)
+
     def test_floor_collection_steps(self):
         run = bench.summarize(current_journey('deep'), 'deep')
         steps = run['actions']

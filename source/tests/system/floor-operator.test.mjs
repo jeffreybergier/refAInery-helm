@@ -343,9 +343,10 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
   },{floor});
 });
 
-test('Manage confirms bulk read; response details open from Stats', {timeout:45000}, async()=>{
+test('FLOOR toolbar confirms bulk read; response details open from Stats', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions'); await d.click('Manage'); await d.label('Coordinator');
+    await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions');
+    assert.ok(!match(await d.label('Mark All Read'),'Manage','controls'));
     const reads=()=>f.events.filter(e=>e.op==='read');
     await d.click('Mark All Read'); await d.press('Enter'); await d.click('Cancel');
     assert.equal(reads().length,0);

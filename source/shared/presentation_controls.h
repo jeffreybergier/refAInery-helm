@@ -1,7 +1,7 @@
 #ifndef HELM_PRESENTATION_CONTROLS_H
 #define HELM_PRESENTATION_CONTROLS_H
 
-static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->goal_open ? goal_choice_count(p) : 2; }
+static int menu_count(const Pane *p) { return p->goal_open ? goal_choice_count(p) : 4; }
 static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->goal_open ? ELEM_ROOT_OPTION : ELEM_SORT_OPTION; }
 
 /* Register the backdrop first; actionable rows take precedence. Blank space
@@ -87,6 +87,36 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
       .selected=first+i==menu->focus,.accessory=item->checked ? CELL_CHECK : CELL_PLAIN},state);
   }
   body_end(app,pass);
+}
+
+/* Both sections share one keyboard focus sequence. On short screens put
+ * them side by side rather than hiding a choice below the toolbar. */
+static void floor_view_menu(App *a,RFControls *pass,const RFMenu *menu)
+{
+  SDL_Rect anchor=floor_view_button(a);
+  int columns=anchor.y<250 ? 2 : 1;
+  int w=SDL_min(a->width-16,columns==2 ? 400 : 224);
+  int stride=SDL_min(48,(anchor.y-22-56/columns)/(4/columns));
+  int section=28+2*stride,h=section*(2/columns)+8;
+  int x=SDL_max(8,SDL_min(anchor.x+(anchor.w-w)/2,a->width-w-8));
+  SDL_Rect body={x,anchor.y-h-6,w,h};
+  backdrop(a,pass,body,ELEM_LIST_DISMISS);
+  if (pass->paint) surface(a,body,6,0);
+  for (int group=0;group<2;group++) {
+    int width=(w-8)/columns;
+    int left=x+4+(group%columns)*width,top=body.y+4+(group/columns)*section;
+    if (pass->paint) rf_label(pass->paint,group ? "SHOW" : "SORT ORDER",left+16,top+6,width-24,1,RF_CAPTION);
+    for (int i=0;i<2;i++) {
+      int index=group*2+i;
+      const RFMenuItem *choice=&menu->items[index];
+      SDL_Rect box={left,top+28+i*stride,width,stride};
+      RFState state=rf_control(pass,(RFControl){.id=choice->id,.frame=box,.style=RF_CUSTOM,
+        .title=choice->title,.selected=choice->checked});
+      if (pass->paint) rf_cell_draw(pass->paint,box,(RFCell){.style=RF_CELL_STANDARD,
+        .title=choice->title,.accessory=choice->checked ? CELL_CHECK : CELL_PLAIN,
+        .selected=menu->focus==index},state);
+    }
+  }
 }
 
 static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *title,int danger,int disabled)
@@ -179,6 +209,24 @@ static int trash_allowed(App *app)
   return p->workspace==MAIL_READ && mail_writable(app,p) && !p->mail.pending && !p->mail.status &&
     !strcmp(q->account,target->account) && !strcmp(q->folder,target->folder) && !strcmp(q->key,target->key) &&
     mail_destination(app,"trash");
+}
+
+static void floor_read_confirmation(App *app,RFControls *pass)
+{
+  int w=SDL_min(336,app->width-32),h=176;
+  SDL_Rect box={(app->width-w)/2,(app->height-h)/2,w,h};
+  backdrop(app,pass,box,ELEM_F_KEEP);
+  if (pass->paint) {
+    surface(app,box,6,0);
+    rf_center_label(pass->paint,(SDL_Rect){box.x,box.y+10,w,30},"Mark All Read?",17,app->theme->ink);
+    rf_label(pass->paint,"Mark every FLOOR session as read? This includes hidden goals, subagents and Pi sessions.",
+      box.x+16,box.y+48,w-32,4,RF_DETAIL);
+    rf_fill(app->renderer,(SDL_Rect){box.x,box.y+h-52,w,1},app->theme->edge);
+  }
+  SDL_Rect button={box.x+4,box.y+h-50,(w-8)/2,46};
+  action_row(app,pass,button,ELEM_F_KEEP,"Cancel",0,0);
+  button.x+=button.w;
+  action_row(app,pass,button,ELEM_F_CONFIRM,"Mark All Read",0,0);
 }
 
 static void confirmation(App *app,RFControls *pass)

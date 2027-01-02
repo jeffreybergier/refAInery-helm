@@ -13,7 +13,7 @@ static SDL_Rect floor_body(const App *app)
 {
   const Pane *p=app->pane;
   int top=NAV_BAR_H+4+44*floor_tabs(p);
-  int foot=p->panel.section==FLOOR_CONFIG || (p->panel.section==FLOOR_INFO && !*p->card_owner);
+  int foot=p->panel.section==FLOOR_INFO && !*p->card_owner;
   return (SDL_Rect){0,top,app->width,SDL_max(1,app->height-top-48*foot)};
 }
 static int floor_capacity(const App *app)
@@ -22,7 +22,7 @@ static void floor_reload(App *app)
 {
   Pane *p=app->pane;
   RFFloorPanel *panel=&p->panel;
-  const char *owner=*p->card_owner ? p->card_owner : panel->section==FLOOR_CONFIG ? "" :
+  const char *owner=*p->card_owner ? p->card_owner :
     panel->section==FLOOR_LIVE ? p->request_id :
     p->stats_open && *p->stats_key && (panel->section==FLOOR_COMBINED || panel->section==FLOOR_USAGE) ? p->stats_key : p->thread;
   rf_floor_lines(&app->store,owner,panel);
@@ -40,19 +40,12 @@ static void floor_panel(App *app,RFControls *pass)
   RFFloorPanel *panel=&p->panel;
   int s=panel->section,w=app->width,h=app->height;
   const RFTheme *theme=app->theme;
-  static const char *const names[]={"","Session Details","Request State","Agent Progress","Manage FLOOR",
-    "Agent Usage","Combined Usage","Agent Responses","Branches","Delegations"};
+  static const char *const names[]={"","Session Details","Request State","Agent Progress",
+    [FLOOR_USAGE]="Agent Usage","Combined Usage","Agent Responses","Branches","Delegations"};
   if (pass->paint) rf_fill(app->renderer,(SDL_Rect){0,0,w,h},theme->soot);
   const char *event=panel->count && !panel->pending && !panel->failed && *panel->rows[0].title ?
     panel->rows[0].title : "Event Details";
   modal_header(app,pass,(SDL_Rect){0,0,w,h},*p->card_owner ? event : names[s],ELEM_F_DONE,0,0,NULL);
-  if (panel->confirm) {
-    if (pass->paint) rf_label(&app->ui,"Mark every FLOOR session as read? This includes hidden goals, subagents and Pi sessions.",
-      18,NAV_BAR_H+22,w-36,5,RF_DETAIL);
-    floor_tab(pass,ELEM_F_KEEP,8,h-54,w/2-8,"Cancel",0,0);
-    floor_tab(pass,ELEM_F_CONFIRM,w/2,h-54,w/2-8,"Mark All Read",0,0);
-    return;
-  }
   if (floor_tabs(p)) {
     const char *labels[]={"View","Agent","Live","Links"};
     int sections[]={FLOOR_INFO,FLOOR_RUN,FLOOR_LIVE,FLOOR_DELEGATES};
@@ -60,9 +53,7 @@ static void floor_panel(App *app,RFControls *pass)
     for (int i=0;i<count;i++) floor_tab(pass,ELEM_F_TAB+sections[i],i*w/count,NAV_BAR_H+3,w/count,
       labels[i],s==sections[i],i==2 && !p->request_id[0]);
   }
-  if (s==FLOOR_CONFIG) {
-    floor_tab(pass,ELEM_F_READ,6,h-44,w-12,"Mark All Read",0,panel->pending);
-  } else if (s==FLOOR_INFO && !*p->card_owner) {
+  if (s==FLOOR_INFO && !*p->card_owner) {
     floor_tab(pass,ELEM_F_ERRORS,0,h-44,w/3,p->access.hide_errors ? "Errors Off" : "Errors On",!p->access.hide_errors,p->tier_pending);
     floor_tab(pass,ELEM_F_USAGE,w/3,h-44,w/3,p->access.usage ? "All Usage" : "Auto Usage",p->access.usage,p->tier_pending);
     floor_tab(pass,ELEM_F_TAB+FLOOR_BRANCHES,2*w/3,h-44,w/3,"Branches",p->access.tip!=0,p->tier_pending);

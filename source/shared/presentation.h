@@ -5,7 +5,7 @@
  * its layer. No renderer targets or screen-sized texture snapshots. */
 enum { PRESENT_NONE, PRESENT_MENU, PRESENT_ACTIONS, PRESENT_AGENTS,
        PRESENT_PACKS, PRESENT_REPLY, PRESENT_TEXT, PRESENT_STATS,
-       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_VIDEO, PRESENT_GOAL, PRESENT_FLOOR, PRESENT_FAILED_SEND, PRESENT_IMAGE_ACTION };
+       PRESENT_SYNC, PRESENT_PLAYER, PRESENT_PHOTO, PRESENT_TRASH, PRESENT_CANCEL, PRESENT_VIDEO, PRESENT_GOAL, PRESENT_FLOOR, PRESENT_FAILED_SEND, PRESENT_IMAGE_ACTION, PRESENT_READ_ALL };
 
 static int pane_layer(const Pane *p)
 {
@@ -13,6 +13,7 @@ static int pane_layer(const Pane *p)
   if (p->video_dialog || p->rec.confirm) return PRESENT_VIDEO;
 #endif
   if (p->failed_operation[0]) return PRESENT_FAILED_SEND;
+  if (p->confirm_read_all) return PRESENT_READ_ALL;
   if (p->cancel_armed) return PRESENT_CANCEL;
   if (p->mail.confirming) return PRESENT_TRASH;
   if (p->review_image || p->photo[0] || p->mail.image) return PRESENT_PHOTO;

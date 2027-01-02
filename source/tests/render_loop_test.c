@@ -657,13 +657,7 @@ int main(int argc, char **argv)
     SDL_Rect field = composer_box(app), button = queue_box(app), root;
     CHECK(box_for(app,ELEM_ROOT,&root) && field.y+field.h<=root.y && root.y+root.h<=button.y);
     CHECK(hit(app,root.x+3,root.y+3)==ELEM_ROOT);
-    int right = chip_box(app,0).x - 4;
-    for (int i = 0; i < 3; ++i) {
-      SDL_Rect chip = chip_box(app, i);
-      CHECK(chip.x == right + 4);
-      right = chip.x + chip.w;
-    }
-    CHECK(right<=width && button.x+button.w<=width);
+    CHECK(button.x+button.w<=width);
   }
   app->width = pane_width;
   SDL_Rect goal_field = composer_box(app), goal = queue_box(app);
@@ -694,17 +688,30 @@ int main(int argc, char **argv)
   app->pane->roots.selected=0;
   CHECK(goal_layout(app).rows==3);
   app->height=saved_height;
-  CHECK(chip_box(app, 0).y + chip_box(app, 0).h <= app->height);
   app->pane->writing = 1;
   app->text_pane = app->pane;
   CHECK(editor_visible(app) && editor_frame(app).y == goal_field.y && queue_box(app).y == goal.y);
   activate_control(app,ELEM_GOAL_CANCEL);
+  const int bar[]={ELEM_F_READ,ELEM_VIEW,ELEM_NEW_GOAL,ELEM_FIND};
+  for (int width=320;width<=430;width++) {
+    app->width=width;
+    int end=0;
+    for (int i=0;i<4;i++) {
+      CHECK(box_for(app,bar[i],&frame) && frame.x>=end && frame.y>=footer_top(app));
+      CHECK(frame.x+frame.w<=width && frame.y+frame.h<=app->height);
+      CHECK(hit(app,frame.x+frame.w/2,frame.y+frame.h/2)==bar[i]);
+      if (i>=2) CHECK(frame.w==44 && frame.h==44);
+      end=frame.x+frame.w;
+    }
+  }
+  app->width=pane_width;
   app->pane->search_on = 1;
   SDL_Rect search = search_box(app);
   int field = hit(app, search.x, search.y);
   CHECK(field == ELEM_SEARCH && field != ELEM_FIND);
   CHECK(box_for(app, field, &frame) && SDL_RectEquals(&frame, &search));
-  SDL_Rect find_button = chip_box(app, 2);
+  SDL_Rect find_button;
+  CHECK(box_for(app,ELEM_FIND,&find_button) && !box_for(app,ELEM_NEW_GOAL,&frame));
   pointer(app, 0, search.x, search.y, 1);
   pointer(app, 2, find_button.x, find_button.y, 1);
   CHECK(app->pane->search_on && app->pane->pop_id == ELEM_NONE);
@@ -738,7 +745,7 @@ int main(int argc, char **argv)
   app->pane->session_detail = 1;
   CHECK(!box_for(app, ELEM_TOOL0, &frame) && !box_for(app, ELEM_TOOL0 + 2, &frame));
   CHECK(box_for(app, ELEM_TOOL0 + 3, &frame) && !box_for(app, ELEM_COMPOSER, &frame));
-  CHECK(box_for(app, ELEM_TIER, &frame) && frame.h >= 30 && frame.y == find_button.y);
+  CHECK(box_for(app, ELEM_TIER, &frame) && frame.h >= 30 && frame.y == toolbar_box(app).y);
   click(app, frame.x + 4, frame.y + 4);
   CHECK(app->pane->tier_open && !box_for(app, ELEM_ORDER, &frame));
   RFMenuItem choices[10]={{.title="Scope",.heading=1},{.title="Disabled",.disabled=1},
@@ -1610,19 +1617,21 @@ int main(int argc, char **argv)
   SDL_RenderGetViewport(app->renderer,&content);
   CHECK(content.y==20 && content.h==548 && app->height==548);
   SDL_Event finger={.type=SDL_FINGERDOWN};
-  finger.tfinger.x=77.f/640;
+  finger.tfinger.x=485.f/640;
   /* SDL normalizes to the viewport, excluding the 40 backing pixels of bar. */
   finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
   CHECK(app->pane->y_down==505 && app->pane->pressed==ELEM_NEW_GOAL);
   finger.type=SDL_FINGERUP;
+  finger.tfinger.x=330.f/640;
   finger.tfinger.y=1050.f/1096;
   input(app,app->window,&finger);
   CHECK(!app->pane->goal_open);
   finger.type=SDL_FINGERDOWN;
   input(app,app->window,&finger);
-  CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_SORT);
+  CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_VIEW);
   finger.type=SDL_FINGERUP;
+  finger.tfinger.x=485.f/640;
   finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
   CHECK(!app->pane->list_menu);
@@ -1654,16 +1663,26 @@ int main(int argc, char **argv)
   CHECK(rf_store_session(&app->store, &child) == SQLITE_OK);
   sessions_rebuild(app);
   CHECK(app->pane->count == 70);
-  CHECK(box_for(app,ELEM_F_CONFIG,&frame));
-  activate_control(app,ELEM_F_CONFIG);
-  CHECK(pane_layer(app->pane)==PRESENT_FLOOR && box_for(app,ELEM_F_READ,&frame));
+  activate_control(app,ELEM_VIEW);
+  CHECK(pane_layer(app->pane)==PRESENT_MENU && !box_for(app,ELEM_F_READ,&frame));
+  int full_height=app->height;
+  for (int i=0;i<2;i++) {
+    app->height=i ? 240 : full_height;
+    for (int j=0;j<4;j++) {
+      CHECK(box_for(app,ELEM_SORT_OPTION+j,&frame));
+      CHECK(frame.y>=0 && frame.y+frame.h<=footer_top(app));
+      CHECK(hit(app,frame.x+frame.w/2,frame.y+frame.h/2)==ELEM_SORT_OPTION+j);
+    }
+  }
+  app->height=full_height;
+  activate_control(app,ELEM_LIST_DISMISS);
+  CHECK(box_for(app,ELEM_F_READ,&frame));
   activate_control(app,ELEM_F_READ);
-  CHECK(app->pane->panel.confirm && box_for(app,ELEM_F_CONFIRM,&frame));
+  CHECK(pane_layer(app->pane)==PRESENT_READ_ALL && box_for(app,ELEM_F_CONFIRM,&frame));
   layer_key(app,SDLK_RETURN);
-  CHECK(app->pane->panel.confirm);
+  CHECK(app->pane->confirm_read_all);
   activate_control(app,ELEM_F_KEEP);
-  CHECK(!app->pane->panel.confirm && !box_for(app,ELEM_F_CONFIRM,&frame));
-  activate_control(app,ELEM_F_DONE);
+  CHECK(!pane_layer(app->pane) && !box_for(app,ELEM_F_CONFIRM,&frame));
   /* Find is a native editor, not a goal composer. */
   strcpy(app->pane->draft, "keep goal");
   activate_control(app, ELEM_FIND);
@@ -1680,6 +1699,9 @@ int main(int argc, char **argv)
   char too_long[RF_SMALL_SIZE];
   memset(too_long, 'x', sizeof too_long);
   CHECK(!editor_input(app, too_long, sizeof too_long, 0) && !strcmp(app->pane->search, "雪"));
+  CHECK(box_for(app,ELEM_CLEAR_SEARCH,&frame));
+  activate_control(app,ELEM_CLEAR_SEARCH);
+  CHECK(editor_visible(app) && !app->pane->search[0] && app->pane->count==70);
   activate_control(app, ELEM_FIND);
   CHECK(!editor_visible(app) && app->pane->count == 70 && !app->pane->search[0]);
   CHECK(!strcmp(app->pane->draft, "keep goal"));

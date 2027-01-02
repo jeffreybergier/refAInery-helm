@@ -177,6 +177,12 @@ def require_action_count(version, actions):
         if menu != [(name, 'slide') for name in pair]:
             raise ValueError(f'{version}: incomplete FLOOR collection navigation')
         count += 2
+    # View replaces the direct unread toggle on newer extras traces.
+    show = [(a['name'], a['kind']) for a in actions if a['name'] in ('floor-show-unread', 'floor-show-all')]
+    if show:
+        if not TRACE_VARIANTS[version].startswith('extras') or show != [('floor-show-unread', 'tap'), ('floor-show-all', 'tap')]:
+            raise ValueError(f'{version}: incomplete FLOOR View navigation')
+        count += 2
     if len(actions) != count:
         raise ValueError(f'{version}: expected {count} actions, got {len(actions)}')
 

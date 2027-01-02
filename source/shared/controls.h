@@ -9,28 +9,7 @@ static RFControls paint_pass(App *app, int dx)
     .pressed = app->pane->pressed, .hover = app->pane->hover };
 }
 
-static const char *const sort_titles[] = { [RF_SORT_NEWEST] = "Newest", [RF_SORT_OLDEST] = "Oldest" };
-
-static void list_controls(App *app, RFControls *pass)
-{
-  Pane *p = app->pane;
-  if (sessions_mode(app)) {
-    rf_control(pass, (RFControl){ .id = ELEM_SORT, .frame = chip_box(app, 0),
-      .style = RF_SELECTOR, .selected = p->list_menu == ELEM_SORT,
-      .title = sort_titles[p->q.sort] });
-    rf_control(pass, (RFControl){ .id = ELEM_UNREAD, .frame = chip_box(app, 1),
-      .style = RF_CHECKBOX, .selected = p->q.unread, .title = "Unread" });
-    rf_button(pass, ELEM_FIND, chip_box(app, 2), p->search_on ? "Close" : "Find");
-    if (p->search_on) {
-      const char *title = p->search[0] ? p->search : "Search sessions";
-#ifdef RF_PLATFORM_EDITOR
-      if (app->text_pane == p) title = ""; /* The editor paints text and placeholder. */
-#endif
-      rf_control(pass, (RFControl){ .id = ELEM_SEARCH, .frame = search_box(app),
-        .style = RF_SEARCH, .placeholder = !p->search[0], .title = title });
-    }
-  }
-}
+#include "floor_toolbar.h"
 
 #include "composer_controls.h"
 
@@ -107,14 +86,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     if (module==RF_REC) { rec_controls(app,pass); return; }
 #endif
     if (p->workspace==MAIL_READ) { mail_controls(app,pass); return; }
-    list_controls(app, pass);
-    if (composer_allowed(app,p)) {
-      SDL_Rect create=search_box(app),tools=create;
-      tools.w=SDL_min(108,create.w/3); tools.x+=create.w-tools.w;
-      create.w-=tools.w+6;
-      rf_button(pass,ELEM_NEW_GOAL,create,"New Goal");
-      rf_button(pass,ELEM_F_CONFIG,tools,"Manage");
-    }
+    if (sessions_mode(app)) floor_toolbar(app,pass);
     return;
   }
   if (floor_controls(app)) floor_timeline(app,pass);
@@ -213,12 +185,12 @@ static void session_menu(App *app, RFControls *pass)
 static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 {
   static const char *const tiers[]={"1 · Goal","2 · Chat","3 · Activity","4 · Thinking"};
-  int current=p->tier_open ? p->tier-1 : (int)p->q.sort;
-  const char *const *names=p->tier_open ? tiers : sort_titles;
-  int count=menu_count(p);
-  for (int i=0;i<count;++i)
-    items[i]=(RFMenuItem){.id=menu_base(p)+i,.checked=i==current,.title=names[i]};
-  return (RFMenu){.items=items,.count=count,.focus=p->menu_focus,.mode=MENU_SINGLE};
+  static const char *const view[]={"Newest First","Oldest First","All","Unread Only"};
+  for (int i=0;i<4;i++) {
+    int checked=p->tier_open ? i==p->tier-1 : i<2 ? i==(int)p->q.sort : i-2==p->q.unread;
+    items[i]=(RFMenuItem){.id=menu_base(p)+i,.checked=checked,.title=p->tier_open ? tiers[i] : view[i]};
+  }
+  return (RFMenu){.items=items,.count=4,.focus=p->menu_focus,.mode=p->tier_open ? MENU_SINGLE : MENU_COMMAND};
 }
 
 #include "goal_controls.h"
@@ -306,6 +278,8 @@ static int modal_controls(App *app, RFControls *pass)
     goal_controls(app,pass);
   } else if (p->failed_operation[0]) {
     failed_confirmation(app,pass);
+  } else if (p->confirm_read_all) {
+    floor_read_confirmation(app,pass);
   } else if (p->cancel_armed || p->mail.confirming) {
     confirmation(app,pass);
   } else if (p->image_sources || p->confirm_image) {
@@ -359,8 +333,8 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(p,items);
-    SDL_Rect anchor=chip_box(app,0);
-    choice_menu(app,pass,anchor,&menu,p->tier_open ? 252 : 174);
+    if (p->tier_open) choice_menu(app,pass,chip_box(app,0),&menu,252);
+    else floor_view_menu(app,pass,&menu);
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;
     int w=app->width,h=reader_height(app);

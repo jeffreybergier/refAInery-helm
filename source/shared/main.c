@@ -247,7 +247,7 @@ typedef struct {
   char built_search[RF_SMALL_SIZE];
   char group[RF_OPERATION_SIZE], participant[RF_SMALL_SIZE];
   int agents_open, more_open, agent_first, agent_root, agent_begin, agent_count;
-  int search_on, list_menu;
+  int search_on, list_menu, confirm_read_all;
   RFRoots roots;
   int goal_open,goal_first,goal_focus;
   char search[RF_SMALL_SIZE];
@@ -1000,7 +1000,7 @@ static int toolbar_height(const App *app)
   const RFMailView *m=&app->pane->mail;
   if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
     return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 0;
-  return (floor_list(app->pane) && app->networked) || (tools_visible(app) && !floor_controls(app)) ? CTRL_H : 0;
+  return tools_visible(app) && !floor_controls(app) ? CTRL_H : 0;
 }
 
 static int recipient_height(const App *app)
@@ -1028,6 +1028,7 @@ static int composer_extra(const App *app)
 #endif
 }
 
+enum { FLOOR_BAR_H=52 };
 static int footer_top(const App *app)
 {
   const Pane *p=app->pane;
@@ -1043,6 +1044,7 @@ static int footer_top(const App *app)
     return app->height-(actions ? CTRL_H+8+extra : 0);
   }
   if (app->networked) {
+    if (floor_list(p)) return app->height-FLOOR_BAR_H;
     if (p->workspace==FLOOR_MENU || p->workspace==MESS_MENU ||
         (p->workspace>=MAIL_ACCOUNTS && p->workspace<MAIL_READ) ||
         (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
@@ -1086,12 +1088,13 @@ static SDL_Rect chip_box(const App *app, int i)
 {
   SDL_Rect row = toolbar_box(app);
   int gap = 4, span = row.w + gap;
-  int slots = sessions_mode(app) ? 3 : 4;
+  int slots = 4;
   int left = i * span / slots, right = (i + 1) * span / slots;
   return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
 }
 static SDL_Rect search_box(const App *app)
 {
+  if (sessions_mode(app)) return (SDL_Rect){36,footer_top(app)+9,app->width-136,34};
   SDL_Rect row = toolbar_box(app);
   return (SDL_Rect){ row.x, footer_top(app) + recipient_height(app) + 5, row.w, 35 };
 }
@@ -1201,8 +1204,8 @@ static long reply_thread_count(App *app)
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_MESS_READ,
-  ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
-  ELEM_LIST_DISMISS, ELEM_SORT_OPTION,
+  ELEM_VIEW, ELEM_FIND, ELEM_SEARCH, ELEM_CLEAR_SEARCH,
+  ELEM_LIST_DISMISS, ELEM_SORT_OPTION, ELEM_SHOW_OPTION=ELEM_SORT_OPTION+2,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
    * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
@@ -1228,7 +1231,7 @@ typedef enum {
   ELEM_PLAYER_RATE, ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
   ELEM_SYNC_CONTENT=1680, ELEM_SYNC_DOWNLOADS, ELEM_SYNC_OUTBOX, ELEM_SYNC_PROVIDER,
   ELEM_PLAYER_RATE_OPTION = 1700,
-  ELEM_F_CONFIG=1800,ELEM_F_DETAILS,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
+  ELEM_F_DETAILS=1800,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
   ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,ELEM_FLAGS=1920,
   ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
@@ -3013,6 +3016,10 @@ static void activate_control(App *app, int id)
       RFSessionSort sort = (RFSessionSort)(id - ELEM_SORT_OPTION);
       if (sort == list->q.sort) return;
       list->q.sort = sort;
+    } else if (id==ELEM_SHOW_OPTION || id==ELEM_SHOW_OPTION+1) {
+      int unread=id-ELEM_SHOW_OPTION;
+      if (unread==list->q.unread) return;
+      list->q.unread=unread;
     } else return;
     sessions_rebuild(app);
     rf_list_reset(&list->lv);
@@ -3447,21 +3454,18 @@ static void activate_control(App *app, int id)
     return;
   }
   if (sessions_mode(app)) {
-    if (id >= ELEM_SORT && id <= ELEM_FIND) {
-      if (id == ELEM_SORT) {
-        suspend_editor(app);
-        list->list_menu = id;
-        list->menu_focus=(int)list->q.sort;
-        app->dirty = 1;
-        return;
-      }
-      if (id == ELEM_UNREAD) app->pane->q.unread = !app->pane->q.unread;
-      else {
-        stop_text(app);
-        app->pane->search_on = !app->pane->search_on;
-        if (app->pane->search_on) start_text(app, search_box(app));
-        else app->pane->search[0] = '\0';
-      }
+    if (id==ELEM_VIEW && !list->search_on) {
+      suspend_editor(app);
+      list->list_menu=id;
+      list->menu_focus=(int)list->q.sort;
+      app->dirty=1;
+      return;
+    }
+    if (id==ELEM_FIND || (id==ELEM_CLEAR_SEARCH && list->search_on)) {
+      stop_text(app);
+      if (id==ELEM_FIND) list->search_on=!list->search_on;
+      list->search[0]=0;
+      if (list->search_on) start_text(app,search_box(app));
       sessions_rebuild(app);
       rf_list_reset(&list->lv);
       app->dirty = 1;
@@ -3970,7 +3974,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
     }
 #endif
     Pane *list=list_owner(app);
-    Pane *owner=!app_layer(app) && (list->list_menu || list->goal_open || list->panel.section) ? list : leaf;
+    Pane *owner=!app_layer(app) && (list->list_menu || list->goal_open || list->confirm_read_all) ? list : leaf;
     if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
       app->pane=owner;
       if (event->type==SDL_KEYDOWN) {
@@ -4456,18 +4460,12 @@ static int advance(App *app, int snapshot_chat)
       report->mail_job=NULL;
     } else if (!strncmp(app->outcome_buf,"MAIL ",5)) {
       mail_complete(app,!strcmp(app->outcome_buf,"MAIL READY"));
-    } else if (!strncmp(app->outcome_buf,"FLOOR ",6)) {
-      Pane *p=report->session[0] ? app->pane : list_owner(app);
-      int section=report->session[0] ? FLOOR_RESPONSES : FLOOR_CONFIG;
-      if (p->panel.section==section && p->panel.pending && (section==FLOOR_CONFIG || !strcmp(report->session,p->thread))) {
+    } else if (!strcmp(app->outcome_buf,"FLOOR RESPONSES")) {
+      Pane *p=app->pane;
+      if (p->panel.section==FLOOR_RESPONSES && p->panel.pending && !strcmp(report->session,p->thread)) {
         p->panel.pending=0;
         p->panel.failed=!report->count;
-        if (report->count) {
-          Pane *active=app->pane;
-          app->pane=p;
-          floor_reload(app);
-          app->pane=active;
-        }
+        if (report->count) floor_reload(app);
       }
     } else if (report->session[0]) {
       Pane *p = app->pane;

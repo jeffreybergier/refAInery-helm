@@ -127,7 +127,7 @@ def current_journey(variant):
         large = variant == 'large'
         prefix = (('up-next', 'slide'), ('stress-queue-out', 'deep'), ('stress-queue-back', 'deep'),
                   ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag')) if large else ()
-        agents = (('floor-agents', 'tap'), ('floor-select-participant', 'slide'),
+        agents = (('floor-tiers', 'tap'), ('floor-select-participant', 'slide'),
                   ('floor-worker-scroll', 'drag')) if large else ()
         pi = (('floor-pi-session', 'slide'), ('floor-pi-scroll', 'drag')) if large else ()
         trace = make_journey('v12' if large else 'v3', (*prefix,

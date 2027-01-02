@@ -296,6 +296,7 @@ static int floor_retire(RFStore *db)
     "DELETE FROM chat_flags WHERE module=2 AND thread IN (SELECT id FROM floor_gone);"
     "DELETE FROM noc_statistics WHERE session IN (SELECT id FROM floor_gone);"
     "DELETE FROM floor_view WHERE id IN (SELECT id FROM floor_gone);"
+    "DELETE FROM floor_preferences WHERE id IN (SELECT id FROM floor_gone);"
     "DELETE FROM floor_live WHERE NOT EXISTS(SELECT 1 FROM requests WHERE id=floor_live.id);"
     "DELETE FROM floor_lines WHERE section=2 AND NOT EXISTS(SELECT 1 FROM requests WHERE id=floor_lines.owner);"
     "DELETE FROM floor_lines WHERE owner IN (SELECT id FROM floor_gone UNION SELECT job FROM floor_gone) "
@@ -331,6 +332,7 @@ static int floor_frame(RFStore *db, const cJSON *value, int snapshot)
   if (ok && snapshot) ok=sql(db,"INSERT INTO floor_gone SELECT key,m_request FROM sessions;"
     "INSERT OR IGNORE INTO floor_gone(id) SELECT session FROM noc_statistics;"
     "INSERT OR IGNORE INTO floor_gone(id) SELECT id FROM floor_view;"
+    "INSERT OR IGNORE INTO floor_gone(id) SELECT id FROM floor_preferences;"
     "INSERT OR IGNORE INTO floor_gone(id) SELECT id FROM threads WHERE module=2;"
     "INSERT OR IGNORE INTO floor_gone(id) SELECT thread FROM outbox WHERE module=2 AND thread!='';"
     "INSERT OR IGNORE INTO floor_gone(id) SELECT thread FROM reading WHERE module=2;"
@@ -1447,9 +1449,15 @@ static int history_view(const RFNoc *noc, RFStore *db, RFModule module, const ch
   RFFloorAccess view={0};
   char filters[64]="";
   if (module==RF_FLOOR) {
-    view=change ? *change : rf_floor_access(db,id);
+    view=rf_floor_access(db,id);
+    if (change) {
+      view.tip=change->tip;
+      view.hide_errors=change->hide_errors;
+      view.usage=change->usage;
+    }
     if (view.tip) snprintf(filters,sizeof filters,"&tip=%d",view.tip);
     if (view.hide_errors) strcat(filters,"&errors=0");
+    else if (*view.agent) strcat(filters,"&errors=1");
     if (view.usage) strcat(filters,"&usage=1");
   }
   /* Cursors and offsets belong to a specific projection. Keep the previous
@@ -1540,6 +1548,13 @@ static int history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
                    HistoryJob *job, int pages, int requested_tier, int *failure)
 { return history_view(noc,db,module,id,job,pages,requested_tier,failure,NULL); }
 
+int rf_floor_present(const RFNoc *noc,RFStore *db,const char *key,int tier,int errors)
+{
+  if (!key_ok(key) || tier<1 || tier>4 || !rf_floor_save_preferences(db,key,0,-1,-1)) return 0;
+  RFFloorAccess view={.hide_errors=!errors};
+  return history_view(noc,db,RF_FLOOR,key,NULL,1,tier,NULL,&view);
+}
+
 int rf_floor_view(const RFNoc *noc,RFStore *db,const char *key,int tip,int hide,int usage)
 {
   RFFloorAccess view={.tip=tip,.hide_errors=!!hide,.usage=!!usage};
@@ -1615,8 +1630,12 @@ int rf_noc_resolve(const RFNoc *noc, RFStore *db, const RFRoute *r, int continua
     int tier=r->id[1][0]-'0', actual=0, failure=0;
     char cursor[RF_CURSOR_SIZE];
     long long older=0;
-    if (!key_ok(key) || tier<1 || tier>4 || !history(noc,db,RF_FLOOR,key,NULL,1,continuation ? 0 : tier,&failure) ||
-        !transcript_get(db,key,cursor,&older,&actual) || tier!=actual) return 0;
+    if (!key_ok(key) || tier<1 || tier>4) return 0;
+    if (!continuation && *rf_floor_access(db,key).agent) {
+      int errors=r->params[RF_PARAM_ERRORS] ? r->params[RF_PARAM_ERRORS]==2 : rf_floor_preferences(db,key).errors;
+      if (!rf_floor_present(noc,db,key,tier,errors)) return 0;
+    } else if (!history(noc,db,RF_FLOOR,key,NULL,1,continuation ? 0 : tier,&failure)) return 0;
+    if (!transcript_get(db,key,cursor,&older,&actual) || tier!=actual) return 0;
     if (rf_store_position(db,RF_FLOOR,key,"",r->id[2],0)>=0) return 1;
     return older ? -1 : 0;
   }
@@ -1652,9 +1671,6 @@ int rf_noc_schedule_group(RFStore *db,const char *root)
 }
 
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change)
-{ return rf_noc_backfill_selected(noc,db,now,change,""); }
-
-int rf_noc_backfill_selected(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change,const char *root)
 {
   *change = (RFHistoryChange){0};
   HistoryJob job = { .now = now };
@@ -1676,21 +1692,8 @@ int rf_noc_backfill_selected(const RFNoc *noc, RFStore *db, int64_t now, RFHisto
     utf8_copy(job.head, sizeof job.head, (const char *)sqlite3_column_text(q, 4)) &&
     utf8_copy(job.newest, sizeof job.newest, (const char *)sqlite3_column_text(q, 5));
   sqlite3_finalize(q);
-  int requested=0;
-  RFFloorAccess view={0};
-  if (valid && module==RF_FLOOR && *root && strcmp(id,root) && rf_group_contains(db,root,id)) {
-    int tier=rf_noc_tier(db,root);
-    RFFloorAccess group=rf_floor_access(db,root);
-    view=rf_floor_access(db,id);
-    if (!group.tip && !view.tip && (tier!=rf_noc_tier(db,id) ||
-        group.hide_errors!=view.hide_errors || group.usage!=view.usage)) {
-      /* Copy only display filters, never the lead's action authority. */
-      requested=tier;
-      view.hide_errors=group.hide_errors;
-      view.usage=group.usage;
-    }
-  }
-  if (!valid || !history_view(noc,db,module,id,&job,1,requested,NULL,requested ? &view : NULL))
+  /* Each agent owns its projection. Backfill must not copy another pane's filters. */
+  if (!valid || !history(noc,db,module,id,&job,1,0,NULL))
     (void)checkpoint(db,&job,1);
   else {
     change->module = module;

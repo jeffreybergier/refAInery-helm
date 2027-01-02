@@ -36,39 +36,77 @@ static void load_agents(App *app)
   }
 }
 
-static void filter_agents(Pane *p)
-{
-  p->agent_first=0;
-  p->presentation.touch=(RFTouch){0};
-  if (!p->agent_count) return;
-  p->agent_count=1;
-  for (size_t i=(size_t)p->agent_begin;i<p->smodel.children_count;i++) {
-    const RFUnitChild *c=p->smodel.children+i;
-    if (c->unit!=p->agent_root) continue;
-    if (!rf_session_contains(c->participant,p->search) && !rf_session_contains(c->agent,p->search) &&
-        !rf_session_contains(c->title,p->search)) continue;
-    p->smodel.children[p->agent_begin+p->agent_count-1].roster_index=(int)i-p->agent_begin+1;
-    ++p->agent_count;
-  }
-}
-
-static void stop_agent_search(App *app)
-{
-  Pane *p=app->pane;
-  if (p->agents_open && p->search_on) {
-    if (app->text_pane==p) stop_text(app);
-    p->search_on=0;
-    p->search[0]=0;
-    filter_agents(p);
-  }
-}
-
 // @relation(RF-SW-HELM-036, scope=range_start, role=Implementation)
+/* Build the same verified path for a card, Stats selection or cold URL. Do
+ * not use roster order or depth as a substitute for a parent identity. */
+static int agent_path(App *app,const RFSessionModel *model,int root,const char *key,
+                      const RFRoute *route,int landing)
+{
+  const RFUnit *lead=&model->units[root];
+  RFUnitChild chain[LAST_DEPTH-CHAT_DEPTH];
+  int count=0;
+  char target[RF_ID_SIZE];
+  snprintf(target,sizeof target,"%s",key);
+  while (strcmp(target,lead->session_key)) {
+    if (count>=LAST_DEPTH-CHAT_DEPTH) return 0;
+    const RFUnitChild *child=NULL;
+    for (size_t i=0;i<model->children_count;i++) {
+      const RFUnitChild *entry=model->children+i;
+      if (entry->unit==root && !strcmp(entry->key,target)) {
+        if (child) return 0;
+        child=entry;
+      }
+    }
+    if (!child) return 0;
+    RFFloorAccess access=rf_floor_access(&app->store,target);
+    if (!*access.parent || strcmp(access.agent,child->agent)) return 0;
+    chain[count++]=*child;
+    strcpy(target,access.parent);
+  }
+  RFUnit unit=*lead;
+  Pane *from=app->pane;
+  RFFloorPreferences inherit={from->tier,from->newest,!from->access.hide_errors};
+  if (route) {
+    RFDestination kind=*unit.request_id ? LINK_JOB : *unit.run_id ? LINK_RUN : LINK_SESSION;
+    if (!open_unit_at(app,&unit,kind,CHAT_DEPTH,NULL,NULL)) return 0;
+  } else if (strcmp(app->panes[CHAT_DEPTH].thread,unit.session_key)) return 0;
+  int depth=CHAT_DEPTH;
+  while (count) {
+    const RFUnitChild *c=&chain[--count];
+    ++depth;
+    if (depth<=app->leaf && !strcmp(app->panes[depth].thread,c->key)) continue;
+    strcpy(unit.session_key,c->key);
+    strcpy(unit.agent,c->agent);
+    strcpy(unit.participant,c->participant);
+    strcpy(unit.title,c->title);
+    unit.has_request=0;
+    unit.has_session=1;
+    app->pane=&app->panes[depth-1];
+    if (!open_unit_at(app,&unit,LINK_SESSION,depth,count ? NULL : route,route ? NULL : &inherit)) return 0;
+  }
+  if (app->leaf>depth) {
+    app->pane=&app->panes[app->leaf];
+    if (!go(app,depth)) return 0;
+    select_screen(app);
+  }
+  if (landing) {
+    app->pane->delegation_landing=landing;
+    land_delegation(app);
+  }
+  return 1;
+}
+
 static void select_agent_at(App *app, int n, int lead_only, int landing)
 {
   Pane *p = app->pane;
-  stop_agent_search(app);
   if (n<0 || n>=p->agent_count) return;
+  if (p->session_managed) {
+    const char *key=n ? p->smodel.children[p->agent_begin+n-1].key : p->smodel.units[p->agent_root].session_key;
+    p->agents_open=0;
+    if (!agent_path(app,&p->smodel,p->agent_root,key,NULL,landing)) p->notice="Delegated transcript unavailable";
+    rf_session_clear(&p->smodel);
+    return;
+  }
   RFUnit unit = p->smodel.units[p->agent_root];
   if (n) {
     const RFUnitChild *child = &p->smodel.children[p->agent_begin+n-1];

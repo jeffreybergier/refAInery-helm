@@ -28,14 +28,14 @@ test('FLOOR scope survives reload, traversal and a goal leaving In Progress', {t
     }
     await d.click(/^Restore offline/); await d.label('2 Chat');
     const job=await d.fragment();
-    assert.equal(job,'#/floor/jobs/request-demo-0?scope=progress');
+    assert.equal(job,'#/floor/jobs/request-demo-0?scope=progress&tier=2&order=oldest&errors=0');
     await d.read('(history.back(),true)'); await d.wait(s=>s.leaf===2 && match(s,'In Progress'),'history parent');
     await d.read('(history.forward(),true)'); await d.label('2 Chat');
     assert.equal(await d.fragment(),job);
     // This completed, read goal is no longer in the restored collection.
     const ended='#/floor/jobs/request-demo-2?scope=progress';
     await d.reload(ended); await d.label('2 Chat');
-    assert.equal(await d.fragment(),ended);
+    assert.equal(await d.fragment(),ended+'&tier=2&order=oldest&errors=0');
     await d.press('Escape'); await d.wait(s=>s.leaf===2 && match(s,'In Progress'),'original collection');
     assert.equal(await d.fragment(),'#/floor?scope=progress');
     assert.ok(!match(await d.state(),/^Fix the midnight/));
@@ -68,9 +68,11 @@ test('FLOOR retention: a confirmed Keep Forever change updates the entire conver
   await withBrowser(async ({driver:d})=>{
     await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions'); await d.label(/^Expiring /);
     await d.click(/^Choose a retention/); await d.label(/^Expiring /);
-    await d.click('Oldest First'); await d.click('Keep Forever');
+    await d.click('View'); await d.click('Keep Forever');
     await d.wait(s=>calls.length===1 && !match(s,/^Expiring /),'confirmed protection',15000);
-    await d.click('Oldest First'); await d.click('Stop Keeping Forever');
+    await d.click('View');
+    assert.ok(match(await d.label('Keep Forever'),'Keep Forever','controls').selected);
+    await d.click('Keep Forever');
     await d.wait(()=>calls.length===2,'confirmed release',15000);
     assert.deepEqual(calls,[true,false]);
   },{floor});
@@ -206,7 +208,10 @@ test('managed status buttons separate goal actions from navigation and acknowled
     await d.press('Escape'); await d.click('In Progress'); await d.click('Blocked');
     assert.ok(!match(await d.label('Mark as Read'),'Mark as Unread','controls'));
     await d.click('Dismiss');
-    await d.click(/^Choose a retention/); await d.label('Oldest First');
+    await d.click(/^Choose a retention/); await d.label('2 Chat');
+    await d.click('Mark as Read');
+    await d.wait(s=>reads.length===3 && match(s,'Mark as Read','controls')?.disabled,'lead read clears the whole goal');
+    assert.deepEqual(reads[2],{op:'read-goal',key:root.session.key,query:`at=${'c'.repeat(64)}`});
   },{floor});
 });
 
@@ -263,7 +268,7 @@ test('FLOOR timeline releases clicks and drags back to scrolling and buttons', a
     const pos=s=>s.panes.find(p=>p.screen===s.leaf).pos;
     for (const gesture of ['click','drag']) {
       if (gesture==='drag') await d.resize(1100,548);
-      const s=await d.wait(s=>enabled(s,'Timeline') && pos(s)>80 && enabled(s,'Hide Controls'), 'scrollable transcript');
+      const s=await d.wait(s=>enabled(s,'Timeline') && pos(s)>80 && enabled(s,'View'), 'scrollable transcript');
       const {x,y,w}=match(s,'Timeline','controls');
       if (gesture==='click') await d.at(x,y+30);
       else {
@@ -274,14 +279,14 @@ test('FLOOR timeline releases clicks and drags back to scrolling and buttons', a
       }
       await d.wait(s=>pos(s)<80,`${gesture} seeks toward the beginning`);
       await d.wheel(600);
-      await d.wait(s=>pos(s)>80 && enabled(s,'Show Controls'),`scroll after timeline ${gesture}`,3000);
+      await d.wait(s=>pos(s)>80 && enabled(s,'View'),`scroll after timeline ${gesture}`,3000);
       await d.click('Stats'); await d.label('Overview'); await d.click('Done');
-      await d.click('Show Controls');
+      assert.ok(!enabled(await d.state(),'Show Controls'));
     }
   },{floor:floorSample(),documentProbe:true});
 });
 
-test('FLOOR keeps the tier labels while the loading toast is visible', async()=>{
+test('FLOOR prevents another tier request while loading', async()=>{
   const sample=floorSample(), gate=Promise.withResolvers();
   const floor=async(method,input)=>{
     if (input?.op==='detail' && new URLSearchParams(input.query).get('tier')==='4') await gate.promise;
@@ -290,19 +295,12 @@ test('FLOOR keeps the tier labels while the loading toast is visible', async()=>
   await withBrowser(async ({driver:d})=>{
     await d.resize(320,548); await openRestore(d);
     try {
-      await d.click('4 Thinking');
+      await d.click('2 Chat'); await d.click('4 · Thinking');
       const busy=await d.label('Loading transcript…');
-      for (const name of ['1 Goal','2 Chat','3 Activity','4 Thinking']) {
-        assert.ok(match(busy,name),`missing painted ${name}`);
-        assert.ok(match(busy,name,'controls').disabled);
-      }
-      const selected=busy.controls.find(c=>c.screen===busy.leaf && c.selected && /^[1-4] /.test(c.text));
-      assert.ok(selected && selected.text!=='4 Thinking');
-      assert.ok(await d.count([64,64,87],{x:selected.x+10,y:selected.y+3,w:4,h:3}),
-        'pending request preserves the committed tier background');
-      assert.ok(!match(busy,'Loading…'));
+      assert.ok(match(busy,'Tier…','controls').disabled);
+      assert.ok(enabled(busy,'View'));
     } finally { gate.resolve(); }
-    await d.wait(s=>enabled(s,'4 Thinking') && match(s,'4 Thinking','controls').selected,'tier committed');
+    await d.wait(s=>enabled(s,'4 Thinking'),'tier committed');
   },{floor});
 });
 
@@ -322,26 +320,31 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
     }
     await d.resize(375,640); await openRestore(d);
     assert.ok(!enabled(await d.state(),'More'));
-    await check(['Engineer 001','Oldest First','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
+    await check(['Stats']);
+    const lead=await d.label('2 Chat');
+    for (const name of ['Mark as Read','2 Chat','View','Actions']) assert.equal(match(lead,name,'controls').h,44);
     await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
     await check(['Cost','Errors','Timeline','Overview','Usage','Tools','Agents']);
   },{floor:floorSample()});
 });
 
-test('agent picker uses live roster labels and accepts older FLOOR statuses', {timeout:60000}, async()=>{
-  const floor=floorSample();
-  const {rows}=floor('floor.sessionSnapshot').result;
-  for (const {session:{managed:m}} of rows) {
-    if (m?.requestId!=='request-demo-0' || m.isRoot) continue;
-    if (m.agentId==='agent-003') Object.assign(m,{status:'running',rosterStatus:'queued'});
-    if (m.agentId==='agent-004') m.status='skipped';
-  }
+test('transcript URL overrides are temporary and setting changes replace history', {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d})=>{
-    await d.resize(390,640); await openRestore(d); await d.click('Engineer 001');
-    await d.label('Reviewer · Queued · agent-003');
-    await d.label('Researcher · Cancelled · agent-004');
-    await d.label('Researcher · Completed · agent-002');
-  },{floor});
+    await d.resize(390,640); await openRestore(d); await d.label('2 Chat');
+    const original=await d.fragment(), base=original.split('&tier=')[0];
+    // Keyboard input avoids the test driver's own per-click fragment entries.
+    await d.press('o');
+    await d.wait(async()=> (await d.fragment()).includes('order=newest'),'order reflected');
+    await d.read('(history.back(),true)'); await d.wait(s=>s.leaf===2,'no presentation Back steps');
+    await d.read('(history.forward(),true)'); await d.label('2 Chat');
+    await d.click('View'); await d.click('Show Errors');
+    await d.wait(s=>enabled(s,'2 Chat'),'errors committed');
+    assert.equal(await d.fragment(),base+'&tier=2&order=newest&errors=1');
+    await d.reload(original); await d.label('2 Chat');
+    assert.equal(await d.fragment(),original);
+    await d.reload(base+'&tier=3'); await d.label('3 Activity');
+    assert.equal(await d.fragment(),base+'&tier=3&order=newest&errors=1');
+  },{floor:floorSample()});
 });
 
 test('delegation and return push the same child at opposite ends', {timeout:90000}, async()=>{
@@ -374,8 +377,8 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
     await d.resize(375,640); await openRestore(d);
     await d.label('Delegated to 062');
     for (const order of ['Oldest First','Newest First']) {
-      if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
-      await d.click('1 Goal');
+      if (order==='Newest First') { await d.click('View'); await d.click(order); }
+      await d.click('2 Chat'); await d.click('1 · Goal');
       const goal=await d.label('Agent Activity');
       assert.ok(!match(goal,'Show Details in Chat'));
       assert.ok(match(goal,'88 Delegated · 85 Completed · 3 Interrupted'));
@@ -384,7 +387,7 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
       await d.click('Agent Activity');
       const expanded=await d.label('Delegated to 062');
       assert.equal(expanded.leaf,goal.leaf);
-      assert.ok(enabled(expanded,'Engineer 001') && enabled(expanded,order) && match(expanded,'2 Chat','controls').selected);
+      assert.ok(enabled(expanded,'2 Chat') && enabled(expanded,'View'));
       assert.ok(!match(expanded,'Agent Activity') && !enabled(expanded,'Done'));
       for (const [heading,endpoint] of [['Delegated to 062','agent-001 · Assignment'],['Returned from 062','agent-062 · Report']]) {
         const parent=await d.label(heading);
@@ -393,8 +396,13 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
         await d.click(heading);
         const pushed=await d.label(endpoint);
         assert.equal(pushed.leaf,4);
-        assert.ok(enabled(pushed,'Reader 062') && enabled(pushed,order) && !enabled(pushed,'Done'));
-        await d.click('< Back'); await d.label('Engineer 001');
+        assert.ok(enabled(pushed,'2 Chat') && enabled(pushed,'View') && !match(pushed,'Actions','controls'));
+        assert.ok(!match(pushed,'Mark as Read','controls') && !match(pushed,'Write a Reply','controls'));
+        if (heading.startsWith('Returned')) {
+          await d.reload(await d.fragment());
+          await d.wait(s=>s.leaf===4 && enabled(s,'2 Chat'),'restored child depth');
+        }
+        await d.click('< Back'); await d.wait(s=>s.leaf===3 && enabled(s,'2 Chat'),'lead restored');
       }
     }
   },{floor});
@@ -427,18 +435,18 @@ test('Agent Activity lands on the first delegation after multiple Chat pages', {
   await withBrowser(async ({driver:d})=>{
     await d.resize(440,720); await openRestore(d);
     for (const order of ['Oldest First','Newest First']) {
-      if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
+      if (order==='Newest First') { await d.click('View'); await d.click(order); }
       if (order==='Newest First') counts='88 Delegated · 83 Completed\n2 Failed · 3 Interrupted';
-      await d.click('1 Goal'); await d.label('Agent Activity');
-      await d.wait(s=>enabled(s,'2 Chat'),'ready to expand');
+      await d.click('2 Chat'); await d.click('1 · Goal'); await d.label('Agent Activity');
+      await d.wait(s=>enabled(s,'1 Goal'),'ready to expand');
       if (order==='Newest First') {
         await d.resize(320,640);
         await d.label(/^88 Delegated · 83 Completed/);
         await d.click(/^(2 Failed · )?3 Interrupted$/);
       } else await d.click('88 Delegated · 85 Completed · 3 Interrupted');
-      await d.wait(s=>match(s,'2 Chat','controls')?.selected,'Chat selected');
+      await d.wait(s=>enabled(s,'2 Chat'),'Chat selected');
       await d.label('Delegated to 002');
-      assert.ok(enabled(await d.state(),order));
+      assert.ok((await d.fragment()).includes(`order=${order==='Oldest First' ? 'oldest' : 'newest'}`));
     }
   },{floor});
 });
@@ -474,12 +482,9 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
   };
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(320,548); await openRestore(d);
-    const header=await d.label('Engineer 001');
-    assert.ok(enabled(header,'Engineer 001') && enabled(header,'Oldest First') && !enabled(header,'Agents'));
-    await d.click('Hide Controls');
-    const folded=await d.label('Stats');
-    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'Oldest First') && !enabled(folded,'Engineer 001'));
-    await d.click('Show Controls'); await d.click('4 Thinking');
+    const header=await d.label('2 Chat');
+    assert.ok(enabled(header,'View') && !enabled(header,'Agents') && !enabled(header,'Hide Controls'));
+    await d.click('2 Chat'); await d.click('4 · Thinking');
     await d.wait(s=>enabled(s,'4 Thinking') && f.events.some(e=>e.key===root.key && e.tier==='4'),'thinking loaded');
     await d.click('Stats'); await d.click('Tools'); await d.click('Most Errors');
     await d.label('bash'); await d.label('0');
@@ -489,13 +494,11 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
     const last=[...members.keys()].at(-1);
     await d.wait(s=>!enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
       f.events.some(e=>e.key===last && e.tier==='4'),'last agent in Thinking');
-    assert.ok(enabled(await d.state(),'Worker 089'));
+    assert.ok(!(await d.state()).controls.some(c=>c.text==='Actions'));
     await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details');
     await d.label('Total'); await d.click('Done'); await d.click('Agents'); await d.label(/^89 Agents/);
-    await d.click('Done'); await d.click('Worker 089'); await d.label('Selected Agent Progress');
-    await d.click('All Agents');
-    await d.wait(s=>enabled(s,'All Agents') && !enabled(s,'Done') && match(s,'4 Thinking','controls')?.selected,
-      'participant button returns to All Agents without changing tier');
+    await d.click('Done'); await d.click('< Back');
+    await d.wait(s=>s.leaf===3 && enabled(s,'4 Thinking'),'Back restores lead and tier');
     assert.deepEqual(f.events.filter(e=>e.op==='statistics').map(e=>e.key),[root.key,root.key]);
     assert.ok(!f.events.some(e=>['steer','reply','prompt','cancel','wrap'].includes(e.op)));
   },{floor});
@@ -528,7 +531,7 @@ test('FLOOR action sheet pins Dismiss below scrolling commands and stays in its 
   await withBrowser(async ({driver:d})=>{
     await d.resize(375,640); await openRestore(d);
     await d.wait(s=>enabled(s,'Steer Agent'),'running root');
-    await d.click('Oldest First'); await d.label('Cancel Goal');
+    await d.click('Actions'); await d.label('Cancel Goal');
     const pinned=s=>{
       const pane=s.panes.find(p=>p.screen===s.leaf), dismiss=match(s,'Dismiss','controls');
       assert.equal(dismiss.x,pane.x+12); assert.equal(dismiss.w,pane.width-24);
@@ -536,9 +539,8 @@ test('FLOOR action sheet pins Dismiss below scrolling commands and stays in its 
       return dismiss;
     };
     await d.resize(640,320);
-    const short=await d.label('Oldest First'), button=pinned(short);
-    assert.ok(!match(short,'Cancel Goal','controls'));
-    await d.press('PageDown');
+    const short=await d.label('Wrap Up'), button=pinned(short);
+    assert.ok(!match(short,'Details & Filters','controls'));
     const bottom=await d.label('Cancel Goal');
     assert.equal(pinned(bottom).y,button.y);
     assert.equal(match(bottom,'Cancel Goal','controls').y+46,button.y-8);
@@ -551,15 +553,15 @@ test('FLOOR action sheet pins Dismiss below scrolling commands and stays in its 
       const b=match(alert,name,'controls'), l=match(alert,name);
       assert.ok(Math.abs(l.x+l.w/2-b.x-b.w/2)<=2,name);
     }
-    await d.click('Keep Running'); await d.label('Oldest First');
-    await d.click('Oldest First'); await d.label('Dismiss');
+    await d.click('Keep Running'); await d.label('Actions');
+    await d.click('Actions'); await d.label('Dismiss');
     const pane=(await d.state()).panes.find(p=>p.screen===alert.leaf);
     await d.at(pane.x+4,4);
     await d.wait(s=>!match(s,'Dismiss','controls') && enabled(s,'Steer Agent'),'outside tap dismisses without navigation');
   },{floor:floorSample()});
 });
 
-test('running root can steer but cannot reply; a historical tip is read-only', {timeout:60000}, async()=>{
+test('running lead can steer and follows the live branch without an inspector', {timeout:60000}, async()=>{
   const sample=floorSample();
   const floor=(method,input)=>{
     const reply=sample(method,input);
@@ -575,23 +577,15 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
     await d.resize(320,640);
     await openRestore(d);
     const live=await d.wait(s=>enabled(s,'Steer Agent'),'automatic steering composer');
-    assert.ok(match(live,'Steer Agent','controls').y>live.height-80 && !match(live,'Write a Reply','controls'));
-    await d.click('Oldest First');
+    assert.ok(match(live,'Steer Agent','controls').y<match(live,'View','controls').y && !match(live,'Write a Reply','controls'));
+    await d.click('Actions');
     const actions=await d.label('Wrap Up');
     assert.ok(enabled(actions,'Cancel Goal') && !match(actions,'Exit Steering'));
-    assert.ok(!actions.controls.some(c=>c.text==='Steer Agent' && c.y<live.height-80));
-    await d.click('Details & Filters');
-    await d.click('Live'); await d.label('Run Permissions');
-    await d.click('View'); await d.click('Branches'); await d.click('Line 23');
-    const pinned=await d.label('Pinned');
-    assert.ok(!match(pinned,'Steer Agent','controls') && !match(pinned,'Write a Reply','controls'));
-    await d.click('Oldest First');
-    const history=await d.label('Details & Filters');
-    for (const label of ['Steer Agent','Wrap Up','Cancel Goal','Write a Reply']) assert.ok(!enabled(history,label),label);
-    await d.click('Details & Filters'); await d.click('Branches'); await d.click('Latest Branch');
-    await d.label('2 Chat'); await d.click('Engineer 001'); await d.click('Selected Agent Progress');
-    await d.label('Objective'); await d.resize(1100,640); await d.label('Agent Progress');
-    await d.click('Done'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
+    assert.ok(!match(actions,'Details & Filters','controls'));
+    await d.click('Dismiss'); await d.click('View');
+    const view=await d.label('Show Errors');
+    assert.ok(!match(view,'Branches','controls') && !match(view,'Show Errors','controls').selected);
+    await d.press('Escape'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
   },{floor});
 });
 

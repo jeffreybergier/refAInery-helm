@@ -312,9 +312,35 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   activate_control(a,ELEM_ROWS);
   Pane *p=a->pane;
   assert(a->leaf==CHAT_DEPTH && p->can_queue && p->tier==4 && p->count==1 && p->lead_only);
-  activate_control(a,ELEM_AGENTS);
-  activate_control(a,ELEM_ALL_AGENTS);
-  assert(!p->lead_only && p->count==2);
+  assert(!p->agents_open && p->access.root && !p->access.goal_unread);
+  assert(!sqlite3_exec(a->store.db,"UPDATE sessions SET m_agent='agent-001',m_request='request-fixture' WHERE key='rev-fixture';"
+    "UPDATE sessions SET m_agent='agent-002',m_parent='rev-fixture',m_request='request-fixture',unread=1 WHERE key='rev-child';"
+    "INSERT INTO sessions(key,title,modified,m_run,is_root,m_request,m_agent,m_parent) VALUES"
+    "('rev-nested','Grandchild',3,'fixture-run',0,'request-fixture','agent-003','rev-child');",NULL,NULL,NULL));
+  assert(rf_floor_access(&a->store,p->thread).goal_unread);
+  activate_control(a,ELEM_BACK);
+  sessions_rebuild(a);
+  RFRoute link;
+  char url[RF_URL_SIZE];
+  const char *nested="/floor/sessions/rev-nested?scope=all&tier=3&order=newest&errors=1";
+  assert(rf_floor_save_preferences(&a->store,"rev-nested",4,0,0));
+  assert(rf_route_parse(nested,&link) && navigation_floor_target(a,&link,&list->smodel)==1);
+  assert(a->leaf==CHAT_DEPTH+2 && !strcmp(a->panes[CHAT_DEPTH].thread,"rev-fixture"));
+  assert(!strcmp(a->panes[CHAT_DEPTH+1].thread,"rev-child"));
+  assert(navigation_url(a->pane,url) && !strcmp(url,nested));
+  RFFloorPreferences saved=rf_floor_preferences(&a->store,"rev-nested");
+  assert(saved.tier==4 && !saved.newest && !saved.errors);
+  assert(rf_route_parse("/floor/sessions/rev-nested?order=newest&tier=invalid&errors=8",&link));
+  assert(!link.params[RF_PARAM_TIER] && !link.params[RF_PARAM_ERRORS] && link.params[RF_PARAM_ORDER]==2);
+  activate_control(a,ELEM_BACK);
+  assert(!strcmp(a->pane->thread,"rev-child"));
+  activate_control(a,ELEM_BACK);
+  assert(a->pane==p);
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM sessions WHERE key='rev-nested'; UPDATE sessions SET m_request='',m_agent='',m_parent='',unread=0;",NULL,NULL,NULL));
+  /* Keep exercising aggregate cache invalidation without a picker. */
+  p->lead_only=0;
+  refresh_visible_detail(a);
+  assert(p->count==2);
   a->entering=a->slide=0;
   assert(advance(a,0));
   activate_control(a,ELEM_ROWS+1);
@@ -367,7 +393,8 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   assert(!sqlite3_exec(a->store.db,"DELETE FROM requests; UPDATE sessions SET m_status='complete';"
     "UPDATE floor_view SET reply=1; UPDATE noc_targets SET enabled=1",NULL,NULL,NULL));
   refresh_visible_detail(a);
-  assert(!p->steer && p->can_queue && p->pressed!=ELEM_QUEUE && !strcmp(p->draft,"reply draft"));
+  assert(!p->steer && !p->can_queue && p->pressed!=ELEM_QUEUE && !strcmp(p->draft,"reply draft"));
+  assert(!box_for(a,ELEM_COMPOSER,&b));
   chat_clear(p);
   rf_session_clear(&list->smodel);
   rf_store_close(&a->store);

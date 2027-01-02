@@ -50,8 +50,15 @@ static void paint_button(RFUIContext *ui,RFControl c,SDL_Rect box,RFState state)
   } else {
     int pad=4;
     if (c.style==RF_SELECTOR) {
-      rf_icon(ui,RF_ICON_CARET,box.x+box.w-12,y,ink);
-      pad=box.w<90 ? 16 : 20;
+      if (box.w<100 && c.size && c.size<=12) {
+        /* Reserve only the trailing edge for the caret in dense toolbars. */
+        rf_icon(ui,RF_ICON_CARET,box.x+box.w-9,y,ink);
+        box.w-=14;
+        pad=2;
+      } else {
+        rf_icon(ui,RF_ICON_CARET,box.x+box.w-12,y,ink);
+        pad=box.w<90 ? 16 : 20;
+      }
     } else if (c.style==RF_CHECKBOX) {
       if (c.selected && !c.disabled) ink=t->signal;
       rf_icon(ui,c.selected ? RF_ICON_BOX_CHECKED : RF_ICON_BOX,box.x+12,y,ink);

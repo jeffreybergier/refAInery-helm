@@ -18,7 +18,7 @@ typedef enum {
 } RFDestination;
 /* Fragment options are separate from source IDs. Zero means absent; each
  * nonzero value is one plus its model enum. Table order is canonical. */
-typedef enum { RF_PARAM_SCOPE, RF_PARAM_COUNT } RFRouteParam;
+typedef enum { RF_PARAM_SCOPE, RF_PARAM_TIER, RF_PARAM_ORDER, RF_PARAM_ERRORS, RF_PARAM_COUNT } RFRouteParam;
 typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; unsigned params[RF_PARAM_COUNT]; } RFRoute;
 static const struct {
   RFRouteParam param;
@@ -29,7 +29,15 @@ static const struct {
   {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_PROGRESS+1,"scope=progress"},
   {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_MANAGED+1,"scope=managed"},
   {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_PI+1,"scope=pi"},
-  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_ALL+1,"scope=all"}
+  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_ALL+1,"scope=all"},
+  {RF_PARAM_TIER,LINK_JOB,LINK_CARD,1,"tier=1"},
+  {RF_PARAM_TIER,LINK_JOB,LINK_CARD,2,"tier=2"},
+  {RF_PARAM_TIER,LINK_JOB,LINK_CARD,3,"tier=3"},
+  {RF_PARAM_TIER,LINK_JOB,LINK_CARD,4,"tier=4"},
+  {RF_PARAM_ORDER,LINK_JOB,LINK_CARD,1,"order=oldest"},
+  {RF_PARAM_ORDER,LINK_JOB,LINK_CARD,2,"order=newest"},
+  {RF_PARAM_ERRORS,LINK_JOB,LINK_CARD,1,"errors=0"},
+  {RF_PARAM_ERRORS,LINK_JOB,LINK_CARD,2,"errors=1"}
 };
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/line",0}, {"/mess/messages",0},
@@ -172,19 +180,23 @@ static int route_segment(const char **cursor,char *out)
 
 static inline int route_options(const char *s,RFRoute *r)
 {
-  if (!*s) return 1;
-  /* Only literal, allowlisted pairs in canonical order. */
-  for (size_t i=0;i<sizeof rf_options/sizeof *rf_options;++i) {
-    RFRouteParam param=rf_options[i].param;
-    if (r->kind<rf_options[i].first || r->kind>rf_options[i].last || r->params[param]) continue;
-    size_t n=strlen(rf_options[i].token);
-    if (strncmp(s+1,rf_options[i].token,n)) continue;
-    r->params[param]=rf_options[i].value;
-    s+=1+n;
-    if (!*s) return 1;
-    if (*s!='&') return 0;
+  unsigned seen=0;
+  while (*s) {
+    ++s;
+    size_t n=strcspn(s,"&"), key=strcspn(s,"=&");
+    if (key>=n || s[key]!='=') return 0;
+    RFRouteParam param=RF_PARAM_COUNT;
+    for (size_t i=0;i<sizeof rf_options/sizeof *rf_options;++i) {
+      const char *token=rf_options[i].token;
+      if (r->kind<rf_options[i].first || r->kind>rf_options[i].last || strncmp(s,token,key+1)) continue;
+      param=rf_options[i].param;
+      if (n==strlen(token) && !memcmp(s,token,n)) { r->params[param]=rf_options[i].value; break; }
+    }
+    if (param==RF_PARAM_COUNT || (seen & (1u<<param)) || (param==RF_PARAM_SCOPE && !r->params[param])) return 0;
+    seen|=1u<<param;
+    s+=n;
   }
-  return 0;
+  return 1;
 }
 
 static inline int rf_route_parse(const char *url,RFRoute *r)

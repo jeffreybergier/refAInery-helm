@@ -161,7 +161,7 @@ CURRENT_JOURNEYS['v16'] = CURRENT_JOURNEYS['v15'] = CURRENT_JOURNEYS['v14'] = CU
     (('up-next', 'slide'), ('stress-queue-out', 'deep'), ('stress-queue-back', 'deep'),
      ('podcast-all-episodes', 'slide'), ('scroll-all', 'drag'), ('stress-episodes-out', 'deep'),
      ('stress-playlist-out', 'deep'), ('floor-markdown', 'tap'), ('stress-markdown-end', 'deep'),
-     ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'), ('floor-agents', 'tap'),
+     ('stress-markdown-top', 'deep'), ('stress-chat-reverse', 'deep'), ('floor-tiers', 'tap'),
      ('floor-select-participant', 'slide'), ('floor-worker-scroll', 'drag'), ('stress-goals-back', 'deep'),
      ('floor-pi-session', 'slide'), ('floor-pi-scroll', 'drag')), CURRENT_JOURNEYS['v3'][1])
 

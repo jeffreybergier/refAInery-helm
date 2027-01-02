@@ -444,11 +444,7 @@ static int backfill_turn(RFNocWorker *w, const RFNoc *noc, RFStore *db, RFHistor
    * after the page returns; rollback may cause harmless revalidation. */
   int retired = 0;
   sqlite3_update_hook(db->db, backfill_asset_change, &retired);
-  char root[RF_ID_SIZE];
-  SDL_LockMutex(w->lock);
-  snprintf(root,sizeof root,"%s",w->module==RF_FLOOR ? w->selected : "");
-  SDL_UnlockMutex(w->lock);
-  int backlog = rf_noc_backfill_selected(noc,db,(int64_t)time(NULL),change,root);
+  int backlog = rf_noc_backfill(noc,db,(int64_t)time(NULL),change);
   sqlite3_update_hook(db->db, NULL, NULL);
   /* Recheck selection after I/O. Only a committed page starts the public
    * backfill indicator, and an empty work queue clears it. */
@@ -649,6 +645,12 @@ static int work(void *opaque)
         snprintf(report->session,sizeof report->session,"%s",path);
         report->count=ok;
         snprintf(result,sizeof result,"FLOOR RESPONSES");
+      } else if (!strcmp(kind,"present")) {
+        int tier,errors;
+        int ok=sscanf(body,"%d:%d",&tier,&errors)==2 && rf_floor_present(&noc,&db,path,tier,errors);
+        snprintf(report->session,sizeof report->session,"%s",path);
+        snprintf(result,sizeof result,"%s",ok ? "TIER UPDATED" : "TIER FAILED");
+        projection_changed=ok;
       } else if (!strcmp(kind,"floor-view")) {
         int tip,hide,usage;
         int ok=sscanf(body,"%d:%d:%d",&tip,&hide,&usage)==3 && rf_floor_view(&noc,&db,path,tip,hide,usage);

@@ -308,6 +308,7 @@ static int migrate_floor(RFStore *store)
     "CREATE TABLE IF NOT EXISTS noc_transcripts(id TEXT PRIMARY KEY,cursor TEXT NOT NULL,"
     "older INTEGER NOT NULL,tier INTEGER NOT NULL DEFAULT 1);"
     "CREATE TABLE IF NOT EXISTS floor_view(id TEXT PRIMARY KEY,tip INTEGER,hide_errors INTEGER,usage INTEGER,reply INTEGER,prompt INTEGER);"
+    "CREATE TABLE IF NOT EXISTS floor_preferences(id TEXT PRIMARY KEY,tier INTEGER,newest INTEGER,errors INTEGER);"
     "CREATE TABLE IF NOT EXISTS floor_live(id TEXT PRIMARY KEY,run TEXT,steer INTEGER,wrap INTEGER,checked INTEGER);"
     "CREATE TABLE IF NOT EXISTS noc_statistics(session TEXT PRIMARY KEY,body TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS floor_lines(owner TEXT,section INTEGER,n INTEGER,title TEXT,detail TEXT,"

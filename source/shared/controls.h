@@ -124,18 +124,8 @@ static void player_rate_menu(App *app,RFControls *pass,double rate)
 }
 #endif
 
-static SDL_Rect agent_search_box(const App *app)
-{
-  SDL_Rect s=sheet_bounds(app);
-  return (SDL_Rect){s.x+10,s.y+58,s.w-20,36};
-}
 static int agent_capacity(const App *app)
-{ return (int)fmax(1,(sheet_bounds(app).h-78-(app->pane->session_managed ? 78 : 0))/RF_CELL_HEIGHT); }
-static int agent_member(const Pane *p,int slot)
-{
-  if (!slot || !p->search[0]) return slot;
-  return p->smodel.children[p->agent_begin+slot-1].roster_index;
-}
+{ return (int)fmax(1,(sheet_bounds(app).h-78)/RF_CELL_HEIGHT); }
 
 static void session_menu(App *app, RFControls *pass)
 {
@@ -143,23 +133,14 @@ static void session_menu(App *app, RFControls *pass)
   SDL_Rect s=sheet_bounds(app);
   if (p->agents_open) {
     sheet_header(app,pass,"Agents",ELEM_MENU_CLOSE);
-    if (p->session_managed) {
-      rf_control(pass,(RFControl){.id=ELEM_SEARCH,.frame=agent_search_box(app),.style=RF_SEARCH,
-        .title=*p->search ? p->search : "Name, Number or Assignment",.placeholder=!*p->search});
-      rf_control(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,RF_BAR_FACE},
-        .title="All Agents",.style=RF_COMPACT});
-      rf_control(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,RF_BAR_FACE},
-        .title="Selected Agent Progress",.style=RF_COMPACT});
-    }
     int cap=agent_capacity(app),shift=p->presentation.touch.shift;
-    int top=s.y+(p->session_managed ? 100 : 68);
+    int top=s.y+68;
     if (!body_begin(app,pass,(SDL_Rect){s.x,top,s.w,cap*RF_CELL_HEIGHT})) return;
     if (!p->agent_count && pass->paint) rf_label(&app->ui,"No participants available",s.x+16,top+12-shift,s.w-32,1,RF_DETAIL);
-    if (p->agent_count==1 && *p->search && pass->paint) rf_label(&app->ui,"No Matching Delegates",s.x+16,top+64,s.w-32,1,RF_CAPTION);
     for (int i=cap+(shift>0)-1;i>=0;i--) {
       int slot=i ? i+p->agent_first : 0;
       if (slot>=p->agent_count) continue;
-      int n=agent_member(p,slot);
+      int n=slot;
       const RFUnit *root = &p->smodel.units[p->agent_root];
       const RFUnitChild *child = n ? &p->smodel.children[p->agent_begin+n-1] : NULL;
       int indent = child ? (int)fmin(3,child->depth)*12 : 0;
@@ -185,6 +166,14 @@ static void session_menu(App *app, RFControls *pass)
 static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 {
   static const char *const tiers[]={"1 · Goal","2 · Chat","3 · Activity","4 · Thinking"};
+  if (p->session_managed && p->screen==DETAIL && !p->tier_open) {
+    for (int i=0;i<2;i++) items[i]=(RFMenuItem){.id=ELEM_SORT_OPTION+i,.title=floor_orders[i],.checked=i==p->newest};
+    items[2]=(RFMenuItem){.id=ELEM_SHOW_OPTION,.title="Show Errors",.checked=!p->access.hide_errors,
+      .disabled=!!p->tier_pending,.separator=1};
+    items[3]=(RFMenuItem){.id=ELEM_SHOW_OPTION+1,.title="Keep Forever",.checked=p->access.keep,
+      .disabled=!p->access.retention,.separator=1};
+    return (RFMenu){.items=items,.count=4,.focus=p->menu_focus,.mode=MENU_COMMAND};
+  }
   static const char *const view[]={"Newest First","Oldest First","All","Unread Only"};
   for (int i=0;i<4;i++) {
     int checked=p->tier_open ? i==p->tier-1 : i<2 ? i==(int)p->q.sort : i-2==p->q.unread;
@@ -333,7 +322,13 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(p,items);
-    if (p->tier_open) choice_menu(app,pass,chip_box(app,0),&menu,252);
+    if (floor_controls(app)) {
+#ifdef RF_NOC_CLIENT
+      if (!p->tier_open && app->networked && rf_noc_worker_busy(app->noc)) items[3].disabled=1;
+#endif
+      choice_menu(app,pass,transcript_slot(app,p->tier_open ? 1 : 2),&menu,252);
+    }
+    else if (p->tier_open) choice_menu(app,pass,chip_box(app,0),&menu,252);
     else floor_view_menu(app,pass,&menu);
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;

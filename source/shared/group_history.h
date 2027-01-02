@@ -39,11 +39,12 @@ int rf_group_contains(RFStore *store,const char *thread,const char *child)
 int rf_group_schedule(RFStore *store,const char *root)
 {
   sqlite3_stmt *q=NULL;
-  int rc=sqlite3_prepare_v2(store->db,GROUP_BRANCH("") PROJECTION_FILTERS
-    "UPDATE noc_history_jobs SET due=0 WHERE module=2 AND due<0 AND id IN ("
-    "SELECT p.k FROM projections p JOIN noc_transcripts t ON t.id=?1 WHERE p.k!=?1 "
+  /* Children own their presentation. A different filter is not a missing page. */
+  int rc=sqlite3_prepare_v2(store->db,GROUP_BRANCH("")
+    " UPDATE noc_history_jobs SET due=0 WHERE module=2 AND due<0 AND id IN ("
+    "SELECT m.k FROM members m LEFT JOIN noc_transcripts t ON t.id=m.k WHERE m.k!=?1 "
     "AND NOT EXISTS(SELECT 1 FROM floor_view WHERE id=?1 AND tip!=0) "
-    "AND (p.tier IS NULL OR p.tier!=t.tier OR p.older>0 OR NOT p.matches))",-1,&q,NULL);
+    "AND (t.tier IS NULL OR t.older>0))",-1,&q,NULL);
   if (rc==SQLITE_OK) rc=BIND_TEXT(q,1,root);
   return write_and_finish(q,rc);
 }

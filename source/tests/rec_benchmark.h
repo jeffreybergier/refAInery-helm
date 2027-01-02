@@ -108,7 +108,7 @@ enum { BENCH_ROOM, BENCH_SLIDE, BENCH_TAP, BENCH_DRAG, BENCH_DEEP_DRAG };
 #define STRESS(name, leg, layer)
 #define BENCH_TRACE_VERSION "v2"
 #endif
-enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3, BENCH_PHOTO_BUBBLE=-4,
+enum { BENCH_DOCUMENT=-1, BENCH_CHAT_BUBBLE=-2, BENCH_MONTH_CHOICE=-3, BENCH_PHOTO_BUBBLE=-4, BENCH_DELEGATE=-5,
        BENCH_SWIPE_UP=1, BENCH_SWIPE_DOWN=-1, BENCH_NUDGE_UP=2 };
 enum { BENCH_ACTION_MS=10000, BENCH_SWEEP_MS=220000 };
 #ifdef RF_BENCH_LARGE
@@ -192,12 +192,12 @@ static const BenchStep journey[] = {
   STRESS("chat-older", DEEP_CHAT_OLDER, 0)
   STRESS("chat-newer", DEEP_CHAT_NEWER, 0)
   STRESS("chat-reverse", DEEP_CHAT_REVERSE, 0)
-  {"floor-agents", BENCH_TAP, ELEM_AGENTS, bench_agents, PRESENT_AGENTS, 0},
-  {"floor-agents-done", BENCH_TAP, ELEM_MENU_CLOSE, bench_chat, 0, 0},
+  {"floor-tiers", BENCH_TAP, ELEM_TIER, bench_tiers, PRESENT_MENU, 0},
+  {"floor-tiers-done", BENCH_TAP, ELEM_TIER2, bench_chat, 0, 0},
 #ifdef RF_BENCH_LARGE
-  {"floor-agents-reopen", BENCH_TAP, ELEM_AGENTS, bench_agents, PRESENT_AGENTS, 0},
-  {"floor-select-participant", BENCH_SLIDE, ELEM_AGENT+1, bench_worker, 0, 0},
+  {"floor-select-participant", BENCH_SLIDE, BENCH_DELEGATE, bench_worker, 0, 0},
   {"floor-worker-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_worker, 0, 0},
+  {"floor-worker-back", BENCH_SLIDE, ELEM_BACK, bench_chat, 0, 0},
 #endif
   {"floor-back-to-goals", BENCH_SLIDE, ELEM_BACK, bench_goals, 0, 0},
   {"floor-goals-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_goals, 0, 0},
@@ -363,6 +363,11 @@ static int bench_seed(App *app, const char *path)
 #ifdef RF_BENCH_EXTRAS
   if (!bench_extras_seed(store) || !bench_photo_seed(app)) return 0;
 #endif
+#if defined(RF_BENCH_LARGE) || defined(RF_BENCH_EXTRAS)
+  if (sqlite3_exec(store->db,"UPDATE sessions SET m_parent='" BENCH_ROOT "' WHERE key='" BENCH_CHILD "';"
+      "UPDATE entries SET agent_ref='review' WHERE module=2 AND thread='" BENCH_ROOT "' AND id LIKE 'bench-message-%'",
+      NULL,NULL,NULL)!=SQLITE_OK) return 0;
+#endif
 #ifdef RF_BENCH_PLAYERS
   if (!bench_players_reset(app)) return 0;
 #endif
@@ -520,6 +525,11 @@ static int bench_press_point(App *app, const BenchStep *s)
   if (target==BENCH_MONTH_CHOICE) target=extra_month_control();
   if (target==BENCH_PHOTO_BUBBLE) {
     if (!bench_photo_point(app,&box)) return 0;
+  } else
+#endif
+#if defined(RF_BENCH_LARGE) || defined(RF_BENCH_EXTRAS)
+  if (target==BENCH_DELEGATE) {
+    if (!bench_delegate_point(app,&box)) return 0;
   } else
 #endif
   if (target==BENCH_DOCUMENT) {

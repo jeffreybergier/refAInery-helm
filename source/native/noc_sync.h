@@ -39,6 +39,7 @@ void rf_noc_mail_action(const RFNoc *noc, RFStore *db, RFMailJob *job);
 #include "floor_operator.h"
 int rf_floor_live(const RFNoc *,RFStore *,const char *selection);
 int rf_floor_view(const RFNoc *,RFStore *,const char *session,int tip,int hide_errors,int usage);
+int rf_floor_present(const RFNoc *,RFStore *,const char *session,int tier,int errors);
 int rf_floor_responses(const RFNoc *,RFStore *,const char *session,int offset);
 int rf_noc_dashboard(RFStore *db, const char *key, RFStatistics *stats);
 
@@ -58,7 +59,6 @@ typedef struct { RFModule module; char id[RF_ID_SIZE]; int more; } RFHistoryChan
 /* Try one due history page. Returns nonzero if a request was attempted. */
 int rf_noc_backfill(const RFNoc *noc, RFStore *db, int64_t now, RFHistoryChange *change);
 int rf_noc_schedule_group(RFStore *,const char *root);
-int rf_noc_backfill_selected(const RFNoc *,RFStore *,int64_t,RFHistoryChange *,const char *root);
 int rf_noc_refresh_head(const RFNoc *noc, RFStore *db, RFModule module, const char *id);
 int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *id);
 /* Bounded statistics snapshot for one session; get reads it back for the UI. */

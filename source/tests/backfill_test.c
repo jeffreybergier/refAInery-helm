@@ -153,18 +153,20 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
         "\"activity\":{\"widthMs\":1000,\"buckets\":[{\"responses\":2,\"toolCalls\":4}]},"
         "\"rollup\":{\"usage\":{\"records\":55}},\"extra\":\"%070000d\"}", 1);
       json = response;
-    } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=4&order=desc&offset=0"))
+    } else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=4&order=desc&errors=1&offset=0"))
       json = "{\"cursor\":\"thinking\",\"entries\":[{\"line\":3,\"kind\":\"thinking\",\"timestamp\":\"2026-01-01T00:00:00.123Z\",\"title\":\"Thought\",\"body\":[{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"72e0d382802f0b0b62aaf3bcdfa3c651bf44fd577e56c2b93c68987190cbe103\",\"bytes\":8,\"offset\":0,\"nextOffset\":null,\"markdown\":\"expanded\",\"assets\":[]}}]}]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=4&order=desc&after=thinking"))
       json = "{\"cursor\":\"thinking\",\"entries\":[]}";
     else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=3&order=desc&offset=0"))
       json = "{}";
-    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=2&order=desc&offset=0"))
+    else if (!strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=2&order=desc&errors=1&offset=0") ||
+             !strcmp(path, "/api/pi-sessions/" KEY "?format=doc-v1&tier=2&order=desc&offset=0"))
     {
       snprintf(response, sizeof response, "{\"cursor\":\"t\",\"entries\":[{\"line\":1,\"title\":\"T\",\"body\":[{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"514bacd67800271f0197cb76f8300773b6af316952c6eeae4b85e9c7f3e9b89b\",\"bytes\":4000,\"offset\":0,\"nextOffset\":null,\"markdown\":\"%04000d\",\"assets\":[]}},{\"format\":\"document\",\"document\":{\"profile\":\"rf-md-1\",\"state\":\"ready\",\"revision\":\"752091e73bf307482f0e24eb7fd9c8473d535616b1730d21d2d36323fc62a687\",\"bytes\":3,\"offset\":0,\"nextOffset\":null,\"markdown\":\"雪\",\"assets\":[]}}]}]}", 1);
       json = response;
     }
   }
+  if (!json) fprintf(stderr,"Unexpected fixture request: %s\n",path);
   assert(json);
   r->data = strdup(json); r->length = strlen(json); r->status = 200;
   return 1;
@@ -549,7 +551,8 @@ int main(void)
     "INSERT INTO noc_transcripts VALUES('member','same-tier',0,4);"
     "INSERT INTO floor_view VALUES('member',0,1,1,0,0)",NULL,NULL,NULL));
   assert(rf_noc_schedule_group(&db,KEY));
-  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='member' AND due=0")==1);
+  /* A fully loaded child may have its own tier and errors. No repeated fetches. */
+  assert(count("SELECT count(*) FROM noc_history_jobs WHERE id='member' AND due=-1")==1);
   /* A child's cached links cannot authorize work after its parent left
    * the current branch. Relinking the parent should wake the subtree. */
   assert(!sqlite3_exec(db.db,"INSERT INTO sessions(key,m_request,m_run,m_parent,is_root,modified,title) "

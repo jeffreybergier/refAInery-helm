@@ -42,6 +42,11 @@ static int navigation_url(const Pane *p,char *url)
     strcpy(r.id[0],p->thread);
   } else if (p->module==RF_FLOOR) {
     if (floor_list(p) || p->screen==DETAIL) r.params[RF_PARAM_SCOPE]=p->q.scope+1;
+    if (p->screen==DETAIL && p->session_managed && !p->request_only) {
+      r.params[RF_PARAM_TIER]=p->tier_pending ? p->tier_pending : p->tier;
+      r.params[RF_PARAM_ORDER]=1+p->newest;
+      r.params[RF_PARAM_ERRORS]=1+(p->tier_pending ? p->pending_errors : !p->access.hide_errors);
+    }
     if (p->screen==LIST) r.kind=LINK_FLOOR;
     else if (*reader->selection) {
       r.kind=LINK_CARD;
@@ -152,21 +157,14 @@ static int navigation_floor_target(App *app,const RFRoute *r,const RFSessionMode
     const RFUnit *u=&model->units[i];
     const char *key=r->kind==LINK_JOB ? u->request_id : r->kind==LINK_RUN ? u->run_id : u->session_key;
     if (strcmp(key,r->id[0])) continue;
-    if (!open_unit(app,u,r->kind==LINK_CARD ? LINK_SESSION : r->kind)) return 0;
+    if (!open_unit_at(app,u,r->kind==LINK_CARD ? LINK_SESSION : r->kind,CHAT_DEPTH,r,NULL)) return 0;
     return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
   }
   if (r->kind==LINK_SESSION || r->kind==LINK_CARD) {
     for (size_t i=0;i<model->children_count;++i) {
       const RFUnitChild *child=&model->children[i];
       if (strcmp(child->key,r->id[0])) continue;
-      RFUnit unit=model->units[child->unit];
-      strcpy(unit.session_key,child->key);
-      strcpy(unit.agent,child->agent);
-      strcpy(unit.participant,child->participant);
-      strcpy(unit.title,child->title);
-      unit.has_session=1;
-      unit.has_request=0;
-      if (!open_unit(app,&unit,LINK_SESSION)) return 0;
+      if (!agent_path(app,model,child->unit,child->key,r,0)) return 0;
       return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
     }
   }
@@ -384,6 +382,12 @@ static void navigation_tick(App *app)
       /* The agenda is one history stop, not a new entry per scrolled day. */
       int replace=app->panes[app->leaf].bunk.kind==LINK_DAY &&
         !strncmp(current,"/bunk/calendar/",15);
+      if (app->panes[app->leaf].module==RF_FLOOR && app->panes[app->leaf].session_managed) {
+        RFRoute before,after;
+        if (rf_route_parse(current,&before) && rf_route_parse(url,&after) && before.kind==after.kind &&
+            before.params[RF_PARAM_SCOPE]==after.params[RF_PARAM_SCOPE] && !memcmp(before.id,after.id,sizeof before.id))
+          replace=1;
+      }
       app->navigation.write(url,replace);
       strcpy(current,url);
     }
@@ -414,6 +418,21 @@ static void navigation_tick(App *app)
       player_done(app);
     }
 #endif
+    if (!result && r->kind>=LINK_JOB && r->kind<=LINK_SESSION) {
+      for (int i=app->leaf-1;i>=CHAT_DEPTH;--i) {
+        Pane *ancestor=&app->panes[i];
+        char prior[RF_URL_SIZE];
+        if (ancestor->session_managed && !ancestor->access.removed && navigation_url(ancestor,prior) && !strcmp(prior,url)) {
+          app->pane=&app->panes[app->leaf];
+          if (go(app,i)) {
+            app->navigation.pending=app->sync_open=0;
+            strcpy(current,url);
+            select_screen(app);
+            return;
+          }
+        }
+      }
+    }
     /* Browser Back to an existing reader retains its exact scroll inset.
      * A link to a different object still rebuilds from authoritative IDs. */
     if (!result && r->kind>=LINK_BUNK && app->leaf>=WORKSPACE_DEPTH &&

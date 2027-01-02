@@ -32,7 +32,7 @@ static int bench_chat(App *app)
       p->request_only || strcmp(p->thread,BENCH_ROOT) || strcmp(p->request_id,BENCH_GOAL) ||
       p->tier!=2) return 0;
 #ifdef RF_BENCH_EXTRAS
-  /* The seeded delegate response is absent until All Agents is selected. */
+  /* The seeded delegate response belongs only to the child. */
   if (!p->lead_only || p->count!=BENCH_MESSAGES || p->win_first || !p->win_n ||
       strcmp(p->win_entries[0].id,BENCH_MESSAGE) || p->win_entries[0].doc_state!=RF_DOC_READY) return 0;
 #else
@@ -81,14 +81,27 @@ static int bench_pi(App *app)
 
 #endif
 
-static int bench_agents(App *app)
+static int bench_tiers(App *app)
 {
-  const Pane *p=app->pane;
-  return bench_chat(app) && p->agent_count==BENCH_PARTICIPANTS && p->agent_begin>=0 &&
-    (size_t)p->agent_begin<p->smodel.children_count &&
-    (BENCH_PARTICIPANTS>2 || !strcmp(p->smodel.children[p->agent_begin].key,BENCH_CHILD)) &&
-    sheet_bounds(app).y+68+RF_CELL_HEIGHT+p->presentation.offset<=app->height;
+  return bench_chat(app) && app->pane->tier_open;
 }
+
+#if defined(RF_BENCH_LARGE) || defined(RF_BENCH_EXTRAS)
+static int bench_delegate_point(App *app,SDL_Rect *out)
+{
+  Pane *p=app->pane;
+  for (int i=0;i<p->lv.measured;i++) {
+    int row=(int)p->lv.first+i, slot=p->count-row-1-p->win_first;
+    if (slot<0 || slot>=p->win_n) continue;
+    RFEntry *e=p->win_entries+slot;
+    if (strcmp(e->agent_ref,"review") || floor_mine(e)) continue;
+    int top=list_top(app)+rf_list_y(&p->lv,row,CHAT_ESTIMATE)-(int)p->lv.pos;
+    *out=floor_badge(chat_bubble(&p->lv,i,0,app->width,top),0);
+    if (out->y>=list_top(app) && out->y+out->h<=list_top(app)+list_height(app)) return 1;
+  }
+  return 0;
+}
+#endif
 
 static int bench_markdown(App *app)
 {

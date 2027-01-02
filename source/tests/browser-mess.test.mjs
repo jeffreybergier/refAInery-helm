@@ -284,8 +284,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => titleIs('refAInery'), 'SDL did not return home');
   await pw('press', tab, '2');
   await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');
-  // At phone width y=110 hits both the second collection row (104–164)
-  // and the fourth tier (80–116) in detail. Enter only opens row one.
+  // At phone width y=110 hits the second collection row (104–164).
   await pw('evaljs',tab,`(() => {
     const host=document.querySelector('canvas').parentElement;
     const aim=document.createElement('div'); aim.id='floor-aim';
@@ -307,13 +306,14 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   // Non-instrumented builds have no frame probe. The dashboard retains
   // keyboard ownership through its 340 ms exit; don't send through it.
   await delay(500);
-  // Managed FLOOR exposes the four tier chips directly, not a T menu.
-  await pw('click',tab,'--selector','#floor-aim');
+  await pw('press',tab,'t');
+  await delay(500);
+  await pw('press',tab,'4');
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
   // Reopen the actual address in a new document, without the system-test
   // input adapter or per-tab cache override. No implicit send or receipt.
   const goal=await address();
-  assert.equal(new URL(goal).hash,'#/floor/jobs/request-sdl?scope=managed');
+  assert.equal(new URL(goal).hash,'#/floor/jobs/request-sdl?scope=managed&tier=4&order=oldest&errors=0');
   await pw('goto',tab,'about:blank');
   await pw('goto',tab,goal);
   await waitFor(() => titleIs('Fixture FLOOR'),'the scoped job did not reopen');

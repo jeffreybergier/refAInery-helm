@@ -8,10 +8,10 @@ Use the [session contract](SPEC-floor-session.md) to present the approved respon
 |---|---|
 | 1 Goal | Original goal, assignments and completed reports |
 | 2 Chat | Also user and agent conversation, operator messages, harness notices including budgets |
-| 3 Activity | Also calls, result summaries and sizes, errors, compactions and eligible usage |
+| 3 Activity | Also calls, result summaries and sizes, compactions and eligible usage |
 | 4 Thinking | Also recorded thinking indicators, time and size when known, and remaining eligible usage; no private reasoning text |
 
-Keep order, branch, follow-live, errors and usage overrides accessible. Preserve terminal status and saved explanations independently of tier. The active selection, tier description and counts must reflect the same scope. When a filter removes the anchor use the nearest eligible time, not an unconditional jump to the start or end.
+Managed transcripts follow the live branch with automatic usage. The standard bottom toolbar stays below the optional composer. On the lead show Mark as Read (only enabled for an unread goal, acknowledging the whole goal), numbered tier, View and Actions (authorized Wrap Up and confirmed Cancel Goal). Delegates have only tier and View. View contains sort order, Show Errors (off by default, applies to all tiers) and reversible goal-wide Keep Forever. Preserve terminal status and saved explanations independently of tier. The active selection, tier description and counts must reflect the same scope. When a filter removes the anchor use the nearest eligible time, not an unconditional jump to the start or end.
 
 - Agent bubbles align left; their numbered badges sit on the right. User and harness bubbles align right with YOU and HRN on the left. Label harness recipients, delegation and returned reports explicitly. A report delivered by the harness remains an agent report. Never derive identity from strings such as “Operator steering”. Badges and agent names can focus a participant without changing tier or sending.
 - Use compact activity rows, timestamp, tool/model identity, failure label and size or token count where recorded. Keep previews bounded. Open the complete authorized goal, assignment, update or report in the existing inert reader, preserving formatting, long tables and selection. Close back to the same event and offset. Preserve existing safe document, link and per-response inspection behavior; do not enable active content or expose filtered parts.

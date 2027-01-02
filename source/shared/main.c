@@ -274,9 +274,9 @@ typedef struct {
   int stats_tab, agent_order, tool_order, stats_model, stats_coverage, lead_only;
   char stats_key[RF_ID_SIZE];
   RFFloorTimeline timeline;
-  int folded, fold_travel, scrubbing, fold_offset, fold_from, fold_moving, seek_x, seek_pending;
-  Uint32 fold_start;
+  int scrubbing, seek_x, seek_pending;
   int tier, tier_open, tier_pending, newest;
+  int projection_queued, pending_errors;
   int64_t activity_line; /* First spawn, retained while Chat backfills older pages. */
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
@@ -960,12 +960,11 @@ static int tools_visible(const App *app)
     app->pane->screen == DETAIL && app->pane->session_detail;
 }
 
-enum { FLOOR_OPTIONS=74 };
 static int floor_controls(const App *a)
 { return tools_visible(a) && a->pane->session_managed && !a->pane->request_only; }
 
 static int detail_top(const App *app)
-{ return NAV_BAR_H+(floor_controls(app) ? FLOOR_OPTIONS+48-app->pane->fold_offset : 0); }
+{ return NAV_BAR_H+(floor_controls(app) ? 48 : 0); }
 
 static int chat_composer(const Pane *p)
 {
@@ -1006,7 +1005,7 @@ static int toolbar_height(const App *app)
   const RFMailView *m=&app->pane->mail;
   if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
     return m->draft ? RF_BAR_STEP : mail_writable(app,app->pane) ? RF_BAR_CAPTION_STEP : 0;
-  return tools_visible(app) && !floor_controls(app) ? RF_BAR_HEIGHT : 0;
+  return tools_visible(app) ? RF_BAR_HEIGHT : 0;
 }
 
 static int recipient_height(const App *app)
@@ -1223,7 +1222,7 @@ typedef enum {
   ELEM_MAIL_DELETE=1080, ELEM_MAIL_ARCHIVE, ELEM_MAIL_REPLY, ELEM_MAIL_FORWARD, ELEM_MAIL_READ,
   ELEM_MAIL_CANCEL, ELEM_MAIL_CONFIRM, ELEM_MAIL_REVIEW, ELEM_MAIL_FIELD,
   ELEM_SYNC=ELEM_MAIL_FIELD+MAIL_FIELDS, ELEM_SYNC_CLOSE, ELEM_ACCOUNT,
-  ELEM_TIMELINE=1096,ELEM_FOLD,ELEM_ALL_AGENTS,ELEM_ORDER_CURRENT,
+  ELEM_TIMELINE=1096,
   ELEM_BUCKET = 1100, ELEM_STATS_TAB=1120, ELEM_STATS_SORT=1124, ELEM_COVERAGE=1130,
   ELEM_SPAN = 1140, ELEM_MEMBER = 1200, ELEM_AGENT = 1300,
   ELEM_REC=1600, ELEM_REC_READ, ELEM_REC_ORIGINAL, ELEM_REC_UNREAD,
@@ -1233,7 +1232,7 @@ typedef enum {
   ELEM_PLAYER_RATE, ELEM_VIDEO_DISMISS, ELEM_VIDEO_CONFIRM, ELEM_VIDEO_DELETE,
   ELEM_SYNC_CONTENT=1680, ELEM_SYNC_DOWNLOADS, ELEM_SYNC_OUTBOX, ELEM_SYNC_PROVIDER,
   ELEM_PLAYER_RATE_OPTION = 1700,
-  ELEM_F_DETAILS=1800,ELEM_F_AGENT,ELEM_F_TOTALS,ELEM_F_RESPONSES,ELEM_F_DONE,
+  ELEM_F_DETAILS=1800,ELEM_F_TOTALS=1802,ELEM_F_RESPONSES,ELEM_F_DONE,
   ELEM_F_READ,ELEM_F_KEEP,ELEM_F_CONFIRM,ELEM_F_ERRORS,ELEM_F_USAGE,
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,ELEM_FLAGS=1920,
   ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
@@ -1736,6 +1735,17 @@ static void tool_action(App *app, int tool)
         if (strlen(p->goal_action.read_key)!=64 || !*p->goal_action.cursor) return;
         snprintf(path,sizeof path,"/api/pi-sessions/%s/read?%s=%.52s",p->goal_action.read_key,
           p->goal_action.mark_unread ? "unreadGoal" : "goal",p->goal_action.cursor);
+        kind="read";
+        break;
+      }
+      if (floor_controls(app)) {
+        const char *cursor=p->list_cursor;
+        if (!current.root || !current.goal_unread || strcmp(current.request,p->request_id) ||
+            strlen(p->thread)!=64 || !*cursor || strlen(cursor)>52 || cursor[strspn(cursor,"abcdef0123456789-:")]) {
+          p->notice="Goal changed — refresh before marking read";
+          return;
+        }
+        snprintf(path,sizeof path,"/api/pi-sessions/%.64s/read?goal=%.52s",p->thread,cursor);
         kind="read";
         break;
       }
@@ -2370,6 +2380,8 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
       p->title[0]=p->participant[0]=0;
       p->notice="Session no longer available";
     }
+    if (p->access.root && p->session_managed && rf_store_cursor_get(&app->store,RF_FLOOR,p->list_cursor)!=SQLITE_OK)
+      p->list_cursor[0]=0;
     p->can_cancel=p->access.cancel;
     p->can_wrap=p->access.wrap;
     if (!p->can_cancel) p->cancel_armed=0;
@@ -2682,6 +2694,28 @@ static void remember_reading(App *app)
   if (rf_store_reading(&app->store,p->module,p->thread,&next,1)==SQLITE_OK) p->reading=next;
 }
 
+static void transcript_preferences(App *app,const RFRoute *route,const RFFloorPreferences *inherit)
+{
+  Pane *p=app->pane;
+  if (!floor_controls(app)) return;
+  RFFloorPreferences view=inherit ? *inherit : rf_floor_preferences(&app->store,p->thread);
+  if (route) {
+    if (route->params[RF_PARAM_TIER]) view.tier=(int)route->params[RF_PARAM_TIER];
+    if (route->kind==LINK_CARD) view.tier=route->id[1][0]-'0';
+    if (route->params[RF_PARAM_ORDER]) view.newest=route->params[RF_PARAM_ORDER]==2;
+    if (route->params[RF_PARAM_ERRORS]) view.errors=route->params[RF_PARAM_ERRORS]==2;
+  }
+  p->newest=view.newest;
+#ifdef RF_NOC_CLIENT
+  if (app->networked && (view.tier!=rf_noc_tier(&app->store,p->thread) || view.errors==p->access.hide_errors ||
+      p->access.tip || p->access.usage)) {
+    p->tier_pending=view.tier;
+    p->pending_errors=view.errors;
+    p->projection_queued=1;
+  }
+#endif
+}
+
 static void open_detail(App *app)
 {
   app->pane->motion=(ChatMotion){0};
@@ -2928,17 +2962,19 @@ static const RFTheme *saved_theme(App *app)
 }
 
 static void activate_control(App *app, int id);
+static int open_unit_at(App *,const RFUnit *,RFDestination,int,const RFRoute *,const RFFloorPreferences *);
 #include "participants.h"
 #include "floor_actions.h"
 #include "mail_compose.h"
 #include "surface_motion.h"
 #include "presentation_input.h"
 
-static int open_unit(App *app,const RFUnit *u,RFDestination destination)
+static int open_unit_at(App *app,const RFUnit *u,RFDestination destination,int depth,
+                        const RFRoute *route,const RFFloorPreferences *inherit)
 {
   const char *thread=u->session_key[0] ? u->session_key : u->key;
   /* A queued job becoming a session replaces the current detail. */
-  if (!go(app,CHAT_DEPTH)) return 0;
+  if (!go(app,depth)) return 0;
   Pane *p=app->pane;
   snprintf(p->thread,sizeof p->thread,"%s",thread);
   snprintf(p->title,sizeof p->title,"%s",u->title);
@@ -2947,15 +2983,22 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
   p->session_detail=1;
   p->session_managed=u->managed;
   p->lead_only=u->managed;
-  p->folded=p->fold_travel=p->scrubbing=p->seek_pending=0;
+  p->scrubbing=p->seek_pending=0;
   p->request_only=!u->has_session;
   snprintf(p->request_id,sizeof p->request_id,"%s",u->has_request ? u->key : "");
   snprintf(p->agent_id,sizeof p->agent_id,"%s",u->agent);
   p->floor_destination=destination;
   strcpy(p->floor_id,destination==LINK_RUN ? u->run_id : u->request_id);
+  if (p->session_managed && !p->request_only) {
+    p->access=rf_floor_access(&app->store,p->thread);
+    transcript_preferences(app,route,inherit);
+  }
   open_detail(app);
   return 1;
 }
+
+static int open_unit(App *app,const RFUnit *u,RFDestination destination)
+{ return open_unit_at(app,u,destination,CHAT_DEPTH,NULL,NULL); }
 
 #ifdef RF_NOC_CLIENT
 #include "bunk_input.h"
@@ -3083,6 +3126,18 @@ static void activate_control(App *app, int id)
   if (list->list_menu) {
     list->list_menu = ELEM_NONE;
     app->dirty = 1;
+    if (floor_controls(app)) {
+      if (id==ELEM_SHOW_OPTION) {
+        floor_change(app,0,!list->access.hide_errors,0);
+        if (list->tier_pending) {
+          list->pending_errors=list->access.hide_errors;
+          if (!rf_floor_save_preferences(&app->store,list->thread,0,-1,list->pending_errors)) list->notice="Could not save error setting";
+        }
+      }
+      else if (id==ELEM_SHOW_OPTION+1) tool_action(app,5);
+      else if (id==ELEM_SORT_OPTION+!list->newest) activate_control(app,ELEM_ORDER);
+      return;
+    }
     if (id >= ELEM_SORT_OPTION && id <= ELEM_SORT_OPTION + RF_SORT_OLDEST) {
       RFSessionSort sort = (RFSessionSort)(id - ELEM_SORT_OPTION);
       if (sort == list->q.sort) return;
@@ -3118,8 +3173,11 @@ static void activate_control(App *app, int id)
     app->dirty=1;
     return;
   }
-  if (floor_controls(app) && !pane_layer(detail) && id==ELEM_FOLD) {
-    floor_fold(app,!detail->folded);
+  if (floor_controls(app) && !pane_layer(detail) && id==ELEM_VIEW) {
+    suspend_editor(app);
+    detail->list_menu=id;
+    detail->menu_focus=detail->newest;
+    app->dirty=1;
     return;
   }
   if (detail->tier_open || (floor_controls(app) && !pane_layer(detail) && id>=ELEM_TIER1 && id<=ELEM_TIER4)) {
@@ -3130,7 +3188,10 @@ static void activate_control(App *app, int id)
       char value[] = { (char)('0' + tier), 0 };
       if (rf_noc_worker_action(app->noc,detail->activity_line && tier==2 ? "expand" : "tier",detail->thread,value)) {
         detail->tier_pending = tier;
+        detail->pending_errors=!detail->access.hide_errors;
         detail->notice = "Loading transcript…";
+        if (floor_controls(app) && !rf_floor_save_preferences(&app->store,detail->thread,tier,-1,-1))
+          detail->notice="Could not save tier";
       } else detail->notice = "Busy — try changing tier again";
 #endif
     }
@@ -3138,21 +3199,16 @@ static void activate_control(App *app, int id)
     return;
   }
   if (detail->stats_open) { dashboard_action(app,id); return; }
-  if (id == ELEM_MENU_CLOSE || id == ELEM_ORDER_CURRENT) {
-    stop_agent_search(app);
+  if (id == ELEM_MENU_CLOSE) {
     detail->more_open = detail->agents_open = detail->cancel_armed = 0;
     rf_session_clear(&detail->smodel);
     app->dirty = 1;
     return;
   }
   if (detail->agents_open) {
-    if (id==ELEM_SEARCH) {
-      detail->search_on=1;
-      start_text(app,agent_search_box(app));
-    } else if (id==ELEM_ALL_AGENTS) select_agent(app,0,0);
-    else if (id>=ELEM_AGENT) {
+    if (id>=ELEM_AGENT) {
       int slot=id==ELEM_AGENT ? 0 : detail->agent_first+id-ELEM_AGENT;
-      if (slot<detail->agent_count) select_agent(app,agent_member(detail,slot),1);
+      if (slot<detail->agent_count) select_agent(app,slot,1);
     }
     app->dirty = 1;
     return;
@@ -3304,6 +3360,7 @@ static void activate_control(App *app, int id)
     return;
   }
   if (app->pane->screen == DETAIL) {
+    if (floor_controls(app) && (id==ELEM_AGENTS || (id==ELEM_MORE && !detail->can_wrap && !detail->can_cancel))) return;
     if (id == ELEM_MORE || id == ELEM_AGENTS) {
       suspend_editor(app);
       detail->more_open = id == ELEM_MORE;
@@ -3322,6 +3379,8 @@ static void activate_control(App *app, int id)
       } else if (id == ELEM_ORDER) {
         detail->more_open=0;
         detail->newest = !detail->newest;
+        if (floor_controls(app) && !rf_floor_save_preferences(&app->store,detail->thread,0,detail->newest,-1))
+          detail->notice="Could not save order";
         detail->motion=(ChatMotion){0};
         detail->win_n = 0;
         rf_list_reset(&detail->lv);
@@ -3622,7 +3681,6 @@ static void pointer(App *app, int event, int x, int y, int mouse)
       } else if (app->pane->dragged) {
         RowCtx rc = { .app = app };
         RFListModel model = make_model(&rc);
-        floor_travel(app,app->pane->y_last-y);
         rf_list_move(&app->pane->lv, app->pane->y_last - y, &model,
                      list_height(app), now);
         app->dirty = 1;
@@ -3932,7 +3990,6 @@ static void wheel_at(App *app, int x, int horizontal, int vertical)
   RowCtx rc = { .app = app };
   RFListModel model = make_model(&rc);
   target->bunk.agenda.moving=0;
-  floor_travel(app,-vertical*48);
   rf_list_scroll_to(&target->lv, &model, list_height(app), target->lv.pos - (double)vertical * 48);
   target->lv.continuous=1;
   /* Wheel and trackpad events have no press/release. Each pulse restarts
@@ -4002,7 +4059,7 @@ static void layout_surface(App *app, int w, int h, int top)
 #ifndef RF_PLATFORM_EDITOR
     else {
       app->pane = app->text_pane;
-      place_text_input(app,app->pane->agents_open ? agent_search_box(app) : has_composer(app->pane) ? composer_box(app) : search_box(app));
+      place_text_input(app,has_composer(app->pane) ? composer_box(app) : search_box(app));
       app->pane = &app->panes[app->leaf];
     }
 #endif
@@ -4175,13 +4232,12 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       break;
 #ifndef RF_PLATFORM_EDITOR
     case SDL_TEXTINPUT:
-      if ((sessions_mode(app) || app->pane->agents_open) && app->pane->search_on) {
+      if (sessions_mode(app) && app->pane->search_on) {
         size_t length = strlen(app->pane->search);
         size_t extra = strlen(event->text.text);
         if (length + extra < RF_SMALL_SIZE) {
           memcpy(app->pane->search + length, event->text.text, extra + 1);
-          if (app->pane->agents_open) filter_agents(app->pane);
-          else sessions_rebuild(app);
+          sessions_rebuild(app);
           app->dirty = 1;
         }
         break;
@@ -4264,14 +4320,13 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
 #ifndef RF_PLATFORM_EDITOR
       else if (event->key.keysym.sym == SDLK_BACKSPACE && app->text_pane == app->pane) {
         Pane *p = app->pane;
-        char *text = (sessions_mode(app) || p->agents_open) && p->search_on ? p->search : NULL;
+        char *text = sessions_mode(app) && p->search_on ? p->search : NULL;
         if (p->writing) text = p->draft;
         size_t n = text ? strlen(text) : 0;
         if (n && !p->composing) {
           while (--n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80) {}
           text[n] = '\0';
-          if (text==p->search && p->agents_open) filter_agents(p);
-          else if (text == p->search) sessions_rebuild(app);
+          if (text == p->search) sessions_rebuild(app);
           else draft_flush(app);
           app->dirty = 1;
         }
@@ -4361,7 +4416,13 @@ static void advance_effects(App *app, Uint32 now)
       app->dirty=1;
     }
     app->pane=pane;
-    if (pane->fold_moving) floor_fold_tick(app,now);
+#ifdef RF_NOC_CLIENT
+    if (pane->projection_queued && !rf_noc_worker_busy(app->noc)) {
+      char body[16];
+      snprintf(body,sizeof body,"%d:%d",pane->tier_pending,pane->pending_errors);
+      if (rf_noc_worker_action(app->noc,"present",pane->thread,body)) pane->projection_queued=0;
+    }
+#endif
     if (pane->seek_pending && floor_controls(app)) {
       pane->seek_pending=0;
       if (pane->scrubbing && !pane_layer(pane)) floor_seek(app,pane->seek_x);
@@ -4412,7 +4473,7 @@ static int animating(const App *app)
       (app->factory_moving && !app_layer(app))) return 1;
   for (int i = HOME; i <= (int)app->leaf; ++i) {
     const Pane *pane = &app->panes[i];
-    if (pane->fold_moving || pane->motion.active || pane->composer.moving || pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
+    if (pane->motion.active || pane->composer.moving || pane->bunk.agenda.moving || pane->bunk.agenda.marking ||
         pane->presentation.moving || pane->presentation.touch.view.fling || pane->pop_id != ELEM_NONE || pane->lv.fling ||
         (pane->screen != HOME && pane->lv.bar && !list_dragging(pane))) return 1;
   }
@@ -4555,12 +4616,14 @@ static int advance(App *app, int snapshot_chat)
           stats_sort(p);
         }
         rf_statistics_clear(&report->stats);
-      } else if (tools_visible(app) && !strcmp(report->session, p->thread)) {
-          p->tier_pending = 0;
-          p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "View change failed — previous view kept";
-          if (p->notice) p->activity_line=0;
-          /* Preparation reconciles the committed tier, including when
-           * the outcome arrives after the projection has been refreshed. */
+      } else {
+        for (int i=WORKSPACE_DEPTH;i<=app->leaf;++i) {
+          Pane *target=&app->panes[i];
+          if (!target->session_detail || target->projection_queued || strcmp(report->session,target->thread)) continue;
+          target->tier_pending=0;
+          target->notice=!strcmp(app->outcome_buf,"TIER UPDATED") ? NULL : "View change failed — previous view kept";
+          if (target->notice) target->activity_line=0;
+        }
       }
     } else if (!strcmp(app->outcome_buf, "PACKS UPDATED") ||
                !strcmp(app->outcome_buf, "PACK ASSETS UPDATED")) {
@@ -4763,7 +4826,7 @@ static int render_frame(App *app, const char *snapshot)
 #endif
 #ifdef RF_SYSTEM_TEST
   rf_observe_metrics(prepared_sql,ui_sql-prepared_sql,app->ui.misses,emscripten_get_now()-frame_started);
-  rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving || app->pane->fold_moving ||
+  rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving ||
                      app->pane->bunk.agenda.moving || app->pane->bunk.agenda.marking ||
                      list_owner(app)->presentation.moving || app->pane->presentation.moving);
 #endif
@@ -4813,11 +4876,8 @@ static int editor_input(App *app, const char *text, size_t length, int preedit)
     p->search[length] = 0;
     Pane *active = app->pane;
     app->pane = p;
-    if (p->agents_open) filter_agents(p);
-    else {
-      sessions_rebuild(app);
-      rf_list_reset(&p->lv);
-    }
+    sessions_rebuild(app);
+    rf_list_reset(&p->lv);
     app->pane = active;
     return 1;
   }
@@ -4843,7 +4903,7 @@ static SDL_Rect editor_frame(App *app)
 {
   Pane *active = app->pane;
   app->pane = app->text_pane;
-  SDL_Rect box = app->pane->agents_open ? agent_search_box(app) : app->pane->search_on ? search_box(app) : composer_box(app);
+  SDL_Rect box = app->pane->search_on ? search_box(app) : composer_box(app);
   box.x += pane_x(app, depth_of(app,app->pane));
   app->pane = active;
   return box;

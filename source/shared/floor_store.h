@@ -1,5 +1,38 @@
 #include "floor_operator.h"
 
+/* Projection rows describe cached content, not user intent. Seed legacy tier
+ * once, before a link or inherited presentation replaces that projection. */
+int rf_floor_save_preferences(RFStore *store,const char *key,int tier,int newest,int errors)
+{
+  sqlite3_stmt *q=NULL;
+  const char *sql="INSERT INTO floor_preferences VALUES(?1,coalesce(nullif(?2,0),"
+    "(SELECT tier FROM noc_transcripts WHERE id=?1),2),max(?3,0),max(?4,0)) "
+    "ON CONFLICT(id) DO UPDATE SET tier=coalesce(nullif(?2,0),tier),"
+    "newest=CASE WHEN ?3<0 THEN newest ELSE ?3 END,errors=CASE WHEN ?4<0 THEN errors ELSE ?4 END "
+    "WHERE ?2>0 OR ?3>=0 OR ?4>=0";
+  int ok=sqlite3_prepare_v2(store->db,sql,-1,&q,NULL)==SQLITE_OK && BIND_TEXT(q,1,key)==SQLITE_OK &&
+    sqlite3_bind_int(q,2,tier)==SQLITE_OK && sqlite3_bind_int(q,3,newest)==SQLITE_OK &&
+    sqlite3_bind_int(q,4,errors)==SQLITE_OK && sqlite3_step(q)==SQLITE_DONE;
+  sqlite3_finalize(q);
+  return ok;
+}
+
+RFFloorPreferences rf_floor_preferences(RFStore *store,const char *key)
+{
+  RFFloorPreferences p={.tier=2};
+  sqlite3_stmt *q=NULL;
+  if (sqlite3_prepare_v2(store->db,"SELECT tier,newest,errors FROM floor_preferences WHERE id=?1 "
+      "UNION ALL SELECT tier,0,0 FROM noc_transcripts WHERE id=?1 LIMIT 1",-1,&q,NULL)==SQLITE_OK &&
+      BIND_TEXT(q,1,key)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW) {
+    int tier=sqlite3_column_int(q,0);
+    if (tier>=1 && tier<=4) p.tier=tier;
+    p.newest=sqlite3_column_int(q,1)==1;
+    p.errors=sqlite3_column_int(q,2)==1;
+  }
+  sqlite3_finalize(q);
+  return p;
+}
+
 RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
 {
   RFFloorAccess a={0};
@@ -10,14 +43,17 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     "s.m_status,r.status,r.j_cancel OR coalesce(s.j_cancel,0),l.steer,l.wrap,v.reply,v.prompt,t.enabled,"
     "EXISTS(SELECT 1 FROM requests WHERE id=s.m_request),s.keep,s.deadline,s.key IS NULL,"
     "CASE WHEN s.is_root=0 THEN s.title ELSE coalesce(nullif(r.goal,''),s.title) END,"
-    "CASE WHEN s.is_root THEN coalesce(r.status,nullif(s.j_status,''),s.m_status) ELSE s.m_status END "
+    "CASE WHEN s.is_root THEN coalesce(r.status,nullif(s.j_status,''),s.m_status) ELSE s.m_status END,"
+    "s.is_root AND EXISTS(SELECT 1 FROM sessions c WHERE c.m_request=s.m_request AND c.m_run=s.m_run AND c.unread),"
+    "(SELECT parent.key FROM sessions parent WHERE parent.key=s.m_parent AND parent.m_run=s.m_run "
+    "AND parent.m_request=s.m_request AND parent.key!=s.key) "
     "FROM (SELECT ?1 AS id) x LEFT JOIN sessions s ON s.key=x.id "
     "LEFT JOIN floor_view v ON v.id=x.id LEFT JOIN noc_targets t ON t.module=2 AND t.id=x.id "
     "LEFT JOIN requests r ON r.id=coalesce(s.m_request,x.id) AND (s.key IS NULL OR r.run=s.m_run) "
     "LEFT JOIN floor_live l ON l.id=r.id AND l.run=r.run AND l.checked BETWEEN strftime('%s','now')-30 AND strftime('%s','now')+1";
   if (sqlite3_prepare_v2(store->db,sql,-1,&q,NULL)==SQLITE_OK && BIND_TEXT(q,1,selection)==SQLITE_OK &&
       sqlite3_step(q)==SQLITE_ROW) {
-    a.tip=sqlite3_column_int(q,0); a.hide_errors=sqlite3_column_int(q,1); a.usage=sqlite3_column_int(q,2);
+    a.tip=sqlite3_column_int(q,0); a.hide_errors=sqlite3_column_type(q,1)==SQLITE_NULL ? sqlite3_column_type(q,4)!=SQLITE_NULL && sqlite3_column_bytes(q,4)>0 : sqlite3_column_int(q,1); a.usage=sqlite3_column_int(q,2);
     int job=sqlite3_column_type(q,3)==SQLITE_NULL && !strncmp(selection,"request-",8);
     if (job && strlen(selection)<sizeof a.request) strcpy(a.request,selection);
     else if (copy_column(q,3,a.request,sizeof a.request)!=SQLITE_OK) a.request[0]=0;
@@ -40,7 +76,10 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
       sqlite3_snprintf(sizeof a.title,a.title,"%!.128s",sqlite3_column_text(q,18));
     if (!a.tip && !root && agent) sqlite3_snprintf(sizeof a.status,a.status,"%s",state);
     else if (!a.tip) (void)copy_opt_column(q,19,a.status,sizeof a.status);
-    a.reply=writable && sqlite3_column_int(q,11);
+    a.root=root;
+    a.goal_unread=sqlite3_column_int(q,20);
+    (void)copy_opt_column(q,21,a.parent,sizeof a.parent);
+    a.reply=root && writable && sqlite3_column_int(q,11);
     a.prompt=writable && !*a.request && sqlite3_column_int(q,12);
   }
   sqlite3_finalize(q);

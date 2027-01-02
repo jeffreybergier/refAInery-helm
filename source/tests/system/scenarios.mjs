@@ -350,10 +350,10 @@ mess(42,'Share a mail placement without percent escapes',['RF-SYS-HELM-003','RF-
 add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
   await transcript(d);
   const job=await d.fragment();
-  assert.equal(job,'#/floor/jobs/request-sdl?scope=managed');
+  assert.equal(job,'#/floor/jobs/request-sdl?scope=managed&tier=2&order=oldest&errors=0');
   await d.click('A cached FLOOR transcript'); await d.label('Done');
   const card=await d.fragment();
-  assert.equal(card,`#/floor/entries/${'1'.repeat(64)}/2/~MTowMDAwMDA?scope=managed`);
+  assert.equal(card,`#/floor/entries/${'1'.repeat(64)}/2/~MTowMDAwMDA?scope=managed&tier=2&order=oldest&errors=0`);
   await d.fresh(card,async other=>{
     await other.label('Done'); await other.label('A cached FLOOR transcript');
     assert.equal(await other.fragment(),card);
@@ -361,7 +361,7 @@ add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-H
     assert.equal(await other.fragment(),job);
     await other.follow('#/floor'); await other.label('Managed Sessions');
     await other.follow('#/floor/runs/run-sdl'); await other.label('A cached FLOOR transcript');
-    assert.equal(await other.fragment(),'#/floor/runs/run-sdl?scope=all');
+    assert.equal(await other.fragment(),'#/floor/runs/run-sdl?scope=all&tier=2&order=oldest&errors=0');
     await other.press('Escape'); await other.label('Fixture FLOOR');
     assert.equal(await other.fragment(),'#/floor?scope=all');
   });
@@ -374,7 +374,7 @@ add('HELM-FLOOR-009','Keep a queued job link when its session appears',['RF-SYS-
   assert.equal(link,'#/floor/jobs/request-sdl?scope=progress');
   f.state.queuedLink=false;
   await d.label('A cached FLOOR transcript');
-  assert.equal(await d.fragment(),link);
+  assert.equal(await d.fragment(),link+'&tier=2&order=oldest&errors=0');
 });
 mess(43,'Restore a thread reply and reject missing events',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
   const roomPath='~IWhlbG06Zml4dHVyZS50ZXN0';
@@ -510,26 +510,23 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
 add('HELM-FLOOR-003','Reach transcript and composer at narrow width',['RF-SYS-041','RF-SW-HELM-007'],async ({driver:d})=>{
   await d.resize(375); const s=await transcript(d);
   assert.ok(control(s,'Timeline').y + control(s,'Timeline').h <= control(s,'Send').y);
-  for (const t of ['1 Goal','2 Chat','3 Activity','4 Thinking','Timeline','Root 001','Stats','Oldest First','Write a Reply','Send']) {
+  for (const t of ['Mark as Read','2 Chat','View','Actions','Timeline','Stats','Write a Reply','Send']) {
     const c=control(s,t); assert.ok(c && c.x>=0 && c.x+c.w<=375 && c.y+c.h<=s.height,t);
   }
 });
 add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({driver:d,fixture:f,capture})=>{
-  await transcript(d); await d.click('4 Thinking');
+  await transcript(d); await d.click('2 Chat'); await d.click('4 · Thinking');
   await d.wait(s=>has(s,'4 Thinking') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
-  await d.click('Oldest First'); const menu=await d.label('Newest First'); await capture('actions');
+  await d.click('View'); const menu=await d.label('Newest First'); await capture('view');
   assert.ok(control(menu,'Oldest First').selected && !control(menu,'Newest First').selected);
-  const dismiss=control(menu,'Dismiss');
-  assert.equal(dismiss.y+dismiss.h,menu.height-12);
-  for (const name of ['Oldest First','Newest First','Mark as Read','Dismiss']) {
-    const button=control(menu,name), label=menu.labels.findLast(l=>l.screen===menu.leaf && l.text===name);
-    assert.ok(button && label && button.h===46 && Math.abs(label.x+label.w/2-button.x-button.w/2)<=2,name);
-  }
-  await d.click('Newest First'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'newest selected');
-  await d.click('Newest First'); assert.ok(control(await d.label('Oldest First'),'Newest First').selected);
-  await d.click('Dismiss'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'dismiss preserves order');
-  await d.click('Newest First'); await d.click('Oldest First');
-  await d.wait(s=>control(s,'Oldest First') && !control(s,'Newest First'),'oldest restored');
+  for (const name of ['Oldest First','Newest First','Show Errors','Keep Forever']) assert.ok(control(menu,name).h>=44,name);
+  await d.click('Newest First'); await d.label('4 Thinking');
+  assert.match(await d.fragment(),/order=newest/);
+  await d.click('View'); assert.ok(control(await d.label('Oldest First'),'Newest First').selected);
+  await d.press('Escape'); await d.label('4 Thinking');
+  assert.match(await d.fragment(),/order=newest/);
+  await d.click('View'); await d.click('Oldest First'); await d.label('4 Thinking');
+  assert.match(await d.fragment(),/order=oldest/);
 });
 add('HELM-FLOOR-005','Read usage without sending a command',['RF-SYS-090','RF-SW-HELM-010'],async ({driver:d,fixture:f,capture})=>{
   await transcript(d); await d.click('Stats'); const stats=await d.label('Records: 42');

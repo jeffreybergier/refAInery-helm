@@ -138,8 +138,10 @@ static RFActionSheet pane_actions(const App *app,char expiry[40])
   int goal=*p->goal_action.selection!=0;
   if (goal) sheet.heading=NULL;
   else if (floor_controls(app)) {
-    for (int i=0;i<2;i++) items[sheet.count++]=(RFActionItem){.id=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER,
-      .title=floor_orders[i],.checked=i==p->newest};
+    sheet.heading=NULL;
+    if (p->can_wrap) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+1,.title="Wrap Up"};
+    if (p->can_cancel) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+2,.title="Cancel Goal",.danger=1};
+    return sheet;
   } else if (!p->request_only) items[sheet.count++]=(RFActionItem){.id=ELEM_ORDER,.title=floor_orders[!!p->newest]};
   if (!goal) items[sheet.count++]=(RFActionItem){.id=ELEM_F_DETAILS,.title=p->request_only ? "Request State" : "Details & Filters"};
   if (app->networked) {

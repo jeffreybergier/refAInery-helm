@@ -264,6 +264,8 @@ static void check_routes(void)
     "/mess/threads/r/root", "/mess/threads/r/root/reply", "/mess/mail", "/mess/mail/a",
     "/mess/mail/a/~SU4vQk9Y", "/mess/mail/a/~SU4vQk9Y/~6ZuqIyU", "/mess/mail/~fllR", "/mess/mail/~JTJG", "/floor",
     "/floor?scope=progress", "/floor?scope=managed", "/floor?scope=pi", "/floor?scope=all",
+    "/floor/jobs/job?scope=managed&tier=3&order=newest&errors=1",
+    "/floor/sessions/child?tier=2&order=oldest&errors=0",
     "/floor/jobs/request?scope=progress", "/floor/runs/run?scope=managed", "/floor/sessions/s?scope=pi",
     "/floor/entries/s/2/~NDU6MDAwMDAx?scope=all", "/floor/sessions/~YT9i?scope=pi",
     "/floor/jobs/request", "/floor/runs/run", "/floor/sessions/s", "/floor/entries/s/2/~NDU6MDAwMDAx"};
@@ -281,6 +283,7 @@ static void check_routes(void)
     "/mess/mail/~AA", "/mess/mail/~wIA", "/mess/mail/%2F", "/mess/", "/mess/chats//e", "/mess/mail/a/b/c/d", "/floor/jobs/%00", "/floor/jobs/%",
     "/floor/jobs/%GG", "/mess/mail/%0A", "/mess/mail/%C0%80", "/floor/entries/s/5/x", "/floor/jobs/a?token=x",
     "/floor?", "/floor?scope=", "/floor?scope=x", "/floor?scope=pi&scope=pi", "/floor?scope=all&",
+    "/floor/jobs/request?tier=2&tier=3", "/floor?errors=0", "/floor/sessions/key?keep=1",
     "/floor?scope=pi&token=a", "/mess?scope=managed", "/floor/jobs/?scope=progress"};
   for (size_t i=0;i<SDL_arraysize(bad);++i) CHECK(!rf_route_parse(bad[i],&r));
   memset(url,'z',sizeof url); memcpy(url,"/floor/jobs/",12); url[sizeof url-1]=0;
@@ -1829,6 +1832,8 @@ int main(int argc, char **argv)
   CHECK(middle->count==3 && rf_group_endpoint(&app->store,&middle->timeline,"child",1)==1);
   activate_control(app,ELEM_ROWS+2);
   CHECK(app->leaf==CHAT_DEPTH+2 && !strcmp(app->pane->thread,"grandchild") && app->pane->delegation_landing==2);
+  CHECK(box_for(app,ELEM_TIER,&frame) && box_for(app,ELEM_VIEW,&frame));
+  CHECK(!box_for(app,ELEM_TOOL0,&frame) && !box_for(app,ELEM_MORE,&frame));
   CHECK(rf_store_entry(&app->store,RF_FLOOR,"grandchild","answer",1,"Goal report","done")==SQLITE_OK);
   CHECK(rf_store_floor_card(&app->store,"grandchild","answer","report","complete",4,0)==SQLITE_OK);
   refresh_visible_detail(app);
@@ -1847,33 +1852,14 @@ int main(int argc, char **argv)
   CHECK(sqlite3_exec(app->store.db,"DELETE FROM entries WHERE module=2 AND thread IN ('root','child') AND id IN ('start','end','goal','answer'); UPDATE sessions SET m_parent='' WHERE key='child'",NULL,NULL,NULL)==SQLITE_OK);
   refresh_visible_detail(app);
   // @relation(RF-SWT-HELM-012, scope=range_end)
-  activate_control(app, ELEM_AGENTS);
-  CHECK(app->pane->agent_count == 2);
-  activate_control(app,ELEM_SEARCH);
-  CHECK(editor_visible(app) && editor_input(app,"absent",6,0));
-  CHECK(app->pane->agent_count==1 && !box_for(app,ELEM_AGENT+1,&frame));
-  CHECK(editor_input(app,"002",3,0) && app->pane->agent_count==2);
-  activate_control(app, ELEM_AGENT + 1);
-  CHECK(!editor_visible(app) && !app->pane->search_on);
-  CHECK(!strcmp(app->pane->thread, "child") && app->pane->session_managed && !app->pane->can_cancel);
-  activate_control(app, ELEM_AGENTS);
-  activate_control(app, ELEM_AGENT);
-  CHECK(!strcmp(app->pane->thread, "root"));
+  CHECK(!box_for(app,ELEM_AGENTS,&frame) && box_for(app,ELEM_VIEW,&frame));
   CHECK(app->pane->can_cancel && app->pane->can_wrap);
-  activate_control(app,ELEM_AGENTS);
-  CHECK(box_for(app,ELEM_F_AGENT,&frame));
-  activate_control(app,ELEM_F_AGENT);
-  CHECK(app->pane->panel.section==FLOOR_RUN && !app->pane->agents_open);
-  activate_control(app,ELEM_F_TAB+FLOOR_LIVE);
-  CHECK(app->pane->panel.section==FLOOR_LIVE);
-  activate_control(app,ELEM_F_DONE);
   activate_control(app,ELEM_MORE);
-  CHECK(box_for(app,ELEM_F_DETAILS,&frame));
-  activate_control(app,ELEM_F_DETAILS);
-  CHECK(box_for(app,ELEM_F_ERRORS,&frame) && box_for(app,ELEM_F_USAGE,&frame));
-  activate_control(app,ELEM_F_TAB+FLOOR_BRANCHES);
-  CHECK(app->pane->panel.section==FLOOR_BRANCHES);
-  activate_control(app,ELEM_F_DONE);
+  CHECK(!box_for(app,ELEM_F_DETAILS,&frame) && box_for(app,ELEM_TOOL0+2,&frame));
+  activate_control(app,ELEM_MENU_CLOSE);
+  activate_control(app,ELEM_VIEW);
+  CHECK(box_for(app,ELEM_SHOW_OPTION,&frame) && !box_for(app,ELEM_F_USAGE,&frame));
+  activate_control(app,ELEM_LIST_DISMISS);
   activate_control(app,ELEM_TOOL0+3);
   app->pane->stats_ready=1;
   CHECK(box_for(app,ELEM_STATS_TAB+3,&frame) && !box_for(app,ELEM_F_RESPONSES,&frame));
@@ -1907,9 +1893,8 @@ int main(int argc, char **argv)
   // @relation(RF-SWT-HELM-012, RF-SWT-HELM-013, scope=range_start, role=Test)
   app->pane->tier = 2;
   CHECK(app->pane->lead_only);
-  activate_control(app,ELEM_AGENTS);
-  activate_control(app,ELEM_ALL_AGENTS);
-  CHECK(!app->pane->lead_only);
+  /* Exercise aggregate storage independently of the single-agent UI. */
+  app->pane->lead_only=0;
   refresh_visible_detail(app);
   prepare_rows(app);
   CHECK(app->pane->count == 4);
@@ -1960,22 +1945,10 @@ int main(int argc, char **argv)
     for (int j=0;j<4;j++) {
       app->width=sizes[j];
       CHECK(box_for(app,ELEM_TIMELINE,&frame) && frame.w>160);
-      int top=detail_top(app);
-      int animate=app->animate_feedback;
-      app->animate_feedback=1;
-      floor_travel(app,13);
-      CHECK(!app->pane->folded);
-      floor_travel(app,2);
-      CHECK(app->pane->folded && app->pane->fold_moving);
-      floor_fold_tick(app,app->pane->fold_start+40);
-      CHECK(!box_for(app,ELEM_AGENTS,&frame) && box_for(app,ELEM_TIER1,&frame));
+      CHECK(detail_top(app)==NAV_BAR_H+48 && !box_for(app,ELEM_TIER1,&frame));
       CHECK(box_for(app,ELEM_TOOL0+3,&frame) && frame.x+frame.w<=app->width);
-      floor_fold_tick(app,SDL_GetTicks()+200);
-      CHECK(detail_top(app)<top && !box_for(app,ELEM_TIER1,&frame));
-      app->animate_feedback=0;
-      floor_travel(app,-15);
-      CHECK(!app->pane->folded && !app->pane->fold_moving && detail_top(app)==top);
-      app->animate_feedback=animate;
+      CHECK(box_for(app,ELEM_TIER,&frame) && frame.h==44 && frame.y==app->height-48);
+      CHECK(box_for(app,ELEM_MORE,&frame) && frame.x+frame.w==app->width-RF_BAR_MARGIN);
     }
     app->width=saved; app->theme=saved_theme;
   }

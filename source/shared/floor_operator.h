@@ -21,15 +21,19 @@ static inline int rf_floor_cancel_status(const char *status)
 }
 
 typedef struct {
-  int tip,hide_errors,usage,steer,wrap,cancel,reply,prompt;
+  int tip,hide_errors,usage,steer,wrap,cancel,reply,prompt,root,goal_unread;
   int retention,keep,removed;
   char status[RF_SMALL_SIZE];
   int64_t deadline;
-  char request[RF_OPERATION_SIZE],agent[RF_SMALL_SIZE],title[RF_TITLE_SIZE];
+  char request[RF_OPERATION_SIZE],agent[RF_SMALL_SIZE],title[RF_TITLE_SIZE],parent[RF_SMALL_SIZE];
 } RFFloorAccess;
 /* A session and a request are different authorities. A child retains the
  * request address for steering but never inherits job-wide permissions. */
 RFFloorAccess rf_floor_access(RFStore *,const char *selection);
+typedef struct { int tier,newest,errors; } RFFloorPreferences;
+RFFloorPreferences rf_floor_preferences(RFStore *,const char *key);
+/* Zero tier or negative flags leave that preference unchanged. */
+int rf_floor_save_preferences(RFStore *,const char *key,int tier,int newest,int errors);
 
 /* Section IDs are persisted in floor_lines. Leave retired ID 4 unused. */
 enum { FLOOR_INFO=1, FLOOR_LIVE, FLOOR_RUN, FLOOR_USAGE=5,

@@ -4,9 +4,9 @@ Replace the managed job detail and Stats in HELM. Keep the Goals list, intake, g
 
 | Module, in dependency order | Responsibility | Depends on | StrictDoc software requirements |
 |---|---|---|---|
-| [floor-session](SPEC-floor-session.md) | Participants, complete grouped history, targeting | Existing authorized NOC projections | RF-SW-HELM-001, 003, 008, 021 |
+| [floor-session](SPEC-floor-session.md) | Agent ancestry, transcript links, targeting | Existing authorized NOC projections | RF-SW-HELM-001, 003, 008, 021 |
 | [floor-conversation](SPEC-floor-conversation.md) | Attributed bubbles, tiers, reading and operation | floor-session | RF-SW-HELM-007, 022 |
-| [floor-timeline](SPEC-floor-timeline.md) | Folding, histogram, seeking, performance | floor-session, floor-conversation | RF-SW-HELM-020, 023 |
+| [floor-timeline](SPEC-floor-timeline.md) | Fixed toolbars, histogram, seeking, performance | floor-session, floor-conversation | RF-SW-HELM-020, 023 |
 | [floor-statistics](SPEC-floor-statistics.md) | Job totals, inspection, sorting and return to chat | floor-session, floor-conversation, floor-timeline | RF-SW-FLOOR-200, RF-SW-HELM-010, 024 |
 
 ## Shared Contract

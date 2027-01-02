@@ -21,38 +21,7 @@ static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw)
 
 // @relation(RF-SW-HELM-023, scope=range_start, role=Implementation)
 static SDL_Rect timeline_box(const App *a)
-{ return (SDL_Rect){42,detail_top(a)-48,a->width-108,46}; }
-
-static void floor_fold_tick(App *a,Uint32 now)
-{
-  Pane *p=a->pane;
-  if (!p->fold_moving) return;
-  double t=SDL_min(1.,(now-p->fold_start)/170.);
-  int target=p->folded ? FLOOR_OPTIONS : 0;
-  p->fold_offset=target+(int)round((p->fold_from-target)*(1-t)*(1-t));
-  p->fold_moving=t<1;
-  a->dirty=1;
-}
-
-static void floor_fold(App *a,int hide)
-{
-  Pane *p=a->pane;
-  p->fold_travel=0;
-  if (p->folded==hide) return;
-  p->folded=hide; p->fold_from=p->fold_offset;
-  p->fold_moving=1; p->fold_start=SDL_GetTicks();
-  if (!a->animate_feedback) floor_fold_tick(a,p->fold_start+170);
-  a->dirty=1;
-}
-
-static void floor_travel(App *a,int delta)
-{
-  Pane *p=a->pane;
-  if (!floor_controls(a) || p->scrubbing || !delta) return;
-  if ((delta>0)!=(p->fold_travel>0)) p->fold_travel=0;
-  p->fold_travel+=delta;
-  if (abs(p->fold_travel)>=14) floor_fold(a,delta>0);
-}
+{ return (SDL_Rect){RF_BAR_MARGIN,NAV_BAR_H,a->width-RF_BAR_MARGIN-66,46}; }
 
 static void floor_seek(App *a,int x)
 {
@@ -71,41 +40,43 @@ static void floor_seek(App *a,int x)
 }
 
 static const char *const floor_orders[]={"Oldest First","Newest First"};
+static const char *const floor_tiers[]={"1 Goal","2 Chat","3 Activity","4 Thinking"};
+
+/* Give the read label more room than the short View selector. */
+static SDL_Rect transcript_slot(const App *a,int index)
+{
+  SDL_Rect row=toolbar_box(a);
+  if (!a->pane->access.root) return rf_bar_slot(row,index-1,2);
+  /* Minimum widths at 320, sharing any extra width across all slots. */
+  static const int widths[]={92,82,49,65};
+  for (int i=0;i<4;i++) row.w-=widths[i];
+  SDL_Rect b=rf_bar_slot(row,index,4);
+  for (int i=0;i<index;i++) b.x+=widths[i];
+  b.w+=widths[index];
+  return b;
+}
 
 static void floor_timeline(App *a,RFControls *pass)
 {
-  static const char *const tiers[]={"1 Goal","2 Chat","3 Activity","4 Thinking"};
   Pane *p=a->pane;
-  int w=a->width,dx=pass->dx,top=NAV_BAR_H-p->fold_offset;
   const RFTheme *theme=a->theme;
   SDL_Rect box=timeline_box(a);
-  int y=top;
-  if (y>=NAV_BAR_H) {
-    const char *number=!strncmp(p->agent_id,"agent-",6) ? p->agent_id+6 : p->agent_id;
-    char name[RF_TITLE_SIZE],participant[RF_TITLE_SIZE+RF_SMALL_SIZE+2];
-    floor_task_title(name,*p->participant ? p->participant : "Agent");
-    snprintf(participant,sizeof participant,"%s%s%s",name,*number ? " " : "",number);
-    const char *who=p->access.tip ? "Pinned" : p->lead_only ? participant : "All Agents";
-    int order_width=(w-16)*3/7;
-    rf_control(pass,(RFControl){.id=ELEM_AGENTS,.frame={6,y,w-16-order_width,34},.title=who,.size=12,.style=RF_SELECTOR});
-    rf_control(pass,(RFControl){.id=ELEM_MORE,.frame={w-6-order_width,y,order_width,34},
-      .title=floor_orders[!!p->newest],.size=12,.style=RF_SELECTOR});
+  int size=p->access.root && a->width<360 ? 11 : 12;
+  if (p->access.root) {
+    rf_control(pass,(RFControl){.id=ELEM_TOOL0,.title="Mark as Read",.frame=transcript_slot(a,0),
+      .style=RF_BUTTON,.size=size,.disabled=!p->access.goal_unread || !*p->list_cursor});
+    rf_control(pass,(RFControl){.id=ELEM_MORE,.title="Actions",.frame=transcript_slot(a,3),
+      .style=RF_SELECTOR,.size=size,.disabled=!p->can_wrap && !p->can_cancel});
   }
-  y+=36;
-  if (y>=NAV_BAR_H) for (int i=0;i<4;i++) {
-    int left=i*(w-8)/4,right=(i+1)*(w-8)/4;
-    rf_control(pass,(RFControl){.id=ELEM_TIER1+i,.frame={left+6,y,right-left-4,36},
-      .title=tiers[i],.selected=p->tier==i+1,.disabled=p->tier_pending!=0,.size=w<360 ? 12 : 13,.style=RF_TIER});
-  }
-  RFState fold=rf_control(pass,(RFControl){.id=ELEM_FOLD,.frame={2,box.y,38,44},.style=RF_CUSTOM,
-    .title=p->folded ? "Show Controls" : "Hide Controls"});
+  const char *tier=p->tier_pending ? "Tier…" : floor_tiers[p->tier>=1 && p->tier<=4 ? p->tier-1 : 1];
+  rf_control(pass,(RFControl){.id=ELEM_TIER,.title=tier,.frame=transcript_slot(a,1),
+    .style=RF_SELECTOR,.size=size,.disabled=!!p->tier_pending,.selected=p->tier_open});
+  rf_control(pass,(RFControl){.id=ELEM_VIEW,.title="View",.frame=transcript_slot(a,2),
+    .style=RF_SELECTOR,.size=size,.selected=!!p->list_menu});
   rf_control(pass,(RFControl){.id=ELEM_TIMELINE,.frame=box,.title="Timeline",.style=RF_CUSTOM});
-  rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={w-62,box.y+3,56,38},.title="Stats",.style=RF_COMPACT});
+  rf_control(pass,(RFControl){.id=ELEM_TOOL0+3,.frame={a->width-62,box.y+3,56,38},.title="Stats",.style=RF_COMPACT});
   if (!pass->paint) return;
-  SDL_Rect disclosure={dx+6,box.y+3,32,38};
-  rf_round_fill(&a->ui,disclosure,fold==RF_STATE_NORMAL ? theme->plate : theme->edge,7,0);
-  rf_center_label(&a->ui,disclosure,p->folded ? "+" : "−",20,theme->brass);
-  box.x+=dx;
+  box.x+=pass->dx;
   const RFFloorTimeline *r=&p->timeline;
   int row=rf_list_index(&p->lv,(int)p->lv.pos,CHAT_ESTIMATE);
   long slot=p->count-1-row-p->win_first;
@@ -117,17 +88,12 @@ static void floor_timeline(App *a,RFControls *pass)
     strftime(begin,sizeof begin,"%H:%M",&left);
     strftime(end,sizeof end,"%H:%M %Z",&right);
   }
-  snprintf(label,sizeof label,"%s%s%s  ·  %ld%s",begin,r->peak ? "–" : "",end,r->count,r->pending ? " · Partial" : "");
-  if (p->can_queue && (p->writing || *p->draft || (p->steer && !p->lead_only)))
+  char state[RF_TITLE_SIZE];
+  floor_task_title(state,p->access.status);
+  snprintf(label,sizeof label,"%.32s%s%s%s%s · %ld%s",state,*state ? " · " : "",begin,r->peak ? "–" : "",end,r->count,r->pending ? " · Partial" : "");
+  if (p->can_queue && (p->writing || *p->draft))
     snprintf(label,sizeof label,"%s · %s",p->steer ? "Steer" : "Reply To",*p->agent_id ? p->agent_id : "This Session");
   else if (p->activity_line) strcpy(label,"Loading First Delegation…");
-  else if (p->tier==1 && *p->access.status && !p->folded) {
-    char state[RF_TITLE_SIZE];
-    floor_task_title(state,p->access.status);
-    snprintf(label,sizeof label,"%.64s · %s%s%s%s",state,begin,r->peak ? "–" : "",r->peak ? end : "Goal",r->pending ? " · Partial" : "");
-  }
-  else if (p->folded && p->tier>=1 && p->tier<=4)
-    snprintf(label,sizeof label,"%s · %s · %ld%s",p->lead_only ? p->agent_id : "All Agents",tiers[p->tier-1],r->count,r->pending ? " · Partial" : "");
   rf_center_label(&a->ui,(SDL_Rect){box.x,box.y,box.w,17},label,11,theme->dim);
   for (int i=0;i<RF_TIME_BINS;i++) {
     int x=box.x+i*box.w/RF_TIME_BINS;

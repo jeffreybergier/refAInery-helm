@@ -194,30 +194,9 @@ static int extra_job_detail(App *app)
     !p->count && !strcmp(p->toast,"Waiting for session") && extra_control(app,ELEM_BACK);
 }
 
-static int extra_more(App *app)
+static int extra_view(App *app)
 {
-  return bench_chat(app) && app->pane->more_open && extra_control(app,ELEM_ORDER) &&
-    extra_control(app,ELEM_MENU_CLOSE);
-}
-
-static int extra_folded(App *app)
-{
-  return bench_chat(app) && app->pane->folded && !app->pane->fold_moving &&
-    extra_control(app,ELEM_FOLD) && extra_control(app,ELEM_TOOL0+3) && !extra_control(app,ELEM_TIER2);
-}
-
-static int extra_tiers(App *app)
-{
-  if (!bench_chat(app) || app->pane->folded || app->pane->fold_moving) return 0;
-  for (int i=0;i<4;++i) if (!extra_control(app,ELEM_TIER1+i)) return 0;
-  return 1;
-}
-
-static int extra_roster(App *app)
-{
-  const Pane *p=app->pane;
-  return bench_agents(app) && !p->agent_first &&
-    !strcmp(p->smodel.children[p->agent_begin].title,"Sample review worker") && extra_control(app,ELEM_AGENT+1);
+  return bench_chat(app) && app->pane->list_menu==ELEM_VIEW && extra_control(app,ELEM_SHOW_OPTION);
 }
 
 static int extra_child(App *app)
@@ -392,15 +371,15 @@ static const BenchStep journey_extras[] = {
   TAP("floor-sort-restore-menu",ELEM_VIEW,extra_sort_new,PRESENT_MENU),
   TAP("floor-newest",ELEM_SORT_OPTION+RF_SORT_NEWEST,bench_goals,0),
   SLIDE("extras-floor-goal",ELEM_ROWS,bench_chat),
-  TAP("floor-more",ELEM_MORE,extra_more,PRESENT_ACTIONS),
-  TAP("floor-more-cancel",ELEM_MENU_CLOSE,bench_chat,0),
-  TAP("floor-fold-controls",ELEM_FOLD,extra_folded,0),
-  TAP("floor-reveal-chat-tier",ELEM_FOLD,extra_tiers,0),
+  TAP("floor-view",ELEM_VIEW,extra_view,PRESENT_MENU),
+  TAP("floor-oldest-first",ELEM_SORT_OPTION,bench_chat,0),
+  TAP("floor-tiers",ELEM_TIER,bench_tiers,PRESENT_MENU),
+  TAP("floor-chat-tier",ELEM_TIER2,bench_chat,0),
   TAP("floor-statistics-offline",ELEM_TOOL0+3,extra_stats_offline,PRESENT_STATS),
   TAP("floor-statistics-done",ELEM_STATCLOSE,bench_chat,0),
-  TAP("floor-participant-picker",ELEM_AGENTS,extra_roster,PRESENT_AGENTS),
-  SLIDE("floor-select-participant",ELEM_AGENT+1,extra_child),
-  SLIDE("floor-participant-back-to-goals",ELEM_BACK,bench_goals),
+  SLIDE("floor-select-participant",BENCH_DELEGATE,extra_child),
+  SLIDE("floor-participant-back-to-lead",ELEM_BACK,bench_chat),
+  SLIDE("floor-lead-back-to-goals",ELEM_BACK,bench_goals),
   SLIDE("floor-all-scope-menu",ELEM_BACK,bench_floor_menu),
   SLIDE("floor-all",ELEM_ROWS+3,extra_floor_all),
   SLIDE("floor-combined-detail",ELEM_ROWS+EXTRA_COMBINED_ROW,extra_combined_detail),

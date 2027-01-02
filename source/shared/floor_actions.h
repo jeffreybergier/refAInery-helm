@@ -126,13 +126,8 @@ static int floor_action(App *app,int id)
   if (!panel->section && (id<ELEM_F_DETAILS || id>ELEM_F_RESPONSES)) return 0;
   app->dirty=1;
   if (id==ELEM_F_DONE) floor_close(app);
-  else if (id==ELEM_F_DETAILS) floor_open(app,p->request_only ? FLOOR_LIVE : FLOOR_INFO,0);
-  else if (id==ELEM_F_AGENT) {
-    stop_agent_search(app);
-    p->agents_open=0;
-    rf_session_clear(&p->smodel);
-    floor_open(app,FLOOR_RUN,0);
-  } else if (id==ELEM_F_TOTALS) floor_open(app,p->stats_scope ? FLOOR_COMBINED : FLOOR_USAGE,0);
+  else if (id==ELEM_F_DETAILS && !floor_controls(app)) floor_open(app,p->request_only ? FLOOR_LIVE : FLOOR_INFO,0);
+  else if (id==ELEM_F_TOTALS) floor_open(app,p->stats_scope ? FLOOR_COMBINED : FLOOR_USAGE,0);
   else if (id==ELEM_F_RESPONSES) floor_open(app,FLOOR_RESPONSES,0);
   else if (id>ELEM_F_TAB && id<=ELEM_F_TAB+FLOOR_DELEGATES) floor_open(app,id-ELEM_F_TAB,0);
   else if (id==ELEM_F_ERRORS || id==ELEM_F_USAGE)

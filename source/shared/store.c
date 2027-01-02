@@ -220,8 +220,6 @@ static int migrate(RFStore *store)
   };
   int rc = add_column(store, "entries", "from_me", "INTEGER NOT NULL DEFAULT 0");
   if (rc == SQLITE_OK) rc = add_column(store, "sessions", "m_parent", "TEXT NOT NULL DEFAULT ''");
-  if (rc == SQLITE_OK) rc = add_column(store, "sessions", "m_spawned", "INTEGER NOT NULL DEFAULT 0");
-  if (rc == SQLITE_OK) rc = add_column(store, "sessions", "m_done", "INTEGER NOT NULL DEFAULT 0");
   if (rc == SQLITE_OK) rc = add_column(store, "thread_replies", "from_me", "INTEGER NOT NULL DEFAULT 0");
   static const char *const meta_cols[][2] = {
     { "parts", "TEXT NOT NULL DEFAULT ''" },
@@ -643,9 +641,9 @@ int rf_store_session(RFStore *store, const RFSession *s)
   int rc = sqlite3_prepare_v2(store->db,
     "INSERT INTO sessions(key,title,modified,unread,cwd,goal,prompt,answer,"
     "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,j_status,j_root,"
-    "j_priority,j_cancel,j_received,d_first,d_last,m_parent,m_spawned,m_done) "
+    "j_priority,j_cancel,j_received,d_first,d_last,m_parent) "
     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,"
-    "?19,?20,?21,?22,?23,?24,?25) ON CONFLICT(key) DO UPDATE SET title=excluded.title,"
+    "?19,?20,?21,?22,?23) ON CONFLICT(key) DO UPDATE SET title=excluded.title,"
     "modified=excluded.modified,unread=excluded.unread,cwd=excluded.cwd,"
     "goal=excluded.goal,prompt=excluded.prompt,answer=excluded.answer,"
     "m_status=excluded.m_status,m_kind=excluded.m_kind,m_agent=excluded.m_agent,"
@@ -653,10 +651,10 @@ int rf_store_session(RFStore *store, const RFSession *s)
     "depth=excluded.depth,j_status=excluded.j_status,j_root=excluded.j_root,"
     "j_priority=excluded.j_priority,j_cancel=excluded.j_cancel,"
     "j_received=excluded.j_received,d_first=excluded.d_first,"
-    "d_last=excluded.d_last,m_parent=excluded.m_parent,m_spawned=excluded.m_spawned,m_done=excluded.m_done WHERE "
+    "d_last=excluded.d_last,m_parent=excluded.m_parent WHERE "
     "(modified,title,unread,cwd,goal,prompt,answer,m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
-    "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent,m_spawned,m_done) != "
-    "(?3,?2,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)", -1, &stmt, NULL);
+    "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent) != "
+    "(?3,?2,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)", -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 1, s->key);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 2, s->title);
   if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 3, s->modified);
@@ -680,8 +678,6 @@ int rf_store_session(RFStore *store, const RFSession *s)
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 21, s->d_first);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 22, s->d_last);
   if (rc == SQLITE_OK) rc = BIND_TEXT(stmt, 23, s->m_parent);
-  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 24, s->m_spawned);
-  if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 25, s->m_done);
   return write_and_finish(stmt, rc);
 }
 
@@ -701,7 +697,7 @@ int rf_store_session_drop(RFStore *store, const char *key)
 #define SESSION_COLUMNS "SELECT key,title,modified,unread,cwd,goal,prompt,answer,"
 #define SESSION_COLUMNS2 "m_status,m_kind,m_agent,m_run,m_request,is_root,depth,"
 #define SESSION_COLUMNS3 "j_status,j_root,j_priority,j_cancel,j_received,d_first,d_last,m_parent," \
-  SESSION_HAS_ENTRIES ",m_spawned,m_done FROM sessions"
+  SESSION_HAS_ENTRIES " FROM sessions"
 
 static int read_session(sqlite3_stmt *stmt, RFSession *row)
 {
@@ -729,8 +725,6 @@ static int read_session(sqlite3_stmt *stmt, RFSession *row)
   if (rc == SQLITE_OK) rc = copy_column(stmt, 21, row->d_last, sizeof row->d_last);
   if (rc == SQLITE_OK) rc = copy_column(stmt, 22, row->m_parent, sizeof row->m_parent);
   if (rc == SQLITE_OK) row->has_entries = sqlite3_column_int(stmt, 23);
-  if (rc == SQLITE_OK) row->m_spawned = sqlite3_column_int(stmt, 24);
-  if (rc == SQLITE_OK) row->m_done = sqlite3_column_int(stmt, 25);
   return rc;
 }
 

@@ -1688,16 +1688,23 @@ int main(int argc, char **argv)
   activate_control(app, ELEM_ROWS + index);
   CHECK(!strcmp(app->pane->thread, "root"));
   // @relation(RF-SWT-HELM-012, scope=range_start, role=Test)
-  CHECK(app->pane->lead_only && !app->pane->access.spawned);
-  /* Counts follow a run snapshot, not the one locally cached child. */
-  root.m_spawned=88;
-  CHECK(rf_store_session(&app->store,&root)==SQLITE_OK);
+  CHECK(app->pane->lead_only);
+  /* An expansion can commit Chat before backfill reaches the first spawn. */
+  CHECK(sqlite3_exec(app->store.db,"INSERT INTO noc_transcripts VALUES('root','',30,2);"
+    "WITH RECURSIVE n(i) AS (VALUES(40) UNION ALL SELECT i+1 FROM n WHERE i<99) "
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms) "
+    "SELECT 2,'root',i,i,'Assistant','Later','answer',i FROM n",NULL,NULL,NULL)==SQLITE_OK);
+  app->pane->tier=2;
+  app->pane->activity_line=10;
   refresh_visible_detail(app);
-  CHECK(app->pane->access.spawned==88 && app->pane->access.done==0);
-  root.m_done=76;
-  CHECK(rf_store_session(&app->store,&root)==SQLITE_OK);
+  CHECK(app->pane->activity_line==10);
+  CHECK(sqlite3_exec(app->store.db,"INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,source_part) "
+    "VALUES(2,'root','first',10,'Agent spawned','Task','spawn',10,'spawn:0');"
+    "UPDATE noc_transcripts SET older=0 WHERE id='root'",NULL,NULL,NULL)==SQLITE_OK);
   refresh_visible_detail(app);
-  CHECK(app->pane->access.spawned==88 && app->pane->access.done==76);
+  CHECK(!app->pane->activity_line && app->pane->lv.pos==0);
+  CHECK(sqlite3_exec(app->store.db,"DELETE FROM entries WHERE module=2 AND thread='root';"
+    "DELETE FROM noc_transcripts WHERE id='root'",NULL,NULL,NULL)==SQLITE_OK);
   CHECK(sqlite3_exec(app->store.db,"UPDATE sessions SET m_parent='root' WHERE key='child';"
     "INSERT INTO floor_lines VALUES('root',9,0,'','',1,0,'child');"
     "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,agent_ref,context) VALUES"

@@ -137,9 +137,13 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
     if (s===root) result.delegations=[{id:child.managed.agentId,transcript:{key:child.key}}];
     if (result.entries.length) {
       const first=result.entries.at(-1),last=result.entries[0];
-      if (s===root) result.entries=[
-        {...last,kind:'report',returnedBy:'agent-062',title:'Agent returned',context:'Review · reader · complete'},
-        {...first,kind:'spawn',delegationId:'agent-062',title:'Agent spawned',context:'Review · reader'}];
+      if (s===root) {
+        const start={...first,line:2,kind:'spawn',partKey:'spawn:0',delegationId:'agent-062',title:'Agent spawned',context:'Review · reader · testing'};
+        result.entries=new URLSearchParams(input.query).get('tier')==='1' ? [
+          {...last,kind:'report',title:'Goal report'},
+          {...first,line:2,kind:'agent-activity',partKey:'agent-activity:0',title:'Agent Activity',body:[],context:'88 Delegated · 85 Completed\n3 Interrupted'},first] : [
+          {...last,kind:'report',returnedBy:'agent-062',title:'Agent returned',context:'Review · reader · complete'},start];
+      }
       else result.entries=[{...last,kind:'report',title:'Goal report'},
         ...Array.from({length:24},(_,i)=>({...last,kind:'answer',line:30-i,timestamp:first.timestamp,body:first.body})),first];
     }
@@ -148,14 +152,18 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
   await withBrowser(async ({driver:d})=>{
     await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
     await d.label('Delegated to 062');
-    await d.click('1 Goal');
-    const goal=await d.label('3/4 Agents Done'); // Run totals, even with only one cached child.
-    assert.ok(!match(goal,'Delegated to 062') && !match(goal,'Returned from 062'));
-    assert.ok(match(goal,/^Running ·/));
-    await d.click('3/4 Agents Done'); await d.label('Selected Agent Progress'); await d.click('Done');
-    await d.click('2 Chat');
     for (const order of ['Oldest First','Newest First']) {
       if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
+      await d.click('1 Goal');
+      const goal=await d.label('Show Details in Chat');
+      assert.ok(match(goal,'Agent Activity') && match(goal,'88 Delegated · 85 Completed') && match(goal,'3 Interrupted'));
+      assert.ok(!match(goal,'Delegated to 062') && !match(goal,'Returned from 062') && !match(goal,/Agents Done/));
+      assert.ok(match(goal,/^Running ·/));
+      await d.click('Show Details in Chat');
+      const expanded=await d.label('Delegated to 062');
+      assert.equal(expanded.leaf,goal.leaf);
+      assert.ok(enabled(expanded,'Engineer 001') && enabled(expanded,order) && match(expanded,'2 Chat','controls').selected);
+      assert.ok(!match(expanded,'Agent Activity') && !enabled(expanded,'Done'));
       for (const [heading,endpoint] of [['Delegated to 062','agent-001 · Assignment'],['Returned from 062','agent-062 · Report']]) {
         const parent=await d.label(heading);
         assert.equal(parent.leaf,2);

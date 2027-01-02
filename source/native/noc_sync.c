@@ -5,7 +5,6 @@
 
 #include <cJSON.h>
 #include <math.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -208,13 +207,6 @@ static void fill_session(RFSession *s, const cJSON *session)
     const cJSON *root = get(managed, "isRoot");
     s->is_root = root ? cJSON_IsTrue(root)
                       : s->m_agent[0] && !strcmp(s->m_agent, "agent-001");
-    const cJSON *run=get(managed,"run");
-    double spawned=cJSON_GetNumberValue(get(run,"spawned")),done=cJSON_GetNumberValue(get(run,"done"));
-    if (s->is_root && spawned>0 && spawned<=INT_MAX && done>=0 && done<=spawned &&
-        spawned==(int)spawned && done==(int)done) {
-      s->m_spawned=(int)spawned;
-      s->m_done=(int)done;
-    }
   }
   if (job) {
     (void)utf8_copy(s->j_status, sizeof s->j_status, str(job, "status"));

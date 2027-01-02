@@ -74,7 +74,7 @@ static void floor_seek(App *a,int x)
  * A pending tier locks input without changing the committed selection. */
 typedef enum { CHIP_ACTION, CHIP_TAB, CHIP_TIER, CHIP_PICKER } FloorChip;
 static const char *const floor_orders[]={"Oldest First","Newest First"};
-static void floor_chip_detail(RFControls *pass,RFControl c,int size,FloorChip kind,const char *detail)
+static void floor_chip(RFControls *pass,RFControl c,int size,FloorChip kind)
 {
   c.style=RF_CUSTOM;
   RFState state=rf_control(pass,c);
@@ -91,16 +91,7 @@ static void floor_chip_detail(RFControls *pass,RFControl c,int size,FloorChip ki
     rf_icon(ui,RF_ICON_CARET,b.x+b.w-12,b.y+b.h/2,ink);
     b.x+=20; b.w-=40; /* Ellipsize symmetrically, clear of the caret. */
   }
-  if (detail && *detail) {
-    b.h/=2;
-    rf_center_label(ui,(SDL_Rect){b.x,b.y+b.h,b.w,b.h},detail,11,t->ink);
-  }
   rf_center_label(ui,b,c.title,size,ink);
-}
-
-static void floor_chip(RFControls *pass,RFControl c,int size,FloorChip kind)
-{
-  floor_chip_detail(pass,c,size,kind,NULL);
 }
 
 static void floor_timeline(App *a,RFControls *pass)
@@ -118,11 +109,7 @@ static void floor_timeline(App *a,RFControls *pass)
     snprintf(participant,sizeof participant,"%s%s%s",name,*number ? " " : "",number);
     const char *who=p->access.tip ? "Pinned" : p->lead_only ? participant : "All Agents";
     int order_width=(w-16)*3/7;
-    char progress[64]="";
-    if (p->tier==1 && p->access.spawned>0)
-      snprintf(progress,sizeof progress,"%d/%d %s Done",p->access.done,p->access.spawned,
-               p->access.spawned==1 ? "Agent" : "Agents");
-    floor_chip_detail(pass,(RFControl){.id=ELEM_AGENTS,.frame={6,y,w-16-order_width,34},.title=who},12,CHIP_PICKER,progress);
+    floor_chip(pass,(RFControl){.id=ELEM_AGENTS,.frame={6,y,w-16-order_width,34},.title=who},12,CHIP_PICKER);
     floor_chip(pass,(RFControl){.id=ELEM_MORE,.frame={w-6-order_width,y,order_width,34},
       .title=floor_orders[!!p->newest]},12,CHIP_PICKER);
   }

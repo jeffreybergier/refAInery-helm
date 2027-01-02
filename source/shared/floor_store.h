@@ -10,7 +10,7 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     "s.m_status,r.status,r.j_cancel OR coalesce(s.j_cancel,0),l.steer,l.wrap,v.reply,v.prompt,t.enabled,"
     "EXISTS(SELECT 1 FROM requests WHERE id=s.m_request),s.keep,s.deadline,s.key IS NULL,"
     "CASE WHEN s.is_root=0 THEN s.title ELSE coalesce(nullif(r.goal,''),s.title) END,"
-    "s.m_spawned,s.m_done,CASE WHEN s.is_root THEN coalesce(r.status,nullif(s.j_status,''),s.m_status) ELSE s.m_status END "
+    "CASE WHEN s.is_root THEN coalesce(r.status,nullif(s.j_status,''),s.m_status) ELSE s.m_status END "
     "FROM (SELECT ?1 AS id) x LEFT JOIN sessions s ON s.key=x.id "
     "LEFT JOIN floor_view v ON v.id=x.id LEFT JOIN noc_targets t ON t.module=2 AND t.id=x.id "
     "LEFT JOIN requests r ON r.id=coalesce(s.m_request,x.id) AND (s.key IS NULL OR r.run=s.m_run) "
@@ -37,11 +37,7 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     a.removed=!job && sqlite3_column_int(q,17);
     if (sqlite3_column_type(q,18)!=SQLITE_NULL)
       sqlite3_snprintf(sizeof a.title,a.title,"%!.128s",sqlite3_column_text(q,18));
-    if (!a.tip) {
-      a.spawned=sqlite3_column_int(q,19);
-      a.done=sqlite3_column_int(q,20);
-      (void)copy_opt_column(q,21,a.status,sizeof a.status);
-    }
+    if (!a.tip) (void)copy_opt_column(q,19,a.status,sizeof a.status);
     a.reply=writable && sqlite3_column_int(q,11);
     a.prompt=writable && !*a.request && sqlite3_column_int(q,12);
   }

@@ -272,6 +272,7 @@ typedef struct {
   int folded, fold_travel, scrubbing, fold_offset, fold_from, fold_moving, seek_x, seek_pending;
   Uint32 fold_start;
   int tier, tier_open, tier_pending, newest;
+  int64_t activity_line; /* First spawn, retained while Chat backfills older pages. */
   /* Reply inspector: the quoted root revealed by tapping a "· reply" row. */
   int reply_open;
   RFReader reader;
@@ -2457,6 +2458,18 @@ static void refresh_visible_detail(App *app)
     p->lv.drag_anchor += p->lv.pos - prior;
   }
   land_delegation(app);
+  if (p->activity_line && (tip!=p->access.tip || (p->tier!=1 && p->tier!=2))) p->activity_line=0;
+  if (p->activity_line && p->tier==2) {
+    long at=rf_group_part(&app->store,&p->timeline,p->thread,p->activity_line,"spawn:0");
+    if (at>=0) {
+      p->motion.follow=0;
+      rf_list_scroll_to(&p->lv,&model,area_height(app),rf_list_y(&p->lv,at,CHAT_ESTIMATE));
+      p->activity_line=0;
+    } else if (!p->timeline.pending) {
+      p->activity_line=0;
+      p->notice="Delegation unavailable";
+    }
+  }
 }
 
 /* Per-chat drafts: the composer buffer is the only in-memory draft state;
@@ -3357,6 +3370,14 @@ static void activate_control(App *app, int id)
       }
       if (p->session_managed && !strcmp(item->card,"thinking")) return;
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
+      if (floor && agent_activity(item)) {
+        if (group_view(p) && p->tier==1 && !p->tier_pending && !*item->origin) {
+          int64_t line=item->key.time;
+          activate_control(app,ELEM_TIER2);
+          if (p->tier_pending==2) p->activity_line=line;
+        }
+        return;
+      }
       if (floor && delegation_card(item)) {
         follow_delegation(app,item);
         return;
@@ -4436,6 +4457,7 @@ static int advance(App *app, int snapshot_chat)
       } else if (tools_visible(app) && !strcmp(report->session, p->thread)) {
           p->tier_pending = 0;
           p->notice = !strcmp(app->outcome_buf, "TIER UPDATED") ? NULL : "View change failed — previous view kept";
+          if (p->notice) p->activity_line=0;
           /* Preparation reconciles the committed tier, including when
            * the outcome arrives after the projection has been refreshed. */
       }

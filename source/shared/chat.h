@@ -261,6 +261,45 @@ static void delegation_draw(App *app,const RFEntry *e,int x,int y,int w,const RF
 }
 // @relation(RF-SW-HELM-035, scope=range_end)
 
+// @relation(RF-SW-HELM-022, scope=range_start, role=Implementation)
+static int agent_activity(const RFEntry *e)
+{
+  return e && !e->redacted && !strcmp(e->card,"agent-activity");
+}
+
+/* This is a timeline divider, not a message attributed to a participant.
+ * Count lines are supplied by FLOOR; only the typed card and line drive navigation. */
+static int activity_lines(const RFEntry *e)
+{
+  int n=1;
+  for (const char *s=e->context;*s && n<4;s++) if (*s=='\n') n++;
+  return n;
+}
+
+static void draw_activity(App *app,const RFEntry *e,int x,int y,int width,const RFTheme *theme)
+{
+  int side=(width-164)/2;
+  if (side>0) {
+    rf_fill(app->renderer,(SDL_Rect){x+16,y+17,side,1},theme->edge);
+    rf_fill(app->renderer,(SDL_Rect){x+width-16-side,y+17,side,1},theme->edge);
+  }
+  SDL_Rect line={x+12,y+6,width-24,22};
+  rf_center_label(&app->ui,line,"Agent Activity",14,theme->ink);
+  char text[RF_TITLE_SIZE];
+  strcpy(text,e->context);
+  char *next=text;
+  for (int i=0;next && i<4;i++) {
+    char *start=next;
+    next=strchr(start,'\n');
+    if (next) *next++=0;
+    line.y+=20;
+    rf_center_label(&app->ui,line,start,13,theme->dim);
+  }
+  line.y+=24;
+  rf_center_label(&app->ui,line,"Show Details in Chat",14,theme->brass);
+}
+// @relation(RF-SW-HELM-022, scope=range_end)
+
 static int compact_card(const RFEntry *e)
 {
   return e && (!strcmp(e->card,"call") || !strcmp(e->card,"result") ||
@@ -269,7 +308,7 @@ static int compact_card(const RFEntry *e)
 
 static int chat_has_document(const RFEntry *e,int art)
 {
-  return e && !delegation_card(e) && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
+  return e && !delegation_card(e) && !agent_activity(e) && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
     (!art || (*e->text && strcmp(e->text,e->media_name)));
 }
 
@@ -383,7 +422,7 @@ static void chat_measure(App *app, int area, int kept)
           tapped=(RFMarkdown){0};
         }
       }
-    } else if (!doc && !delegation_card(e)) chat_flow(&f, e, send, text);
+    } else if (!doc && !delegation_card(e) && !agent_activity(e)) chat_flow(&f, e, send, text);
     int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
     if (doc && doc->rows==1 && doc->count && !doc->blocks[0].overflow &&
         !doc->blocks[0].cols && !doc->blocks[0].rule && !doc->incomplete) {
@@ -409,6 +448,10 @@ static void chat_measure(App *app, int area, int kept)
     if (doc) h=CHAT_MIN_HEIGHT+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
     if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
     if (floor && delegation_card(e)) h=98+v->date[i]*25+(*e->delegate_key ? 0 : 24);
+    if (floor && agent_activity(e)) {
+      v->name[i]=0;
+      h=64+activity_lines(e)*20+v->date[i]*25;
+    }
     v->flags[i]=e && (p->flags[k].seen || p->flags[k].count) ? 24 : 0;
     v->offset[i+1] = v->offset[i] + h + v->flags[i];
   }
@@ -559,6 +602,10 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   RFMarkdown *doc=e && !rc->outgoing && app->pane->documents[k].serial ? app->pane->documents+k : NULL;
   if (send && !rc->outgoing && p->pending_docs[send-p->win_pending].serial)
     doc=p->pending_docs+(send-p->win_pending);
+  if (floor && agent_activity(e)) {
+    draw_activity(app,e,dx,y,width,theme);
+    return;
+  }
   int managed=floor && p->session_managed;
   if (managed) {
     SDL_Rect badge=floor_badge(bubble,mine);

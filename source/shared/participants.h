@@ -146,6 +146,7 @@ static int floor_badge_select(App *a,int row,int x,int y)
   int i=row-(int)p->lv.first;
   if (k<0 || k>=p->win_n || i<0 || i>=p->lv.measured) return 0;
   const RFEntry *e=p->win_entries+k;
+  if (agent_activity(e)) return 0;
   int top=list_top(a)+rf_list_y(&p->lv,row,CHAT_ESTIMATE)-(int)p->lv.pos;
   SDL_Rect bubble=chat_bubble(&p->lv,i,floor_mine(e),a->width,top);
   SDL_Rect badge=floor_badge(bubble,floor_mine(e));

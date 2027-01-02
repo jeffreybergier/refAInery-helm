@@ -3,6 +3,17 @@
 #include "store.h"
 #include <string.h>
 
+/* FLOOR supplies the scheduler-aware label. Normalize older agent rows here,
+ * never request outcomes. Old peers cannot distinguish recovery from execution. */
+static inline const char *rf_floor_agent_status(const char *status)
+{
+  if (!status) return "";
+  if (!strcmp(status,"staged") || !strcmp(status,"ready")) return "queued";
+  if (!strcmp(status,"skipped")) return "cancelled";
+  if (!strcmp(status,"complete")) return "completed";
+  return status;
+}
+
 /* List eligibility and dispatch share the server's cancellable request states. */
 static inline int rf_floor_cancel_status(const char *status)
 {

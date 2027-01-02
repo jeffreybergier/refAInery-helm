@@ -117,7 +117,7 @@ int rf_noc_request(const RFNoc *noc, const char *path, const char *body, RFRespo
       "{\"conversations\":[{\"id\":\"room\",\"title\":\"A\",\"timestamp\":1700000000001,\"receiptRevision\":3,"
       "\"receipts\":[{\"reader\":\"@ken:test\",\"event\":\"$one\",\"name\":\"Ken\",\"scope\":\"\"}]}]}";
   } else if (!strcmp(path, "/api/sync?once=1")) {
-    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"keepForever\":false,\"expiringSince\":1700000000000,\"deleteAt\":1700864000000,\"managed\":{\"depth\":1}}}]}\n\n";
+    json = "event: snapshot\ndata: {\"cursor\":\"a\",\"requests\":[{\"id\":\"request-old\"}],\"sessions\":[{\"session\":{\"key\":\"" KEY "\",\"modified\":1,\"title\":\"Child\",\"keepForever\":false,\"expiringSince\":1700000000000,\"deleteAt\":1700864000000,\"managed\":{\"depth\":1,\"agentId\":\"agent-002\",\"status\":\"running\",\"rosterStatus\":\"queued\"}}}]}\n\n";
   } else if (!strcmp(path, "/api/sync?once=1&cursor=b")) {
     json = removed==4 ? "event: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[],\"requests\":[],\"more\":true}\n\n" :
       removed==2 ? "event: reset\ndata: {}\n\nevent: snapshot\ndata: {\"cursor\":\"c\",\"sessions\":[]}\n\n" :
@@ -480,6 +480,8 @@ int main(void)
   rf_store_close(&db);
   assert(rf_store_open(&db, file) == SQLITE_OK && rf_noc_outbox_init(&db));
   assert(rf_noc_mess(&noc, &db) && rf_noc_floor(&noc, &db));
+  assert(count("SELECT count(*) FROM sessions WHERE key='" KEY "' AND m_status='queued'")==1);
+  assert(count("SELECT count(*) FROM floor_lines WHERE title='agent-002' AND detail LIKE '%queued%'")==1);
   assert(count("SELECT count(*) FROM chat_flags WHERE thread='room' AND event='$one' AND name='Ken'")==1);
   assert(count("SELECT count(*) FROM sessions WHERE key='" KEY "' AND deadline=1700864000 AND keep=0")==1);
   fail = 1;

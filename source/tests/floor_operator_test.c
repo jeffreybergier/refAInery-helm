@@ -64,8 +64,13 @@ int main(void)
   assert(rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,0));
   assert(!rf_store_outbox(&db,RF_FLOOR,KEY,&pending,1,&count) && count==1 && pending.status==RF_QUEUED);
   sql("UPDATE outbox SET state=4");
-  detail="{\"entries\":[],\"cursor\":\"b\",\"followup\":\"running\"}";
+  detail="{\"entries\":[],\"cursor\":\"b\",\"followup\":\"running\",\"delegations\":["
+    "{\"id\":\"agent-002\",\"status\":\"running\",\"rosterStatus\":\"queued\"},"
+    "{\"id\":\"agent-003\",\"status\":\"skipped\"},{\"id\":\"agent-004\",\"status\":\"complete\"},"
+    "{\"id\":\"agent-005\",\"status\":\"staged\"},{\"id\":\"agent-006\",\"status\":\"ready\"}]}";
   assert(rf_noc_history(&n,&db,RF_FLOOR,KEY) && !rf_noc_can_queue(&db,RF_FLOOR,KEY));
+  assert(contains("agent-002 · queued") && contains("agent-003 · cancelled") && contains("agent-004 · completed"));
+  assert(contains("agent-005 · queued") && contains("agent-006 · queued"));
   assert(!rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,0));
   assert(rf_noc_failed_send(&db,RF_FLOOR,KEY,pending.operation,1));
   assert(!rf_store_outbox(&db,RF_FLOOR,KEY,&pending,1,&count) && !count);
@@ -77,6 +82,9 @@ int main(void)
   assert(rf_noc_history(&n,&db,RF_FLOOR,KEY) && rf_floor_live(&n,&db,KEY));
   RFFloorAccess a=rf_floor_access(&db,KEY);
   assert(a.steer && !a.wrap && !a.cancel && !strcmp(a.request,JOB));
+  sql("UPDATE sessions SET m_status='queued'");
+  a=rf_floor_access(&db,KEY);
+  assert(a.steer && !strcmp(a.status,"queued"));
   assert(contains("delivered") && contains("grace") && contains("example outcome"));
   assert(!rf_noc_queue_floor_action(&db,RF_NOC_STEER,KEY,JOB,"agent-001","wrong target"));
   assert(!rf_noc_queue_floor_action(&db,RF_NOC_REPLY,KEY,JOB,"agent-002","steer"));

@@ -182,6 +182,12 @@ int rf_noc_roots(const RFNoc *noc, RFStore *db)
 
 #include "goal_catalog.h"
 
+static const char *floor_agent_label(const cJSON *agent)
+{
+  const char *label=str(agent,"rosterStatus");
+  return rf_floor_agent_status(label && *label ? label : str(agent,"status"));
+}
+
 static void fill_session(RFSession *s, const cJSON *session)
 {
   memset(s, 0, sizeof *s);
@@ -197,7 +203,7 @@ static void fill_session(RFSession *s, const cJSON *session)
   s->modified = epoch(number(session, "modified"));
   s->unread = cJSON_IsTrue(get(session, "unread"));
   if (managed) {
-    (void)utf8_copy(s->m_status, sizeof s->m_status, str(managed, "status"));
+    (void)utf8_copy(s->m_status, sizeof s->m_status, floor_agent_label(managed));
     (void)utf8_copy(s->m_kind, sizeof s->m_kind, str(managed, "kind"));
     (void)utf8_copy(s->m_agent, sizeof s->m_agent, str(managed, "agentId"));
     (void)utf8_copy(s->m_parent, sizeof s->m_parent, str(managed, "parentKey"));

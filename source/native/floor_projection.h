@@ -65,12 +65,12 @@ static int floor_run(RFStore *db,const char *key,const cJSON *s)
   }
   if (run) {
     floor_line(&rows,"Objective","%s",str_or(run,"objective"));
-    floor_line(&rows,"Delegations","%lld spawned · %lld active · %lld done",number(run,"spawned"),number(run,"active"),number(run,"done"));
-    floor_line(&rows,"Other Outcomes","%lld failed · %lld blocked · %lld interrupted · %lld skipped",
+    floor_line(&rows,"Delegations","%lld spawned · %lld active · %lld completed",number(run,"spawned"),number(run,"active"),number(run,"done"));
+    floor_line(&rows,"Other Outcomes","%lld failed · %lld blocked · %lld interrupted · %lld cancelled",
       number(run,"failed"),number(run,"blocked"),number(run,"interrupted"),number(run,"skipped"));
   }
   if (m) {
-    floor_line(&rows,str_or(m,"agentId"),"%s · %s · %s",str_or(m,"kind"),str_or(m,"status"),str_or(m,"title"));
+    floor_line(&rows,str_or(m,"agentId"),"%s · %s · %s",str_or(m,"kind"),floor_agent_label(m),str_or(m,"title"));
     if (str(m,"report")) floor_line(&rows,"Report","%s",str(m,"report"));
   }
   if (str(s,"readAt")) floor_line(&rows,"Read At","%s",str(s,"readAt"));
@@ -103,7 +103,7 @@ static int floor_detail(RFStore *db,const char *key,const cJSON *doc,RFFloorAcce
   cJSON_ArrayForEach(item,get(doc,"delegations")) {
     const char *child=str(get(item,"transcript"),"key");
     char title[192];
-    snprintf(title,sizeof title,"%.64s · %.64s",str_or(item,"id"),str_or(item,"status"));
+    snprintf(title,sizeof title,"%.64s · %.64s",str_or(item,"id"),floor_agent_label(item));
     floor_row(&links,title,key_ok(child) ? "Open Transcript" : "No Transcript",key_ok(child) ? FLOOR_OPEN_AGENT : 0,0,key_ok(child) ? child : NULL);
     if (str(item,"preview")) floor_line(&links,"Report","%s",str(item,"preview"));
   }
@@ -155,7 +155,7 @@ int rf_floor_live(const RFNoc *noc,RFStore *db,const char *selection)
   cJSON_ArrayForEach(op,get(doc,"steering")) {
     floor_line(&rows,str_or(op,"kind"),"%s %s",str_or(op,"operationId"),str_or(op,"trigger"));
     cJSON_ArrayForEach(target,get(op,"targets")) floor_line(&rows,str_or(target,"id"),"%s%s · %s",str_or(target,"state"),
-      cJSON_IsTrue(get(target,"skipped")) ? " · skipped" : "",str_or(target,"title"));
+      cJSON_IsTrue(get(target,"skipped")) ? " · cancelled" : "",str_or(target,"title"));
   }
   cJSON_Delete(doc);
   return finish(db,ok && floor_end(&rows));

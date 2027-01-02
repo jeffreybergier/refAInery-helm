@@ -218,7 +218,7 @@ static void write_child(RFUnitChild *row, int parent, const RFCatalogSession *s)
   row->depth = s->depth ? s->depth : 1;
   copy_text(row->participant, sizeof row->participant, s->m_kind);
   copy_text(row->agent, sizeof row->agent, s->m_agent);
-  copy_text(row->status,sizeof row->status,s->m_status);
+  copy_text(row->status,sizeof row->status,rf_floor_agent_status(s->m_status));
   copy_text(row->key, sizeof row->key, s->key);
   copy_text(row->title, sizeof row->title, s->title);
 }

@@ -28,8 +28,9 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     int running=active && !strcmp(status,"running");
     a.cancel=root && active && rf_floor_cancel_status(status);
     a.wrap=root && running && sqlite3_column_int(q,10);
-    a.steer=running && sqlite3_column_int(q,9) && agent && state &&
-      (!strcmp(state,"staged") || !strcmp(state,"ready") || !strcmp(state,"running") || !strcmp(state,"waiting"));
+    state=rf_floor_agent_status(state);
+    a.steer=running && sqlite3_column_int(q,9) && agent &&
+      (!strcmp(state,"queued") || !strcmp(state,"running") || !strcmp(state,"waiting"));
     int writable=!a.tip && sqlite3_column_int(q,13) && !sqlite3_column_int(q,14);
     a.retention=sqlite3_column_type(q,15)!=SQLITE_NULL;
     a.keep=sqlite3_column_int(q,15);
@@ -37,7 +38,8 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     a.removed=!job && sqlite3_column_int(q,17);
     if (sqlite3_column_type(q,18)!=SQLITE_NULL)
       sqlite3_snprintf(sizeof a.title,a.title,"%!.128s",sqlite3_column_text(q,18));
-    if (!a.tip) (void)copy_opt_column(q,19,a.status,sizeof a.status);
+    if (!a.tip && !root && agent) sqlite3_snprintf(sizeof a.status,a.status,"%s",state);
+    else if (!a.tip) (void)copy_opt_column(q,19,a.status,sizeof a.status);
     a.reply=writable && sqlite3_column_int(q,11);
     a.prompt=writable && !*a.request && sqlite3_column_int(q,12);
   }

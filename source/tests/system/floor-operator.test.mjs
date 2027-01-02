@@ -328,6 +328,22 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
   },{floor:floorSample()});
 });
 
+test('agent picker uses live roster labels and accepts older FLOOR statuses', {timeout:60000}, async()=>{
+  const floor=floorSample();
+  const {rows}=floor('floor.sessionSnapshot').result;
+  for (const {session:{managed:m}} of rows) {
+    if (m?.requestId!=='request-demo-0' || m.isRoot) continue;
+    if (m.agentId==='agent-003') Object.assign(m,{status:'running',rosterStatus:'queued'});
+    if (m.agentId==='agent-004') m.status='skipped';
+  }
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(390,640); await openRestore(d); await d.click('Engineer 001');
+    await d.label('Reviewer · Queued · agent-003');
+    await d.label('Researcher · Cancelled · agent-004');
+    await d.label('Researcher · Completed · agent-002');
+  },{floor});
+});
+
 test('delegation and return push the same child at opposite ends', {timeout:90000}, async()=>{
   const sample=floorSample();
   const {rows,requests}=sample('floor.sessionSnapshot').result;

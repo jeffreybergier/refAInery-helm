@@ -434,6 +434,9 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const band={x:list.x+70,y:list.top+2,w:220,h:54};
     assert.ok(await d.count([64,45,57],band)>1000);
     assert.equal(await d.count([64,45,57],{...band,y:band.y+60}),0);
+    const unread={x:list.x,y:list.top+8,w:4,h:40};
+    assert.ok(await d.count([255,163,120],unread)>40);
+    assert.equal(await d.count([255,163,120],{...unread,y:unread.y+60}),0);
     const marker={x:list.width-4,y:list.top+8,w:4,h:40};
     assert.ok(await d.count([255,163,120],marker)>40);
     await d.at(list.x+120,list.top+80);
@@ -536,7 +539,7 @@ test('Cleanroom survives reload and both finishes open real lists', {timeout:300
     const all = await d.label('Fixture LINE');
     const row = all.labels.find(l => l.text === 'Fixture LINE');
     assert.ok(all.labels.some(l => l.text === 'LINE' && l.y > row.y && l.y < row.y+40));
-    const bar = {x:8,y:row.y,w:7,h:32};
+    const bar = {x:0,y:row.y,w:4,h:32};
     assert.ok(await d.count([0,95,225],bar) > 60, 'blue unread bar');
     await d.click('< Back'); await d.click('LINE');
     const filtered = await d.wait(s => !s.labels.some(l => l.text === 'Fixture MESS') &&

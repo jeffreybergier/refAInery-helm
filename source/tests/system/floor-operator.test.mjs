@@ -62,7 +62,8 @@ test('FLOOR places activity and status beneath full-width session titles on a ph
     assert.equal(title.x,16,'Pi title reclaims the avatar column');
     assert.ok(stamp.x===title.x && stamp.y>title.y && stamp.x+stamp.w<=pi.x);
     const accent=[255,163,120];
-    assert.ok(await d.count(accent,{x:9,y:60,w:4,h:24}),'unread stripe remains');
+    assert.ok(await d.count(accent,{x:0,y:60,w:1,h:24}),'unread stripe touches the pane edge');
+    assert.equal(await d.count(accent,{x:4,y:60,w:10,h:24}),0,'gap before the title stays clear');
     assert.equal(await d.count(accent,{x:42,y:81,w:10,h:10}),0,'no avatar dot over the timestamp');
     assert.ok(!match(s,'Hidden preview'));
     await d.resize(430,640); await d.press('Escape'); await d.click('Managed Sessions');

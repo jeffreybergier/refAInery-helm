@@ -75,7 +75,7 @@ static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
   rf_fill(ui->renderer,b,bg);
   if (c.divider) rf_fill(ui->renderer,(SDL_Rect){b.x+16,b.y,b.w-32,2},t->edge);
   else rf_fill(ui->renderer,(SDL_Rect){left,b.y,right-left,1},t->edge);
-  if (c.unread) rf_fill(ui->renderer,(SDL_Rect){b.x+9,b.y+2,4,b.h-4},t->brass);
+  if (c.unread) rf_fill(ui->renderer,(SDL_Rect){b.x,b.y+2,4,b.h-4},t->brass);
   if (c.selected) rf_fill(ui->renderer,(SDL_Rect){b.x+b.w-4,b.y+2,4,b.h-4},t->brass);
   if (c.image!=CELL_NONE) cell_image(ui,&c,b.x+34,mid,bg);
   if (c.accessory!=CELL_PLAIN) {

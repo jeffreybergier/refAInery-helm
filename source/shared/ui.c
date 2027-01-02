@@ -334,9 +334,9 @@ void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *messa
   rf_center_label(ui,(SDL_Rect){frame.x+16,y+side+gap,frame.w-32,line},message,18,ui->theme->dim);
 }
 
-void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
+int rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink)
 {
-  draw_text(ui,title,frame.x+frame.w,frame.y+frame.h/2,frame.w,size,1,0,ink,ALIGN_RIGHT);
+  return draw_text(ui,title,frame.x+frame.w,frame.y+frame.h/2,frame.w,size,1,0,ink,ALIGN_RIGHT);
 }
 
 /* Inset feedback without reducing the full header hit target. */

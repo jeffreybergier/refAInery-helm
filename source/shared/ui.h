@@ -106,7 +106,8 @@ SDL_Color rf_mix(SDL_Color a,SDL_Color b,double t);
 void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text);
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message);
-void rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
+/* Returns the painted advance so adjacent text can use the remaining space. */
+int rf_right_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_header_link(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled,int back);
 void rf_header_action(RFControls *pass,int id,SDL_Rect frame,const char *title,int disabled);
 void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,

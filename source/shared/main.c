@@ -922,19 +922,14 @@ static void reap_media(App *app)
 }
 #endif
 
-static void fmt_list_stamp(char *out, size_t size, int64_t t, int full_date)
+static void fmt_age(char *out, size_t size, int64_t t)
 {
   time_t now = time(NULL), stamp = (time_t)t;
   struct tm today, then;
   if (t <= 0 || !localtime_r(&now,&today) || !localtime_r(&stamp,&then)) return;
-  const char *format = today.tm_year != then.tm_year ? (full_date ? "%Y-%m-%d %H:%M" : "%Y-%m") :
+  const char *format = today.tm_year != then.tm_year ? "%Y-%m" :
                        today.tm_yday == then.tm_yday ? "%H:%M" : "%b %d";
   (void)strftime(out,size,format,&then);
-}
-
-static void fmt_age(char *out, size_t size, int64_t t)
-{
-  fmt_list_stamp(out,size,t,0);
 }
 
 static int pane_row_height(const Pane *p)

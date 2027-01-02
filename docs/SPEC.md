@@ -118,7 +118,7 @@ Use `source/shared/cell.h` for whole-row presentation. `RFListView` still owns s
 
 - **Standard** centers a title vertically, with optional count and accessory. Use for MESS destinations, accounts, mailboxes, REC collections and healthy feeds, choices and Older messages. Actions do not have disclosure chevrons.
 - **Subtitle** adds one description. Use for read-only restrictions, agents, packs, failed feeds and articles.
-- **Summary** independently reserves trailing space on each line for a date and optional service or status. Use for chats, sessions and mail envelopes. A missing value returns that space to the text.
+- **Summary** independently reserves trailing space on each line for a date and optional service or status. Use for chats, sessions and mail envelopes. A missing value returns that space to the text. FLOOR session titles use the full first line. The second line shows local activity time (Today, Yesterday or a full date, with hours and minutes) and, for managed sessions, the root agent when known. Align the job status or Pi at the right. Omit unavailable metadata; expiration warnings replace the left metadata. Do not show transcript excerpts or working directories.
 
 Rows are 60 logical units high except in height-constrained popovers. An image slot shifts the text inset from 16 to 64. Unread uses a bold 17-unit title, tinted background, leading stripe and dot. A trailing stripe marks the open destination in a visible parent pane, independently of unread state. Themes change colors, not geometry. Keep rich timelines, reader documents, action sheets, grids, dashboards and Home artwork independent.
 

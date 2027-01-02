@@ -40,22 +40,31 @@ test('FLOOR retention: a confirmed Keep Forever change updates the entire conver
 });
 // @relation(RF-SYST-HELM-010, scope=range_end)
 
-test('FLOOR fits the full older activity date and time beside the title on a phone', async()=>{
+test('FLOOR places activity and status beneath full-width session titles on a phone', async()=>{
   const modified=Date.UTC(2024,0,15,13,47);
   const sample=floorSample();
   const floor=(method,input)=>method==='floor.sessionSnapshot' ? {result:{requests:[],rows:[{
-    revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified},
+    revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified,answerPreview:'Hidden preview'},
+  },{
+    revision:'managed',session:{key:'b'.repeat(64),title:'Managed example',modified,
+      managed:{isRoot:true,kind:'planner',runId:'run-one',agentId:'agent-001',status:'running'}},
   }]}} : sample(method,input);
   await withBrowser(async ({driver:d})=>{
     const {expected}=await d.read(`(() => {
       const t=new Date(${modified}), pad=n=>String(n).padStart(2,'0');
-      return {expected:t.getFullYear()+'-'+pad(t.getMonth()+1)+'-'+pad(t.getDate())+' '+pad(t.getHours())+':'+pad(t.getMinutes())};
+      return {expected:t.toLocaleString('en-US',{month:'short'})+' '+t.getDate()+', '+t.getFullYear()+' '+pad(t.getHours())+':'+pad(t.getMinutes())};
     })()`);
     await d.resize(320,548); await d.click('FLOOR'); await d.click('Pi Sessions');
     await d.label('Archived session');
     const s=await d.state(), stamp=match(s,expected), title=match(s,'Archived session');
     assert.ok(stamp,'full local date and time must be painted');
-    assert.ok(title.x+title.w<=stamp.x,'timestamp must not overlap the title');
+    const pi=match(s,'Pi');
+    assert.ok(stamp.x===title.x && stamp.y>title.y && stamp.x+stamp.w<=pi.x);
+    assert.ok(!match(s,'Hidden preview'));
+    await d.resize(430,640); await d.press('Escape'); await d.click('Managed Sessions');
+    const managed=await d.label('Managed example');
+    const meta=match(managed,expected+' · Planner'), status=match(managed,'Running');
+    assert.ok(meta && status && meta.y>match(managed,'Managed example').y && meta.x+meta.w<=status.x);
   },{floor});
 });
 

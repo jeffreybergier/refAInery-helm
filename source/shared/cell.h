@@ -16,7 +16,7 @@ typedef struct {
   const char *title, *subtitle, *name, *value, *detail;
   RFCellTone subtitle_tone, detail_tone;
   int emphasized, muted_icon, unread, selected, disabled, divider;
-  int min_value_width; /* Optional wider summary value, independent of detail. */
+  int metadata; /* Compact second line with a trailing status. */
 } RFCell;
 
 static SDL_Color cell_tone(const RFTheme *t, RFCellTone tone, SDL_Color normal)
@@ -89,13 +89,12 @@ static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
     /* Each line can reclaim its own empty metadata column. */
     int column=SDL_min(86,(right-left)/2);
     if (c.value && *c.value) {
-      int value_width=SDL_min((right-left)/2,SDL_max(column,c.min_value_width));
-      title_end-=value_width+8;
-      rf_right_label(ui,(SDL_Rect){right-value_width,mid-22,value_width,20},c.value,12,c.unread ? t->brass : t->dim);
+      title_end-=column+8;
+      rf_right_label(ui,(SDL_Rect){right-column,mid-22,column,20},c.value,12,c.unread ? t->brass : t->dim);
     }
     if (c.detail && *c.detail) {
-      sub_end-=column+8;
-      rf_right_label(ui,(SDL_Rect){right-column,mid+1,column,20},c.detail,12,cell_tone(t,c.detail_tone,t->dim));
+      int used=rf_right_label(ui,(SDL_Rect){right-column,mid+1,column,20},c.detail,12,cell_tone(t,c.detail_tone,t->dim));
+      sub_end-=(c.metadata && used ? used : column)+8;
     }
   } else if (c.value && *c.value) {
     int column=SDL_min((right-left)/2,SDL_max(38,10*(int)strlen(c.value)+4));
@@ -105,7 +104,7 @@ static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
   rf_text_draw(ui,c.title,left,mid-(two ? 23 : 11),title_end-left,17,1,c.unread || c.emphasized,
                c.disabled ? t->dim : t->ink);
   if (two && c.subtitle && *c.subtitle)
-    rf_text_draw(ui,c.subtitle,left,mid+1,sub_end-left,14,1,0,
+    rf_text_draw(ui,c.subtitle,left,mid+(c.metadata ? 3 : 1),sub_end-left,c.metadata ? 12 : 14,1,0,
                  cell_tone(t,c.subtitle_tone,c.unread ? t->ink : t->dim));
 }
 // @relation(RF-SW-HELM-019, scope=range_end)

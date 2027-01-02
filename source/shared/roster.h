@@ -47,23 +47,42 @@ static const char *expiration_label(char label[40],int64_t deadline)
   return label;
 }
 
-static const char *session_subtitle(const RFUnit *u)
+static const char *session_metadata(char out[RF_SMALL_SIZE+64],const RFUnit *u,RFCivil today)
 {
-  if (*u->preview) return u->preview;
-  if (u->has_entries) return "Transcript available";
-  return u->has_session ? "No messages yet" : "Waiting for a session";
+  if (u->deadline) return expiration_label(out,u->deadline);
+  char stamp[48]="",agent[RF_TITLE_SIZE]="";
+  time_t when=(time_t)u->updated;
+  struct tm local;
+  if (u->updated>0 && localtime_r(&when,&local)) {
+    RFCivil day={local.tm_year+1900,local.tm_mon+1,local.tm_mday};
+    int age=rf_date_valid(day) && rf_date_valid(today) ? rf_date_distance(day,today) : -1;
+    if (age==0 || age==1) strftime(stamp,sizeof stamp,age ? "Yesterday %H:%M" : "Today %H:%M",&local);
+    else {
+      char month[16];
+      if (strftime(month,sizeof month,"%b",&local))
+        snprintf(stamp,sizeof stamp,"%s %d, %04d %02d:%02d",month,day.day,day.year,local.tm_hour,local.tm_min);
+    }
+  }
+  /* Before the root session exists, the request carries the agent name. */
+  if (u->managed) {
+    const char *name=u->has_session ? u->participant : u->agent;
+    if (strcmp(name,"Pi")) floor_task_title(agent,name);
+  }
+  snprintf(out,RF_SMALL_SIZE+64,"%s%s%.*s",stamp,*stamp && *agent ? " · " : "",RF_SMALL_SIZE-1,agent);
+  return out;
 }
 
 static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
 {
-  char age[32]="", expiry[40];
-  if (u->updated) fmt_list_stamp(age,sizeof age,u->updated,1);
+  char meta[RF_SMALL_SIZE+64],status[RF_SMALL_SIZE];
+  snprintf(status,sizeof status,"%s",u->managed ? u->status : "Pi");
+  if (*status>='a' && *status<='z') *status+='A'-'a';
+  for (char *p=status;*p;++p) if (*p=='_') *p=' ';
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
-    .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .value=age,
-    .min_value_width=strlen(age)>=16 ? rf_text_measure(age,12,0)+2 : 0,
-    .subtitle=u->deadline ? expiration_label(expiry,u->deadline) : session_subtitle(u),
-    .detail=*u->status ? u->status : "Pi", .unread=u->unread,
+    .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .metadata=1,
+    .subtitle=session_metadata(meta,u,rf_date_today()),
+    .detail=status, .unread=u->unread,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,
     .selected=child && !strcmp(child->group,u->key)
   },state);

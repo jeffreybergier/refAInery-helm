@@ -255,7 +255,7 @@ typedef struct {
   RFFloorAccess access;
   RFFloorPanel panel;
   char card_owner[128];
-  int reading_task;
+  int delegation_landing; /* 1 assignment, 2 final report; pending across backfill. */
   char cancel_target[RF_OPERATION_SIZE];
   RFMailQuery trash_target;
   RFPresentation presentation;
@@ -2382,6 +2382,29 @@ static int restore_anchor(App *app, const char *id, double pos)
 
 static void show_quote(App *app,const char *id);
 
+// @relation(RF-SW-HELM-036, scope=range_start, role=Implementation)
+static void land_delegation(App *app)
+{
+  Pane *p=app->pane;
+  if (!p->delegation_landing || !group_view(p)) return;
+  int report=p->delegation_landing==2;
+  long row=rf_group_endpoint(&app->store,&p->timeline,p->thread,report);
+  if (row<0) {
+    if (p->timeline.pending || !p->count) {
+      p->notice=report ? "Waiting for report" : "Waiting for assignment";
+      return;
+    }
+    p->notice=report ? "Report unavailable" : "Assignment unavailable";
+    row=report==p->newest ? 0 : p->count-1;
+  } else p->notice=NULL;
+  p->delegation_landing=0;
+  RowCtx ctx={.app=app};
+  RFListModel model=make_model(&ctx);
+  p->motion.follow=0;
+  rf_list_scroll_to(&p->lv,&model,area_height(app),rf_list_y(&p->lv,row,CHAT_ESTIMATE));
+}
+// @relation(RF-SW-HELM-036, scope=range_end)
+
 static void refresh_visible_detail(App *app)
 {
   Pane *p = app->pane;
@@ -2433,6 +2456,7 @@ static void refresh_visible_detail(App *app)
     if (!restore_anchor(app, anchor, prior) && *neighbor) restore_anchor(app, neighbor, prior);
     p->lv.drag_anchor += p->lv.pos - prior;
   }
+  land_delegation(app);
 }
 
 /* Per-chat drafts: the composer buffer is the only in-memory draft state;
@@ -2821,7 +2845,7 @@ static int open_unit(App *app,const RFUnit *u,RFDestination destination)
   snprintf(p->participant,sizeof p->participant,"%s",u->participant);
   p->session_detail=1;
   p->session_managed=u->managed;
-  p->lead_only=u->managed && destination==LINK_SESSION;
+  p->lead_only=u->managed;
   p->folded=p->fold_travel=p->scrubbing=p->seek_pending=0;
   p->request_only=!u->has_session;
   snprintf(p->request_id,sizeof p->request_id,"%s",u->has_request ? u->key : "");
@@ -3333,7 +3357,11 @@ static void activate_control(App *app, int id)
       }
       if (p->session_managed && !strcmp(item->card,"thinking")) return;
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
-      if (floor && !p->reading_task && (!strcmp(item->card,"usage") || !strcmp(item->card,"spawn"))) {
+      if (floor && delegation_card(item)) {
+        follow_delegation(app,item);
+        return;
+      }
+      if (floor && !strcmp(item->card,"usage")) {
         snprintf(p->card_owner,sizeof p->card_owner,"%.64s:%.48s",split ? item->origin : p->thread,split ? split+1 : item->id);
         floor_open(app,FLOOR_INFO,0);
         if (p->panel.count) return;

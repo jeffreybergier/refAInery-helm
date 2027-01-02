@@ -751,6 +751,7 @@ static void check_floor_load(int profile)
     "INSERT INTO documents VALUES(2,'child-0001','003599','',0,'rf-md-1','desc:3',1,'',0,"
     "'Separate child document','[]','',''); COMMIT;",NULL,NULL,NULL));
   pane->tier=3;
+  pane->lead_only=0; /* Explicit All Agents phase. */
   rf_list_reset(&pane->lv);
   refresh_visible_detail(app);
   pane->lv.pos=rf_list_y(&pane->lv,pane->count,86)-area_height(app);

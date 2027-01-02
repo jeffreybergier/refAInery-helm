@@ -17,29 +17,17 @@ static void floor_measurements(FloorRows *rows,const cJSON *usage)
   if (str(usage,"stopReason")) floor_line(rows,"Stop Reason","%s",str(usage,"stopReason"));
   if (get(usage,"durationMs")) floor_line(rows,"Duration","%lld ms",number(usage,"durationMs"));
 }
-static int floor_card_info(RFStore *db,const char *session,const char *id,const cJSON *item,const cJSON *doc)
+static int floor_card_info(RFStore *db,const char *session,const char *id,const cJSON *item)
 {
-  const char *child=str(item,"delegationId");
-  if (!child && !get(item,"usage")) return 1;
+  if (!get(item,"usage")) return 1;
   char owner[128];
   snprintf(owner,sizeof owner,"%s:%s",session,id);
   FloorRows rows={db,owner,FLOOR_INFO,0,0};
-  if (child) {
-    const cJSON *link;
-    cJSON_ArrayForEach(link,get(doc,"delegations")) if (!strcmp(child,str_or(link,"id"))) {
-      const char *key=str(get(link,"transcript"),"key");
-      if (key_ok(key)) floor_row(&rows,"Open Delegated Transcript",child,FLOOR_OPEN_AGENT,0,key);
-      floor_row(&rows,"Read Task",str_or(item,"context"),FLOOR_TASK,0,NULL);
-      floor_line(&rows,str_or(link,"status"),"%s",str_or(link,"preview"));
-      break;
-    }
-  } else {
-    floor_line(&rows,str_or(item,"title"),"%s",str_or(item,"context"));
-    floor_measurements(&rows,get(item,"usage"));
-    const cJSON *miss=get(item,"cacheMiss");
-    floor_metrics(&rows,"Cache Miss",miss,0);
-    if (str(miss,"reason")) floor_line(&rows,"Cache Miss","%s",str(miss,"reason"));
-  }
+  floor_line(&rows,str_or(item,"title"),"%s",str_or(item,"context"));
+  floor_measurements(&rows,get(item,"usage"));
+  const cJSON *miss=get(item,"cacheMiss");
+  floor_metrics(&rows,"Cache Miss",miss,0);
+  if (str(miss,"reason")) floor_line(&rows,"Cache Miss","%s",str(miss,"reason"));
   return floor_end(&rows);
 }
 static void floor_totals(FloorRows *rows,const char *title,const cJSON *u)

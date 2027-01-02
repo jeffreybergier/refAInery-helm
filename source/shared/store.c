@@ -1803,6 +1803,7 @@ int rf_store_threads_at_service(RFStore *store, RFModule module,
 static int card_columns(sqlite3_stmt *stmt, RFEntry *row)
 {
   row->origin[0] = row->speaker[0] = row->actor[0] = row->agent_ref[0] = row->part[0] = 0;
+  row->delegate[0] = row->delegate_key[0] = 0;
   row->from_me = sqlite3_column_int(stmt, 12);
   row->occurred_ms = sqlite3_column_int64(stmt, 15);
   row->failed = sqlite3_column_int(stmt, 16);

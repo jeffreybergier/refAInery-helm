@@ -914,26 +914,29 @@ static void test_floor_stream(void)
       "CASE WHEN i=1 THEN 'goal' WHEN i<=89 THEN 'spawn' WHEN i<=178 THEN 'report' WHEN i<=609 THEN 'answer' "
       "WHEN i<=19704 THEN 'call' ELSE 'thinking' END,1000+(i-1)/2 FROM n; COMMIT",tier,sizes[tier-1]+1,sizes[tier]);
     OK(sqlite3_exec(db.db,setup,NULL,NULL,NULL)); sqlite3_free(setup);
+    /* 88 child assignments and 88 compact parent returns surround the
+     * original timeline. Receipt bodies are never rendered as reports. */
+    int events=sizes[tier]+176;
     if (tier==1) {
-      /* Receipt deduplication must not inspect unrelated transcripts. */
+      /* Grouping must not inspect unrelated transcripts. */
       OK(sqlite3_exec(db.db,"SAVEPOINT other; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20000) "
         "INSERT INTO entries(module,thread,id,time,author,body,card) SELECT 2,'other',i,i,'','','report' FROM n",NULL,NULL,NULL));
       Plan reports={0};
       OK(sqlite3_trace_v2(db.db,SQLITE_TRACE_PROFILE,measure_page,&reports));
       OK(rf_group_index(&db,"s001",tier,1,0,&t));
       OK(sqlite3_trace_v2(db.db,0,NULL,NULL));
-      assert(t.count==sizes[tier]);
+      assert(t.count==events);
       fprintf(stderr,"FLOOR receipt matching: %d VM steps\n",reports.steps);
       assert(reports.steps>0 && reports.steps<100000);
       OK(sqlite3_exec(db.db,"ROLLBACK TO other; RELEASE other",NULL,NULL,NULL));
     }
     for (int newest=0;newest<=1;newest++) {
       OK(rf_group_index(&db,"s001",tier,1,newest,&t));
-      assert(t.count==sizes[tier] && !t.pending);
+      assert(t.count==events && !t.pending);
       int sum=0;
       for (int i=0;i<RF_TIME_BINS;i++) sum+=t.bins[i];
-      assert(sum==sizes[tier]);
-      assert(t.keys[rf_group_seek(&t,0)].stamp==1000);
+      assert(sum==events);
+      assert(t.keys[rf_group_seek(&t,0)].stamp==1);
       assert(t.keys[rf_group_seek(&t,99999999)].stamp==t.end);
       int last=0;
       for (long offset=0;offset<t.count;offset+=RF_PAGE_MAX) {
@@ -943,6 +946,15 @@ static void test_floor_stream(void)
         for (size_t j=0;j<got;j++) {
           const RFEntry *e=window+j;
           int index=(int)(newest ? offset+(long)j : t.count-1-offset-(long)j);
+          if (index<88) {
+            assert(e->occurred_ms==1 && !strcmp(e->author,"Assignment"));
+            continue;
+          }
+          index-=88;
+          if (index>=sizes[tier]) {
+            assert(e->occurred_ms==50000 && *e->delegate && *e->delegate_key);
+            continue;
+          }
           assert(e->occurred_ms==1000+index/2);
           /* Within a tie, order by stable member key, not insertion or prose. */
           int line=(int)e->key.time;
@@ -986,7 +998,7 @@ static void test_floor_stream(void)
     "(2,'s002','error',90002,'Tool','Failed','error',52000),"
     "(2,'s002','usage',90003,'Usage','Metrics','usage',53000)",NULL,NULL,NULL));
   OK(rf_group_index(&db,"s001",2,1,0,&t));
-  assert(t.pending==87 && rf_group_position(&db,&t,"s001","s002/assignment")==-1);
+  assert(t.pending==87 && rf_group_position(&db,&t,"s001","s002/assignment")>=0);
   assert(rf_group_position(&db,&t,"s001","s002/followup")>=0);
   assert(rf_group_position(&db,&t,"s001","s002/error")>=0);
   assert(rf_group_position(&db,&t,"s001","s002/usage")>=0);

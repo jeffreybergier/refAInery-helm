@@ -230,6 +230,37 @@ static const char *badge_text(const RFEntry *e,int mine)
 }
 // @relation(RF-SW-HELM-022, scope=range_end)
 
+// @relation(RF-SW-HELM-035, scope=range_start, role=Implementation)
+static int delegation_card(const RFEntry *e)
+{
+  return e && (!strcmp(e->card,"spawn") || (!strcmp(e->card,"report") && *e->delegate));
+}
+
+static void delegation_draw(App *app,const RFEntry *e,int x,int y,int w,const RFTheme *theme)
+{
+  int returned=!strcmp(e->card,"report");
+  const char *id=!strncmp(e->delegate,"agent-",6) ? e->delegate+6 : e->delegate;
+  char heading[128];
+  snprintf(heading,sizeof heading,"%s %s",returned ? "Returned from" : "Delegated to",*id ? id : "Unknown Agent");
+  /* Split the display context from the right: the title can contain dots.
+   * Neither the title nor the displayed number is a navigation key. */
+  static const char delimiter[]=" · ";
+  char context[RF_TITLE_SIZE],title[RF_TITLE_SIZE];
+  strcpy(context,e->context);
+  char *last=NULL,*prior=NULL;
+  for (char *s=context;(s=strstr(s,delimiter));s+=sizeof delimiter-1) { prior=last; last=s; }
+  char *sep=returned && prior ? prior : last;
+  if (sep) *sep=0;
+  floor_task_title(title,context);
+  rf_fill(app->renderer,(SDL_Rect){x,y+1,w,*e->delegate_key ? 89 : 113},theme->dark);
+  rf_label(&app->ui,heading,x+10,y+5,w-30,1,e->failed ? RF_ACCENT : RF_SIGNAL);
+  rf_label(&app->ui,title,x+10,y+26,w-26,2,RF_CAPTION);
+  rf_label(&app->ui,sep ? sep+sizeof delimiter-1 : "",x+10,y+65,w-20,1,e->failed ? RF_ACCENT : RF_DETAIL);
+  if (*e->delegate_key) rf_icon(&app->ui,RF_ICON_NEXT,x+w-13,y+16,theme->brass);
+  else rf_label(&app->ui,"Transcript unavailable",x+10,y+88,w-20,1,RF_NOTE_MUTED);
+}
+// @relation(RF-SW-HELM-035, scope=range_end)
+
 static int compact_card(const RFEntry *e)
 {
   return e && (!strcmp(e->card,"call") || !strcmp(e->card,"result") ||
@@ -238,7 +269,7 @@ static int compact_card(const RFEntry *e)
 
 static int chat_has_document(const RFEntry *e,int art)
 {
-  return e && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
+  return e && !delegation_card(e) && !e->redacted && (e->doc_state!=RF_DOC_STALE || !e->parts[0]) &&
     (!art || (*e->text && strcmp(e->text,e->media_name)));
 }
 
@@ -352,7 +383,7 @@ static void chat_measure(App *app, int area, int kept)
           tapped=(RFMarkdown){0};
         }
       }
-    } else if (!doc) chat_flow(&f, e, send, text);
+    } else if (!doc && !delegation_card(e)) chat_flow(&f, e, send, text);
     int w = doc ? limit : f.widest > f.used ? f.widest : f.used;
     if (doc && doc->rows==1 && doc->count && !doc->blocks[0].overflow &&
         !doc->blocks[0].cols && !doc->blocks[0].rule && !doc->incomplete) {
@@ -363,7 +394,7 @@ static void chat_measure(App *app, int area, int kept)
     if (send && send->photo) w=156;
     if (w < 110) w = 110;
     if (floor && w < 172) w = 172;
-    if (w > limit) w = limit;
+    if (w > limit || delegation_card(e)) w = limit;
     v->bubble[i] = w + 24;
     int64_t stamp = e ? (floor ? e->occurred_ms : e->key.time) : send->created;
     int day=chat_day(stamp);
@@ -377,6 +408,7 @@ static void chat_measure(App *app, int area, int kept)
     int h = CHAT_MIN_HEIGHT + lines * 23 + art + v->date[i] * 25 + v->name[i] * 19;
     if (doc) h=CHAT_MIN_HEIGHT+SDL_min(doc->rows,f.max_lines)*RF_MD_LINE+art+v->date[i]*25+v->name[i]*19;
     if (floor && compact_card(e) && !doc) h = 52 + v->date[i] * 25;
+    if (floor && delegation_card(e)) h=98+v->date[i]*25+(*e->delegate_key ? 0 : 24);
     v->flags[i]=e && (p->flags[k].seen || p->flags[k].count) ? 24 : 0;
     v->offset[i+1] = v->offset[i] + h + v->flags[i];
   }
@@ -534,6 +566,10 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     rf_round_fill(&app->ui,badge,theme->plate,6,0);
     rf_center_label(&app->ui,badge,badge_text(e,mine),12,mine ? theme->brass : theme->signal);
   }
+  if (floor && delegation_card(e)) {
+    delegation_draw(app,e,x,y,w,theme);
+    return;
+  }
   if (floor && compact_card(e) && !doc) {
     int left = managed ? x : dx+22, span = managed ? w : width-44;
     rf_fill(app->renderer, (SDL_Rect){left, y+1, span, 45}, theme->dark);
@@ -576,6 +612,9 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
       who=kind;
       if (managed && !strcmp(e->card,"report") && *e->agent_ref) {
         snprintf(caption,sizeof caption,"%s · Report",e->agent_ref);
+        who=caption;
+      } else if (managed && !strcmp(e->card,"goal") && !strcmp(e->actor,"agent")) {
+        snprintf(caption,sizeof caption,"%s · Assignment",e->agent_ref);
         who=caption;
       } else if (managed && !strcmp(e->actor,"harness")) {
         snprintf(caption,sizeof caption,"%s · %s",kind,e->agent_ref);

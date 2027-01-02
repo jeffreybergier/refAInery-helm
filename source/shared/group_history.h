@@ -51,15 +51,11 @@ int rf_group_schedule(RFStore *store,const char *root)
 /* Read only index keys here. Bodies, relation metadata and documents are
  * resolved for the mounted window. Never write a staging B-tree on open. */
 #define STREAM_KEYS GROUP_PROJECTIONS \
-  ", eligible AS (SELECT k,tier FROM projections WHERE k=?1 OR (matches AND (tier=?2 OR tier IS NULL)))," \
-  " originals AS (SELECT s.m_agent AS agent FROM eligible CROSS JOIN sessions s ON s.key=eligible.k " \
-  "CROSS JOIN entries r INDEXED BY floor_event_time ON r.thread=s.key AND r.module=2 WHERE r.card='report' AND r.agent_ref='' " \
-  "AND s.is_root=0 GROUP BY s.m_agent HAVING count(*)=1) " \
+  ", eligible AS (SELECT k,tier FROM projections WHERE k=?1 OR (matches AND (tier=?2 OR tier IS NULL))) " \
   "SELECT e.rowid,e.occurred_ms FROM eligible CROSS JOIN entries e INDEXED BY floor_event_time ON e.thread=eligible.k AND e.module=2 WHERE " \
-  "(e.thread=?1 OR (e.card!='goal' AND (e.card IN ('spawn','report') " \
+  "(e.thread=?1 OR e.card IN ('goal','spawn','report') " \
   "OR (eligible.tier=?2 AND e.card IN ('usage','error','result')) " \
-  "OR (?2>=2 AND (e.card IN ('steering','answer','prompt') OR e.actor='harness')) OR (?2>=3 AND e.card!='thinking') OR ?2=4))) " \
-  "AND NOT (e.card='report' AND e.agent_ref!='' AND e.agent_ref IN (SELECT agent FROM originals)) "
+  "OR (?2>=2 AND (e.card IN ('steering','answer','prompt') OR e.actor='harness')) OR (?2>=3 AND e.card!='thinking') OR ?2=4) "
 #define SINGLE_KEYS "SELECT e.rowid,e.occurred_ms FROM entries e INDEXED BY floor_event_time WHERE e.module=2 AND e.thread=?1 "
 #define TIME_ASC " ORDER BY (e.occurred_ms=0 AND e.time>=0),e.occurred_ms,e.thread,e.time,e.id"
 #define TIME_DESC " ORDER BY (e.occurred_ms=0 AND e.time>=0) DESC,e.occurred_ms DESC,e.thread DESC,e.time DESC,e.id"
@@ -151,6 +147,19 @@ long rf_group_part(RFStore *store,const RFFloorTimeline *t,const char *owner,int
   sqlite3_finalize(q);
   return pos;
 }
+/* Only the child's own report qualifies, not a grandchild's return. */
+long rf_group_endpoint(RFStore *store,const RFFloorTimeline *t,const char *thread,int report)
+{
+  sqlite3_stmt *q=NULL;
+  long pos=-1;
+  if (sqlite3_prepare_v2(store->db,"SELECT rowid FROM entries WHERE module=2 AND thread=?1 "
+      "AND card=?2 AND agent_ref='' ORDER BY time DESC,id DESC LIMIT 1",-1,&q,NULL)==SQLITE_OK &&
+      BIND_TEXT(q,1,thread)==SQLITE_OK && BIND_TEXT(q,2,report ? "report" : "goal")==SQLITE_OK)
+    pos=stream_find(t,q);
+  sqlite3_finalize(q);
+  return pos;
+}
+
 long rf_group_seek(const RFFloorTimeline *t,int64_t stamp)
 {
   if (!t->peak) return -1;
@@ -186,7 +195,13 @@ int rf_group_window(RFStore *store,const RFFloorTimeline *t,const char *thread,l
   for (size_t i=0;i<limit;i++) used+=(size_t)snprintf(sql+used,sizeof sql-used,"%s(%d,?)",i ? "," : "",(int)i);
   const char *tail=") SELECT e.time,CASE WHEN e.thread=? THEN e.id ELSE e.thread||'/'||e.id END,e.author,"
     "CASE WHEN m.redacted THEN '[Message redacted]' ELSE e.body END,"
-    "e.card,e.context,e.occurred_ms,e.failed,e.thread,s.m_kind,s.m_agent,m.redacted,e.actor,e.agent_ref,e.source_part "
+    "e.card,e.context,e.occurred_ms,e.failed,e.thread,s.m_kind,s.m_agent,m.redacted,e.actor,e.agent_ref,e.source_part,"
+    "CASE WHEN e.card='goal' THEN (SELECT m_agent FROM sessions WHERE key=s.m_parent AND m_request=s.m_request AND m_run=s.m_run) END,"
+    "CASE WHEN e.card IN ('spawn','report') AND e.agent_ref!='' THEN ("
+    "SELECT min(c.key) FROM floor_lines f INDEXED BY floor_delegates JOIN sessions c ON c.key=f.target "
+    "WHERE f.owner=e.thread AND f.section=9 AND c.m_parent=e.thread AND c.m_agent=e.agent_ref "
+    "AND c.m_run=s.m_run AND c.m_request=s.m_request AND c.is_root=0 AND (s.m_run!='' OR s.m_request!='') "
+    "AND NOT EXISTS(SELECT 1 FROM floor_view v WHERE v.id=c.key AND v.tip!=0) HAVING count(DISTINCT c.key)=1) END "
     "FROM page p CROSS JOIN entries e ON e.rowid=p.rid AND e.module=2 "
     ENTRY_META " LEFT JOIN sessions s ON s.key=e.thread ORDER BY p.n";
   if (strlen(tail)>=sizeof sql-used) return SQLITE_TOOBIG;
@@ -212,6 +227,17 @@ int rf_group_window(RFStore *store,const RFFloorTimeline *t,const char *thread,l
     if (rc==SQLITE_OK) rc=copy_column(q,12,e->actor,sizeof e->actor);
     if (rc==SQLITE_OK) rc=copy_column(q,13,e->agent_ref,sizeof e->agent_ref);
     if (rc==SQLITE_OK) rc=copy_column(q,14,e->part,sizeof e->part);
+    if (rc==SQLITE_OK && (!strcmp(e->card,"spawn") || (!strcmp(e->card,"report") && *e->agent_ref))) {
+      strcpy(e->delegate,e->agent_ref);
+      rc=copy_opt_column(q,16,e->delegate_key,sizeof e->delegate_key);
+      if (!strcmp(e->card,"spawn")) e->agent_ref[0]=0;
+      strcpy(e->actor,"agent");
+    }
+    if (rc==SQLITE_OK && sqlite3_column_type(q,15)==SQLITE_TEXT) {
+      rc=copy_column(q,15,e->agent_ref,sizeof e->agent_ref);
+      strcpy(e->actor,"agent");
+      strcpy(e->author,"Assignment");
+    }
     if (rc==SQLITE_OK && !*e->agent_ref) rc=copy_opt_column(q,10,e->agent_ref,sizeof e->agent_ref);
     if (rc==SQLITE_OK) rc=copy_opt_column(q,9,e->speaker,sizeof e->speaker);
     if (rc==SQLITE_OK) ++*count;

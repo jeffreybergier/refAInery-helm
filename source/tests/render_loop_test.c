@@ -1687,6 +1687,59 @@ int main(int argc, char **argv)
   CHECK(index < app->pane->count);
   activate_control(app, ELEM_ROWS + index);
   CHECK(!strcmp(app->pane->thread, "root"));
+  // @relation(RF-SWT-HELM-012, scope=range_start, role=Test)
+  CHECK(app->pane->lead_only);
+  CHECK(sqlite3_exec(app->store.db,"UPDATE sessions SET m_parent='root' WHERE key='child';"
+    "INSERT INTO floor_lines VALUES('root',9,0,'','',1,0,'child');"
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,agent_ref,context) VALUES"
+    "(2,'root','start',1,'Agent spawned','task','spawn',1,'agent-002','Review · reader'),"
+    "(2,'root','end',2,'Agent returned','answer','report',2,'agent-002','Review · reader · complete'),"
+    "(2,'child','goal',1,'Submitted goal','task','goal',1,'',''),"
+    "(2,'child','answer',2,'Goal report','answer','report',2,'','complete')",NULL,NULL,NULL)==SQLITE_OK);
+  Pane *parent=app->pane;
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  CHECK(parent->count==2 && !strcmp(badge_text(parent->win_entries+1,0),"001"));
+  CHECK(!strcmp(badge_text(parent->win_entries,0),"002"));
+  for (int row=0;row<2;row++) {
+    activate_control(app,ELEM_ROWS+row);
+    CHECK(app->leaf==DETAIL+1 && !strcmp(app->pane->thread,"child") && !pane_layer(app->pane));
+    prepare_rows(app);
+    CHECK(app->pane->count==2 && !strcmp(badge_text(app->pane->win_entries+1,0),"001"));
+    activate_control(app,ELEM_BACK);
+    CHECK(app->pane==parent && parent->lead_only);
+  }
+  RFSession grandchild={.key="grandchild",.m_request="request-069",.m_parent="child",.m_agent="agent-003"};
+  CHECK(rf_store_session(&app->store,&grandchild)==SQLITE_OK);
+  CHECK(sqlite3_exec(app->store.db,"INSERT INTO floor_lines VALUES('child',9,0,'','',1,0,'grandchild');"
+    "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,agent_ref,context) VALUES"
+    "(2,'child','nested',3,'Agent returned','answer','report',3,'agent-003','Review · reader · complete')",NULL,NULL,NULL)==SQLITE_OK);
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS+1);
+  Pane *middle=app->pane;
+  prepare_rows(app);
+  CHECK(middle->count==3 && rf_group_endpoint(&app->store,&middle->timeline,"child",1)==1);
+  activate_control(app,ELEM_ROWS+2);
+  CHECK(app->leaf==DETAIL+2 && !strcmp(app->pane->thread,"grandchild") && app->pane->delegation_landing==2);
+  CHECK(rf_store_entry(&app->store,RF_FLOOR,"grandchild","answer",1,"Goal report","done")==SQLITE_OK);
+  CHECK(rf_store_floor_card(&app->store,"grandchild","answer","report","complete",4,0)==SQLITE_OK);
+  refresh_visible_detail(app);
+  CHECK(!app->pane->delegation_landing);
+  activate_control(app,ELEM_BACK);
+  CHECK(app->pane==middle);
+  activate_control(app,ELEM_BACK);
+  CHECK(app->pane==parent);
+  CHECK(sqlite3_exec(app->store.db,"DELETE FROM floor_lines WHERE owner IN ('root','child');"
+    "DELETE FROM entries WHERE module=2 AND (thread='grandchild' OR (thread='child' AND id='nested'));"
+    "DELETE FROM sessions WHERE key='grandchild'",NULL,NULL,NULL)==SQLITE_OK);
+  refresh_visible_detail(app);
+  prepare_rows(app);
+  activate_control(app,ELEM_ROWS);
+  CHECK(app->pane==parent && !pane_layer(parent));
+  CHECK(sqlite3_exec(app->store.db,"DELETE FROM entries WHERE module=2 AND thread IN ('root','child') AND id IN ('start','end','goal','answer'); UPDATE sessions SET m_parent='' WHERE key='child'",NULL,NULL,NULL)==SQLITE_OK);
+  refresh_visible_detail(app);
+  // @relation(RF-SWT-HELM-012, scope=range_end)
   activate_control(app, ELEM_AGENTS);
   CHECK(app->pane->agent_count == 2);
   activate_control(app,ELEM_SEARCH);

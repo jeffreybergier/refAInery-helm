@@ -91,22 +91,6 @@ static int floor_action(App *app,int id)
     if (r->action==FLOOR_PIN) floor_change(app,r->value,p->access.hide_errors,p->access.usage);
     else if (r->action==FLOOR_PAGE) floor_open(app,FLOOR_RESPONSES,r->value);
     else if (r->action==FLOOR_OPEN_AGENT) floor_link(app,r->key);
-    else if (r->action==FLOOR_TASK) {
-      /* Re-resolve by source and entry, not the row number at open. */
-      for (int i=0;i<p->win_n;i++) {
-        const RFEntry *e=p->win_entries+i;
-        const char *slash=*e->origin ? strchr(e->id,'/') : NULL;
-        char owner[128];
-        snprintf(owner,sizeof owner,"%.64s:%.48s",slash ? e->origin : p->thread,slash ? slash+1 : e->id);
-        if (strcmp(owner,p->card_owner) || strcmp(e->card,"spawn")) continue;
-        floor_close(app);
-        p->reading_task=1;
-        activate_control(app,ELEM_ROWS+(int)(p->count-1-p->win_first-i));
-        p->reading_task=0;
-        return 1;
-      }
-      p->notice="Task no longer visible";
-    }
   }
   return 1;
 }

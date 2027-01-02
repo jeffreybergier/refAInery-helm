@@ -63,7 +63,8 @@ static void stop_agent_search(App *app)
   }
 }
 
-static void select_agent(App *app, int n, int lead_only)
+// @relation(RF-SW-HELM-036, scope=range_start, role=Implementation)
+static void select_agent_at(App *app, int n, int lead_only, int landing)
 {
   Pane *p = app->pane;
   stop_agent_search(app);
@@ -77,12 +78,17 @@ static void select_agent(App *app, int n, int lead_only)
     snprintf(unit.agent,sizeof unit.agent,"%s",child->agent);
     unit.has_request = 0; /* Root-only actions do not follow the selection. */
   }
-  int tier=p->tier;
+  int tier=p->tier,newest=p->newest;
   p->agents_open = 0;
   rf_session_clear(&p->smodel);
   if (strcmp(p->thread,unit.session_key)) {
-    if (!go(app,DETAIL)) return;
+    int next=landing ? depth_of(app,p)+1 : DETAIL;
+    if (next>LAST_DEPTH) { p->notice="Navigation limit reached"; return; }
+    if (!go(app,next)) return;
     p = app->pane;
+    p->screen=DETAIL;
+    p->newest=newest;
+    p->tier=tier;
     snprintf(p->thread,sizeof p->thread,"%s",unit.session_key);
     snprintf(p->title,sizeof p->title,"%s",unit.title);
     snprintf(p->participant,sizeof p->participant,"%s",unit.participant);
@@ -93,6 +99,8 @@ static void select_agent(App *app, int n, int lead_only)
     p->session_managed = unit.managed;
     p->lead_only=lead_only;
     open_detail(app);
+    p->delegation_landing=landing;
+    land_delegation(app);
 #ifdef RF_NOC_CLIENT
     if (app->noc && tier>=1 && tier<=4 && p->tier!=tier) {
       char value[]={(char)('0'+tier),0};
@@ -107,6 +115,30 @@ static void select_agent(App *app, int n, int lead_only)
   }
 }
 
+static void select_agent(App *app,int n,int lead_only)
+{
+  select_agent_at(app,n,lead_only,0);
+}
+
+static void follow_delegation(App *app,const RFEntry *e)
+{
+  Pane *p=app->pane;
+  if (*e->delegate_key && group_view(p)) {
+    load_agents(app);
+    for (int n=1;n<p->agent_count;n++) {
+      const RFUnitChild *c=p->smodel.children+p->agent_begin+n-1;
+      if (!strcmp(c->key,e->delegate_key) && !strcmp(c->agent,e->delegate) &&
+          rf_store_same_version(p->chat_version,rf_store_floor_version(&app->store))) {
+        select_agent_at(app,n,1,!strcmp(e->card,"spawn") ? 1 : 2);
+        return;
+      }
+    }
+    rf_session_clear(&p->smodel);
+  }
+  p->notice="Delegated transcript unavailable";
+}
+// @relation(RF-SW-HELM-036, scope=range_end)
+
 static int floor_badge_select(App *a,int row,int x,int y)
 {
   Pane *p=a->pane;
@@ -119,6 +151,7 @@ static int floor_badge_select(App *a,int row,int x,int y)
   SDL_Rect badge=floor_badge(bubble,floor_mine(e));
   SDL_Point point={x,y};
   if (!SDL_PointInRect(&point,&badge) && (!p->lv.name[i] || y<bubble.y || y>bubble.y+23 || x<bubble.x || x>=bubble.x+bubble.w)) return 0;
+  if (delegation_card(e)) { follow_delegation(a,e); return 1; }
   if (!*e->agent_ref || !strcmp(e->actor,"user")) return 0;
   p->tap.serial=0;
   load_agents(a);

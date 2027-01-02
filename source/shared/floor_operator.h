@@ -14,7 +14,7 @@ RFFloorAccess rf_floor_access(RFStore *,const char *selection);
 
 enum { FLOOR_INFO=1, FLOOR_LIVE, FLOOR_RUN, FLOOR_CONFIG, FLOOR_USAGE,
        FLOOR_COMBINED, FLOOR_RESPONSES, FLOOR_BRANCHES, FLOOR_DELEGATES };
-enum { FLOOR_OPEN_AGENT=1,FLOOR_PIN,FLOOR_PAGE,FLOOR_TASK };
+enum { FLOOR_OPEN_AGENT=1,FLOOR_PIN,FLOOR_PAGE };
 #define FLOOR_WINDOW 48
 typedef struct {
   char title[192],detail[512],key[RF_SMALL_SIZE];

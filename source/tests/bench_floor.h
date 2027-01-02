@@ -34,10 +34,9 @@ static int bench_chat(App *app)
       p->request_only || strcmp(p->thread,BENCH_ROOT) || strcmp(p->request_id,BENCH_GOAL) ||
       p->tier!=2) return 0;
 #ifdef RF_BENCH_EXTRAS
-  /* Extras also seeds a delegate response, now visible in All Agents. */
-  if (p->lead_only || p->count!=BENCH_MESSAGES+1 || p->win_first || p->win_n<2 ||
-      strcmp(p->win_entries[0].id,BENCH_CHILD "/bench-child-note") ||
-      strcmp(p->win_entries[1].id,BENCH_MESSAGE) || p->win_entries[1].doc_state!=RF_DOC_READY) return 0;
+  /* The seeded delegate response is absent until All Agents is selected. */
+  if (!p->lead_only || p->count!=BENCH_MESSAGES || p->win_first || !p->win_n ||
+      strcmp(p->win_entries[0].id,BENCH_MESSAGE) || p->win_entries[0].doc_state!=RF_DOC_READY) return 0;
 #else
   if (p->count!=BENCH_MESSAGES) return 0;
 #endif

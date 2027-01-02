@@ -1026,7 +1026,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       ok = strlen(actor)<12 && strlen(ref)<RF_SMALL_SIZE && strlen(part)<48 &&
            mail_sql(db,"UPDATE entries SET actor=%Q,agent_ref=%Q,source_part=%Q WHERE module=2 AND thread=%Q AND id=%Q "
              "AND (actor!=%Q OR agent_ref!=%Q OR source_part!=%Q)",actor,ref,part,thread,id,actor,ref,part) &&
-           floor_card_info(db,thread,id,item,document) &&
+           floor_card_info(db,thread,id,item) &&
            rf_store_floor_card(db, thread, id, kind, context, rf_iso_ms(str(item, "timestamp")),
                                cJSON_IsTrue(get(item, "failed"))) == SQLITE_OK;
     }

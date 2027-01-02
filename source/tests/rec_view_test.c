@@ -273,7 +273,10 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
   assert(a->leaf==LIST && list->count==1);
   activate_control(a,ELEM_ROWS);
   Pane *p=a->pane;
-  assert(a->leaf==DETAIL && p->can_queue && p->tier==4 && p->count==2);
+  assert(a->leaf==DETAIL && p->can_queue && p->tier==4 && p->count==1 && p->lead_only);
+  activate_control(a,ELEM_AGENTS);
+  activate_control(a,ELEM_ALL_AGENTS);
+  assert(!p->lead_only && p->count==2);
   a->entering=a->slide=0;
   assert(advance(a,0));
   activate_control(a,ELEM_ROWS+1);

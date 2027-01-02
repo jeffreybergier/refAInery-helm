@@ -95,6 +95,7 @@ typedef struct {
   char card[24], context[RF_TITLE_SIZE];
   char origin[RF_SMALL_SIZE], speaker[2*RF_SMALL_SIZE+4];
   char actor[12], agent_ref[RF_SMALL_SIZE], part[48];
+  char delegate[RF_SMALL_SIZE], delegate_key[RF_SMALL_SIZE];
   int failed;
   char author[RF_TITLE_SIZE];
   char text[RF_TEXT_SIZE];
@@ -277,6 +278,7 @@ typedef struct {
 } RFFloorTimeline;
 int rf_group_index(RFStore *,const char *thread,int tier,int all,int newest,RFFloorTimeline *);
 long rf_group_seek(const RFFloorTimeline *,int64_t stamp);
+long rf_group_endpoint(RFStore *,const RFFloorTimeline *,const char *thread,int report);
 long rf_group_part(RFStore *,const RFFloorTimeline *,const char *owner,int64_t line,const char *part);
 long rf_group_position(RFStore *,const RFFloorTimeline *,const char *thread,const char *id);
 int rf_group_window(RFStore *,const RFFloorTimeline *,const char *thread,

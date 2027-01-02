@@ -117,10 +117,50 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
     }
     await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
     assert.ok(!enabled(await d.state(),'More'));
-    await check(['All Agents','Oldest First','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
+    await check(['Engineer 001','Oldest First','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
     await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
     await check(['Cost','Errors','Timeline','Overview','Usage','Tools','Agents']);
   },{floor:floorSample()});
+});
+
+test('delegation and return push the same child at opposite ends', {timeout:90000}, async()=>{
+  const sample=floorSample();
+  const {rows,requests}=sample('floor.sessionSnapshot').result;
+  const root=rows.find(r=>r.session.managed?.requestId==='request-demo-0' && r.session.managed.isRoot).session;
+  const child={...root,key:'c'.repeat(64),title:'Review',promptPreview:'Inspect the draft',answerPreview:'Draft verified',
+    managed:{...root.managed,agentId:'agent-062',kind:'reader',parentKey:root.key,isRoot:false,depth:1,status:'complete'}};
+  const floor=(method,input)=>{
+    if (method==='floor.sessionSnapshot') return {result:{requests,rows:[root,child].map(session=>({session,revision:session.key}))}};
+    if (method!=='floor.sessionOperation' || input.op!=='detail') return sample(method,input);
+    const s=input.key===root.key ? root : child;
+    const result=sampleCards(s,new URLSearchParams(input.query));
+    if (s===root) result.delegations=[{id:child.managed.agentId,transcript:{key:child.key}}];
+    if (result.entries.length) {
+      const first=result.entries.at(-1),last=result.entries[0];
+      if (s===root) result.entries=[
+        {...last,kind:'report',returnedBy:'agent-062',title:'Agent returned',context:'Review · reader · complete'},
+        {...first,kind:'spawn',delegationId:'agent-062',title:'Agent spawned',context:'Review · reader'}];
+      else result.entries=[{...last,kind:'report',title:'Goal report'},
+        ...Array.from({length:24},(_,i)=>({...last,kind:'answer',line:30-i,timestamp:first.timestamp,body:first.body})),first];
+    }
+    return {result};
+  };
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    for (const order of ['Oldest First','Newest First']) {
+      if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
+      for (const [heading,endpoint] of [['Delegated to 062','agent-001 · Assignment'],['Returned from 062','agent-062 · Report']]) {
+        const parent=await d.label(heading);
+        assert.equal(parent.leaf,2);
+        assert.ok(!match(parent,'Draft verified') && !match(parent,'Inspect the draft'));
+        await d.click(heading);
+        const pushed=await d.label(endpoint);
+        assert.equal(pushed.leaf,3);
+        assert.ok(enabled(pushed,'Reader 062') && enabled(pushed,order) && !enabled(pushed,'Done'));
+        await d.click('< Back'); await d.label('Engineer 001');
+      }
+    }
+  },{floor});
 });
 
 test('89 agents: inspect the whole job and return to a ranked delegate without sending', {timeout:150000}, async()=>{
@@ -154,11 +194,11 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
   };
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
-    const header=await d.label('All Agents');
-    assert.ok(enabled(header,'All Agents') && enabled(header,'Oldest First') && !enabled(header,'Agents'));
+    const header=await d.label('Engineer 001');
+    assert.ok(enabled(header,'Engineer 001') && enabled(header,'Oldest First') && !enabled(header,'Agents'));
     await d.click('Hide Controls');
     const folded=await d.label('Stats');
-    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'Oldest First') && !enabled(folded,'All Agents'));
+    assert.ok(enabled(folded,'Show Controls') && !enabled(folded,'Oldest First') && !enabled(folded,'Engineer 001'));
     await d.click('Show Controls'); await d.click('4 Thinking');
     await d.wait(s=>enabled(s,'4 Thinking') && f.events.some(e=>e.key===root.key && e.tier==='4'),'thinking loaded');
     await d.click('Stats'); await d.click('Tools'); await d.click('Most Errors');
@@ -225,6 +265,7 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
     assert.ok(!match(actions,'Write a Reply','controls') && enabled(actions,'Wrap Up') && enabled(actions,'Cancel Goal'));
     await d.click('Steer Agent'); await d.label('Steer Instruction');
     await d.click('Oldest First'); await d.click('Exit Steering');
+    await d.wait(s=>enabled(s,'Oldest First') && !match(s,'Exit Steering') && !match(s,'Steer Instruction'),'steering closed');
     await d.click('Oldest First'); await d.click('Details & Filters');
     await d.click('Live'); await d.label('Run Permissions');
     await d.click('View'); await d.click('Branches'); await d.click('Line 23');
@@ -232,7 +273,7 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
     const history=await d.label('Details & Filters');
     for (const label of ['Steer Agent','Wrap Up','Cancel Goal','Write a Reply']) assert.ok(!enabled(history,label),label);
     await d.click('Details & Filters'); await d.click('Branches'); await d.click('Latest Branch');
-    await d.label('2 Chat'); await d.click('All Agents'); await d.click('Selected Agent Progress');
+    await d.label('2 Chat'); await d.click('Engineer 001'); await d.click('Selected Agent Progress');
     await d.label('Objective'); await d.resize(1100,640); await d.label('Agent Progress');
     await d.click('Done'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
   },{floor});

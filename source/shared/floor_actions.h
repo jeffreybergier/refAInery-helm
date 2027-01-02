@@ -68,10 +68,8 @@ static void goal_status_action(App *app,int id)
     if (!sessions_mode(app) || row>=p->smodel.count) return;
     const RFUnit *u=&p->smodel.units[row];
     if (!goal_actionable(u)) return;
-    char *cursor=p->goal_action.cursor;
-    if (rf_store_cursor_get(&app->store,RF_FLOOR,cursor)!=SQLITE_OK || !*cursor || strlen(cursor)>52 ||
-        cursor[strspn(cursor,"abcdef0123456789-:")] ||
-        strcmp(cursor,p->list_cursor)) {
+    const char *cursor=p->list_cursor;
+    if (!*cursor || strlen(cursor)>52 || cursor[strspn(cursor,"abcdef0123456789-:")]) {
       p->notice="Session list changed — try again";
       return;
     }
@@ -79,6 +77,7 @@ static void goal_status_action(App *app,int id)
     RFFloorAccess live=rf_floor_access(&app->store,target);
     p->can_cancel=live.cancel && !strcmp(live.request,u->request_id);
     p->can_wrap=live.wrap && !strcmp(live.request,u->request_id);
+    strcpy(p->goal_action.cursor,cursor);
     strcpy(p->goal_action.read_key,u->read_key);
     p->goal_action.mark_unread=!u->unread;
     if (!p->can_cancel && !p->can_wrap && !*p->goal_action.read_key) return;
@@ -113,7 +112,7 @@ static int floor_action(App *app,int id)
     p->confirm_read_all=0;
 #ifdef RF_NOC_CLIENT
     if (id==ELEM_F_CONFIRM && sessions_mode(app))
-      p->notice=rf_noc_worker_action(app->noc,"read","/api/pi-sessions/read",NULL) ? "Marking all sessions read…" : "Busy — try again";
+      p->notice=rf_noc_worker_action(app->noc,"read","/api/pi-sessions/read",NULL) ? "Marking all sessions read…" : "Read queue full — try again";
 #endif
     app->dirty=1;
     return 1;

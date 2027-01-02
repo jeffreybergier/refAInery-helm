@@ -1699,7 +1699,9 @@ static void tool_action(App *app, int tool)
   int goal=*p->goal_action.selection!=0;
   const char *target=goal ? p->goal_action.selection : p->thread;
   RFFloorAccess current=rf_floor_access(&app->store,target);
-  if (goal) {
+  /* Receipts carry the observed cursor to NOC for per-goal validation.
+   * Execution commands still require an unchanged list here. */
+  if (goal && tool!=0) {
     char cursor[RF_CURSOR_SIZE];
     if (rf_store_cursor_get(&app->store,RF_FLOOR,cursor)!=SQLITE_OK || strcmp(cursor,p->goal_action.cursor)) {
       p->notice="Session list changed — reopen the actions";
@@ -1712,7 +1714,7 @@ static void tool_action(App *app, int tool)
   }
   char path[512];
   if (!app->networked) return;
-  if (rf_noc_worker_busy(app->noc)) {
+  if (tool!=0 && rf_noc_worker_busy(app->noc)) {
     app->pane->notice = "Action in flight";
     return;
   }
@@ -1764,7 +1766,7 @@ static void tool_action(App *app, int tool)
     default: return;
   }
   if (!rf_noc_worker_action(app->noc, kind, path, json))
-    app->pane->notice = "Could not queue action";
+    app->pane->notice = tool==0 ? "Read queue full — try again" : "Could not queue action";
   app->dirty = 1;
 }
 #else
@@ -2237,8 +2239,19 @@ static void sessions_rebuild(App *app)
   /* Capture before the catalog scan: a concurrent feed commit may make the
    * list stale, but can never give an older row a newer read authority. */
   if (!same && rf_store_cursor_get(&app->store,RF_FLOOR,p->list_cursor)!=SQLITE_OK) p->list_cursor[0]=0;
+  /* An unrelated receipt can arrive between pointer down and up. Preserve
+   * the tap only if this slot still names the same receipt and direction. */
+  size_t pressed=p->pressed>=ELEM_STATUS_BASE ? (size_t)(p->pressed-ELEM_STATUS_BASE) : SIZE_MAX;
+  char receipt[65]="";
+  int unread=0;
+  if (!same && pressed<p->smodel.count) {
+    strcpy(receipt,p->smodel.units[pressed].read_key);
+    unread=p->smodel.units[pressed].unread;
+  }
   int rc=same ? SQLITE_OK : rf_session_refresh(&app->store,&p->q,&p->smodel);
-  if (!same && p->pressed>=ELEM_STATUS_BASE) p->pressed=ELEM_NONE;
+  if (!same && pressed!=SIZE_MAX && (rc!=SQLITE_OK || !*receipt || pressed>=p->smodel.count ||
+      strcmp(receipt,p->smodel.units[pressed].read_key) || unread!=p->smodel.units[pressed].unread))
+    p->pressed=ELEM_NONE;
   if (!same && rc==SQLITE_OK) for (size_t i=0;i<p->smodel.count;++i) {
     RFUnit *u=&p->smodel.units[i];
     /* Only check cancellation here when it would be the sole action. */
@@ -2255,7 +2268,9 @@ static void sessions_rebuild(App *app)
   p->built_query.search=p->built_search;
   strcpy(p->built_search,p->search);
   p->count = rc == SQLITE_OK ? (long)p->smodel.count : 0;
-  p->notice = rc == SQLITE_OK ? NULL : "Could not load sessions";
+  /* A receipt outcome can arrive in the same frame as its sync update. */
+  if (rc!=SQLITE_OK) p->notice="Could not load sessions";
+  else if (p->notice!=app->outcome_buf) p->notice=NULL;
   app->pane->win_first = -1;
   app->pane->win_n = 0;
 }

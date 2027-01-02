@@ -48,6 +48,11 @@ struct RFNocWorker {
   SDL_atomic_t mail_revision, mail_refresh;
   char a_kind[16], a_path[RF_ID_SIZE], a_body[2048], outcome[96];
   int a_pending, a_running;
+  /* Only bodyless FLOOR receipts can wait behind the action slot. Keep
+   * their original key and cursor; never replay against a newer selection. */
+  char receipts[32][192];
+  size_t receipt_head, receipt_count;
+  int receipt_failed;
   RFNocReport report, staging; /* staging is worker-only, off the small WASM stack */
   /* Allow a visible chat window alongside outstanding network requests. */
   SDL_Thread *photo_thread;
@@ -689,12 +694,21 @@ static int work(void *opaque)
                          ? names[outcome] : "ACTION FAILED");
       } else {
         int outcome = rf_noc_action(&noc, kind, path, body[0] ? body : NULL);
-        if (outcome==RF_ACTION_ACCEPTED) SDL_AtomicSet(&w->refresh,1);
+        if (!strcmp(kind,"read")) w->receipt_failed |= outcome!=RF_ACTION_ACCEPTED;
+        else if (outcome==RF_ACTION_ACCEPTED) SDL_AtomicSet(&w->refresh,1);
         (void)snprintf(result, sizeof result, "%s",
                        (unsigned)outcome < sizeof names / sizeof names[0]
                          ? names[outcome] : "ACTION FAILED");
       }
       SDL_LockMutex(w->lock);
+      /* Ordinary polling continues during a burst. Force a full refresh once
+       * at the end, even if a stale receipt somewhere in the batch failed. */
+      if (!strcmp(kind,"read")) {
+        if (!w->receipt_count) SDL_AtomicSet(&w->refresh,1);
+        strcpy(result,w->receipt_count ? "Updating read state…" :
+          w->receipt_failed ? "Some read changes not confirmed — check after refresh" : "Read state updated");
+        if (!w->receipt_count) w->receipt_failed=0;
+      }
       (void)snprintf(w->outcome, sizeof w->outcome, "%s", result);
       rf_statistics_clear(&w->report.stats);
       w->report = *report;
@@ -838,6 +852,18 @@ static int enqueue(RFNocWorker *w, const char *kind, const char *path,
     (void)snprintf(w->a_body, sizeof w->a_body, "%s", json ? json : "");
     w->a_pending = 1;
     ok = 1;
+  } else if (!strcmp(kind,"read") && !json && strlen(path)<sizeof w->receipts[0]) {
+    size_t capacity=SDL_arraysize(w->receipts);
+    size_t tail=(w->receipt_head+w->receipt_count)%capacity;
+    /* Coalesce adjacent duplicate taps, not requests across a bulk read. */
+    const char *last=w->receipt_count ? w->receipts[(tail+capacity-1)%capacity] :
+      !strcmp(w->a_kind,"read") && !w->outcome[0] && strcmp(path,"/api/pi-sessions/read") ? w->a_path : NULL;
+    if (last && !strcmp(last,path)) ok=1;
+    else if (w->receipt_count<capacity) {
+      strcpy(w->receipts[tail],path);
+      ++w->receipt_count;
+      ok=1;
+    }
   }
   SDL_UnlockMutex(w->lock);
   return ok;
@@ -889,6 +915,16 @@ int rf_noc_worker_outcome(RFNocWorker *w, char *out, size_t size, RFNocReport *r
     w->report.stats=(RFStatistics){0};
     w->mail_job=NULL;
     w->outcome[0] = '\0';
+    /* Promote under the same lock so nothing can overtake a receipt or
+     * overwrite an unconsumed report (including mail and statistics). */
+    if (w->receipt_count) {
+      strcpy(w->a_kind,"read");
+      strcpy(w->a_path,w->receipts[w->receipt_head]);
+      w->a_body[0]=0;
+      w->receipt_head=(w->receipt_head+1)%SDL_arraysize(w->receipts);
+      --w->receipt_count;
+      w->a_pending=1;
+    }
     has = 1;
   }
   SDL_UnlockMutex(w->lock);

@@ -1758,6 +1758,15 @@ int main(int argc, char **argv)
   int index = 0;
   while (index < app->pane->count && !app->pane->smodel.units[index].has_session) ++index;
   CHECK(index < app->pane->count);
+  /* A different goal syncing mid-tap must not swallow this status press. */
+  app->pane->pressed=ELEM_STATUS_BASE+index;
+  app->pane->session_version=(RFStoreVersion){0};
+  sessions_rebuild(app);
+  CHECK(app->pane->pressed==ELEM_STATUS_BASE+index);
+  app->pane->smodel.units[index].unread=1;
+  app->pane->session_version=(RFStoreVersion){0};
+  sessions_rebuild(app);
+  CHECK(app->pane->pressed==ELEM_NONE);
   activate_control(app,ELEM_STATUS_BASE+index);
   goal_sheet=pane_actions(app,goal_expiry);
   CHECK(box_for(app,ELEM_TOOL0,&frame) && !strcmp(goal_sheet.items[0].title,"Mark as Unread"));

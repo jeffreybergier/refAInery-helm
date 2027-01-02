@@ -75,6 +75,41 @@ test('In Progress counts active or unread goals once and drops acknowledged resu
   },{floor});
 });
 
+test('slow FLOOR receipts serialize two independent goals and a confirmed Mark All Read', {timeout:60000},async()=>{
+  const sample=floorSample(), calls=[], modified=Date.now()-1000;
+  const rows=['completed','blocked'].map((status,i)=>({revision:'initial',goalRevision:String(i+1).repeat(64),session:{
+    key:(i?'b':'a').repeat(64),title:`Receipt ${i}`,modified,unread:false,job:{status},
+    managed:{requestId:`request-${i}`,runId:`run-${i}`,kind:'planner',isRoot:true,agentId:'agent-001',status}}}));
+  const first=Promise.withResolvers(), bulk=Promise.withResolvers();
+  const floor=async(method,input)=>{
+    if (method==='floor.sessionSnapshot') return {result:structuredClone({rows,requests:[]})};
+    if (method!=='floor.sessionOperation' || !['unread-goal','read'].includes(input.op)) return sample(method,input);
+    calls.push(input);
+    if (calls.length===1) await first.promise;
+    if (input.op==='read') await bulk.promise;
+    for (const row of rows) if (!input.key || row.session.key===input.key) {
+      row.session.unread=!!input.key; row.revision+='x'; row.goalRevision='d'.repeat(64);
+    }
+    return {result:{marked:input.key?1:2}};
+  };
+  await withBrowser(async({driver:d})=>{
+    try {
+      await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions');
+      await d.click('Completed'); await d.click('Mark as Unread');
+      await d.wait(()=>calls.length===1,'first receipt in flight');
+      await d.click('Blocked'); await d.click('Mark as Unread');
+      await d.click('Mark All Read'); await d.click('Mark All Read');
+      assert.equal(calls.length,1);
+      first.resolve();
+      await d.wait(()=>calls.length===3,'both goals followed by bulk read',20000);
+      assert.deepEqual(calls.map(c=>[c.op,c.key]),[['unread-goal',rows[0].session.key],['unread-goal',rows[1].session.key],['read',undefined]]);
+      assert.ok(rows.every(r=>r.session.unread));
+      bulk.resolve();
+      await d.wait(()=>rows.every(r=>!r.session.unread),'bulk receipt applied');
+    } finally { first.resolve(); bulk.resolve(); }
+  },{floor});
+});
+
 test('managed status buttons separate goal actions from navigation and acknowledge only the selected group', {timeout:60000},async()=>{
   const sample=floorSample(), {rows,requests}=sample('floor.sessionSnapshot').result;
   const group=rows.filter(r=>r.session.managed?.requestId==='request-demo-1');

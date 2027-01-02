@@ -11,7 +11,8 @@ int rf_noc_worker_config(RFNocWorker **out, const char *prefs, char *db, size_t 
 /* Immutable; the sibling media lane must drain before this worker closes. */
 const RFNocProfile *rf_noc_worker_profile(const RFNocWorker *);
 int rf_noc_worker_start(RFNocWorker *worker);
-/* Enqueue one action; "statistics" takes the session key as path. */
+/* One action in flight; bodyless FLOOR "read" receipts can wait in a bounded
+ * FIFO. Other actions still reject while busy. "statistics" takes a session key. */
 int rf_noc_worker_action(RFNocWorker *worker, const char *kind, const char *path,
                          const char *json);
 unsigned rf_noc_mail_revision(RFNocWorker *w);

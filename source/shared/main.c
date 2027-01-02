@@ -242,6 +242,11 @@ typedef struct {
   RFSessionQuery q;
   RFSessionModel smodel;
   RFStoreVersion session_version;
+  char list_cursor[RF_CURSOR_SIZE];
+  struct {
+    char selection[RF_ID_SIZE], cursor[RF_CURSOR_SIZE], status[RF_SMALL_SIZE];
+    char read_key[65];
+  } goal_action;
   RFSessionQuery built_query;
   char built_search[RF_SMALL_SIZE];
   char group[RF_OPERATION_SIZE], participant[RF_SMALL_SIZE];
@@ -1232,7 +1237,8 @@ typedef enum {
   ELEM_F_TAB=1820,ELEM_F_ROW=1840,ELEM_FLAGS=1920,
   ELEM_ATTACH=1990,ELEM_REMOVE_IMAGE,ELEM_REVIEW_IMAGE,ELEM_LIBRARY,ELEM_FILE,ELEM_IMAGE_CANCEL,ELEM_IMAGE_CONFIRM,
   ELEM_FILE_PREV=2031, ELEM_FILE_NEXT,
-  ELEM_ROWS = 2048 /* Variable-length row range must follow all fixed IDs. */
+  ELEM_ROWS = 2048, /* Variable-length row range follows fixed IDs. */
+  ELEM_STATUS_BASE = 1<<28 /* Distinct from row taps, even during scrolling. */
 } Elem;
 
 static int room_element(int room)
@@ -1615,7 +1621,7 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
     const Pane *child=rc->outgoing ? NULL : cell_destination(app,list);
     SDL_Rect box={dx,y,width,height};
     if (rows.kind==RF_ROWS_SESSIONS)
-      session_cell(app,box,&rows.units[idx],child,row_state(ctx,row));
+      session_cell(app,box,&rows.units[idx],child,row_state(ctx,row),row);
     else conversation_cell(app,box,&rows.threads[idx],list,child,row_state(ctx,row));
     return;
   }
@@ -1689,7 +1695,16 @@ static void draft_load(App *app);
 static void tool_action(App *app, int tool)
 {
   Pane *p=app->pane;
-  RFFloorAccess current=rf_floor_access(&app->store,p->thread);
+  int goal=*p->goal_action.selection!=0;
+  const char *target=goal ? p->goal_action.selection : p->thread;
+  RFFloorAccess current=rf_floor_access(&app->store,target);
+  if (goal) {
+    char cursor[RF_CURSOR_SIZE];
+    if (rf_store_cursor_get(&app->store,RF_FLOOR,cursor)!=SQLITE_OK || strcmp(cursor,p->goal_action.cursor)) {
+      p->notice="Session list changed — reopen the actions";
+      return;
+    }
+  }
   if ((tool==1 || tool==2) && (strcmp(current.request,p->request_id) || !(tool==1 ? current.wrap : current.cancel))) {
     p->notice="Request changed — action not sent";
     return;
@@ -1714,6 +1729,12 @@ static void tool_action(App *app, int tool)
       break;
     // @relation(RF-SW-HELM-025, scope=range_end)
     case 0:
+      if (goal) {
+        if (strlen(p->goal_action.read_key)!=64 || !*p->goal_action.cursor) return;
+        snprintf(path,sizeof path,"/api/pi-sessions/%s/read?goal=%.52s",p->goal_action.read_key,p->goal_action.cursor);
+        kind="read";
+        break;
+      }
       if (!*p->read_token || current.tip || !rf_store_same_version(p->chat_version,rf_store_floor_version(&app->store))) {
         p->notice="Refresh the latest transcript before marking seen";
         return;
@@ -2022,6 +2043,11 @@ static int hit(App *app, int x, int y)
         if (y<top || y>=top+h) return ELEM_NONE;
       }
     }
+    if (i>=0 && sessions_mode(app) && (size_t)i<p->smodel.count && goal_actionable(&p->smodel.units[i])) {
+      int h=row_height(app),top=list_top(app)+i*h-(int)visible->pos;
+      SDL_Rect status=cell_status_box((SDL_Rect){0,top,app->width,h});
+      if (SDL_PointInRect((&(SDL_Point){x,y}),&status)) return ELEM_STATUS_BASE+i;
+    }
     if (i >= 0) return ELEM_ROWS + i;
   }
   return ELEM_NONE;
@@ -2034,7 +2060,8 @@ static int box_for(App *app, int id, SDL_Rect *out)
   if (pass.result) { *out = pass.frame; return 1; }
   if (modal) return 0;
   if (id >= ELEM_ROWS && app->pane->screen == LIST && app->pane->count > 0) {
-    int i = id - ELEM_ROWS;
+    int status=id>=ELEM_STATUS_BASE;
+    int i = id - (status ? ELEM_STATUS_BASE : ELEM_ROWS);
     if (i >= 0 && (long)i < app->pane->count) {
       if (bunk_agenda(&app->pane->bunk)) {
         const RFListView *lv=&app->pane->lv;
@@ -2045,6 +2072,11 @@ static int box_for(App *app, int id, SDL_Rect *out)
       }
       int s = rf_scroll_clamp((int)list_display_pos(app), list_height(app),
                               row_height(app), total_rows(app));
+      if (status) {
+        int h=row_height(app);
+        *out=cell_status_box((SDL_Rect){0,list_top(app)+i*h-s,app->width,h});
+        return 1;
+      }
       *out = (SDL_Rect){ 16, list_top(app) + i * row_height(app) - s + 4,
                          app->width - 32, row_height(app) - 9 };
       return 1;
@@ -2200,7 +2232,23 @@ static void sessions_rebuild(App *app)
   int same=rf_store_same_version(p->session_version,version) &&
     p->built_query.scope==p->q.scope && p->built_query.sort==p->q.sort &&
     p->built_query.unread==p->q.unread && !strcmp(p->built_search,p->search);
+  /* Capture before the catalog scan: a concurrent feed commit may make the
+   * list stale, but can never give an older row a newer read authority. */
+  if (!same && rf_store_cursor_get(&app->store,RF_FLOOR,p->list_cursor)!=SQLITE_OK) p->list_cursor[0]=0;
   int rc=same ? SQLITE_OK : rf_session_refresh(&app->store,&p->q,&p->smodel);
+  if (!same && p->pressed>=ELEM_STATUS_BASE) p->pressed=ELEM_NONE;
+  if (!same && rc==SQLITE_OK) for (size_t i=0;i<p->smodel.count;++i) {
+    RFUnit *u=&p->smodel.units[i];
+    /* Queue-only requests need no per-row lookup. A read, active root also
+     * needs the current run, cancellation and historical-tip checks. */
+    if (u->can_cancel && u->has_session && !*u->read_key)
+      u->can_cancel=rf_floor_access(&app->store,u->session_key).cancel;
+  }
+  if (*p->goal_action.selection) {
+    RFFloorAccess live=rf_floor_access(&app->store,p->goal_action.selection);
+    p->can_wrap=live.wrap && !strcmp(live.request,p->request_id);
+    p->can_cancel=live.cancel && !strcmp(live.request,p->request_id);
+  }
   p->session_version=rc==SQLITE_OK ? version : (RFStoreVersion){0};
   p->built_query=p->q;
   p->built_query.search=p->built_search;
@@ -2971,6 +3019,10 @@ static void activate_control(App *app, int id)
 #endif
     p->failed_operation[0]=0;
     app->dirty=1;
+    return;
+  }
+  if (floor_list(app->pane) && (id>=ELEM_STATUS_BASE || *app->pane->goal_action.selection)) {
+    goal_status_action(app,id);
     return;
   }
   if (app->pane->cancel_armed) {

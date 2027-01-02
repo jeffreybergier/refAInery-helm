@@ -1687,8 +1687,23 @@ int main(int argc, char **argv)
   RFSession child = { .key = "child", .m_request = "request-069", .modified = 2, .m_agent = "agent-002" };
   CHECK(rf_store_session(&app->store, &root) == SQLITE_OK);
   CHECK(rf_store_session(&app->store, &child) == SQLITE_OK);
+  CHECK(rf_store_cursor_set(&app->store,RF_FLOOR,"11111111-1111-1111-1111-111111111111:1")==SQLITE_OK);
   sessions_rebuild(app);
   CHECK(app->pane->count == 70);
+  CHECK(box_for(app,ELEM_STATUS_BASE,&frame) && frame.h==44);
+  CHECK(hit(app,frame.x+10,frame.y+24)==ELEM_STATUS_BASE);
+  CHECK(hit(app,30,frame.y+24)==ELEM_ROWS);
+  activate_control(app,ELEM_STATUS_BASE);
+  CHECK(pane_layer(app->pane)==PRESENT_ACTIONS && box_for(app,ELEM_TOOL0+2,&frame));
+  CHECK(!box_for(app,ELEM_TOOL0,&frame));
+  activate_control(app,ELEM_TOOL0+2);
+  CHECK(pane_layer(app->pane)==PRESENT_CANCEL);
+  CHECK(rf_store_cursor_set(&app->store,RF_FLOOR,"11111111-1111-1111-1111-111111111111:2")==SQLITE_OK);
+  activate_control(app,ELEM_CANCEL_GOAL);
+  CHECK(!pane_layer(app->pane) && !*app->pane->goal_action.selection && app->pane->count==70);
+#ifdef RF_NOC_CLIENT
+  CHECK(app->pane->notice && strstr(app->pane->notice,"changed"));
+#endif
   activate_control(app,ELEM_VIEW);
   CHECK(pane_layer(app->pane)==PRESENT_MENU && !box_for(app,ELEM_F_READ,&frame));
   int full_height=app->height;

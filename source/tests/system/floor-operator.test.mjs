@@ -75,6 +75,54 @@ test('In Progress counts active or unread goals once and drops acknowledged resu
   },{floor});
 });
 
+test('managed status buttons separate goal actions from navigation and acknowledge only the selected group', {timeout:60000},async()=>{
+  const sample=floorSample(), {rows,requests}=sample('floor.sessionSnapshot').result;
+  const group=rows.filter(r=>r.session.managed?.requestId==='request-demo-1');
+  const root=group.find(r=>r.session.managed.isRoot), reads=[], commands=[];
+  for (const r of group) r.goalRevision='a'.repeat(64);
+  const floor=(method,input)=>{
+    if (method==='floor.steer' || method==='floor.cancel') {
+      commands.push({method,...input});
+      return {result:{accepted:true}};
+    }
+    if (method==='floor.sessionOperation' && input.op==='read-goal') {
+      reads.push(input);
+      for (const r of group) { r.session.unread=false; r.revision+='-read'; r.goalRevision='b'.repeat(64); }
+      return {result:{marked:1}};
+    }
+    if (method==='floor.sessionSnapshot') return {result:structuredClone({rows,requests})};
+    return sample(method,input);
+  };
+  await withBrowser(async({driver:d})=>{
+    await d.resize(375,640); await d.click('FLOOR'); await d.click('In Progress');
+    await d.label('Blocked'); await d.click('Blocked');
+    const actions=await d.label('Mark as Read');
+    assert.ok(!match(actions,'Wrap Up','controls') && !match(actions,'Cancel Goal','controls'));
+    await d.click('Mark as Read');
+    await d.wait(s=>reads.length===1 && !match(s,'Blocked') && match(s,'Running'),'only the acknowledged goal leaves In Progress');
+    assert.deepEqual(reads,[{op:'read-goal',key:root.session.key,query:`at=${'a'.repeat(64)}`}]);
+    await d.click('Queued');
+    const queued=await d.label('Cancel Goal');
+    assert.ok(!match(queued,'Mark as Read','controls') && !match(queued,'Wrap Up','controls'));
+    await d.click('Dismiss'); await d.click('Running');
+    await d.label('Wrap Up'); await d.label('Mark as Read'); await d.click('Cancel Goal');
+    await d.label('Keep Running'); await d.click('Keep Running');
+    assert.equal(commands.length,0);
+    await d.click('Running'); await d.click('Wrap Up');
+    await d.wait(()=>commands.length===1,'one wrap up');
+    assert.equal(commands[0].kind,'wrap-up'); assert.equal(commands[0].requestId,'request-demo-0');
+    await d.click('Queued'); await d.click('Cancel Goal'); await d.label('Keep Running');
+    assert.equal(commands.length,1);
+    await d.click('Cancel Goal'); await d.wait(()=>commands.length===2,'confirmed cancellation');
+    assert.equal(commands[1].method,'floor.cancel'); assert.equal(commands[1].requestId,'request-waiting');
+    assert.notEqual(commands[1].operationId,commands[0].operationId);
+    await d.press('Escape'); await d.click('Managed Sessions');
+    const managed=await d.label('Blocked');
+    assert.ok(!match(managed,'Blocked','controls'),'read inactive status is plain text');
+    await d.click(/^Choose a retention/); await d.label('Oldest First');
+  },{floor});
+});
+
 test('FLOOR places activity and status beneath full-width session titles on a phone', async()=>{
   const modified=Date.UTC(2024,0,15,13,47);
   const sample=floorSample();

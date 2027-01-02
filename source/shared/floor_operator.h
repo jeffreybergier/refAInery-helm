@@ -1,6 +1,13 @@
 #ifndef RF_FLOOR_OPERATOR_H
 #define RF_FLOOR_OPERATOR_H
 #include "store.h"
+#include <string.h>
+
+/* List eligibility and dispatch share the server's cancellable request states. */
+static inline int rf_floor_cancel_status(const char *status)
+{
+  return status && (!strcmp(status,"running") || !strcmp(status,"queued") || !strcmp(status,"starting"));
+}
 
 typedef struct {
   int tip,hide_errors,usage,steer,wrap,cancel,reply,prompt;

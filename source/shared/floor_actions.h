@@ -59,6 +59,52 @@ static void floor_link(App *app,const char *key)
   rf_session_clear(&p->smodel);
   p->notice="Agent transcript not synced";
 }
+static void goal_status_action(App *app,int id)
+{
+  Pane *p=app->pane;
+  app->dirty=1;
+  if (!*p->goal_action.selection) {
+    size_t row=(size_t)(id-ELEM_STATUS_BASE);
+    if (!sessions_mode(app) || row>=p->smodel.count) return;
+    const RFUnit *u=&p->smodel.units[row];
+    if (!goal_actionable(u)) return;
+    char *cursor=p->goal_action.cursor;
+    if (rf_store_cursor_get(&app->store,RF_FLOOR,cursor)!=SQLITE_OK || !*cursor || strlen(cursor)>52 ||
+        cursor[strspn(cursor,"abcdef0123456789-:")] ||
+        strcmp(cursor,p->list_cursor)) {
+      p->notice="Session list changed — try again";
+      return;
+    }
+    const char *target=u->has_session ? u->session_key : u->request_id;
+    RFFloorAccess live=rf_floor_access(&app->store,target);
+    p->can_cancel=live.cancel && !strcmp(live.request,u->request_id);
+    p->can_wrap=live.wrap && !strcmp(live.request,u->request_id);
+    strcpy(p->goal_action.read_key,u->read_key);
+    if (!p->can_cancel && !p->can_wrap && !*p->goal_action.read_key) return;
+    strcpy(p->goal_action.selection,target);
+    strcpy(p->request_id,u->request_id);
+    session_status(p->goal_action.status,u);
+    p->more_open=1;
+    p->notice=NULL;
+    suspend_editor(app);
+#ifdef RF_NOC_CLIENT
+    if (p->can_cancel) rf_noc_worker_select(app->noc,RF_FLOOR,p->request_id);
+#endif
+    return;
+  }
+  if (p->cancel_armed) {
+    if (id==ELEM_CANCEL_GOAL && p->can_cancel) tool_action(app,2);
+  } else if (id==ELEM_TOOL0+2 && p->can_cancel) {
+    strcpy(p->cancel_target,p->request_id);
+    p->cancel_armed=1;
+    p->more_open=0;
+    return;
+  } else if (id==ELEM_TOOL0 || id==ELEM_TOOL0+1) tool_action(app,id-ELEM_TOOL0);
+  p->cancel_armed=p->more_open=p->can_wrap=p->can_cancel=0;
+  p->cancel_target[0]=p->request_id[0]=p->goal_action.selection[0]=0;
+  select_screen(app);
+}
+
 static int floor_action(App *app,int id)
 {
   Pane *p=app->pane;

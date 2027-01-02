@@ -7,6 +7,14 @@ static void paint_button(RFUIContext *ui,RFControl c,SDL_Rect box,RFState state)
 {
   const RFTheme *t=ui->theme;
   int x=box.x+box.w/2,y=box.y+box.h/2;
+  if (c.style==RF_STATUS) {
+    SDL_Color tint=c.tint.a ? c.tint : t->brass;
+    SDL_Rect face={box.x+6,box.y+box.h-30,box.w-12,24};
+    double blend=state==RF_STATE_PRESSED ? .35 : state==RF_STATE_HOVER ? .23 : .14;
+    rf_round_fill(ui,face,rf_mix(t->soot,tint,blend),7,0);
+    rf_center_label(ui,face,c.title,12,tint);
+    return;
+  }
   int plain=c.style==RF_PLAIN || c.style==RF_PLAIN_ICON;
   int tab=c.style==RF_TAB || c.style==RF_TIER;
   int size=c.size ? c.size : c.style==RF_COMPACT ? 12 : 13;

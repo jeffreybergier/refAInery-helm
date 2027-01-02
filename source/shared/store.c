@@ -929,6 +929,7 @@ static int catalog_request(sqlite3_stmt *stmt, RFSessionCatalog *catalog,
     CATALOG_TEXT(RFRequest, received, 3);
     CATALOG_TEXT(RFRequest, goal, 4);
     CATALOG_TEXT(RFRequest, root, 5);
+    row->cancel = sqlite3_column_int(stmt,6);
   }
   return SQLITE_OK;
 }
@@ -956,7 +957,7 @@ static int catalog_read(RFStore *store, int searching, int request_details, RFSe
   }
   if (rc == SQLITE_OK && catalog->nr) {
     rc = sqlite3_prepare_v2(store->db, request_details ?
-      "SELECT id,run,status,received,goal,root FROM requests ORDER BY id" :
+      "SELECT id,run,status,received,goal,root,j_cancel FROM requests ORDER BY id" :
       "SELECT id,run FROM requests ORDER BY id", -1, &stmt, NULL);
     size_t i = 0;
     while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {

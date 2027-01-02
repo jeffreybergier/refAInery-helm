@@ -1,5 +1,6 @@
 #include "session_model.h"
 #include "session_catalog.h"
+#include "floor_operator.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,7 +10,7 @@
  * revision, never per frame. */
 
 typedef struct {
-  const char *key, *status, *agent, *run;
+  const char *key, *status, *agent, *run, *unread_child;
   const RFCatalogSession *session;
   const RFCatalogRequest *request;
   size_t child_count, first_child, last_child;
@@ -188,6 +189,13 @@ static void write_unit(RFUnit *u, const Ordered *order)
   u->unread = it->unread;
   u->has_session = !!s;
   u->has_request = !!r;
+  if (r && rf_floor_cancel_status(r->status)) {
+    u->can_cancel = !r->cancel;
+    if (r->cancel) status="cancelling";
+  }
+  const char *read_key=s ? s->key : it->unread_child;
+  if (it->managed && it->unread && read_key && strlen(read_key)<sizeof u->read_key)
+    strcpy(u->read_key,read_key);
   copy_text(u->key, sizeof u->key, it->key);
   copy_text(u->title, sizeof u->title, *title ? title : "(untitled)");
   if (it->agent) copy_text(u->agent, sizeof u->agent, it->agent);
@@ -283,6 +291,7 @@ static int build_catalog(const RFCatalogSession *sessions, size_t ns,
     /* Decide In Progress membership only after every child has contributed.
      * A search may match the root while a different participant is unread. */
     parent->unread |= s->unread;
+    if (s->unread) parent->unread_child=s->key;
     if ((q->unread && !s->unread) || !match_session(s,query)) continue;
     if (parent->child_count++) pending[parent->last_child].next = c;
     else parent->first_child = c;
@@ -368,6 +377,7 @@ static int session_view(const RFSession *s, RFCatalogSession *out, int searching
 static int request_view(const RFRequest *s, RFCatalogRequest *out)
 {
   VIEW(id); VIEW(status); VIEW(received); VIEW(run); VIEW(goal); VIEW(root);
+  out->cancel = s->cancel;
   return SQLITE_OK;
 }
 #undef VIEW

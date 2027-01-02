@@ -72,17 +72,29 @@ static const char *session_metadata(char out[RF_SMALL_SIZE+64],const RFUnit *u,R
   return out;
 }
 
-static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
+static int goal_actionable(const RFUnit *u)
 {
-  char meta[RF_SMALL_SIZE+64],status[RF_SMALL_SIZE];
-  snprintf(status,sizeof status,"%s",u->managed ? u->status : "Pi");
+  return u->managed && (*u->read_key || u->can_cancel);
+}
+
+static void session_status(char status[RF_SMALL_SIZE],const RFUnit *u)
+{
+  snprintf(status,RF_SMALL_SIZE,"%s",!u->managed ? "Pi" : *u->status ? u->status : "Managed");
   if (*status>='a' && *status<='z') *status+='A'-'a';
   for (char *p=status;*p;++p) if (*p=='_') *p=' ';
+}
+
+static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state,int row)
+{
+  char meta[RF_SMALL_SIZE+64],status[RF_SMALL_SIZE];
+  session_status(status,u);
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
     .style=RF_CELL_SUMMARY, .image=CELL_NONE, .title=u->title, .metadata=1,
     .subtitle=session_metadata(meta,u,rf_date_today()),
     .detail=status, .unread=u->unread,
+    .status_id=app->networked && goal_actionable(u) ? ELEM_STATUS_BASE+row : 0,
+    .pressed=app->pane->pressed,.hover=app->pane->hover,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,
     .selected=child && !strcmp(child->group,u->key)
   },state);

@@ -17,6 +17,7 @@ typedef struct {
 
 typedef struct {
   const char *id, *status, *received, *run, *goal, *root;
+  int cancel;
 } RFCatalogRequest;
 
 typedef struct {

@@ -26,7 +26,7 @@ RFFloorAccess rf_floor_access(RFStore *store,const char *selection)
     const char *state=(const char *)sqlite3_column_text(q,6), *status=(const char *)sqlite3_column_text(q,7);
     int active=!a.tip && *a.request && status && !sqlite3_column_int(q,8);
     int running=active && !strcmp(status,"running");
-    a.cancel=root && active && (running || !strcmp(status,"queued") || !strcmp(status,"starting"));
+    a.cancel=root && active && rf_floor_cancel_status(status);
     a.wrap=root && running && sqlite3_column_int(q,10);
     a.steer=running && sqlite3_column_int(q,9) && agent && state &&
       (!strcmp(state,"staged") || !strcmp(state,"ready") || !strcmp(state,"running") || !strcmp(state,"waiting"));

@@ -20,12 +20,14 @@ typedef struct {
   char agent[RF_SMALL_SIZE];
   char preview[RF_TITLE_SIZE], participant[RF_SMALL_SIZE];
   char session_key[RF_ID_SIZE];
+  char read_key[65]; /* Managed group representative, not a command target. */
   char request_id[RF_OPERATION_SIZE], run_id[RF_OPERATION_SIZE];
   int managed;
   int unread;
   int has_session;
   int has_entries;
   int has_request;
+  int can_cancel; /* Snapshot of root eligibility for the list; recheck at dispatch. */
   int64_t created_ms; /* Goal receipt or first Pi activity; zero if unknown. */
   int64_t updated, deadline;
 } RFUnit;

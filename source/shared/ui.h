@@ -77,7 +77,7 @@ void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
 
 typedef enum {
   RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM,
-  RF_TAB, RF_TIER, RF_ROUND, RF_PRIMARY_ROUND, RF_ICON_LABEL, RF_PLAIN, RF_PLAIN_ICON
+  RF_TAB, RF_TIER, RF_ROUND, RF_PRIMARY_ROUND, RF_ICON_LABEL, RF_PLAIN, RF_PLAIN_ICON, RF_STATUS
 } RFStyle;
 typedef struct {
   int id;
@@ -90,6 +90,7 @@ typedef struct {
   RFIcon trailing_icon;
   RFIcon icon;
   int size; /* Zero uses the style's standard point size. */
+  SDL_Color tint; /* Optional semantic ink for compact status buttons. */
 } RFControl;
 
 /* Replay the same pane-local declarations for paint, hit or feedback lookup.

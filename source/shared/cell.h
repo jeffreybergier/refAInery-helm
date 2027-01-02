@@ -17,6 +17,7 @@ typedef struct {
   RFCellTone subtitle_tone, detail_tone;
   int emphasized, muted_icon, unread, selected, disabled, divider;
   int metadata; /* Compact second line with a trailing status. */
+  int status_id, pressed, hover;
 } RFCell;
 
 static SDL_Color cell_tone(const RFTheme *t, RFCellTone tone, SDL_Color normal)
@@ -64,6 +65,12 @@ static void cell_image(RFUIContext *ui, const RFCell *c, int x, int y, SDL_Color
   }
 }
 
+static SDL_Rect cell_status_box(SDL_Rect row)
+{
+  int width=SDL_min(100,row.w/2);
+  return (SDL_Rect){row.x+row.w-10-width,row.y+row.h-44,width,44};
+}
+
 static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
 {
   const RFTheme *t=ui->theme;
@@ -92,7 +99,13 @@ static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
       title_end-=column+8;
       rf_right_label(ui,(SDL_Rect){right-column,mid-22,column,20},c.value,12,c.unread ? t->brass : t->dim);
     }
-    if (c.detail && *c.detail) {
+    if (c.status_id) {
+      SDL_Rect box=cell_status_box(b);
+      RFControls pass={.paint=ui,.pressed=c.pressed,.hover=c.hover};
+      rf_control(&pass,(RFControl){.id=c.status_id,.frame=box,.style=RF_STATUS,.title=c.detail,
+        .tint=cell_tone(t,c.detail_tone,t->brass)});
+      sub_end=box.x-2;
+    } else if (c.detail && *c.detail) {
       int used=rf_right_label(ui,(SDL_Rect){right-column,mid+1,column,20},c.detail,12,cell_tone(t,c.detail_tone,t->dim));
       sub_end-=(c.metadata && used ? used : column)+8;
     }

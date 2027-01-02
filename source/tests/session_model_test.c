@@ -281,7 +281,7 @@ static int catalog_reads(void *data, int code, const char *table, const char *co
       !strcmp(col, "d_last") || !strcmp(col, "m_parent") || !strcmp(col, "cwd") || !strcmp(col, "goal")))
     ++cost->unused;
   if (!strcmp(table, "requests")) {
-    if (!strcmp(col, "priority") || !strcmp(col, "j_cancel")) ++cost->unused;
+    if (!strcmp(col, "priority")) ++cost->unused;
     if (*col && strcmp(col, "id") && strcmp(col, "run")) ++cost->request_payload;
   }
   return SQLITE_OK;
@@ -431,6 +431,15 @@ int main(int argc, char **argv)
   assert(rf_session_build(NULL,0,requests,1,&q,&model)==SQLITE_OK && !model.count);
   strcpy(requests[0].status,"queued");
   assert(rf_session_build(NULL,0,requests,1,&q,&model)==SQLITE_OK && model.count==1);
+  assert(model.units[0].can_cancel);
+  requests[0].cancel=1;
+  assert(!rf_session_build(NULL,0,requests,1,&q,&model) && !model.units[0].can_cancel);
+  assert(!strcmp(model.units[0].status,"cancelling"));
+  requests[0].cancel=0;
+  /* The root can arrive after an unread subagent. Keep a receipt target
+   * without treating a child as a navigable root or command authority. */
+  assert(!rf_session_build(sessions+1,2,requests,1,&q,&model) && model.count==1);
+  assert(!model.units[0].has_session && model.units[0].unread && !strcmp(model.units[0].read_key,"k3"));
   strcpy(requests[0].status,"running");
   q=base_query();
   assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);

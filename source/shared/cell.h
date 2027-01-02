@@ -16,6 +16,7 @@ typedef struct {
   const char *title, *subtitle, *name, *value, *detail;
   RFCellTone subtitle_tone, detail_tone;
   int emphasized, muted_icon, unread, selected, disabled, divider;
+  int min_value_width; /* Optional wider summary value, independent of detail. */
 } RFCell;
 
 static SDL_Color cell_tone(const RFTheme *t, RFCellTone tone, SDL_Color normal)
@@ -88,8 +89,9 @@ static void rf_cell_draw(RFUIContext *ui, SDL_Rect b, RFCell c, RFState state)
     /* Each line can reclaim its own empty metadata column. */
     int column=SDL_min(86,(right-left)/2);
     if (c.value && *c.value) {
-      title_end-=column+8;
-      rf_right_label(ui,(SDL_Rect){right-column,mid-22,column,20},c.value,12,c.unread ? t->brass : t->dim);
+      int value_width=SDL_min((right-left)/2,SDL_max(column,c.min_value_width));
+      title_end-=value_width+8;
+      rf_right_label(ui,(SDL_Rect){right-value_width,mid-22,value_width,20},c.value,12,c.unread ? t->brass : t->dim);
     }
     if (c.detail && *c.detail) {
       sub_end-=column+8;

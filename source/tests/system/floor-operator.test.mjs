@@ -36,6 +36,25 @@ test('FLOOR retention: a confirmed Keep Forever change updates the entire conver
 });
 // @relation(RF-SYST-HELM-010, scope=range_end)
 
+test('FLOOR fits the full older activity date and time beside the title on a phone', async()=>{
+  const modified=Date.UTC(2024,0,15,13,47);
+  const sample=floorSample();
+  const floor=(method,input)=>method==='floor.sessionSnapshot' ? {result:{requests:[],rows:[{
+    revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified},
+  }]}} : sample(method,input);
+  await withBrowser(async ({driver:d})=>{
+    const {expected}=await d.read(`(() => {
+      const t=new Date(${modified}), pad=n=>String(n).padStart(2,'0');
+      return {expected:t.getFullYear()+'-'+pad(t.getMonth()+1)+'-'+pad(t.getDate())+' '+pad(t.getHours())+':'+pad(t.getMinutes())};
+    })()`);
+    await d.resize(320,548); await d.click('FLOOR'); await d.click('Goals'); await d.click('Pi');
+    await d.label('Archived session');
+    const s=await d.state(), stamp=match(s,expected), title=match(s,'Archived session');
+    assert.ok(stamp,'full local date and time must be painted');
+    assert.ok(title.x+title.w<=stamp.x,'timestamp must not overlap the title');
+  },{floor});
+});
+
 // @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
 test('FLOOR timeline releases clicks and drags back to scrolling and buttons', async()=>{
   await withBrowser(async ({driver:d})=>{

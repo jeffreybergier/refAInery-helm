@@ -57,10 +57,11 @@ static const char *session_subtitle(const RFUnit *u)
 static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *child, RFState state)
 {
   char age[32]="", expiry[40];
-  if (u->updated) fmt_age(age,sizeof age,u->updated);
+  if (u->updated) fmt_list_stamp(age,sizeof age,u->updated,1);
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
     .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .value=age,
+    .min_value_width=strlen(age)>=16 ? rf_text_measure(age,12,0)+2 : 0,
     .subtitle=u->deadline ? expiration_label(expiry,u->deadline) : session_subtitle(u),
     .detail=*u->status ? u->status : "Pi", .unread=u->unread,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,

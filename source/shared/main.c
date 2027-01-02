@@ -1683,18 +1683,6 @@ static void tool_action(App *app, int tool)
 {
   Pane *p=app->pane;
   RFFloorAccess current=rf_floor_access(&app->store,p->thread);
-  if (tool==4) {
-    if (!p->steer && (!current.steer || strcmp(current.agent,p->agent_id) || strcmp(current.request,p->request_id))) return;
-    stop_text(app);
-    app->resume_editor=NULL;
-    if (!draft_flush(app)) return;
-    p->steer=!p->steer;
-    p->draft[0]=0;
-    draft_load(app);
-    refresh_visible_detail(app);
-    app->dirty=1;
-    return;
-  }
   if ((tool==1 || tool==2) && (strcmp(current.request,p->request_id) || !(tool==1 ? current.wrap : current.cancel))) {
     p->notice="Request changed — action not sent";
     return;
@@ -2309,8 +2297,22 @@ static void refresh_detail_at(App *app,RFStoreVersion version)
     if (p->request_only) p->notice=p->can_cancel ? "Waiting for session" : "Request no longer active";
   }
 #ifdef RF_NOC_CLIENT
-  p->can_queue=app->networked && (p->session_detail ? (p->steer ? p->access.steer :
-    p->session_managed ? p->access.reply : p->access.prompt) : rf_noc_can_queue(&app->store,p->module,p->thread));
+  /* A live permission change must not turn a pending send or a steering
+   * instruction into a reply. Switch draft keys only after saving the old one. */
+  int steer=app->networked && p->session_detail && !p->request_only && p->access.steer;
+  if (p->session_detail && p->steer!=steer) {
+    if (p->pressed==ELEM_QUEUE || p->pressed==ELEM_COMPOSER) p->pressed=ELEM_NONE;
+    if (!p->search_on && app->text_pane==p) stop_text(app);
+    if (app->resume_editor==p) app->resume_editor=NULL;
+    if (draft_flush(app)) {
+      p->steer=steer;
+      draft_load(app);
+    }
+  }
+  if (p->session_detail) {
+    int allowed=steer || (p->session_managed ? p->access.reply : p->access.prompt);
+    p->can_queue=app->networked && p->steer==steer && allowed;
+  } else p->can_queue=app->networked && rf_noc_can_queue(&app->store,p->module,p->thread);
   if (p->session_detail && !p->can_queue && !p->search_on && app->text_pane==p) stop_text(app);
 #endif
   long count = 0;

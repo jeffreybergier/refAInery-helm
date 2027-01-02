@@ -154,7 +154,7 @@ static void check_keyboard_motion(void)
   CHECK(a->height==310 && editor_frame(a).h==75);
   CHECK(queue_box(a).w==36 && !box_for(a,ELEM_MESS_READ,&read));
   p->steer=1;
-  CHECK(queue_box(a).w>60 && composer_box(a).x+composer_box(a).w<queue_box(a).x);
+  CHECK(queue_box(a).w==36 && composer_box(a).x+composer_box(a).w<queue_box(a).x);
   CHECK(!keyboard_target(a,0,0,2810,0));
   stop_text(a);
   CHECK(a->height==548 && p->lv.pos==42 && !animating(a));

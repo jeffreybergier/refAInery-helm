@@ -318,17 +318,18 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
   await withBrowser(async ({driver:d})=>{
     await d.resize(320,640);
     await d.click('FLOOR'); await d.click(/^Restore offline/);
-    assert.ok(enabled(await d.state(),'Oldest First'));
+    const live=await d.wait(s=>enabled(s,'Steer Agent'),'automatic steering composer');
+    assert.ok(match(live,'Steer Agent','controls').y>live.height-80 && !match(live,'Write a Reply','controls'));
     await d.click('Oldest First');
-    const actions=await d.label('Steer Agent');
-    assert.ok(!match(actions,'Write a Reply','controls') && enabled(actions,'Wrap Up') && enabled(actions,'Cancel Goal'));
-    await d.click('Steer Agent'); await d.label('Steer Instruction');
-    await d.click('Oldest First'); await d.click('Exit Steering');
-    await d.wait(s=>enabled(s,'Oldest First') && !match(s,'Exit Steering') && !match(s,'Steer Instruction'),'steering closed');
-    await d.click('Oldest First'); await d.click('Details & Filters');
+    const actions=await d.label('Wrap Up');
+    assert.ok(enabled(actions,'Cancel Goal') && !match(actions,'Exit Steering'));
+    assert.ok(!actions.controls.some(c=>c.text==='Steer Agent' && c.y<live.height-80));
+    await d.click('Details & Filters');
     await d.click('Live'); await d.label('Run Permissions');
     await d.click('View'); await d.click('Branches'); await d.click('Line 23');
-    await d.label('Pinned'); await d.click('Oldest First');
+    const pinned=await d.label('Pinned');
+    assert.ok(!match(pinned,'Steer Agent','controls') && !match(pinned,'Write a Reply','controls'));
+    await d.click('Oldest First');
     const history=await d.label('Details & Filters');
     for (const label of ['Steer Agent','Wrap Up','Cancel Goal','Write a Reply']) assert.ok(!enabled(history,label),label);
     await d.click('Details & Filters'); await d.click('Branches'); await d.click('Latest Branch');

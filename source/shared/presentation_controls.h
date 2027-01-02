@@ -121,10 +121,9 @@ static void conversation_actions(App *app,RFControls *pass)
     if (!p->request_only) ids[n++]=ELEM_TOOL0;
     if (!p->request_only && p->access.retention) ids[n++]=ELEM_TOOL0+5;
     if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
-    if (!p->request_only && (p->steer || p->access.steer)) ids[n++]=ELEM_TOOL0+4;
     if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
   }
-  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","",p->steer ? "Exit Steering" : "Steer Agent",
+  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","","",
     p->access.keep ? "Stop Keeping Forever" : "Keep Forever"};
   int columns=app->height<110+n*46 && app->width>=420 ? 2 : 1;
   int rows=(n+columns-1)/columns;

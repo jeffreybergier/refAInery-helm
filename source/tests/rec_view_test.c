@@ -309,16 +309,27 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
     "UPDATE sessions SET m_agent='agent-002',m_request='request-op',m_status='running',is_root=0 WHERE key='rev-fixture';"
     "INSERT INTO requests(id,status,run) VALUES('request-op','running','fixture-run');"
     "INSERT INTO floor_live VALUES('request-op','fixture-run',1,1,strftime('%s','now'));",NULL,NULL,NULL));
+  strcpy(p->draft,"reply draft");
   refresh_visible_detail(a);
   SDL_Rect b;
+  assert(p->steer && p->can_queue && !*p->draft && !strcmp(p->request_id,"request-op"));
+  assert(box_for(a,ELEM_COMPOSER,&b));
   activate_control(a,ELEM_MORE);
-  assert(box_for(a,ELEM_TOOL0+4,&b) && !box_for(a,ELEM_TOOL0+2,&b) && !box_for(a,ELEM_TOOL0+1,&b));
-  activate_control(a,ELEM_TOOL0+4);
-  assert(p->steer && p->can_queue && !strcmp(p->request_id,"request-op"));
+  assert(!box_for(a,ELEM_TOOL0+4,&b) && !box_for(a,ELEM_TOOL0+2,&b) && !box_for(a,ELEM_TOOL0+1,&b));
+  activate_control(a,ELEM_MENU_CLOSE);
   strcpy(p->draft,"instruction"); assert(compose_ready(a));
   assert(!sqlite3_exec(a->store.db,"UPDATE floor_live SET steer=0",NULL,NULL,NULL));
   refresh_visible_detail(a);
-  assert(!compose_ready(a));
+  assert(!compose_ready(a) && !p->steer && !strcmp(p->draft,"reply draft"));
+  assert(!sqlite3_exec(a->store.db,"UPDATE floor_live SET steer=1",NULL,NULL,NULL));
+  refresh_visible_detail(a);
+  assert(p->steer && !strcmp(p->draft,"instruction"));
+  p->pressed=ELEM_QUEUE;
+  /* Settled sessions leave the active request queue before replies are enabled. */
+  assert(!sqlite3_exec(a->store.db,"DELETE FROM requests; UPDATE sessions SET m_status='complete';"
+    "UPDATE floor_view SET reply=1; UPDATE noc_targets SET enabled=1",NULL,NULL,NULL));
+  refresh_visible_detail(a);
+  assert(!p->steer && p->can_queue && p->pressed!=ELEM_QUEUE && !strcmp(p->draft,"reply draft"));
   chat_clear(p);
   rf_session_clear(&list->smodel);
   rf_store_close(&a->store);

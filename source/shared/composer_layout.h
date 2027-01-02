@@ -18,9 +18,8 @@ static ComposerLayout composer_layout(const App *app)
   const Pane *p=app->pane;
   int gap=COMPOSE_GAP,side=COMPOSE_BUTTON;
   int y=footer_top(app)+gap,extra=composer_extra(app),h=side+extra;
-  int w=p->steer ? 2*side : side;
-  ComposerLayout c={.field={gap,y,app->width-w-3*gap,h},
-                    .send={app->width-w-gap,y,w,side}};
+  ComposerLayout c={.field={gap,y,app->width-side-3*gap,h},
+                    .send={app->width-side-gap,y,side,side}};
   if (p->module!=RF_MESS) {
     c.send.y+=extra;
     return c;

@@ -59,7 +59,7 @@ static void composer_controls(App *app,RFControls *pass,RFModule module,int live
   ComposerLayout c=composer_layout(app);
   int attached=live && p->artwork[0],ready=live && compose_ready(app);
   const char *prompt=module==RF_MESS ? "Write a message" :
-    p->steer ? "Steer Instruction" : p->session_managed ? "Write a Reply" : "Write a Follow-Up";
+    p->steer ? "Steer Agent" : p->session_managed ? "Write a Reply" : "Write a Follow-Up";
   int photo=live && p->photo_draft.key;
   if (p->composer_focus && pass->paint) pass->hover=p->composer_focus;
   if (photo) prompt="Review photo";
@@ -105,11 +105,6 @@ static void composer_controls(App *app,RFControls *pass,RFModule module,int live
   SDL_Color button=ready ? t->brass : t->edge;
   if (send!=RF_STATE_NORMAL) button=chat_mix(button,t->ink,send==RF_STATE_PRESSED ? .32 : .15);
   SDL_Color ink=ready ? t->dark : t->dim;
-  if (p->steer) {
-    rf_round_fill(ui,s,button,s.h/2,0);
-    rf_center_label(ui,s,"Steer",14,ink);
-  } else {
-    rf_circle(ui,s.x+s.w/2,s.y+s.h/2,s.w,button);
-    rf_icon(ui,RF_ICON_SEND,s.x+s.w/2-1,s.y+s.h/2,ink);
-  }
+  rf_circle(ui,s.x+s.w/2,s.y+s.h/2,s.w,button);
+  rf_icon(ui,RF_ICON_SEND,s.x+s.w/2-1,s.y+s.h/2,ink);
 }

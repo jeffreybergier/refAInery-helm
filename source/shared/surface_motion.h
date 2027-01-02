@@ -39,6 +39,10 @@ static int surface_rows(App *a,int kind,int *first,int *stride)
       *first=SDL_max(0,p->menu_focus-cap+1);
       return SDL_max(0,n-cap);
     }
+    case PRESENT_ACTIONS: {
+      char expiry[40];
+      return action_layout(a,pane_actions(a,expiry).count).overflow;
+    }
     case PRESENT_AGENTS:
       *first=p->agent_first; *stride=RF_CELL_HEIGHT;
       return SDL_max(0,p->agent_count-agent_capacity(a));
@@ -52,6 +56,11 @@ static int surface_rows(App *a,int kind,int *first,int *stride)
   }
 }
 
+static int surface_pixel_offset(int kind)
+{
+  return kind==PRESENT_SYNC || kind==PRESENT_MENU || kind==PRESENT_ACTIONS;
+}
+
 static void surface_apply(App *a,RFPresentation *layer)
 {
   RFTouch *t=&layer->touch;
@@ -61,7 +70,7 @@ static void surface_apply(App *a,RFPresentation *layer)
   int pos=(int)fmin(INT_MAX,round(t->view.pos));
   int row=SDL_max(0,SDL_min(rows,pos/stride));
   t->shift=pos-row*stride;
-  if (t->kind==PRESENT_SYNC || t->kind==PRESENT_MENU) t->shift=pos;
+  if (surface_pixel_offset(t->kind)) t->shift=pos;
   if (t->kind==PRESENT_TEXT) {
     if (first!=row) reader_scroll(&p->reader,a->width,reader_height(a),row-first);
     if (!p->reader.doc.flow) {
@@ -87,11 +96,11 @@ static void surface_press(App *a,RFPresentation *layer,int y,Uint32 now)
   if (t->kind!=kind) *t=(RFTouch){0};
   t->limit=(double)rows*stride;
   if (!t->active && kind==PRESENT_MENU) t->shift=first*stride;
-  if (kind==PRESENT_MENU || kind==PRESENT_SYNC) t->view.pos=t->shift;
+  if (surface_pixel_offset(kind)) t->view.pos=t->shift;
   else t->view.pos=(double)first*stride+t->shift;
   if (!t->view.fling && t->view.pos>t->limit) {
     t->view.pos=t->limit;
-    t->shift=(kind==PRESENT_MENU || kind==PRESENT_SYNC) ? (int)t->limit : 0;
+    t->shift=surface_pixel_offset(kind) ? (int)t->limit : 0;
   }
   t->kind=kind;
   t->active=t->down=1;

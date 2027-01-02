@@ -515,9 +515,15 @@ add('HELM-FLOOR-004','Request Thinking and reverse the order',detail,async ({dri
   await d.wait(s=>has(s,'4 Thinking') && f.events.some(e=>e.op==='detail' && e.key===f.session && e.tier==='4'),'tier 4 fetched');
   await d.click('Oldest First'); const menu=await d.label('Newest First'); await capture('actions');
   assert.ok(control(menu,'Oldest First').selected && !control(menu,'Newest First').selected);
+  const dismiss=control(menu,'Dismiss');
+  assert.equal(dismiss.y+dismiss.h,menu.height-12);
+  for (const name of ['Oldest First','Newest First','Mark as Read','Dismiss']) {
+    const button=control(menu,name), label=menu.labels.findLast(l=>l.screen===menu.leaf && l.text===name);
+    assert.ok(button && label && button.h===46 && Math.abs(label.x+label.w/2-button.x-button.w/2)<=2,name);
+  }
   await d.click('Newest First'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'newest selected');
   await d.click('Newest First'); assert.ok(control(await d.label('Oldest First'),'Newest First').selected);
-  await d.click('Cancel'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'cancel preserves order');
+  await d.click('Dismiss'); await d.wait(s=>!control(s,'Oldest First') && control(s,'Newest First'),'dismiss preserves order');
   await d.click('Newest First'); await d.click('Oldest First');
   await d.wait(s=>control(s,'Oldest First') && !control(s,'Newest First'),'oldest restored');
 });

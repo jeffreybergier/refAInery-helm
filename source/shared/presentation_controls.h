@@ -119,69 +119,42 @@ static void floor_view_menu(App *a,RFControls *pass,const RFMenu *menu)
   }
 }
 
-static void action_row(App *app,RFControls *pass,SDL_Rect b,int id,const char *title,int danger,int disabled)
+#include "action_sheet.h"
+
+static int pane_action_dismiss(const Pane *p)
 {
-  int checked=id==ELEM_ORDER_CURRENT;
-  RFState state=rf_control(pass,(RFControl){.id=id,.title=title,.frame=b,.style=RF_CUSTOM,
-    .disabled=disabled,.selected=checked});
-  if (!pass->paint) return;
-  if (state!=RF_STATE_NORMAL) rf_fill(app->renderer,b,app->theme->edge);
-  SDL_Color color=app->theme->brass;
-  if (danger) color=app->theme==&rf_cleanroom ? (SDL_Color){182,36,56,255} : (SDL_Color){255,133,139,255};
-  if (disabled) color=app->theme->dim;
-  if (app->pane->more_open) {
-    if (checked) rf_icon(&app->ui,RF_ICON_CHECK,b.x+b.w-18,b.y+b.h/2,color);
-    rf_center_label(&app->ui,b,title,15,color);
-    return;
-  }
-  int inset=(int)fmax(6,(b.w-(int)strlen(title)*8)/2);
-  rf_text_draw(&app->ui,title,b.x+inset,b.y+(b.h-20)/2,b.w-inset-3,15,1,1,color);
+  return p->image_sources ? ELEM_IMAGE_CANCEL : ELEM_MENU_CLOSE;
 }
 
-static void conversation_actions(App *app,RFControls *pass)
+/* The same command list determines scroll range, drawing and hit testing. */
+static RFActionSheet pane_actions(const App *app,char expiry[40])
 {
-  Pane *p=app->pane;
-  int dropdown=floor_controls(app),ids[8],n=0;
-  if (dropdown) {
-    /* Fixed visual order. Only the alternate choice changes the timeline. */
-    for (int i=0;i<2;i++) ids[n++]=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER;
-  } else if (!p->request_only) ids[n++]=ELEM_ORDER;
-  ids[n++]=ELEM_F_DETAILS;
+  const Pane *p=app->pane;
+  if (p->image_sources) return (RFActionSheet){.heading="Attach Photo",.dismiss=pane_action_dismiss(p),.count=2,
+    .items={{.id=ELEM_LIBRARY,.title="Photo Library"},{.id=ELEM_FILE,.title="Choose File"}}};
+  RFActionSheet sheet={.dismiss=pane_action_dismiss(p),.heading=p->access.deadline ? expiration_label(expiry,p->access.deadline) :
+    p->access.keep ? "Kept Forever" : "Conversation"};
+  RFActionItem *items=sheet.items;
+  if (floor_controls(app)) {
+    for (int i=0;i<2;i++) items[sheet.count++]=(RFActionItem){.id=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER,
+      .title=floor_orders[i],.checked=i==p->newest};
+  } else if (!p->request_only) items[sheet.count++]=(RFActionItem){.id=ELEM_ORDER,.title=floor_orders[!!p->newest]};
+  items[sheet.count++]=(RFActionItem){.id=ELEM_F_DETAILS,.title=p->request_only ? "Request State" : "Details & Filters"};
   if (app->networked) {
-    if (!p->request_only) ids[n++]=ELEM_TOOL0;
-    if (!p->request_only && p->access.retention) ids[n++]=ELEM_TOOL0+5;
-    if (p->can_wrap) ids[n++]=ELEM_TOOL0+1;
-    if (p->can_cancel) ids[n++]=ELEM_TOOL0+2;
+    if (!p->request_only) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0,.title="Mark as Read"};
+    if (!p->request_only && p->access.retention) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+5,
+      .title=p->access.keep ? "Stop Keeping Forever" : "Keep Forever"};
+    if (p->can_wrap) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+1,.title="Wrap Up"};
+    if (p->can_cancel) items[sheet.count++]=(RFActionItem){.id=ELEM_TOOL0+2,.title="Cancel Goal",.danger=1};
   }
-  const char *titles[]={"Mark as Read","Wrap Up","Cancel Goal","","",
-    p->access.keep ? "Stop Keeping Forever" : "Keep Forever"};
-  int columns=app->height<110+n*46 && app->width>=420 ? 2 : 1;
-  int rows=(n+columns-1)/columns;
-  int stride=SDL_max(28,SDL_min(46,(app->height-106)/rows));
-  int h=44+rows*stride, w=(int)fmin(380*columns,app->width-24);
-  int bottom=app->multi ? toolbar_box(app).y-6 : app->height-12;
-  if (dropdown) bottom=SDL_min(app->height-6,NAV_BAR_H+24+34+6+h+54);
-  if (bottom<h+60) bottom=app->height-6;
-  SDL_Rect body={app->width-w-12,bottom-h-54,w,h};
-  SDL_Rect cancel={body.x,bottom-46,w,46};
-  backdrop(app,pass,(SDL_Rect){body.x,body.y,w,h+54},ELEM_MENU_CLOSE);
-  if (pass->paint) {
-    surface(app,body,4,0);
-    surface(app,cancel,4,0);
-    char expiry[40];
-    const char *heading=p->access.deadline ? expiration_label(expiry,p->access.deadline) :
-      p->access.keep ? "Kept Forever" : "Conversation";
-    rf_center_label(&app->ui,(SDL_Rect){body.x,body.y,w,42},heading,14,app->theme->ink);
-  }
-  for (int i=0;i<n;++i) {
-    int id=ids[i];
-    const char *title=id==ELEM_ORDER || id==ELEM_ORDER_CURRENT ? floor_orders[dropdown ? i : !!p->newest] :
-      id==ELEM_F_DETAILS ? (p->request_only ? "Request State" : "Details & Filters") : titles[id-ELEM_TOOL0];
-    SDL_Rect row={body.x+3+i/rows*(w/columns),body.y+43+i%rows*stride,w/columns-6,stride-2};
-    if (pass->paint) rf_fill(app->renderer,(SDL_Rect){row.x,row.y-1,row.w,1},app->theme->edge);
-    action_row(app,pass,row,id,title,id==ELEM_TOOL0+2,0);
-  }
-  action_row(app,pass,cancel,ELEM_MENU_CLOSE,"Cancel",0,0);
+  return sheet;
+}
+
+static void pane_action_sheet(App *app,RFControls *pass)
+{
+  char expiry[40];
+  RFActionSheet sheet=pane_actions(app,expiry);
+  action_sheet(app,pass,&sheet);
 }
 
 static void failed_confirmation(App *app,RFControls *pass)
@@ -190,7 +163,7 @@ static void failed_confirmation(App *app,RFControls *pass)
   SDL_Rect box={(app->width-w)/2,(app->height-h)/2,w,h};
   if (pass->paint) {
     surface(app,box,6,0);
-    rf_label(&app->ui,"Message Not Sent",box.x+16,box.y+14,w-32,1,RF_NAV_TITLE);
+    rf_center_label(&app->ui,(SDL_Rect){box.x+16,box.y+10,w-32,30},"Message Not Sent",22,app->theme->brass);
     rf_label(&app->ui,app->pane->failed_image ? "Photo rejected or expired. Delete the local copy?" : "Retry sending or delete the local copy?",box.x+16,box.y+44,w-32,2,RF_DETAIL);
     for (int i=0;i<3;i++) rf_fill(app->renderer,(SDL_Rect){box.x,box.y+86+46*i,w,1},app->theme->edge);
   }
@@ -239,7 +212,7 @@ static void confirmation(App *app,RFControls *pass)
   SDL_Rect b={(app->width-w)/2,(app->height-h)/2,w,h};
   if (pass->paint) {
     surface(app,b,4,0);
-    rf_label(&app->ui,goal ? "Cancel Goal?" : "Move to Trash?",b.x+w/2-66,b.y+15,w-24,1,RF_NAV_TITLE);
+    rf_center_label(&app->ui,(SDL_Rect){b.x+12,b.y+12,w-24,30},goal ? "Cancel Goal?" : "Move to Trash?",22,app->theme->brass);
     rf_label(&app->ui,goal ? "This will interrupt the running goal." : "This message will move to the Trash mailbox.",b.x+16,b.y+50,w-32,2,RF_DETAIL);
     rf_fill(app->renderer,(SDL_Rect){b.x,b.y+106,w,1},app->theme->edge);
   }

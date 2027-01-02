@@ -338,6 +338,41 @@ test('FLOOR shows a confirmed steering marker and Seen on the same card', {timeo
   },{floor});
 });
 
+test('FLOOR action sheet pins Dismiss below scrolling commands and stays in its pane', {timeout:45000}, async()=>{
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(375,640); await openRestore(d);
+    await d.wait(s=>enabled(s,'Steer Agent'),'running root');
+    await d.click('Oldest First'); await d.label('Cancel Goal');
+    const pinned=s=>{
+      const pane=s.panes.find(p=>p.screen===s.leaf), dismiss=match(s,'Dismiss','controls');
+      assert.equal(dismiss.x,pane.x+12); assert.equal(dismiss.w,pane.width-24);
+      assert.equal(dismiss.y+dismiss.h,s.height-12);
+      return dismiss;
+    };
+    await d.resize(640,320);
+    const short=await d.label('Oldest First'), button=pinned(short);
+    assert.ok(!match(short,'Cancel Goal','controls'));
+    await d.press('PageDown');
+    const bottom=await d.label('Cancel Goal');
+    assert.equal(pinned(bottom).y,button.y);
+    assert.equal(match(bottom,'Cancel Goal','controls').y+46,button.y-8);
+    await d.resize(1100,640); pinned(await d.label('Wrap Up'));
+    await d.click('Cancel Goal');
+    const alert=await d.label('Keep Running');
+    const heading=match(alert,'Cancel Goal?'), owner=alert.panes.find(p=>p.screen===alert.leaf);
+    assert.ok(Math.abs(heading.x+heading.w/2-owner.x-owner.width/2)<=2,'centered alert title');
+    for (const name of ['Keep Running','Cancel Goal']) {
+      const b=match(alert,name,'controls'), l=match(alert,name);
+      assert.ok(Math.abs(l.x+l.w/2-b.x-b.w/2)<=2,name);
+    }
+    await d.click('Keep Running'); await d.label('Oldest First');
+    await d.click('Oldest First'); await d.label('Dismiss');
+    const pane=(await d.state()).panes.find(p=>p.screen===alert.leaf);
+    await d.at(pane.x+4,4);
+    await d.wait(s=>!match(s,'Dismiss','controls') && enabled(s,'Steer Agent'),'outside tap dismisses without navigation');
+  },{floor:floorSample()});
+});
+
 test('running root can steer but cannot reply; a historical tip is read-only', {timeout:60000}, async()=>{
   const sample=floorSample();
   const floor=(method,input)=>{

@@ -13,7 +13,7 @@ Present secondary content consistently in the shared C/SDL2 client on iOS and WA
 | `presentation` | Shared lifecycle, layout, stacked layers, input and motion | — |
 | `menu` | Anchored FLOOR scope, sort and transcript detail choices | `presentation` |
 | `alert` | Pane-local Move to Trash and Cancel Goal confirmations | `presentation` |
-| `action-sheet` | FLOOR conversation actions, including transition to Cancel Goal alert | `presentation`, `alert` |
+| `action-sheet` | FLOOR and Pi conversation commands, Cancel Goal alert handoff and MESS attachment sources | `presentation`, `alert` |
 | `sheet` | Quoted message, Sync Status, Agents and LINE pack navigation | `presentation` |
 | `full-screen` | MESS and FLOOR reader, Mail review, statistics, immersive image viewer | `presentation` |
 
@@ -55,7 +55,7 @@ Center a compact title, explanation and actions on a dim backdrop. Stack actions
 
 ### action-sheet
 
-Present allowed conversation commands as grouped full-width rows with a separate Cancel group. Bottom-align on compact displays, anchor when space allows on wide displays. Dim behind it. Outside tap or Escape cancels. Selecting Cancel Goal presents the alert, not a command submission.
+Bottom-align within the originating pane at every width, with 12-unit side and bottom margins. Use a 44-unit heading and full-width 46-unit action rows. Keep the separate **Dismiss** row pinned below an 8-unit gap. Scroll overflowing commands independently of the heading and Dismiss. Center action labels horizontally by rendered ink, including checked options and alert buttons. Dim the pane behind the sheet. Outside tap and Escape dismiss without invoking a command. Selecting Cancel Goal presents the confirmation alert, not a command submission. Anchored choice menus and confirmation-specific cancellation labels remain distinct.
 
 ### sheet
 

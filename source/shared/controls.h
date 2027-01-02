@@ -179,7 +179,7 @@ static void session_menu(App *app, RFControls *pass)
         .accessory=selected ? CELL_CHECK : CELL_PLAIN},state);
     }
     body_end(app,pass);
-  } else conversation_actions(app,pass);
+  } else pane_action_sheet(app,pass);
 }
 
 static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
@@ -282,16 +282,16 @@ static int modal_controls(App *app, RFControls *pass)
     floor_read_confirmation(app,pass);
   } else if (p->cancel_armed || p->mail.confirming) {
     confirmation(app,pass);
-  } else if (p->image_sources || p->confirm_image) {
+  } else if (p->image_sources) {
+    pane_action_sheet(app,pass);
+  } else if (p->confirm_image) {
     int w=SDL_min(336,app->width-24);
     SDL_Rect b={(app->width-w)/2,app->height-158,w,146};
     if (pass->paint) surface(app,b,6,0);
     SDL_Rect row={b.x+4,b.y+4,w-8,46};
-    if (p->image_sources) action_row(app,pass,row,ELEM_LIBRARY,"Photo Library",0,0);
-    else if (pass->paint) rf_center_label(&app->ui,row,"Preview unavailable",14,app->theme->ink);
+    if (pass->paint) rf_center_label(&app->ui,row,"Preview unavailable",14,app->theme->ink);
     row.y+=46;
-    if (p->image_sources) action_row(app,pass,row,ELEM_FILE,"Choose File",0,0);
-    else action_row(app,pass,row,ELEM_IMAGE_CONFIRM,"Send without preview",0,!compose_ready(app));
+    action_row(app,pass,row,ELEM_IMAGE_CONFIRM,"Send without preview",0,!compose_ready(app));
     row.y+=46;
     action_row(app,pass,row,ELEM_IMAGE_CANCEL,"Cancel",0,0);
   } else if (p->review_image) {

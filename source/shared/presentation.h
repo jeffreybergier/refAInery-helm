@@ -17,7 +17,8 @@ static int pane_layer(const Pane *p)
   if (p->cancel_armed) return PRESENT_CANCEL;
   if (p->mail.confirming) return PRESENT_TRASH;
   if (p->review_image || p->photo[0] || p->mail.image) return PRESENT_PHOTO;
-  if (p->image_sources || p->confirm_image) return PRESENT_IMAGE_ACTION;
+  if (p->image_sources) return PRESENT_ACTIONS;
+  if (p->confirm_image) return PRESENT_IMAGE_ACTION;
   if (p->goal_open) return PRESENT_GOAL;
   if (p->list_menu || p->tier_open) return PRESENT_MENU;
   if (p->reader.text) return PRESENT_TEXT;
@@ -171,7 +172,7 @@ static SDL_Rect layer_begin(App *app,const RFPresentation *layer,int dim)
    * own offset inside pinned headers and footers instead. */
   switch (layer->touch.kind) {
     case PRESENT_TEXT: case PRESENT_STATS: case PRESENT_FLOOR: case PRESENT_GOAL: case PRESENT_MENU:
-    case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: case PRESENT_PHOTO: break;
+    case PRESENT_ACTIONS: case PRESENT_AGENTS: case PRESENT_PACKS: case PRESENT_SYNC: case PRESENT_PHOTO: break;
     default: shifted.y-=layer->touch.shift; break;
   }
   shifted.h=SDL_max(1,layer_exposed_height(app,layer));

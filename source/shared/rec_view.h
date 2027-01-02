@@ -408,28 +408,24 @@ static void rec_controls(App *a,RFControls *pass)
 #ifdef RF_HELM_MEDIA
     if (p->rec.podcast) {
       podcast_notes_controls(a,pass,box);
-      box.y-=36;
+      box.y-=RF_BAR_STEP;
     }
 #endif
-    box.w=(box.w-8)/2;
     rf_control(pass,(RFControl){.id=ELEM_REC_ORIGINAL,.title="Original ↗",
-      .frame=box,.disabled=!rf_external_link(p->rec.url),
+      .frame=rf_bar_slot(box,0,2),.disabled=!rf_external_link(p->rec.url),
       .icon_label="Original",.trailing_icon=RF_ICON_NORTH_EAST});
-    box.x+=box.w+8;
   }
   int enabled=rec_can_mark(a,p,bulk);
   if (bulk) {
-    box.w=(box.w-8)/2;
     rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=p->rec.podcast ? "Mark All Played" : "Mark All Read",
-      .frame=box,.disabled=!enabled || !p->rec.unread_count});
-    box.x+=box.w+8;
+      .frame=rf_bar_slot(box,0,2),.disabled=!enabled || !p->rec.unread_count});
     rf_control(pass,(RFControl){.id=ELEM_REC_UNREAD,.title=p->rec.podcast ? "Mark All Unplayed" : "Mark All Unread",
-      .frame=box,.disabled=!enabled || p->count<=p->rec.unread_count});
+      .frame=rf_bar_slot(box,1,2),.disabled=!enabled || p->count<=p->rec.unread_count});
     return;
   }
   const char *state=p->rec.podcast ? (p->rec.seen ? "Mark Unplayed" : "Mark Played") :
     (p->rec.seen ? "Mark unread" : "Mark read");
-  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,.frame=box,.disabled=!enabled});
+  rf_control(pass,(RFControl){.id=ELEM_REC_READ,.title=state,.frame=rf_bar_slot(box,1,2),.disabled=!enabled});
 }
 static int rec_open(App *a,const char *id,const char *name,int article,int from_list)
 {

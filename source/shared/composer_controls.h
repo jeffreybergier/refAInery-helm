@@ -16,7 +16,7 @@ static void compose_action(RFControls *pass,RFControl action,RFIcon icon,SDL_Poi
   b.x+=pass->dx;
   if (state!=RF_STATE_NORMAL)
     rf_round_fill(ui,compose_inset(b,2),state==RF_STATE_PRESSED ? t->edge : t->dark,5,0);
-  SDL_Color ink=action.disabled ? chat_mix(t->ink,t->plate,.60) : t->ink;
+  SDL_Color ink=action.disabled ? rf_mix(t->ink,t->plate,.60) : t->ink;
   rf_icon(ui,icon,pass->dx+center.x,center.y,ink);
 }
 
@@ -71,18 +71,18 @@ static void composer_controls(App *app,RFControls *pass,RFModule module,int live
   else if (live && p->draft[0]) prompt=p->draft;
   RFState field=rf_control(pass,(RFControl){.id=photo ? ELEM_REVIEW_IMAGE : ELEM_COMPOSER,.frame=c.field,
     .title=prompt,.style=RF_CUSTOM,.disabled=attached || p->picking || (!photo && module==RF_MESS && app->networked && !p->can_queue)});
-  RFState send=rf_control(pass,(RFControl){.id=ELEM_QUEUE,.frame=c.send,
-    .title=photo ? "Send photo" : p->steer ? "Steer" : "Send",.style=RF_CUSTOM,.disabled=!ready});
+  rf_control(pass,(RFControl){.id=ELEM_QUEUE,.frame=c.send,.icon=RF_ICON_SEND,
+    .title=photo ? "Send photo" : p->steer ? "Steer" : "Send",.style=RF_PRIMARY_ROUND,.disabled=!ready});
   if (live && mess_actions(app) && !p->picker_view) compose_pair(app,pass,c,attached);
   RFUIContext *ui=pass->paint;
   if (!ui) return;
   const RFTheme *t=ui->theme;
-  SDL_Rect b=c.field,s=c.send;
-  b.x+=pass->dx; s.x+=pass->dx;
+  SDL_Rect b=c.field;
+  b.x+=pass->dx;
   SDL_Color fill=t==&rf_cleanroom ? t->soot : t->plate;
   rf_round_fill(ui,b,(live && p->writing) || field!=RF_STATE_NORMAL ? t->brass : t->edge,8,0);
   SDL_Rect inside=compose_inset(b,1);
-  rf_round_fill(ui,inside,chat_mix(fill,t->edge,.42),7,0);
+  rf_round_fill(ui,inside,rf_mix(fill,t->edge,.42),7,0);
   ++inside.y; --inside.h;
   rf_round_fill(ui,inside,fill,7,0);
   int left=11;
@@ -102,9 +102,4 @@ static void composer_controls(App *app,RFControls *pass,RFModule module,int live
   }
   if (*prompt) rf_text_draw(ui,prompt,b.x+left,b.y+8,b.w-left-8,COMPOSE_FONT,
     p->writing ? SDL_max(1,(b.h-12)/20) : 1,0,attached || p->draft[0] ? t->ink : t->dim);
-  SDL_Color button=ready ? t->brass : t->edge;
-  if (send!=RF_STATE_NORMAL) button=chat_mix(button,t->ink,send==RF_STATE_PRESSED ? .32 : .15);
-  SDL_Color ink=ready ? t->dark : t->dim;
-  rf_circle(ui,s.x+s.w/2,s.y+s.h/2,s.w,button);
-  rf_icon(ui,RF_ICON_SEND,s.x+s.w/2-1,s.y+s.h/2,ink);
 }

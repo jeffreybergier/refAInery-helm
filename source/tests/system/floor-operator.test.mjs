@@ -99,6 +99,10 @@ test('FLOOR keeps the tier labels while the loading toast is visible', async()=>
         assert.ok(match(busy,name),`missing painted ${name}`);
         assert.ok(match(busy,name,'controls').disabled);
       }
+      const selected=busy.controls.find(c=>c.screen===busy.leaf && c.selected && /^[1-4] /.test(c.text));
+      assert.ok(selected && selected.text!=='4 Thinking');
+      assert.ok(await d.count([64,64,87],{x:selected.x+10,y:selected.y+3,w:4,h:3}),
+        'pending request preserves the committed tier background');
       assert.ok(!match(busy,'Loading…'));
     } finally { gate.resolve(); }
     await d.wait(s=>enabled(s,'4 Thinking') && match(s,'4 Thinking','controls').selected,'tier committed');

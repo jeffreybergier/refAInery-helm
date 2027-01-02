@@ -117,15 +117,11 @@ void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
   rf_text_draw(ui, text, x, y, width, font.size, lines, font.bold, colors[font.tone]);
 }
 
-typedef struct { int left, top, right, size, bold; } Metrics;
-static const Metrics metrics[] = {
-  [RF_BUTTON]     = { 12, 8, 9, 13, 1 },
-  [RF_COMPACT]    = { 10, 9, 8, 12, 1 },
-  [RF_FIELD]      = { 12, 8, 15, 14, 0 },
-  [RF_SEARCH]     = { 12, 8, 16, 13, 0 },
-  [RF_SELECTOR]   = { 7, 8, 17, 12, 1 },
-  [RF_CHECKBOX]   = { 21, 8, 4, 12, 1 }
-};
+SDL_Color rf_mix(SDL_Color a,SDL_Color b,double t)
+{
+  return (SDL_Color){(Uint8)round(a.r+(b.r-a.r)*t),(Uint8)round(a.g+(b.g-a.g)*t),
+                     (Uint8)round(a.b+(b.b-a.b)*t),255};
+}
 
 enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_RUN };
 static int draw_text(RFUIContext *, const char *, int x, int y, int width,
@@ -144,6 +140,8 @@ void rf_text_icon(RFUIContext *ui,const char *label,int x,int y,int width,int si
   int advance = draw_text(ui,label,x,y,width-side-gap,size,1,bold,ink,ALIGN_RUN);
   if (advance) rf_icon(ui,icon,x+advance+gap+side/2,y+(size+5)/2,ink);
 }
+
+#include "ui_buttons.h"
 
 RFState rf_control(RFControls *pass, RFControl c)
 {
@@ -181,23 +179,11 @@ RFState rf_control(RFControls *pass, RFControl c)
             state == RF_STATE_NORMAL ? t->brass : t->ink);
     return state;
   }
-  rf_plate(ui->renderer, box, t, state);
-  Metrics m = metrics[c.style];
-  SDL_Color color = c.disabled || c.placeholder ? t->dim :
-    !m.bold ? t->ink : t->brass;
-  if (c.style == RF_SELECTOR || c.style == RF_CHECKBOX) {
-    int cy = box.y + box.h / 2;
-    if (box.w < 78) m.size = 11;
-    if (c.style == RF_SELECTOR) rf_icon(ui,RF_ICON_CARET,box.x+box.w-10,cy,color);
-    else {
-      if (c.selected) color=t->signal;
-      rf_icon(ui,c.selected ? RF_ICON_BOX_CHECKED : RF_ICON_BOX,box.x+12,cy,color);
-    }
-  }
-  if (c.icon_label) rf_text_icon(ui,c.icon_label,box.x+m.left,box.y+m.top,box.w-m.left-m.right,
-                                 m.size,m.bold,color,c.trailing_icon);
-  else rf_text_draw(ui, c.title, box.x + m.left, box.y + m.top,
-                    box.w - m.left - m.right, m.size, c.style == RF_FIELD && box.h >= 75 ? 3 : 1, m.bold, color);
+  if (c.style==RF_FIELD || c.style==RF_SEARCH) {
+    rf_round_fill(ui,box,state==RF_STATE_NORMAL ? t->plate : t->edge,RF_BAR_RADIUS,0);
+    rf_text_draw(ui,c.title,box.x+12,box.y+8,box.w-28,c.style==RF_FIELD ? 14 : 13,
+      c.style==RF_FIELD && box.h>=75 ? 3 : 1,0,c.disabled || c.placeholder ? t->dim : t->ink);
+  } else paint_button(ui,c,box,state);
   return state;
 }
 

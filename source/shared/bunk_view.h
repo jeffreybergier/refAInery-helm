@@ -20,18 +20,10 @@ static const char *bunk_heading(const BunkView *v)
 
 static void bunk_button(RFControls *pass,int id,int x,int y,int w,const char *label)
 {
-  SDL_Rect box={x,y,w,36};
-  RFState state=rf_control(pass,(RFControl){.id=id,.frame=box,.style=RF_CUSTOM,.title=label});
-  if (!pass->paint) return;
-  const RFTheme *t=pass->paint->theme;
-  box.x+=pass->dx;
-  if (state!=RF_STATE_NORMAL) rf_round_fill(pass->paint,box,t->plate,8,0);
-  SDL_Color ink=state==RF_STATE_PRESSED ? t->signal : t->brass;
-  if (id==BUNK_PREV || id==BUNK_NEXT)
-    rf_icon(pass->paint,id==BUNK_PREV ? RF_ICON_PREVIOUS : RF_ICON_NEXT,box.x+w/2,y+18,ink);
-  else if (id==BUNK_INDEX)
-    rf_text_icon(pass->paint,"Sections",box.x+18,y+9,w-18,14,1,ink,RF_ICON_CARET);
-  else rf_center_label(pass->paint,box,label,14,ink);
+  int arrow=id==BUNK_PREV || id==BUNK_NEXT;
+  rf_control(pass,(RFControl){.id=id,.frame={x,y,w,36},.title=label,.size=14,
+    .style=arrow ? RF_PLAIN_ICON : RF_PLAIN,.icon=id==BUNK_PREV ? RF_ICON_PREVIOUS : RF_ICON_NEXT,
+    .icon_label=id==BUNK_INDEX ? "Sections" : NULL,.trailing_icon=RF_ICON_CARET});
 }
 
 static void bunk_dot(App *a,int x,int y,SDL_Color color,int radius)

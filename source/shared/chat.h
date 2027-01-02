@@ -479,12 +479,6 @@ static SDL_Rect chat_bubble(const RFListView *v,int i,int mine,int width,int y)
   return (SDL_Rect){mine ? width-14-w : 14,y+date,w,v->offset[i+1]-v->offset[i]-4-date-v->flags[i]};
 }
 
-static SDL_Color chat_mix(SDL_Color a,SDL_Color b,double t)
-{
-  return (SDL_Color){(Uint8)round(a.r+(b.r-a.r)*t),(Uint8)round(a.g+(b.g-a.g)*t),
-                     (Uint8)round(a.b+(b.b-a.b)*t),255};
-}
-
 /* Leave room for the personal marker, the context label and an overflow badge.
  * Badges that cannot fit in full remain available in the reader list. */
 static int chat_badges(const RFChatFlag *f,int width,int floor)
@@ -501,7 +495,7 @@ static int chat_badges(const RFChatFlag *f,int width,int floor)
 
 static void chat_flag(App *a,const char *name,int x,int y,int w,SDL_Color color,const RFTheme *t)
 {
-  rf_round_fill(&a->ui,(SDL_Rect){x,y,w,19},chat_mix(t->plate,color,.16),7,0);
+  rf_round_fill(&a->ui,(SDL_Rect){x,y,w,19},rf_mix(t->plate,color,.16),7,0);
   rf_text_draw(&a->ui,name,x+6,y+2,w-12,12,1,1,color);
 }
 
@@ -529,7 +523,7 @@ static void chat_divider(App *a,const RFEntry *e,const RFChatFlag *f,int floor,i
   }
   for (int j=n-1;j>=0;j--) {
     int w=rf_text_measure(f->names[j],12,1)+14;
-    SDL_Color color=chat_mix(t->signal,t->brass,(f->colors[j]%7)/6.0);
+    SDL_Color color=rf_mix(t->signal,t->brass,(f->colors[j]%7)/6.0);
     chat_flag(a,f->names[j],right-w,y,w,color,t);
     right-=w+4;
   }
@@ -638,14 +632,14 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
     RFIcon icon=unknown || d.red>=.5 ? RF_ICON_WARNING : RF_ICON_HOURGLASS;
     Uint8 fade=app->ui.texture_fade;
     app->ui.texture_fade=255-(Uint8)round((255-fade)*d.left);
-    rf_icon(&app->ui,icon,dx+width-21,y+bubble.h/2,unknown ? theme->brass : chat_mix(theme->dim,warning,d.red));
+    rf_icon(&app->ui,icon,dx+width-21,y+bubble.h/2,unknown ? theme->brass : rf_mix(theme->dim,warning,d.red));
     app->ui.texture_fade=fade;
   }
   if (art != 132) {
     SDL_Color tint = thinking ? theme->dark : theme->plate;
     if (mine) {
-      tint=chat_mix(tint,theme->brass,.25-.14*d.left);
-      tint=chat_mix(tint,warning,.30*d.red);
+      tint=rf_mix(tint,theme->brass,.25-.14*d.left);
+      tint=rf_mix(tint,warning,.30*d.red);
     }
     rf_round_fill(&app->ui,(SDL_Rect){x,y,w,bottom-y},tint,7,0);
   }

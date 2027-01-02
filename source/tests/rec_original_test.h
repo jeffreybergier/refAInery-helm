@@ -70,8 +70,9 @@ static void check_original_button(int verify)
     for (size_t t=0;t<SDL_arraysize(themes);++t) for (int narrow=0;narrow<=1;++narrow) {
       const RFTheme *theme=themes[t];
       a->width=narrow ? 184 : width;
-      SDL_Rect row=toolbar_box(a); row.y-=36;
-      SDL_Rect box=row; box.w=(box.w-8)/2;
+      SDL_Rect row=toolbar_box(a); row.y-=RF_BAR_STEP;
+      SDL_Rect box=rf_bar_slot(row,0,2);
+      assert(box.h==44 && box.y==height-96);
       row.x+=dx;
       char name[100];
       for (int state=0;state<3;++state) {
@@ -90,27 +91,29 @@ static void check_original_button(int verify)
         snprintf(name,sizeof name,"%s-%dx-%s-%s",palettes[t],scale,narrow ? "narrow" : "full",
                  state==0 ? "normal" : state==1 ? "pressed" : "disabled");
         original_save(full,row,scale,name);
-        Uint32 plate=original_pixel(full,row.x*scale,row.y*scale);
+        /* The 38pt rounded face sits inside a 44pt hit target. */
+        Uint32 plate=original_pixel(full,(row.x+3)*scale,(row.y+22)*scale);
+        assert(original_pixel(full,row.x*scale,(row.y+3)*scale)!=plate);
         SDL_Color bg=state==1 ? theme->edge : theme->plate;
         SDL_Color ink=state==2 ? theme->dim : theme->brass;
         assert(plate==SDL_MapRGB(full->format,bg.r,bg.g,bg.b));
         int edge=-1,top=box.h*scale,bottom=0;
         int left=(box.x+dx)*scale,right=left+box.w*scale,y0=box.y*scale;
-        for (int x=left;x<right;++x) for (int y=0;y<(box.h-2)*scale;++y) {
+        for (int x=left;x<right;++x) for (int y=11*scale;y<(box.h-11)*scale;++y) {
           if (original_pixel(full,x,y0+y)==plate) continue;
           edge=x; top=SDL_min(top,y); bottom=SDL_max(bottom,y);
         }
-        assert(edge>=left && edge<right-8*scale);
-        assert(top>=8*scale && bottom<26*scale);
+        assert(edge>=left && edge<right-6*scale);
+        assert(top>=12*scale && bottom<32*scale);
         if (verify) {
           assert(original_symbol_bakes==symbol_bakes && "the Original command must not shape the arrow");
           /* The tip is in the upper right; the diagonal runs down-left.
            * A text-only change, dot or mirrored arrow must not satisfy this. */
           int tip=0,tail=0;
           Uint32 solid=SDL_MapRGB(full->format,ink.r,ink.g,ink.b);
-          for (int x=edge-2*scale;x<=edge;++x) for (int y=12*scale;y<17*scale;++y)
+          for (int x=edge-2*scale;x<=edge;++x) for (int y=17*scale;y<22*scale;++y)
             tip+=original_pixel(full,x,y0+y)==solid;
-          for (int x=edge-9*scale;x<edge-5*scale;++x) for (int y=17*scale;y<23*scale;++y)
+          for (int x=edge-9*scale;x<edge-5*scale;++x) for (int y=22*scale;y<28*scale;++y)
             tail+=original_pixel(full,x,y0+y)==solid;
           assert(tip && tail);
         }

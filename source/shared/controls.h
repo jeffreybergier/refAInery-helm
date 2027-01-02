@@ -96,7 +96,7 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
     const char *labels[] = {view, "Agents", "Stats", "More"};
     const int ids[] = {ELEM_TIER, ELEM_AGENTS, ELEM_TOOL0+3, ELEM_MORE};
     for (int i=0;i<4;++i)
-      rf_control(pass,(RFControl){.id=ids[i], .frame=chip_box(app,i), .title=labels[i], .style=i ? RF_BUTTON : RF_COMPACT,
+      rf_control(pass,(RFControl){.id=ids[i],.frame=chip_box(app,i),.title=labels[i],.style=RF_COMPACT,
         .disabled=(i!=3 && p->request_only) || (i==0 && p->tier_pending)});
   }
   if (p->view_root[0]) return;
@@ -146,10 +146,10 @@ static void session_menu(App *app, RFControls *pass)
     if (p->session_managed) {
       rf_control(pass,(RFControl){.id=ELEM_SEARCH,.frame=agent_search_box(app),.style=RF_SEARCH,
         .title=*p->search ? p->search : "Name, Number or Assignment",.placeholder=!*p->search});
-      floor_chip(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,38},
-        .title="All Agents"},12,CHIP_ACTION);
-      floor_chip(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,38},
-        .title="Selected Agent Progress"},12,CHIP_ACTION);
+      rf_control(pass,(RFControl){.id=ELEM_ALL_AGENTS,.frame={s.x+6,s.y+s.h-46,100,RF_BAR_FACE},
+        .title="All Agents",.style=RF_COMPACT});
+      rf_control(pass,(RFControl){.id=ELEM_F_AGENT,.frame={s.x+110,s.y+s.h-46,s.w-116,RF_BAR_FACE},
+        .title="Selected Agent Progress",.style=RF_COMPACT});
     }
     int cap=agent_capacity(app),shift=p->presentation.touch.shift;
     int top=s.y+(p->session_managed ? 100 : 68);

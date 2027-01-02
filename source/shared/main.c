@@ -61,7 +61,6 @@ extern int rf_web_media_namespace(char *,size_t);
 #define WIDTH 360
 #define HEIGHT 640
 #define NAV_BAR_H 44
-#define FOOT 48
 #ifndef RF_TEXTURE_BYTES
 #define RF_TEXTURE_BYTES (8u * 1024 * 1024)
 #endif
@@ -116,7 +115,6 @@ typedef struct {
 #define CHAT_MIN_HEIGHT 35
 #define CHAT_ESTIMATE 86
 #define OUTBOX_MAX RF_PENDING_ROWS
-#define CTRL_H 34
 #include "chat_motion.h"
 
 
@@ -999,8 +997,8 @@ static int toolbar_height(const App *app)
 {
   const RFMailView *m=&app->pane->mail;
   if (app->networked && app->pane->workspace==MAIL_READ && (!m->status || m->query.thread))
-    return m->draft ? CTRL_H : mail_writable(app,app->pane) ? 57 : 0;
-  return tools_visible(app) && !floor_controls(app) ? CTRL_H : 0;
+    return m->draft ? RF_BAR_STEP : mail_writable(app,app->pane) ? RF_BAR_CAPTION_STEP : 0;
+  return tools_visible(app) && !floor_controls(app) ? RF_BAR_HEIGHT : 0;
 }
 
 static int recipient_height(const App *app)
@@ -1018,7 +1016,8 @@ static int composer_extra(const App *app)
   if (app->editor_fraction > 0 && app->height < app->viewport_h - app->viewport_top) {
     int preferred = (int)(app->editor_fraction * app->viewport_h + 0.5);
     int compact=chat_composer(p) ? COMPOSE_BUTTON : 35;
-    return (int)fmax(0, fmin(preferred - compact, app->height - FOOT - recipient_height(app) - toolbar_height(app) - 48));
+    int bar=chat_composer(p) ? COMPOSE_BAR : RF_BAR_HEIGHT;
+    return (int)fmax(0, fmin(preferred - compact, app->height - bar - recipient_height(app) - toolbar_height(app) - 48));
   }
 #ifdef __IPHONEOS__
   return 0; /* Wait for UIKit's frame before shrinking the timeline. */
@@ -1028,7 +1027,6 @@ static int composer_extra(const App *app)
 #endif
 }
 
-enum { FLOOR_BAR_H=52 };
 static int footer_top(const App *app)
 {
   const Pane *p=app->pane;
@@ -1039,20 +1037,20 @@ static int footer_top(const App *app)
     int extra=0;
 #ifdef RF_HELM_MEDIA
     if (app->pane->workspace==REC_READER && app->pane->rec.podcast)
-      extra=36;
+      extra=RF_BAR_STEP;
 #endif
-    return app->height-(actions ? CTRL_H+8+extra : 0);
+    return app->height-(actions ? RF_BAR_HEIGHT+extra : 0);
   }
   if (app->networked) {
-    if (floor_list(p)) return app->height-FLOOR_BAR_H;
+    if (floor_list(p)) return app->height-RF_BAR_HEIGHT;
     if (p->workspace==FLOOR_MENU || p->workspace==MESS_MENU ||
         (p->workspace>=MAIL_ACCOUNTS && p->workspace<MAIL_READ) ||
         (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
     if (p->screen==DETAIL && (p->view_root[0] || !has_chat_bar(app,p)))
-      return app->height-(tools_visible(app) && !floor_controls(app) ? CTRL_H+8 : 0);
+      return app->height-toolbar_height(app);
     if (p->screen==LIST && p->workspace==CHAT_LIST && p->module==RF_MESS) return app->height;
   }
-  int foot=chat_composer(p) ? COMPOSE_BAR : FOOT;
+  int foot=chat_composer(p) ? COMPOSE_BAR : RF_BAR_HEIGHT;
   return app->height - foot - recipient_height(app) - toolbar_height(app) - composer_extra(app);
 }
 
@@ -1081,22 +1079,18 @@ static int list_height(const App *app)
 }
 /* Non-chat toolbars share both outer edges, including on odd-width panes. */
 static SDL_Rect toolbar_box(const App *app)
-{ return (SDL_Rect){ 15, app->height - CTRL_H - 4, app->width - 15 - 13, 30 }; }
+{ return rf_bar_row(app->width,app->height-RF_BAR_HEIGHT); }
 
 // @relation(RF-SW-HELM-009, scope=line, role=Implementation)
 static SDL_Rect chip_box(const App *app, int i)
 {
-  SDL_Rect row = toolbar_box(app);
-  int gap = 4, span = row.w + gap;
-  int slots = 4;
-  int left = i * span / slots, right = (i + 1) * span / slots;
-  return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
+  return rf_bar_slot(toolbar_box(app),i,4);
 }
 static SDL_Rect search_box(const App *app)
 {
-  if (sessions_mode(app)) return (SDL_Rect){36,footer_top(app)+9,app->width-136,34};
+  if (sessions_mode(app)) return rf_bar_search_field(toolbar_box(app));
   SDL_Rect row = toolbar_box(app);
-  return (SDL_Rect){ row.x, footer_top(app) + recipient_height(app) + 5, row.w, 35 };
+  return (SDL_Rect){ row.x, footer_top(app) + recipient_height(app) + 8, row.w, 35 };
 }
 static size_t total_rows(const App *app)
 {

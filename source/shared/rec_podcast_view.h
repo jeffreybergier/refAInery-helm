@@ -115,20 +115,15 @@ static void podcast_notes_status(App *a,const Pane *p,int row,int x,int y,int wi
   }
 }
 
-static void podcast_button(RFControls *pass,SDL_Rect bar,int columns,int slot,int id,const char *text,int disabled)
-{
-  int left=(bar.w+8)*slot/columns,right=(bar.w+8)*(slot+1)/columns;
-  rf_control(pass,(RFControl){.id=id,.title=text,.disabled=disabled,
-    .frame={bar.x+left,bar.y,right-left-8,bar.h}});
-}
-
 static void podcast_notes_controls(App *a,RFControls *pass,SDL_Rect bar)
 {
   RFRecView *v=&a->pane->rec;
   const char *play=a->podcast_loading ? "Preparing…" :
     rf_media_bookmark_eligible(v->episode.position,v->episode.duration) ? "Resume" : "Play";
-  podcast_button(pass,bar,2,0,ELEM_POD_PLAY,play,a->podcast_loading || !podcast_can_play(a,&v->episode));
-  podcast_button(pass,bar,2,1,ELEM_POD_DOWNLOAD,"Download",!podcast_can_download(a,&v->episode));
+  rf_control(pass,(RFControl){.id=ELEM_POD_PLAY,.title=play,.frame=rf_bar_slot(bar,0,2),
+    .disabled=a->podcast_loading || !podcast_can_play(a,&v->episode)});
+  rf_control(pass,(RFControl){.id=ELEM_POD_DOWNLOAD,.title="Download",.frame=rf_bar_slot(bar,1,2),
+    .disabled=!podcast_can_download(a,&v->episode)});
 }
 
 static void podcast_notes_action(App *a,Pane *p,int id)

@@ -6,7 +6,7 @@ The product is one mobile-first SDL2 client in portable C: home → module list 
 
 FLOOR opens a Podcasts-style menu: In Progress (clock), Managed Sessions (atom), Pi Sessions (terminal), All Sessions (list). In Progress counts queued, starting, running, waiting, blocked, interrupted and cancelling work. Managed and Pi show unread counts; All and zero counts have no badge. Count a group only once, including when multiple children are unread. Only the menu gets icons. Each collection opens the existing session rows. Back returns from a session to its list, then the menu.
 
-The single-row toolbar contains Mark All Read, View, a circular New Goal (+) button and a circular Find (magnifying glass) button. View opens one menu with independent Sort Order (Newest First / Oldest First) and Show (All / Unread Only) sections. Find replaces the bar with a search field, Clear and Done. Mark All Read requires confirmation and applies across FLOOR, including hidden sessions and subagents.
+The single-row toolbar contains Mark All Read, View, a circular Find (magnifying glass) button and the accent-filled New Goal (+) button at the far right. View opens one menu with independent Sort Order (Newest First / Oldest First) and Show (All / Unread Only) sections. Find replaces the bar with a search field, Clear and Done. Mark All Read requires confirmation and applies across FLOOR, including hidden sessions and subagents.
 
 ## Incoming mail attachments
 

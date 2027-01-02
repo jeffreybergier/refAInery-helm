@@ -36,17 +36,14 @@ static void mail_controls(App *app,RFControls *pass)
   SDL_Rect row=toolbar_box(app);
   if (!m->draft) {
     int member=m->query.thread;
-    int span=member ? row.w/3 : row.w;
-    SDL_Rect box={row.x,footer_top(app)+4,span,40};
+    SDL_Rect thread=rf_bar_row(app->width,footer_top(app));
     rf_control(pass,(RFControl){.id=ELEM_MAIL_THREAD,.title=member ? "Message" :
       m->local ? "Thread" : "Thread unavailable · Read only",
-      .frame=box,.disabled=busy || !m->local});
+      .frame=member ? rf_bar_slot(thread,0,3) : thread,.disabled=busy || !m->local});
     if (member) {
-      box.x+=span+3; box.w-=3;
-      rf_control(pass,(RFControl){.id=ELEM_MAIL_PREV,.title="Previous",.frame=box,
+      rf_control(pass,(RFControl){.id=ELEM_MAIL_PREV,.title="Previous",.frame=rf_bar_slot(thread,1,3),
         .disabled=m->loading || member<=1});
-      box.x+=span;
-      rf_control(pass,(RFControl){.id=ELEM_MAIL_NEXT,.title="Next",.frame=box,
+      rf_control(pass,(RFControl){.id=ELEM_MAIL_NEXT,.title="Next",.frame=rf_bar_slot(thread,2,3),
         .disabled=m->loading || member>=m->members});
       return;
     }
@@ -56,7 +53,7 @@ static void mail_controls(App *app,RFControls *pass)
   if (m->draft) {
     const char *tabs[]={"To","Subject","Body","Cancel"};
     for (int i=0;i<4;++i) rf_control(pass,(RFControl){.id=i==3 ? ELEM_MAIL_CANCEL : ELEM_MAIL_FIELD+i,
-      .style=RF_COMPACT,.selected=i==m->field,.title=tabs[i],.frame=chip_box(app,i),.disabled=busy});
+      .style=i==3 ? RF_COMPACT : RF_TAB,.size=12,.selected=i==m->field,.title=tabs[i],.frame=chip_box(app,i),.disabled=busy});
     if (pass->paint && recipient_height(app)) {
       char recipient[256];
       sqlite3_snprintf(sizeof recipient,recipient,"%sTo: %!.48s",m->draft->quote[0] ? "Includes quote · " : "",
@@ -79,19 +76,11 @@ static void mail_controls(App *app,RFControls *pass)
   const char *titles[]={"Delete","Archive","Reply","Forward",m->unread ? "Read" : "Unread"};
   const RFIcon icons[]={RF_ICON_TRASH,RF_ICON_ARCHIVE,RF_ICON_REPLY,RF_ICON_FORWARD,
     m->unread ? RF_ICON_OPEN_MAIL : RF_ICON_CLOSED_MAIL};
-  const int half[]={17,19,14,21,m->unread ? 13 : 19};
-  const RFTheme *t=app->theme;
+  row.h=RF_BAR_CAPTION_STEP-RF_BAR_PAD;
+  row.y=app->height-RF_BAR_CAPTION_STEP;
   for (int i=0;i<5;++i) {
-    int left=(row.w+4)*i/5, right=(row.w+4)*(i+1)/5;
-    SDL_Rect box={row.x+left,footer_top(app)+48,right-left-4,49};
     int disabled=busy || (i==0 && !mail_destination(app,"trash")) || (i==1 && !mail_destination(app,"archive"));
-    RFState state=rf_control(pass,(RFControl){.id=ELEM_MAIL_DELETE+i,.frame=box,.style=RF_CUSTOM,
-      .title=titles[i],.disabled=disabled});
-    if (!pass->paint) continue;
-    box.x+=pass->dx;
-    rf_plate(app->renderer,box,t,state);
-    int mid=box.x+box.w/2;
-    rf_icon(&app->ui,icons[i],mid,box.y+16,disabled ? t->dim : t->brass);
-    rf_label(&app->ui,titles[i],mid-half[i],box.y+30,box.w-2,1,disabled ? RF_FOOTNOTE : RF_FOOTER);
+    rf_control(pass,(RFControl){.id=ELEM_MAIL_DELETE+i,.frame=rf_bar_slot(row,i,5),.style=RF_ICON_LABEL,
+      .title=titles[i],.icon=icons[i],.disabled=disabled});
   }
 }

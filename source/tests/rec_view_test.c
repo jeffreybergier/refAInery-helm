@@ -202,8 +202,8 @@ static void check_history_states(App *a)
   assert(footer_top(a)==496);
   assert(hit(a,38,520)==ELEM_F_READ);
   assert(hit(a,166,520)==ELEM_VIEW);
-  assert(hit(a,243,520)==ELEM_NEW_GOAL);
-  assert(hit(a,292,520)==ELEM_FIND);
+  assert(hit(a,243,520)==ELEM_FIND);
+  assert(hit(a,292,520)==ELEM_NEW_GOAL);
   /* A focus left over from a larger menu must not slide past the last choice. */
   RFMenuItem items[]={{.id=ELEM_SORT_OPTION},{.id=ELEM_SORT_OPTION+1}};
   RFMenu menu={.items=items,.count=2,.focus=2,.fullscreen=1};

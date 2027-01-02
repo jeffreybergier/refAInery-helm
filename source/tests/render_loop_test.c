@@ -692,7 +692,7 @@ int main(int argc, char **argv)
   app->text_pane = app->pane;
   CHECK(editor_visible(app) && editor_frame(app).y == goal_field.y && queue_box(app).y == goal.y);
   activate_control(app,ELEM_GOAL_CANCEL);
-  const int bar[]={ELEM_F_READ,ELEM_VIEW,ELEM_NEW_GOAL,ELEM_FIND};
+  const int bar[]={ELEM_F_READ,ELEM_VIEW,ELEM_FIND,ELEM_NEW_GOAL};
   for (int width=320;width<=430;width++) {
     app->width=width;
     int end=0;
@@ -745,7 +745,7 @@ int main(int argc, char **argv)
   app->pane->session_detail = 1;
   CHECK(!box_for(app, ELEM_TOOL0, &frame) && !box_for(app, ELEM_TOOL0 + 2, &frame));
   CHECK(box_for(app, ELEM_TOOL0 + 3, &frame) && !box_for(app, ELEM_COMPOSER, &frame));
-  CHECK(box_for(app, ELEM_TIER, &frame) && frame.h >= 30 && frame.y == toolbar_box(app).y);
+  CHECK(box_for(app, ELEM_TIER, &frame) && frame.h == 44 && frame.y == app->height-48);
   click(app, frame.x + 4, frame.y + 4);
   CHECK(app->pane->tier_open && !box_for(app, ELEM_ORDER, &frame));
   RFMenuItem choices[10]={{.title="Scope",.heading=1},{.title="Disabled",.disabled=1},
@@ -1617,7 +1617,7 @@ int main(int argc, char **argv)
   SDL_RenderGetViewport(app->renderer,&content);
   CHECK(content.y==20 && content.h==548 && app->height==548);
   SDL_Event finger={.type=SDL_FINGERDOWN};
-  finger.tfinger.x=485.f/640;
+  finger.tfinger.x=580.f/640;
   /* SDL normalizes to the viewport, excluding the 40 backing pixels of bar. */
   finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
@@ -1631,7 +1631,7 @@ int main(int argc, char **argv)
   input(app,app->window,&finger);
   CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_VIEW);
   finger.type=SDL_FINGERUP;
-  finger.tfinger.x=485.f/640;
+  finger.tfinger.x=580.f/640;
   finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
   CHECK(!app->pane->list_menu);

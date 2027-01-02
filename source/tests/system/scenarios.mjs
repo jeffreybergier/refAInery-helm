@@ -429,8 +429,9 @@ add('HELM-FLOOR-001','Select scope and sort, then toggle unread',list,async ({dr
   await capture('scope');
   await d.click('Managed Sessions');
   const s=await d.label('Fixture FLOOR'); assert.ok(!has(s,'Goals') && !has(s,'Standalone Pi'));
-  const bar=['Mark All Read','View','New Goal','Find'].map(name=>control(s,name));
-  assert.ok(bar.every((c,i)=>c && (!i || c.x>=bar[i-1].x+bar[i-1].w)));
+  const bar=['Mark All Read','View','Find','New Goal'].map(name=>control(s,name));
+  assert.ok(bar.every((c,i)=>c && c.h===44 && c.y===s.height-48 && (!i || c.x>=bar[i-1].x+bar[i-1].w)));
+  assert.ok(bar.slice(2).every(c=>c.w===44));
   await d.click('View');
   const view=await d.label('Unread Only');
   assert.ok(control(view,'Newest First').selected && control(view,'All').selected);
@@ -464,7 +465,7 @@ add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})
   await d.press('Control+a'); await d.press('f');
   await d.wait(s=>s.editor?.value==='f' && has(s,'Fixture FLOOR'),'replace selected query');
   await d.press('Backspace'); await d.wait(s=>s.editor?.value==='' && has(s,'Fixture FLOOR'),'clear query');
-  await d.click('Done'); await d.wait(s=>!s.editor && has(s,'Find'),'dismiss native search');
+  await d.click('Done'); await d.wait(s=>!s.editor && control(s,'Find'),'dismiss native search');
 });
 add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,async ({driver:d,fixture:f,capture})=>{
   await floor(d); await d.click('New Goal');
@@ -494,7 +495,7 @@ add('HELM-FLOOR-007','Restore a multiline goal and submit from the list',list,as
   await capture('narrow-goal'); await d.edit();
   await d.wait(s=>s.editor?.value===draft,'goal restored independently of search');
   await d.click('Submit Goal');
-  await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && has(s,'New Goal') &&
+  await d.wait(s=>!s.editor && has(s,'Fixture FLOOR') && control(s,'New Goal') &&
     f.events.some(e=>e.kind==='floor.submit'),'submitted without leaving list');
   assert.deepEqual(f.events.filter(e=>e.kind==='floor.submit').map(e=>[e.goal,e.root,e.priority,e.timeBound,e.thinkingLevels]),
     [[draft,'other','background','4h',{other:'max',worker:'off'}]]);

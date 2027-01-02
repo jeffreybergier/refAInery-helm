@@ -241,6 +241,8 @@ static void draw_pane(App *app)
   rf_fill(app->renderer, bounds, theme->soot);
   int y = footer_top(app);
   rf_fill(app->renderer, (SDL_Rect){ 0, y, app->width, app->height - y }, theme->dark);
+  if (y<app->height && (app->pane->screen==LIST || !chat_composer(app->pane)))
+    rf_fill(app->renderer,(SDL_Rect){0,y,app->width,1},theme->edge);
   if (app->slide > 0 && app->dir < 0 && app->room_transition) {
     const View *list = &app->ghost.view;
     double z = (double)app->slide / RF_ROOM_PHASES;

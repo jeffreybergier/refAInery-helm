@@ -76,7 +76,8 @@ void rf_label(RFUIContext *ui, const char *text, int x, int y, int width,
               int lines, RFTextStyle style);
 
 typedef enum {
-  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM
+  RF_BUTTON, RF_COMPACT, RF_NAVIGATION, RF_FIELD, RF_SEARCH, RF_SELECTOR, RF_CHECKBOX, RF_CUSTOM,
+  RF_TAB, RF_TIER, RF_ROUND, RF_PRIMARY_ROUND, RF_ICON_LABEL, RF_PLAIN, RF_PLAIN_ICON
 } RFStyle;
 typedef struct {
   int id;
@@ -87,6 +88,8 @@ typedef struct {
   /* Optional painted label with a trailing icon; title stays semantic. */
   const char *icon_label;
   RFIcon trailing_icon;
+  RFIcon icon;
+  int size; /* Zero uses the style's standard point size. */
 } RFControl;
 
 /* Replay the same pane-local declarations for paint, hit or feedback lookup.
@@ -99,6 +102,7 @@ typedef struct {
   SDL_Rect frame;
 } RFControls;
 
+SDL_Color rf_mix(SDL_Color a,SDL_Color b,double t);
 void rf_toast(RFUIContext *ui,SDL_Rect frame,const char *text);
 void rf_center_label(RFUIContext *ui,SDL_Rect frame,const char *title,int size,SDL_Color ink);
 void rf_empty_state(RFUIContext *ui,SDL_Rect frame,RFIcon icon,const char *message);
@@ -109,4 +113,5 @@ void rf_text_draw(RFUIContext *ui, const char *text, int x, int y, int width,
                   int size, int lines, int bold, SDL_Color color);
 RFState rf_control(RFControls *pass, RFControl control);
 void rf_button(RFControls *pass, int id, SDL_Rect frame, const char *title);
+#include "ui_toolbar.h"
 #endif

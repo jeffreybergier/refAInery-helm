@@ -59,7 +59,7 @@ static void check_keyboard_motion(void)
     draw(a);
     SDL_Color dim=composer_texture_ink(a,RF_ICON_CHECK),still=composer_texture_ink(a,RF_ICON_STAMPS);
     CHECK(!memcmp(&smile,&still,sizeof still) && !box_for(a,ELEM_MESS_READ,&read));
-    SDL_Color expected=chat_mix(theme->ink,theme->plate,.60);
+    SDL_Color expected=rf_mix(theme->ink,theme->plate,.60);
     CHECK(!memcmp(&dim,&expected,sizeof dim) && dim.r!=check.r);
     strcpy(p->read_target,"event20");
   }

@@ -142,6 +142,7 @@ static void floor_timeline(App *a,RFControls *pass)
   snprintf(label,sizeof label,"%s%s%s  ·  %ld%s",begin,r->peak ? "–" : "",end,r->count,r->pending ? " · Partial" : "");
   if (p->can_queue && (p->writing || *p->draft || p->steer))
     snprintf(label,sizeof label,"%s · %s",p->steer ? "Steer" : "Reply To",*p->agent_id ? p->agent_id : "This Session");
+  else if (p->activity_line) strcpy(label,"Loading First Delegation…");
   else if (p->tier==1 && *p->access.status && !p->folded) {
     char state[RF_TITLE_SIZE];
     floor_task_title(state,p->access.status);

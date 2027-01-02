@@ -267,36 +267,33 @@ static int agent_activity(const RFEntry *e)
   return e && !e->redacted && !strcmp(e->card,"agent-activity");
 }
 
-/* This is a timeline divider, not a message attributed to a participant.
- * Count lines are supplied by FLOOR; only the typed card and line drive navigation. */
-static int activity_lines(const RFEntry *e)
+/* FLOOR may group counts with newlines. Reflow whole counts for this pane,
+ * never separating a number from its label. NULL ui measures the same layout. */
+static int activity_counts(RFUIContext *ui,const RFEntry *e,int x,int y,int width)
 {
-  int n=1;
-  for (const char *s=e->context;*s && n<4;s++) if (*s=='\n') n++;
-  return n;
-}
-
-static void draw_activity(App *app,const RFEntry *e,int x,int y,int width,const RFTheme *theme)
-{
-  int side=(width-164)/2;
-  if (side>0) {
-    rf_fill(app->renderer,(SDL_Rect){x+16,y+17,side,1},theme->edge);
-    rf_fill(app->renderer,(SDL_Rect){x+width-16-side,y+17,side,1},theme->edge);
-  }
-  SDL_Rect line={x+12,y+6,width-24,22};
-  rf_center_label(&app->ui,line,"Agent Activity",14,theme->ink);
-  char text[RF_TITLE_SIZE];
+  char text[RF_TITLE_SIZE],line[RF_TITLE_SIZE]="";
   strcpy(text,e->context);
-  char *next=text;
-  for (int i=0;next && i<4;i++) {
-    char *start=next;
-    next=strchr(start,'\n');
-    if (next) *next++=0;
-    line.y+=20;
-    rf_center_label(&app->ui,line,start,13,theme->dim);
+  int rows=0;
+  for (char *count=text;count && rows<7;) {
+    char *dot=strstr(count," · "),*end=strchr(count,'\n');
+    if (dot && (!end || dot<end)) end=dot;
+    char *next=end ? end+(end==dot ? sizeof " · "-1 : 1) : NULL;
+    if (end) *end=0;
+    size_t n=strlen(line);
+    if (n) {
+      int added=snprintf(line+n,sizeof line-n," · %s",count);
+      if (added<0 || (size_t)added>=sizeof line-n || rf_text_measure(line,13,0)>width) {
+        line[n]=0;
+        if (ui) rf_label(ui,line,x,y+rows*18,width,1,RF_DETAIL);
+        rows++;
+        line[0]=0;
+      }
+    }
+    if (!*line) strcpy(line,count);
+    count=next;
   }
-  line.y+=24;
-  rf_center_label(&app->ui,line,"Show Details in Chat",14,theme->brass);
+  if (ui) rf_label(ui,line,x,y+rows*18,width,1,RF_DETAIL);
+  return rows+1;
 }
 // @relation(RF-SW-HELM-022, scope=range_end)
 
@@ -450,7 +447,8 @@ static void chat_measure(App *app, int area, int kept)
     if (floor && delegation_card(e)) h=98+v->date[i]*25+(*e->delegate_key ? 0 : 24);
     if (floor && agent_activity(e)) {
       v->name[i]=0;
-      h=64+activity_lines(e)*20+v->date[i]*25;
+      v->bubble[i]=app->width-28;
+      h=42+activity_counts(NULL,e,0,0,v->bubble[i]-20)*18+v->date[i]*25;
     }
     v->flags[i]=e && (p->flags[k].seen || p->flags[k].count) ? 24 : 0;
     v->offset[i+1] = v->offset[i] + h + v->flags[i];
@@ -603,7 +601,10 @@ static void chat_draw(RowCtx *rc, int row, int y, int width, int dx, const RFThe
   if (send && !rc->outgoing && p->pending_docs[send-p->win_pending].serial)
     doc=p->pending_docs+(send-p->win_pending);
   if (floor && agent_activity(e)) {
-    draw_activity(app,e,dx,y,width,theme);
+    rf_fill(app->renderer,(SDL_Rect){x,y+1,w,bubble.h-5},theme->dark);
+    rf_label(&app->ui,"Agent Activity",x+10,y+5,w-30,1,RF_SIGNAL);
+    rf_icon(&app->ui,RF_ICON_NEXT,x+w-13,y+16,theme->brass);
+    activity_counts(&app->ui,e,x+10,y+26,w-20);
     return;
   }
   int managed=floor && p->session_managed;

@@ -155,11 +155,12 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
     for (const order of ['Oldest First','Newest First']) {
       if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
       await d.click('1 Goal');
-      const goal=await d.label('Show Details in Chat');
-      assert.ok(match(goal,'Agent Activity') && match(goal,'88 Delegated · 85 Completed') && match(goal,'3 Interrupted'));
+      const goal=await d.label('Agent Activity');
+      assert.ok(!match(goal,'Show Details in Chat'));
+      assert.ok(match(goal,'88 Delegated · 85 Completed · 3 Interrupted'));
       assert.ok(!match(goal,'Delegated to 062') && !match(goal,'Returned from 062') && !match(goal,/Agents Done/));
       assert.ok(match(goal,/^Running ·/));
-      await d.click('Show Details in Chat');
+      await d.click('Agent Activity');
       const expanded=await d.label('Delegated to 062');
       assert.equal(expanded.leaf,goal.leaf);
       assert.ok(enabled(expanded,'Engineer 001') && enabled(expanded,order) && match(expanded,'2 Chat','controls').selected);
@@ -174,6 +175,49 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
         assert.ok(enabled(pushed,'Reader 062') && enabled(pushed,order) && !enabled(pushed,'Done'));
         await d.click('< Back'); await d.label('Engineer 001');
       }
+    }
+  },{floor});
+});
+
+test('Agent Activity lands on the first delegation after multiple Chat pages', {timeout:90000}, async()=>{
+  const sample=floorSample();
+  let counts='88 Delegated · 85 Completed\n3 Interrupted';
+  const floor=(method,input)=>{
+    const response=sample(method,input);
+    if (method==='floor.sessionSnapshot') return {result:{...response.result,rows:response.result.rows.filter(r=>r.session.managed?.requestId==='request-demo-0')}};
+    if (method!=='floor.sessionOperation' || input.op!=='detail' || !response.result?.entries?.length) return response;
+    const query=new URLSearchParams(input.query), result=response.result;
+    const first=result.entries.at(-1),last=result.entries[0];
+    const time=n=>new Date(Date.parse(first.timestamp)+n*1000).toISOString();
+    const spawn={line:32,timestamp:time(32),kind:'spawn',title:'Agent spawned',partKey:'spawn:0',
+      delegationId:'agent-002',context:'Preflight · reader',body:[]};
+    const report={...last,timestamp:time(1139),line:1139,kind:'report',title:'Goal report'};
+    const summary={line:32,timestamp:time(32),kind:'agent-activity',title:'Agent Activity',
+      partKey:'agent-activity:0',context:counts,body:[]};
+    // 207 Chat entries: the report arrives on page one and the first spawn on page five.
+    const cards=query.get('tier')==='1' ? [report,summary,first] : [report,
+      ...Array.from({length:204},(_,i)=>({...spawn,line:1000-i,timestamp:time(1000-i),
+        context:'Later · reader',delegationId:'agent-003'})),spawn,first];
+    const offset=Number(query.get('offset'));
+    result.entries=cards.slice(offset,offset+50);
+    result.nextOffset=offset+50<cards.length ? offset+50 : null;
+    return response;
+  };
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(440,720); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    for (const order of ['Oldest First','Newest First']) {
+      if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
+      if (order==='Newest First') counts='88 Delegated · 83 Completed\n2 Failed · 3 Interrupted';
+      await d.click('1 Goal'); await d.label('Agent Activity');
+      await d.wait(s=>enabled(s,'2 Chat'),'ready to expand');
+      if (order==='Newest First') {
+        await d.resize(320,640);
+        await d.label(/^88 Delegated · 83 Completed/);
+        await d.click(/^(2 Failed · )?3 Interrupted$/);
+      } else await d.click('88 Delegated · 85 Completed · 3 Interrupted');
+      await d.wait(s=>match(s,'2 Chat','controls')?.selected,'Chat selected');
+      await d.label('Delegated to 002');
+      assert.ok(enabled(await d.state(),order));
     }
   },{floor});
 });

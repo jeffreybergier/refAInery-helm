@@ -83,6 +83,7 @@ int rf_noc_pack_assets(const RFNoc *noc, RFStore *db, const char *room,
 int rf_noc_import_pack(const RFNoc *noc, RFStore *db, const char *room,
                        const char *pack);
 int rf_noc_tier(RFStore *db, const char *key);
+int rf_noc_chat_older(RFStore *db,const char *key);
 int rf_noc_change_tier(const RFNoc *noc, RFStore *db, const char *key, int tier);
 /* Flatten the stored statistics projection into bounded UI lines. */
 int rf_noc_statistics_render(RFStore *db, const char *key, char lines[][128],

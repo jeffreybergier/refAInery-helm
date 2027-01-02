@@ -514,7 +514,7 @@ static int work(void *opaque)
   Uint32 last_poll = SDL_GetTicks() - 2000u;
   RFModule previous_module = 0;
   sqlite3_int64 loaded_stamp=0;
-  char previous[RF_ID_SIZE] = "";
+  char previous[RF_ID_SIZE] = "", expanding[RF_ID_SIZE]="";
   int backlog = 0, assets = 0;
   unsigned turns = 0;
   Uint32 mail_poll=SDL_GetTicks()-60000u, roots_poll=SDL_GetTicks()-60000u;
@@ -556,12 +556,17 @@ static int work(void *opaque)
     memcpy(selected, w->selected, sizeof selected);
     SDL_UnlockMutex(w->lock);
     before = sqlite3_total_changes(db.db);
+    /* Fetch one selected Chat page per turn, ahead of unrelated children.
+     * Stop on selection changes, completion or errors; keep normal retries. */
+    if (*expanding && (module!=RF_FLOOR || strcmp(expanding,selected) ||
+        !rf_noc_chat_older(&db,selected))) expanding[0]=0;
     if (!SDL_AtomicGet(&w->stop) && (module==RF_FLOOR || module==RF_MESS) && *selected &&
-        (poll || module != previous_module || strcmp(selected, previous))) {
+        (*expanding || poll || module != previous_module || strcmp(selected, previous))) {
       int job=module==RF_FLOOR && !strncmp(selected,"request-",8);
       sqlite3_int64 stamp=module==RF_MESS ? room_stamp(&db,selected) : 0;
       int unchanged=!manual && stamp>0 && stamp==loaded_stamp && module==previous_module && !strcmp(selected,previous);
       int result = job || unchanged ? RF_CURRENT : rf_noc_poll(&noc,&db,module,selected);
+      if (*expanding && result!=RF_CURRENT) expanding[0]=0;
       loaded_stamp=result==RF_CURRENT ? stamp : 0;
       if (module==RF_FLOOR && !SDL_AtomicGet(&w->stop)) {
         if (!job && result==RF_CURRENT) (void)rf_noc_schedule_group(&db,selected);
@@ -647,9 +652,10 @@ static int work(void *opaque)
         if (ok) (void)rf_noc_schedule_group(&db,path);
         snprintf(result,sizeof result,"%s",ok ? "TIER UPDATED" : "TIER FAILED");
         projection_changed=ok;
-      } else if (!strcmp(kind, "tier")) {
+      } else if (!strcmp(kind,"tier") || !strcmp(kind,"expand")) {
         snprintf(report->session, sizeof report->session, "%s", path);
         int ok = rf_noc_change_tier(&noc, &db, path, body[0] - '0');
+        if (ok && !strcmp(kind,"expand")) snprintf(expanding,sizeof expanding,"%s",path);
         if (ok) (void)rf_noc_schedule_group(&db,path);
         snprintf(result, sizeof result, "%s", ok ? "TIER UPDATED" : "TIER FAILED");
         if (ok) publish_revision(w);
@@ -784,6 +790,7 @@ static int work(void *opaque)
        * deadlines and the durable fair queue before fetching another page. */
       if (change.more) continue;
     }
+    if (*expanding) continue;
     for (int i = 0; i < 20 && !SDL_AtomicGet(&w->stop); ++i) {
       SDL_Delay(100);
       SDL_LockMutex(w->lock);

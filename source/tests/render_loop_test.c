@@ -1697,7 +1697,7 @@ int main(int argc, char **argv)
   app->pane->tier=2;
   app->pane->activity_line=10;
   refresh_visible_detail(app);
-  CHECK(app->pane->activity_line==10);
+  CHECK(app->pane->activity_line==10 && app->pane->lv.pos==0);
   CHECK(sqlite3_exec(app->store.db,"INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,source_part) "
     "VALUES(2,'root','first',10,'Agent spawned','Task','spawn',10,'spawn:0');"
     "UPDATE noc_transcripts SET older=0 WHERE id='root'",NULL,NULL,NULL)==SQLITE_OK);

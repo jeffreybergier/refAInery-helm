@@ -1545,6 +1545,14 @@ int rf_noc_history(const RFNoc *noc, RFStore *db, RFModule module, const char *i
   return history(noc, db, module, id, NULL, 8, 0, NULL);
 }
 
+int rf_noc_chat_older(RFStore *db,const char *key)
+{
+  char cursor[RF_CURSOR_SIZE];
+  long long older=0;
+  int tier=0;
+  return transcript_get(db,key,cursor,&older,&tier) && tier==2 && older>0;
+}
+
 int rf_noc_change_tier(const RFNoc *noc, RFStore *db, const char *key, int tier)
 {
   return tier >= 1 && tier <= 4 && history(noc, db, RF_FLOOR, key, NULL, 1, tier, NULL);

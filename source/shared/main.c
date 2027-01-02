@@ -2447,7 +2447,19 @@ static void refresh_visible_detail(App *app)
   document_revalidate(app);
   if (floor_chat(p)) refresh_floor_literal(p,p->chat_version);
   if (tier!=p->tier || tip!=p->access.tip) rf_list_reset(&p->lv);
-  if (!pinned && group_view(p) && tier!=p->tier && tip==p->access.tip && stamp>0) {
+  if (p->activity_line && (tip!=p->access.tip || (p->tier!=1 && p->tier!=2))) p->activity_line=0;
+  if (p->activity_line && p->tier==2) {
+    /* Goal often fits on one screen, so it qualifies as pinned to the end.
+     * An explicit jump overrides that pin even before the oldest page arrives. */
+    long at=rf_group_part(&app->store,&p->timeline,p->thread,p->activity_line,"spawn:0");
+    p->motion.follow=0;
+    double target=at>=0 ? rf_list_y(&p->lv,at,CHAT_ESTIMATE) : (p->newest ? INT_MAX : 0);
+    rf_list_scroll_to(&p->lv,&model,area_height(app),target);
+    if (at>=0 || !p->timeline.pending) {
+      p->activity_line=0;
+      if (at<0) p->notice="Delegation unavailable";
+    }
+  } else if (!pinned && group_view(p) && tier!=p->tier && tip==p->access.tip && stamp>0) {
     long at=rf_group_part(&app->store,&p->timeline,owner,line,part);
     if (at<0) at=rf_group_seek(&p->timeline,stamp);
     if (at>=0) rf_list_scroll_to(&p->lv,&model,area_height(app),rf_list_y(&p->lv,at,CHAT_ESTIMATE));
@@ -2458,18 +2470,6 @@ static void refresh_visible_detail(App *app)
     p->lv.drag_anchor += p->lv.pos - prior;
   }
   land_delegation(app);
-  if (p->activity_line && (tip!=p->access.tip || (p->tier!=1 && p->tier!=2))) p->activity_line=0;
-  if (p->activity_line && p->tier==2) {
-    long at=rf_group_part(&app->store,&p->timeline,p->thread,p->activity_line,"spawn:0");
-    if (at>=0) {
-      p->motion.follow=0;
-      rf_list_scroll_to(&p->lv,&model,area_height(app),rf_list_y(&p->lv,at,CHAT_ESTIMATE));
-      p->activity_line=0;
-    } else if (!p->timeline.pending) {
-      p->activity_line=0;
-      p->notice="Delegation unavailable";
-    }
-  }
 }
 
 /* Per-chat drafts: the composer buffer is the only in-memory draft state;
@@ -3036,7 +3036,7 @@ static void activate_control(App *app, int id)
     if (tier >= 1 && tier <= 4 && tier != detail->tier) {
 #ifdef RF_NOC_CLIENT
       char value[] = { (char)('0' + tier), 0 };
-      if (rf_noc_worker_action(app->noc, "tier", detail->thread, value)) {
+      if (rf_noc_worker_action(app->noc,detail->activity_line && tier==2 ? "expand" : "tier",detail->thread,value)) {
         detail->tier_pending = tier;
         detail->notice = "Loading transcript…";
       } else detail->notice = "Busy — try changing tier again";
@@ -3372,9 +3372,9 @@ static void activate_control(App *app, int id)
       const char *split = p->module == RF_FLOOR && item->origin[0] ? strchr(item->id,'/') : NULL;
       if (floor && agent_activity(item)) {
         if (group_view(p) && p->tier==1 && !p->tier_pending && !*item->origin) {
-          int64_t line=item->key.time;
+          p->activity_line=item->key.time;
           activate_control(app,ELEM_TIER2);
-          if (p->tier_pending==2) p->activity_line=line;
+          if (p->tier_pending!=2) p->activity_line=0;
         }
         return;
       }

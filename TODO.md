@@ -6,7 +6,7 @@ Freeze new features until the shared SDL client is dependable. WASM and iOS ship
 
 The visual design and MESS filter decisions are settled. Checked items below identify their evidence: design approval, deployed read-only inspection, isolated tests or device interaction. A build or fixture pass is not connected device acceptance.
 
-1. **Next: finish the connected FLOOR walkthrough.** Recheck Find, sorting and filters, then check conversations and Stats against the NOC API. Use isolated NOC for mutations, targeting and recovery.
+1. **Done: read-only walkthrough of deployed FLOOR in Chromium.** The user accepted the walkthrough after the older timestamp fix was deployed. Defer the isolated operator, live-update and device checks below.
 2. Finish MESS media and recovery checks. Repeat connected workflows on iOS. The iOS 6 VM standalone run did not test delivery; iOS 15 ARM64 acceptance remains open.
 3. Complete shared device, storage and recovery checks.
 
@@ -34,14 +34,15 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 - [x] Fall back to modification time when submission and first activity are missing. All 437 standalone Pi sessions inspected lacked creation dates and previously sorted by ID in both directions (`d08072a`).
 - [x] Replace cycling controls with Goals/Pi/All and Newest/Oldest menus. Use a persistent Unread checkbox and sentence case on the FLOOR list (`a4e7b20`).
 - [x] Give Find a native single-line browser input and iOS `UITextField`. Filter only committed text and keep the query separate from goal drafts (`54d90d9`).
+- [x] Show the complete local date and time for FLOOR activity from previous years. Verify the timestamp fits beside the title at 320 px; deployed and confirmed by the user (`e1f6031`).
 
 ### Connected and device checks
 
 January 2, 2027 partial walkthrough (`27059e9`): all nine isolated Chromium FLOOR scenarios and all eight operator tests passed. A connected, disposable ARMv7 iOS 6 app switched to Pi, opened the synthetic transcript and displayed the fixture Stats (42 records, 5 s). The deployed browser opened FLOOR, and read-only NOC requests returned a live multi-agent goal's transcript tiers and statistics; the production canvas did not expose controls to the browser CLI, so this was not a live UI-to-API comparison. No deployed mutations were performed.
 
+- [x] The user completed and accepted the manual read-only walkthrough in deployed Chromium, including the planned list and conversation review. This is user acceptance, not an automated UI-to-API comparison or a record of individual IME and live-update cases.
 - [x] Isolated Chromium verifies closing Find restores the goal draft (FLOOR system scenarios).
-- [ ] Verify Find selection, paste, undo and real Japanese conversion/cancellation in Chromium and on iOS; repeat draft restoration on iOS.
-- [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Displayed age is last activity, not necessarily creation time.
+- [ ] Verify native Find selection, paste, undo and real Japanese conversion/cancellation on both targets as dedicated checks; repeat draft restoration on iOS.
 - [ ] Watch a queued goal become a running conversation without reopening. Check scope, creation order, unread filters, receipts and Find as children update.
 - [x] Isolated Chromium scenarios exercise goal submission and targeted reply; operator scenarios cover historical permissions, steering, participant switching, statistics and bulk Read. See [FLOOR verification notes](tasks/floor-conversation/verification.md).
 - [ ] Finish the synthetic operator matrix on both targets: ad-hoc prompts, per-session Read, wrap-up, confirmed cancellation, draft isolation, disabled/forbidden paths and exact server effects. Repeat the browser-covered controls on iOS.

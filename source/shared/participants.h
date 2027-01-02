@@ -82,7 +82,7 @@ static void select_agent_at(App *app, int n, int lead_only, int landing)
   p->agents_open = 0;
   rf_session_clear(&p->smodel);
   if (strcmp(p->thread,unit.session_key)) {
-    int next=landing ? depth_of(app,p)+1 : DETAIL;
+    int next=landing ? depth_of(app,p)+1 : CHAT_DEPTH;
     if (next>LAST_DEPTH) { p->notice="Navigation limit reached"; return; }
     if (!go(app,next)) return;
     p = app->pane;

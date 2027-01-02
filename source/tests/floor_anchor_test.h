@@ -81,20 +81,21 @@ static void check_floor_anchor_replay(void)
   app->networked=1;
   layout_surface(app,320,548,0);
   activate_control(app,ELEM_FLOOR);
-  CHECK(app->leaf==LIST && !strcmp(app->pane->smodel.units[0].key,BENCH_GOAL));
+  activate_control(app,ELEM_ROWS+1);
+  CHECK(app->leaf==WORKSPACE_DEPTH && !strcmp(app->pane->smodel.units[0].key,BENCH_GOAL));
   RFReading reference[FLOOR_REPLAY_STEPS+2];
   for (int wide=1;wide>=0;wide--) {
     activate_control(app,ELEM_ROWS);
-    CHECK(app->leaf==DETAIL && !strcmp(app->pane->thread,BENCH_ROOT));
+    CHECK(app->leaf==CHAT_DEPTH && !strcmp(app->pane->thread,BENCH_ROOT));
     app->slide=app->entering=0;
     prepare_rows(app);
     floor_tail_replay(app,wide,reference);
     activate_control(app,ELEM_BACK);
-    CHECK(app->leaf==LIST);
+    CHECK(app->leaf==WORKSPACE_DEPTH);
     CHECK(rf_store_reading(&app->store,RF_FLOOR,BENCH_ROOT,&(RFReading){0},1)==SQLITE_OK);
   }
-  chat_clear(&app->panes[DETAIL]);
-  rf_session_clear(&app->panes[LIST].smodel);
+  chat_clear(&app->panes[CHAT_DEPTH]);
+  rf_session_clear(&app->panes[WORKSPACE_DEPTH].smodel);
   rf_store_close(&app->store);
   rf_ui_purge(&app->ui);
   rf_factory_clear(&app->factory);

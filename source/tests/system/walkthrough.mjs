@@ -7,7 +7,7 @@ const stopped = new Promise(resolve => {
   process.once('SIGTERM', resolve);
 });
 await withBrowser(async ({driver}) => {
-  await driver.click('FLOOR');
+  await driver.click('FLOOR'); await driver.click('Managed Sessions');
   await driver.label('Restore offline drafts after a cold start');
   console.log(`FLOOR sample in tab ${driver.tab}. Static data; Ctrl+C closes the preview.`);
   await stopped;

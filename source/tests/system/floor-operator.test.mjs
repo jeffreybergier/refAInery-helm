@@ -7,6 +7,10 @@ import { sampleCards, sampleStats } from './sample-cards.mjs';
 
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
 
+async function openRestore(d) {
+  await d.click('FLOOR'); await d.click('Managed Sessions'); await d.click(/^Restore offline/);
+}
+
 // @relation(RF-SYST-HELM-010, scope=range_start, role=Test)
 test('FLOOR retention: a confirmed Keep Forever change updates the entire conversation', {timeout:90000}, async()=>{
   const sample=floorSample(), calls=[];
@@ -25,7 +29,7 @@ test('FLOOR retention: a confirmed Keep Forever change updates the entire conver
         expiringSince:calls.length ? null : since,deleteAt:calls.length ? null : since+864000000}})}};
   };
   await withBrowser(async ({driver:d})=>{
-    await d.resize(375,640); await d.click('FLOOR'); await d.label(/^Expiring /);
+    await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions'); await d.label(/^Expiring /);
     await d.click(/^Choose a retention/); await d.label(/^Expiring /);
     await d.click('Oldest First'); await d.click('Keep Forever');
     await d.wait(s=>calls.length===1 && !match(s,/^Expiring /),'confirmed protection',15000);
@@ -47,7 +51,7 @@ test('FLOOR fits the full older activity date and time beside the title on a pho
       const t=new Date(${modified}), pad=n=>String(n).padStart(2,'0');
       return {expected:t.getFullYear()+'-'+pad(t.getMonth()+1)+'-'+pad(t.getDate())+' '+pad(t.getHours())+':'+pad(t.getMinutes())};
     })()`);
-    await d.resize(320,548); await d.click('FLOOR'); await d.click('Goals'); await d.click('Pi');
+    await d.resize(320,548); await d.click('FLOOR'); await d.click('Pi Sessions');
     await d.label('Archived session');
     const s=await d.state(), stamp=match(s,expected), title=match(s,'Archived session');
     assert.ok(stamp,'full local date and time must be painted');
@@ -58,7 +62,7 @@ test('FLOOR fits the full older activity date and time beside the title on a pho
 // @relation(RF-SYST-HELM-009, scope=range_start, role=Test)
 test('FLOOR timeline releases clicks and drags back to scrolling and buttons', async()=>{
   await withBrowser(async ({driver:d})=>{
-    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(320,548); await openRestore(d);
     const pos=s=>s.panes.find(p=>p.screen===s.leaf).pos;
     for (const gesture of ['click','drag']) {
       if (gesture==='drag') await d.resize(1100,548);
@@ -87,7 +91,7 @@ test('FLOOR keeps the tier labels while the loading toast is visible', async()=>
     return sample(method,input);
   };
   await withBrowser(async ({driver:d})=>{
-    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(320,548); await openRestore(d);
     try {
       await d.click('4 Thinking');
       const busy=await d.label('Loading transcript…');
@@ -115,7 +119,7 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
       assert.ok(await d.count(soot,{x,y,w:2,h:2}),`${names[0]} rounded corner`);
       assert.equal(await d.count(soot,{x:x+Math.floor(w/2),y,w:2,h:2}),0);
     }
-    await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(375,640); await openRestore(d);
     assert.ok(!enabled(await d.state(),'More'));
     await check(['Engineer 001','Oldest First','Stats','1 Goal','2 Chat','3 Activity','4 Thinking']);
     await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
@@ -150,7 +154,7 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
     return {result};
   };
   await withBrowser(async ({driver:d})=>{
-    await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(375,640); await openRestore(d);
     await d.label('Delegated to 062');
     for (const order of ['Oldest First','Newest First']) {
       if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
@@ -167,11 +171,11 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
       assert.ok(!match(expanded,'Agent Activity') && !enabled(expanded,'Done'));
       for (const [heading,endpoint] of [['Delegated to 062','agent-001 · Assignment'],['Returned from 062','agent-062 · Report']]) {
         const parent=await d.label(heading);
-        assert.equal(parent.leaf,2);
+        assert.equal(parent.leaf,3);
         assert.ok(!match(parent,'Draft verified') && !match(parent,'Inspect the draft'));
         await d.click(heading);
         const pushed=await d.label(endpoint);
-        assert.equal(pushed.leaf,3);
+        assert.equal(pushed.leaf,4);
         assert.ok(enabled(pushed,'Reader 062') && enabled(pushed,order) && !enabled(pushed,'Done'));
         await d.click('< Back'); await d.label('Engineer 001');
       }
@@ -204,7 +208,7 @@ test('Agent Activity lands on the first delegation after multiple Chat pages', {
     return response;
   };
   await withBrowser(async ({driver:d})=>{
-    await d.resize(440,720); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(440,720); await openRestore(d);
     for (const order of ['Oldest First','Newest First']) {
       if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
       if (order==='Newest First') counts='88 Delegated · 83 Completed\n2 Failed · 3 Interrupted';
@@ -252,7 +256,7 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
     return {status:403};
   };
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.resize(320,548); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.resize(320,548); await openRestore(d);
     const header=await d.label('Engineer 001');
     assert.ok(enabled(header,'Engineer 001') && enabled(header,'Oldest First') && !enabled(header,'Agents'));
     await d.click('Hide Controls');
@@ -296,7 +300,7 @@ test('FLOOR shows a confirmed steering marker and Seen on the same card', {timeo
   };
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(320,640);
-    await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await openRestore(d);
     const receipt=await d.label('In context');
     assert.ok(receipt.labels.some(l=>l.text.startsWith('Seen') && l.y===receipt.labels.find(r=>r.text==='In context').y));
     assert.equal(f.events.filter(e=>e.op==='read').length,0);
@@ -317,7 +321,7 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
   };
   await withBrowser(async ({driver:d})=>{
     await d.resize(320,640);
-    await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await openRestore(d);
     const live=await d.wait(s=>enabled(s,'Steer Agent'),'automatic steering composer');
     assert.ok(match(live,'Steer Agent','controls').y>live.height-80 && !match(live,'Write a Reply','controls'));
     await d.click('Oldest First');
@@ -341,7 +345,7 @@ test('running root can steer but cannot reply; a historical tip is read-only', {
 
 test('Manage confirms bulk read; response details open from Stats', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
-    await d.resize(375,640); await d.click('FLOOR'); await d.click('Manage'); await d.label('Coordinator');
+    await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions'); await d.click('Manage'); await d.label('Coordinator');
     const reads=()=>f.events.filter(e=>e.op==='read');
     await d.click('Mark All Read'); await d.press('Enter'); await d.click('Cancel');
     assert.equal(reads().length,0);

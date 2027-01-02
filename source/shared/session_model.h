@@ -3,7 +3,7 @@
 
 #include "store.h"
 
-typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI, RF_SCOPE_ALL } RFSessionScope;
+typedef enum { RF_SCOPE_MANAGED, RF_SCOPE_PI, RF_SCOPE_ALL, RF_SCOPE_PROGRESS, RF_SCOPE_MENU } RFSessionScope;
 typedef enum { RF_SORT_NEWEST, RF_SORT_OLDEST } RFSessionSort;
 
 typedef struct {
@@ -45,6 +45,7 @@ typedef struct {
   size_t count;
   RFUnitChild *children;
   size_t children_count;
+  int badges[RF_SCOPE_MENU]; /* Counts-only menu projection, indexed by scope. */
 } RFSessionModel;
 
 /* Zero-initialize before first build; clear before disposal. Units and

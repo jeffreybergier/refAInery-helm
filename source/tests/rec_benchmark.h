@@ -172,7 +172,8 @@ static const BenchStep journey[] = {
   {"youtube-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_youtube, 0, 0},
   {"youtube-back-to-rec", BENCH_SLIDE, ELEM_BACK, bench_rec_menu, 0, 0},
   {"rec-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0},
-  {"floor-goals", BENCH_ROOM, ELEM_FLOOR, bench_goals, 0, 0},
+  {"floor-menu", BENCH_ROOM, ELEM_FLOOR, bench_floor_menu, 0, 0},
+  {"floor-goals", BENCH_SLIDE, ELEM_ROWS+1, bench_goals, 0, 0},
   {"floor-goal", BENCH_SLIDE, ELEM_ROWS, bench_chat, 0, 0},
   {"floor-markdown", BENCH_TAP, BENCH_DOCUMENT, bench_markdown_top, PRESENT_TEXT, 0},
   {"floor-markdown-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_markdown, PRESENT_TEXT, 0},
@@ -202,14 +203,15 @@ static const BenchStep journey[] = {
   {"floor-goals-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_goals, 0, 0},
   STRESS("goals-out", DEEP_GOALS_OUT, 0)
   STRESS("goals-back", DEEP_GOALS_BACK, 0)
-  {"floor-scope", BENCH_TAP, ELEM_SCOPE, bench_scope, PRESENT_MENU, 0},
-  {"floor-pi-sessions", BENCH_TAP, ELEM_SCOPE_OPTION+RF_SCOPE_PI, bench_sessions, 0, 0},
+  {"floor-scope", BENCH_SLIDE, ELEM_BACK, bench_floor_menu, 0, 0},
+  {"floor-pi-sessions", BENCH_SLIDE, ELEM_ROWS+2, bench_sessions, 0, 0},
   {"floor-pi-session", BENCH_SLIDE, ELEM_ROWS, bench_pi, 0, 0},
 #ifdef RF_BENCH_LARGE
   {"floor-pi-scroll", BENCH_DRAG, BENCH_SWIPE_DOWN, bench_pi, 0, 0},
 #endif
   {"floor-back-to-sessions", BENCH_SLIDE, ELEM_BACK, bench_sessions, 0, 0},
   {"floor-sessions-scroll", BENCH_DRAG, BENCH_SWIPE_UP, bench_sessions, 0, 0},
+  {"floor-menu-back", BENCH_SLIDE, ELEM_BACK, bench_floor_menu, 0, 0},
   {"floor-home", BENCH_ROOM, ELEM_BACK, bench_home, 0, 0}
 };
 

@@ -359,7 +359,7 @@ for (const [module,path,handled] of [
   ['Mail',['MESS','Mailboxes','Test & Mail','Inbox','Test letter'],e=>e.kind==='mess.mail' && e.action==='read' &&
     e.q.account==='Test & Mail' && e.q.mailbox==='in+box' && e.q.id==='a/b'],
   ['REC',['REC','News','All','Shared article'],e=>e.kind==='rec.bodies'],
-  ['FLOOR',['FLOOR','Fixture FLOOR'],e=>e.kind==='floor.sessionOperation' && e.op==='detail' && e.tier==='2']
+  ['FLOOR',['FLOOR','Managed Sessions','Fixture FLOOR'],e=>e.kind==='floor.sessionOperation' && e.op==='detail' && e.tier==='2']
 ]) test(`${module} reads and copies the canonical reference through NOC`, {timeout:60000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.click('Use Cleanroom');
@@ -407,7 +407,7 @@ for (const mode of ['authorized REC','stale REC ref','REC token in Mail','REC to
           if (mode==='REC token in Mail') {
             for (const name of ['MESS','Mailboxes','Test & Mail','Inbox','Test letter']) await d.click(name);
           } else if (mode==='REC token in FLOOR') {
-            await d.click('FLOOR');
+            await d.click('FLOOR'); await d.click('Managed Sessions');
             await d.click('Fixture FLOOR');
           } else {
             await d.click('REC');

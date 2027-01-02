@@ -9,24 +9,18 @@ static RFControls paint_pass(App *app, int dx)
     .pressed = app->pane->pressed, .hover = app->pane->hover };
 }
 
-static const char *const scope_titles[] = {
-  [RF_SCOPE_MANAGED] = "Goals", [RF_SCOPE_PI] = "Pi", [RF_SCOPE_ALL] = "All"
-};
 static const char *const sort_titles[] = { [RF_SORT_NEWEST] = "Newest", [RF_SORT_OLDEST] = "Oldest" };
 
 static void list_controls(App *app, RFControls *pass)
 {
   Pane *p = app->pane;
   if (sessions_mode(app)) {
-    rf_control(pass, (RFControl){ .id = ELEM_SCOPE, .frame = chip_box(app, 0),
-      .style = RF_SELECTOR, .selected = p->list_menu == ELEM_SCOPE,
-      .title = scope_titles[p->q.scope] });
-    rf_control(pass, (RFControl){ .id = ELEM_SORT, .frame = chip_box(app, 1),
+    rf_control(pass, (RFControl){ .id = ELEM_SORT, .frame = chip_box(app, 0),
       .style = RF_SELECTOR, .selected = p->list_menu == ELEM_SORT,
       .title = sort_titles[p->q.sort] });
-    rf_control(pass, (RFControl){ .id = ELEM_UNREAD, .frame = chip_box(app, 2),
+    rf_control(pass, (RFControl){ .id = ELEM_UNREAD, .frame = chip_box(app, 1),
       .style = RF_CHECKBOX, .selected = p->q.unread, .title = "Unread" });
-    rf_button(pass, ELEM_FIND, chip_box(app, 3), p->search_on ? "Close" : "Find");
+    rf_button(pass, ELEM_FIND, chip_box(app, 2), p->search_on ? "Close" : "Find");
     if (p->search_on) {
       const char *title = p->search[0] ? p->search : "Search sessions";
 #ifdef RF_PLATFORM_EDITOR
@@ -219,9 +213,8 @@ static void session_menu(App *app, RFControls *pass)
 static RFMenu floor_menu(const Pane *p,RFMenuItem items[RF_ROOT_LIMIT])
 {
   static const char *const tiers[]={"1 · Goal","2 · Chat","3 · Activity","4 · Thinking"};
-  int scope=p->list_menu==ELEM_SCOPE;
-  int current=p->tier_open ? p->tier-1 : scope ? (int)p->q.scope : (int)p->q.sort;
-  const char *const *names=p->tier_open ? tiers : scope ? scope_titles : sort_titles;
+  int current=p->tier_open ? p->tier-1 : (int)p->q.sort;
+  const char *const *names=p->tier_open ? tiers : sort_titles;
   int count=menu_count(p);
   for (int i=0;i<count;++i)
     items[i]=(RFMenuItem){.id=menu_base(p)+i,.checked=i==current,.title=names[i]};
@@ -366,7 +359,7 @@ static int modal_controls(App *app, RFControls *pass)
   } else if (p->list_menu || p->tier_open) {
     RFMenuItem items[RF_ROOT_LIMIT];
     RFMenu menu=floor_menu(p,items);
-    SDL_Rect anchor=chip_box(app,p->list_menu==ELEM_SORT);
+    SDL_Rect anchor=chip_box(app,0);
     choice_menu(app,pass,anchor,&menu,p->tier_open ? 252 : 174);
   } else if (p->reader.text) {
     int review=!!p->mail.token[0],busy=review && p->mail.pending;

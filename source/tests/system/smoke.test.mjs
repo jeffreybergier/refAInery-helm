@@ -546,7 +546,7 @@ test('Cleanroom survives reload and both finishes open real lists', {timeout:300
     await d.wait(async () => await d.count([255,163,120],{...bar,y:76}) > 60, 'amber unread bar');
     await d.click('< Back');
     await d.click('< Back');
-    await d.click('FLOOR');
+    await d.click('FLOOR'); await d.click('Managed Sessions');
     await d.label('Fixture FLOOR');
   });
 });

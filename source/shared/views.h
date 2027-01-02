@@ -122,6 +122,7 @@ static const char *pane_heading(const App *app,const View *v,char caption[RF_TIT
     strcpy(caption,p->rec.publisher);
     return *p->title ? p->title : "REC";
   }
+  if (floor_list(p) && *p->title) return p->title;
   if (v->module!=RF_MESS) return module_name(v->module);
   const RFMailView *m=&p->mail;
   if (p->workspace==MAIL_READ) {

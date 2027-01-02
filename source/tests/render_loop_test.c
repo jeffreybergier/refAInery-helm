@@ -658,7 +658,7 @@ int main(int argc, char **argv)
     CHECK(box_for(app,ELEM_ROOT,&root) && field.y+field.h<=root.y && root.y+root.h<=button.y);
     CHECK(hit(app,root.x+3,root.y+3)==ELEM_ROOT);
     int right = chip_box(app,0).x - 4;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
       SDL_Rect chip = chip_box(app, i);
       CHECK(chip.x == right + 4);
       right = chip.x + chip.w;
@@ -704,7 +704,7 @@ int main(int argc, char **argv)
   int field = hit(app, search.x, search.y);
   CHECK(field == ELEM_SEARCH && field != ELEM_FIND);
   CHECK(box_for(app, field, &frame) && SDL_RectEquals(&frame, &search));
-  SDL_Rect find_button = chip_box(app, 3);
+  SDL_Rect find_button = chip_box(app, 2);
   pointer(app, 0, search.x, search.y, 1);
   pointer(app, 2, find_button.x, find_button.y, 1);
   CHECK(app->pane->search_on && app->pane->pop_id == ELEM_NONE);
@@ -1596,9 +1596,11 @@ int main(int argc, char **argv)
   activate_control(app,ELEM_BACK);
   CHECK(app->leaf==LIST && app->pane->workspace==MESS_MENU);
   activate_control(app,ELEM_BACK);
-  activate_control(app,ELEM_FLOOR);
-  CHECK(app->leaf==LIST && app->pane->module==RF_FLOOR);
   app->networked = 1;
+  activate_control(app,ELEM_FLOOR);
+  CHECK(app->leaf==LIST && app->pane->workspace==FLOOR_MENU);
+  activate_control(app,ELEM_ROWS+1);
+  CHECK(app->leaf==WORKSPACE_DEPTH && sessions_mode(app));
   app->pane->q = (RFSessionQuery){0};
   /* Retina: the drawable spans the screen, the content starts below the
    * status bar. The same touch must reach the same row with a keyboard. */
@@ -1619,7 +1621,7 @@ int main(int argc, char **argv)
   CHECK(!app->pane->goal_open);
   finger.type=SDL_FINGERDOWN;
   input(app,app->window,&finger);
-  CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_SCOPE);
+  CHECK(app->pane->y_down==525 && app->pane->pressed==ELEM_SORT);
   finger.type=SDL_FINGERUP;
   finger.tfinger.y=1010.f/1096;
   input(app,app->window,&finger);
@@ -1719,7 +1721,7 @@ int main(int argc, char **argv)
   CHECK(!strcmp(badge_text(parent->win_entries,0),"002"));
   for (int row=0;row<2;row++) {
     activate_control(app,ELEM_ROWS+row);
-    CHECK(app->leaf==DETAIL+1 && !strcmp(app->pane->thread,"child") && !pane_layer(app->pane));
+    CHECK(app->leaf==CHAT_DEPTH+1 && !strcmp(app->pane->thread,"child") && !pane_layer(app->pane));
     prepare_rows(app);
     CHECK(app->pane->count==2 && !strcmp(badge_text(app->pane->win_entries+1,0),"001"));
     activate_control(app,ELEM_BACK);
@@ -1737,7 +1739,7 @@ int main(int argc, char **argv)
   prepare_rows(app);
   CHECK(middle->count==3 && rf_group_endpoint(&app->store,&middle->timeline,"child",1)==1);
   activate_control(app,ELEM_ROWS+2);
-  CHECK(app->leaf==DETAIL+2 && !strcmp(app->pane->thread,"grandchild") && app->pane->delegation_landing==2);
+  CHECK(app->leaf==CHAT_DEPTH+2 && !strcmp(app->pane->thread,"grandchild") && app->pane->delegation_landing==2);
   CHECK(rf_store_entry(&app->store,RF_FLOOR,"grandchild","answer",1,"Goal report","done")==SQLITE_OK);
   CHECK(rf_store_floor_card(&app->store,"grandchild","answer","report","complete",4,0)==SQLITE_OK);
   refresh_visible_detail(app);
@@ -1952,7 +1954,7 @@ int main(int argc, char **argv)
   refresh_visible_detail(app);
   CHECK(!app->pane->can_cancel && !app->pane->can_wrap);
   for (int i=LIST;i<=LAST_DEPTH;i++) chat_clear(&app->panes[i]);
-  rf_session_clear(&app->panes[LIST].smodel);
+  rf_session_clear(&app->panes[WORKSPACE_DEPTH].smodel);
   rf_store_close(&app->store);
   rf_factory_clear(&app->factory);
   SDL_DestroyRenderer(app->renderer);

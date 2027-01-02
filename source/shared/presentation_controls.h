@@ -1,8 +1,8 @@
 #ifndef HELM_PRESENTATION_CONTROLS_H
 #define HELM_PRESENTATION_CONTROLS_H
 
-static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->goal_open ? goal_choice_count(p) : p->list_menu==ELEM_SCOPE ? 3 : 2; }
-static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->goal_open ? ELEM_ROOT_OPTION : p->list_menu==ELEM_SCOPE ? ELEM_SCOPE_OPTION : ELEM_SORT_OPTION; }
+static int menu_count(const Pane *p) { return p->tier_open ? 4 : p->goal_open ? goal_choice_count(p) : 2; }
+static int menu_base(const Pane *p) { return p->tier_open ? ELEM_TIER1 : p->goal_open ? ELEM_ROOT_OPTION : ELEM_SORT_OPTION; }
 
 /* Register the backdrop first; actionable rows take precedence. Blank space
  * inside a sheet consumes the tap without dismissing it. */
@@ -129,7 +129,7 @@ static void conversation_actions(App *app,RFControls *pass)
   int rows=(n+columns-1)/columns;
   int stride=SDL_max(28,SDL_min(46,(app->height-106)/rows));
   int h=44+rows*stride, w=(int)fmin(380*columns,app->width-24);
-  int bottom=app->multi ? chip_box(app,3).y-6 : app->height-12;
+  int bottom=app->multi ? toolbar_box(app).y-6 : app->height-12;
   if (dropdown) bottom=SDL_min(app->height-6,NAV_BAR_H+24+34+6+h+54);
   if (bottom<h+60) bottom=app->height-6;
   SDL_Rect body={app->width-w-12,bottom-h-54,w,h};

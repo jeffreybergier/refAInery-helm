@@ -131,7 +131,7 @@ typedef struct {
 typedef enum { HOME, LIST, DETAIL } Screen;
 /* Screen is the renderer type. Depth is the physical column in the strip:
  * Home → MESS → chat scope/inbox → detail, or Mailboxes → account → folder → reader.
- * FLOOR has no workspace menu, so its detail is one column earlier. */
+ * Home → FLOOR → session collection → detail. */
 enum { WORKSPACE_DEPTH = 2, CHAT_DEPTH = 3, READER_DEPTH = 5,
 #ifdef RF_HELM_MEDIA
   LAST_DEPTH = READER_DEPTH+1 /* REC item and job details. */
@@ -518,7 +518,12 @@ static void host_append(App *app, const char *text)
 #endif
 
 static int floor_list(const Pane *p)
-{ return p->screen == LIST && p->module == RF_FLOOR; }
+{ return p->screen == LIST && p->module == RF_FLOOR && p->workspace==CHAT_LIST; }
+
+static Pane *list_owner(App *app)
+{
+  return &app->panes[app->leaf>=WORKSPACE_DEPTH && app->panes[LIST].workspace==FLOOR_MENU ? WORKSPACE_DEPTH : LIST];
+}
 
 static int floor_chat(const Pane *p)
 { return p->screen==DETAIL && p->workspace==CHAT_LIST && p->module==RF_FLOOR && p->session_detail; }
@@ -1038,7 +1043,7 @@ static int footer_top(const App *app)
     return app->height-(actions ? CTRL_H+8+extra : 0);
   }
   if (app->networked) {
-    if (p->workspace==MESS_MENU ||
+    if (p->workspace==FLOOR_MENU || p->workspace==MESS_MENU ||
         (p->workspace>=MAIL_ACCOUNTS && p->workspace<MAIL_READ) ||
         (p->workspace==MAIL_READ && p->mail.status && !p->mail.query.thread)) return app->height;
     if (p->screen==DETAIL && (p->view_root[0] || !has_chat_bar(app,p)))
@@ -1081,7 +1086,7 @@ static SDL_Rect chip_box(const App *app, int i)
 {
   SDL_Rect row = toolbar_box(app);
   int gap = 4, span = row.w + gap;
-  int slots = 4;
+  int slots = sessions_mode(app) ? 3 : 4;
   int left = i * span / slots, right = (i + 1) * span / slots;
   return (SDL_Rect){ row.x + left, row.y, right - left - gap, row.h };
 }
@@ -1196,8 +1201,8 @@ static long reply_thread_count(App *app)
 typedef enum {
   ELEM_NONE = 0, ELEM_BACK, ELEM_QUEUE, ELEM_COMPOSER,
   ELEM_FINISH, ELEM_MESS, ELEM_FLOOR, ELEM_MESS_READ,
-  ELEM_SCOPE, ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
-  ELEM_LIST_DISMISS, ELEM_SCOPE_OPTION, ELEM_SORT_OPTION = ELEM_SCOPE_OPTION + RF_SCOPE_ALL + 1,
+  ELEM_SORT, ELEM_UNREAD, ELEM_FIND, ELEM_SEARCH,
+  ELEM_LIST_DISMISS, ELEM_SORT_OPTION,
   ELEM_TOOL0 = 1024, ELEM_STATCLOSE = 1030, ELEM_REPLYCLOSE = 1031,
   /* LINE pack and asset rows use ELEM_ROWS + the visible row index.
    * ELEM_PICKERCLEAR reuses the open-button box: while a sticker is attached
@@ -1549,6 +1554,7 @@ static void floor_task_title(char out[RF_TITLE_SIZE],const char *raw);
 #include "chat.h"
 #include "cell.h"
 #include "roster.h"
+#include "floor_collections.h"
 #include "mail_view.h"
 #ifdef RF_HELM_MEDIA
 #ifdef RF_BENCH_ARTWORK
@@ -1594,7 +1600,9 @@ static void draw_row(void *ctx, SDL_Renderer *renderer, const RFTheme *theme,
       rec_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row)); return;
     }
 #endif
-    workspace_draw(app,&app->panes[rc->view->depth],row,dx,y,width,row_state(ctx,row));
+    const Pane *p=&app->panes[rc->view->depth];
+    if (p->workspace==FLOOR_MENU) floor_collection_draw(app,p,row,dx,y,width,row_state(ctx,row));
+    else workspace_draw(app,p,row,dx,y,width,row_state(ctx,row));
     return;
   }
   if (rows.kind == RF_ROWS_ENTRIES && (rc->view->module == RF_MESS || app->networked)) {
@@ -2202,6 +2210,12 @@ static void sessions_rebuild(App *app)
 
 static void refresh_list(App *app)
 {
+  if (app->pane->workspace==FLOOR_MENU) {
+    sessions_rebuild(app);
+    app->pane->count=SDL_arraysize(floor_collections);
+    app->dirty=1;
+    return;
+  }
   if (app->pane->module==RF_BUNK) { app->pane->count=2; return; }
   if (app->pane->workspace != CHAT_LIST) {
     if (app->pane->workspace == MESS_MENU) mess_menu_open(app,app->pane);
@@ -2672,9 +2686,10 @@ static int go(App *app, int next)
   if (next<HOME || next>LAST_DEPTH) return 0;
   Pane *leaf=&app->panes[app->leaf];
   if (leaf->workspace==MAIL_READ && (leaf->mail.pending || !mail_save(app,leaf))) return 0;
-  if (app->leaf >= LIST && next <= LIST && floor_list(&app->panes[LIST])) {
+  Pane *list=list_owner(app);
+  if (app->leaf >= LIST && next <= depth_of(app,list) && floor_list(list)) {
     Pane *active = app->pane;
-    app->pane = &app->panes[LIST];
+    app->pane = list;
     int saved = draft_flush(app);
     app->pane = active;
     if (!saved) { app->dirty = 1; return 0; }
@@ -2852,7 +2867,8 @@ static void activate_control(App *app, int id);
 static int open_unit(App *app,const RFUnit *u,RFDestination destination)
 {
   const char *thread=u->session_key[0] ? u->session_key : u->key;
-  if (!go(app,DETAIL)) return 0;
+  /* A queued job becoming a session replaces the current detail. */
+  if (!go(app,CHAT_DEPTH)) return 0;
   Pane *p=app->pane;
   snprintf(p->thread,sizeof p->thread,"%s",thread);
   snprintf(p->title,sizeof p->title,"%s",u->title);
@@ -2993,11 +3009,7 @@ static void activate_control(App *app, int id)
   if (list->list_menu) {
     list->list_menu = ELEM_NONE;
     app->dirty = 1;
-    if (id >= ELEM_SCOPE_OPTION && id <= ELEM_SCOPE_OPTION + RF_SCOPE_ALL) {
-      RFSessionScope scope = (RFSessionScope)(id - ELEM_SCOPE_OPTION);
-      if (scope == list->q.scope) return;
-      list->q.scope = scope;
-    } else if (id >= ELEM_SORT_OPTION && id <= ELEM_SORT_OPTION + RF_SORT_OLDEST) {
+    if (id >= ELEM_SORT_OPTION && id <= ELEM_SORT_OPTION + RF_SORT_OLDEST) {
       RFSessionSort sort = (RFSessionSort)(id - ELEM_SORT_OPTION);
       if (sort == list->q.sort) return;
       list->q.sort = sort;
@@ -3106,6 +3118,10 @@ static void activate_control(App *app, int id)
         app->pane->workspace=BUNK_VIEW;
         app->pane->bunk.kind=LINK_BUNK;
       }
+      if (module==RF_FLOOR && app->networked) {
+        app->pane->workspace=FLOOR_MENU;
+        app->pane->q.scope=RF_SCOPE_MENU;
+      }
       if (module == RF_MESS) app->pane->workspace = MESS_MENU;
       if (module == RF_REC) {
 #ifdef RF_HELM_MEDIA
@@ -3118,9 +3134,22 @@ static void activate_control(App *app, int id)
       }
       select_screen(app);
       refresh_list(app);
-      if (module == RF_FLOOR && app->networked) draft_load(app);
       return;
     }
+    return;
+  }
+  if (app->pane->workspace==FLOOR_MENU && id!=ELEM_BACK) {
+    int row=id-ELEM_ROWS;
+    if (row<0 || row>=(int)SDL_arraysize(floor_collections)) return;
+    RFSessionScope scope=floor_collections[row].scope;
+    const Pane *child=cell_destination(app,app->pane);
+    if (child && child->q.scope==scope) { reveal_leaf(app); return; }
+    if (!go(app,WORKSPACE_DEPTH)) return;
+    app->pane->q.scope=scope;
+    strcpy(app->pane->title,floor_collections[row].title);
+    select_screen(app);
+    refresh_list(app);
+    draft_load(app);
     return;
   }
 #ifdef RF_NOC_CLIENT
@@ -3418,11 +3447,11 @@ static void activate_control(App *app, int id)
     return;
   }
   if (sessions_mode(app)) {
-    if (id >= ELEM_SCOPE && id <= ELEM_FIND) {
-      if (id == ELEM_SCOPE || id == ELEM_SORT) {
+    if (id >= ELEM_SORT && id <= ELEM_FIND) {
+      if (id == ELEM_SORT) {
         suspend_editor(app);
         list->list_menu = id;
-        list->menu_focus=id==ELEM_SCOPE ? (int)list->q.scope : (int)list->q.sort;
+        list->menu_focus=(int)list->q.sort;
         app->dirty = 1;
         return;
       }
@@ -3940,8 +3969,8 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       return 1;
     }
 #endif
-    Pane *owner=!app_layer(app) && (app->panes[LIST].list_menu || app->panes[LIST].goal_open ||
-      app->panes[LIST].panel.section) ? &app->panes[LIST] : leaf;
+    Pane *list=list_owner(app);
+    Pane *owner=!app_layer(app) && (list->list_menu || list->goal_open || list->panel.section) ? list : leaf;
     if (owner->goal_open && !app_layer(app) && !owner->list_menu) {
       app->pane=owner;
       if (event->type==SDL_KEYDOWN) {
@@ -4279,7 +4308,7 @@ static void advance_effects(App *app, Uint32 now)
   if (player_fading(app)) player_advance_fade(app,now);
 #endif
   Pane *editor=app->resume_editor;
-  if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !app->panes[LIST].list_menu) {
+  if (editor && !app_layer(app) && !pane_layer(editor) && !pane_layer(app->pane) && !list_owner(app)->list_menu) {
     app->resume_editor=NULL;
     if (!app->text_pane && !editor->artwork[0] && (editor==app->pane || app->multi)) {
       app->pane=editor;
@@ -4428,7 +4457,7 @@ static int advance(App *app, int snapshot_chat)
     } else if (!strncmp(app->outcome_buf,"MAIL ",5)) {
       mail_complete(app,!strcmp(app->outcome_buf,"MAIL READY"));
     } else if (!strncmp(app->outcome_buf,"FLOOR ",6)) {
-      Pane *p=report->session[0] ? app->pane : &app->panes[LIST];
+      Pane *p=report->session[0] ? app->pane : list_owner(app);
       int section=report->session[0] ? FLOOR_RESPONSES : FLOOR_CONFIG;
       if (p->panel.section==section && p->panel.pending && (section==FLOOR_CONFIG || !strcmp(report->session,p->thread))) {
         p->panel.pending=0;
@@ -4501,7 +4530,7 @@ static int advance(App *app, int snapshot_chat)
     app->dirty = 1;
     for (int i=LIST; i<=app->leaf; ++i) {
       app->pane = &app->panes[i];
-      if (app->pane->screen==LIST && app->pane->workspace==CHAT_LIST) refresh_list(app);
+      if (app->pane->screen==LIST && (app->pane->workspace==CHAT_LIST || app->pane->workspace==FLOOR_MENU)) refresh_list(app);
       if (app->pane->workspace==MESS_MENU) rf_store_chat_counts(&app->store,&app->pane->mail.chats);
     }
     app->pane = &app->panes[app->leaf];
@@ -4666,7 +4695,7 @@ static int render_frame(App *app, const char *snapshot)
   rf_observe_metrics(prepared_sql,ui_sql-prepared_sql,app->ui.misses,emscripten_get_now()-frame_started);
   rf_observe_present(app->slide || app->entering || app->dirty || app->overlay.moving || app->pane->fold_moving ||
                      app->pane->bunk.agenda.moving || app->pane->bunk.agenda.marking ||
-                     app->panes[LIST].presentation.moving || app->pane->presentation.moving);
+                     list_owner(app)->presentation.moving || app->pane->presentation.moving);
 #endif
 #ifdef RF_BENCHMARK
   RFBench *b = &app->bench;
@@ -5406,12 +5435,10 @@ cleanup:
       mail_cleanup(&app->panes[i].mail);
       free(app->panes[i].timeline.keys);
       free(app->panes[i].mail.rows);
+      rf_session_clear(&app->panes[i].smodel);
+      rf_statistics_clear(&app->panes[i].stats);
+      chat_clear(&app->panes[i]);
     }
-    rf_session_clear(&app->panes[LIST].smodel);
-    rf_session_clear(&app->panes[DETAIL].smodel);
-    rf_statistics_clear(&app->panes[DETAIL].stats);
-    chat_clear(&app->panes[DETAIL]);
-    chat_clear(&app->panes[CHAT_DEPTH]);
     free(app);
   }
   SDL_free(pref);

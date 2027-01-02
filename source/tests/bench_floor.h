@@ -20,11 +20,9 @@ static int bench_goals(App *app)
 static int bench_sessions(App *app)
 { return app->pane->q.scope==RF_SCOPE_PI && bench_floor_list(app); }
 
-static int bench_scope(App *app)
+static int bench_floor_menu(App *app)
 {
-  SDL_Rect box;
-  return bench_goals(app) && app->pane->list_menu==ELEM_SCOPE &&
-    box_for(app,ELEM_SCOPE_OPTION,&box) && box.y+box.h+app->pane->presentation.offset<=app->height;
+  return app->pane->workspace==FLOOR_MENU && app->pane->count==4;
 }
 
 static int bench_chat(App *app)

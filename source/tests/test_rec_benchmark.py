@@ -225,6 +225,16 @@ class TestCurrentJourneyCLI(unittest.TestCase):
 
 
 class TestBenchmark(unittest.TestCase):
+    def test_floor_collection_steps(self):
+        run = bench.summarize(current_journey('deep'), 'deep')
+        steps = run['actions']
+        steps.insert(1, dict(name='floor-menu', kind='slide'))
+        steps.insert(-1, dict(name='floor-menu-back', kind='slide'))
+        bench.check_current_journey(run)
+        steps.pop(-2)
+        with self.assertRaises(ValueError):
+            bench.check_current_journey(run)
+
     def test_expanded_suites_require_coverage_and_complete_action_counts(self):
         for version, variant, names, total in [('v6', 'extras', COVERAGE, 116),
                                                ('v7', 'extras-player', EXPANDED_PLAYER, 144)]:

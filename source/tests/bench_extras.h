@@ -149,15 +149,6 @@ static int extra_goal_rows(App *app,int unread)
 static int extra_oldest(App *a) { return extra_goal_rows(a,0); }
 static int extra_unread(App *a) { return extra_goal_rows(a,1); }
 
-static int extra_scope_menu(App *app)
-{
-  RFMenuItem items[RF_ROOT_LIMIT];
-  if (!bench_scope(app)) return 0;
-  RFMenu menu=floor_menu(app->pane,items);
-  return menu.count==3 && items[RF_SCOPE_MANAGED].checked && !items[RF_SCOPE_ALL].checked &&
-    !strcmp(items[RF_SCOPE_ALL].title,"All") && extra_control(app,ELEM_SCOPE_OPTION+RF_SCOPE_ALL);
-}
-
 static int extra_floor_all(App *app)
 {
   const Pane *p=app->pane;
@@ -379,7 +370,8 @@ static int extra_after_hours(App *a)
 #define ROOM(name,id,check) {name,BENCH_ROOM,id,check,0,0}
 static const BenchStep journey_extras[] = {
   ROOM("extras-rec-home",ELEM_BACK,bench_home),
-  ROOM("extras-floor",ELEM_FLOOR,bench_goals),
+  ROOM("extras-floor",ELEM_FLOOR,bench_floor_menu),
+  SLIDE("extras-managed",ELEM_ROWS+1,bench_goals),
   TAP("floor-new-goal",ELEM_NEW_GOAL,extra_form,PRESENT_GOAL),
   TAP("goal-agent-picker",ELEM_ROOT,extra_root,PRESENT_GOAL),
   TAP("goal-select-agent",ELEM_ROOT_OPTION+1,extra_root_set,PRESENT_GOAL),
@@ -406,14 +398,15 @@ static const BenchStep journey_extras[] = {
   TAP("floor-participant-picker",ELEM_AGENTS,extra_roster,PRESENT_AGENTS),
   SLIDE("floor-select-participant",ELEM_AGENT+1,extra_child),
   SLIDE("floor-participant-back-to-goals",ELEM_BACK,bench_goals),
-  TAP("floor-all-scope-menu",ELEM_SCOPE,extra_scope_menu,PRESENT_MENU),
-  TAP("floor-all",ELEM_SCOPE_OPTION+RF_SCOPE_ALL,extra_floor_all,0),
+  SLIDE("floor-all-scope-menu",ELEM_BACK,bench_floor_menu),
+  SLIDE("floor-all",ELEM_ROWS+3,extra_floor_all),
   SLIDE("floor-combined-detail",ELEM_ROWS+EXTRA_COMBINED_ROW,extra_combined_detail),
   SLIDE("floor-combined-back",ELEM_BACK,extra_floor_all),
   SLIDE("floor-run-detail",ELEM_ROWS+EXTRA_RUN_ROW,extra_run_detail),
   SLIDE("floor-run-back",ELEM_BACK,extra_floor_all),
   SLIDE("floor-job-detail",ELEM_ROWS+EXTRA_JOB_ROW,extra_job_detail),
   SLIDE("floor-job-back",ELEM_BACK,extra_floor_all),
+  SLIDE("extras-floor-menu",ELEM_BACK,bench_floor_menu),
   ROOM("extras-floor-home",ELEM_BACK,bench_home),
   ROOM("extras-bunk",ELEM_BUNK,bench_bunk_menu),
   SLIDE("extras-bunk-calendar",ELEM_ROWS+1,bench_calendar),

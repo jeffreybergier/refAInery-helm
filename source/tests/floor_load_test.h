@@ -651,10 +651,13 @@ static void check_floor_load(int profile)
     if (profile) printf("Deep FLOOR page (%s): %d query VM steps\n",newest ? "newest" : "oldest",work.entry_page_steps);
     else CHECK(work.entry_page_steps<15000);
   }
-  Uint64 start=SDL_GetPerformanceCounter();
   activate_control(app,ELEM_FLOOR);
+  CHECK(app->pane->count==4 && work.sessions==1);
+  work.sessions=0;
+  Uint64 start=SDL_GetPerformanceCounter();
+  activate_control(app,ELEM_ROWS+1);
   double list_open=floor_elapsed(start);
-  CHECK(app->leaf==LIST && app->pane->count==800);
+  CHECK(app->leaf==WORKSPACE_DEPTH && app->pane->count==800);
   sessions_rebuild(app);
   if (profile) printf("FLOOR list open: %.2f ms; first open + identical refresh: %u scans\n",list_open,work.sessions);
   else CHECK(work.sessions==1);
@@ -694,7 +697,7 @@ static void check_floor_load(int profile)
   prepare_rows(app);
   double open=floor_elapsed(start);
   Pane *pane=app->pane;
-  CHECK(app->leaf==DETAIL && !strcmp(pane->thread,"root-0001") && pane->count==2400);
+  CHECK(app->leaf==CHAT_DEPTH && !strcmp(pane->thread,"root-0001") && pane->count==2400);
   int k=floor_doc_slot(pane,"003599");
   CHECK(k>=0 && pane->documents[k].has_pieces && pane->documents[k].nblocks>=2 && pane->documents[k].blocks[1].code);
   if (profile==2) {
@@ -832,7 +835,7 @@ static void check_floor_load(int profile)
     CHECK(!pane->reader.text);
   }
   activate_control(app,ELEM_BACK);
-  CHECK(app->leaf==LIST && app->pane->lv.pos==list_pos);
+  CHECK(app->leaf==WORKSPACE_DEPTH && app->pane->lv.pos==list_pos);
   app->pane->q.scope=RF_SCOPE_ALL;
   sessions_rebuild(app);
   index=-1;
@@ -844,7 +847,7 @@ static void check_floor_load(int profile)
   prepare_rows(app);
   open=floor_elapsed(start);
   pane=app->pane;
-  CHECK(app->leaf==DETAIL && !strcmp(pane->thread,"pi-0001") && pane->count==720);
+  CHECK(app->leaf==CHAT_DEPTH && !strcmp(pane->thread,"pi-0001") && pane->count==720);
   CHECK(work.bodies-before.bodies==1); /* Legacy literal still fetches the full body. */
   if (profile) printf("Pi session open + first prepare: %.2f ms, %d rows\n",open,pane->win_n);
   activate_control(app,ELEM_ROWS+719);
@@ -890,7 +893,7 @@ static void check_floor_load(int profile)
   }
 cleanup:
   chat_clear(pane);
-  rf_session_clear(&app->panes[LIST].smodel);
+  rf_session_clear(&app->panes[WORKSPACE_DEPTH].smodel);
   CHECK(sqlite3_close(writer)==SQLITE_OK);
   rf_store_close(&app->store);
   CHECK(!unlink(path));

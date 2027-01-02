@@ -168,6 +168,15 @@ CURRENT_JOURNEYS['v16'] = CURRENT_JOURNEYS['v15'] = CURRENT_JOURNEYS['v14'] = CU
 
 def require_action_count(version, actions):
     count = COVERAGE_COUNTS[version]
+    # Historical traces went straight to the list. New traces enter and
+    # leave a collection; require both extra transitions in order.
+    pair = (('extras-managed', 'extras-floor-menu') if TRACE_VARIANTS[version].startswith('extras')
+            else ('floor-menu', 'floor-menu-back'))
+    menu = [(a['name'], a['kind']) for a in actions if a['name'] in pair]
+    if menu:
+        if menu != [(name, 'slide') for name in pair]:
+            raise ValueError(f'{version}: incomplete FLOOR collection navigation')
+        count += 2
     if len(actions) != count:
         raise ValueError(f'{version}: expected {count} actions, got {len(actions)}')
 
@@ -180,6 +189,8 @@ def check_current_journey(run):
     names = {name for name, _ in checkpoints}
     if steps[0] != ('rec', 'slide') or tuple(step for step in steps if step[0] in names) != checkpoints:
         raise ValueError(f'{version}: missing, unordered or wrong-kind current journey checkpoints')
+    if tail[-1][0] == 'floor-home' and ('floor-menu-back', 'slide') in steps:
+        tail = (tail[0], ('floor-menu-back', 'slide'), tail[-1])
     if steps[-len(tail):] != tail:
         raise ValueError(f'{version}: expected tail ' + ', '.join(name for name, _ in tail))
 

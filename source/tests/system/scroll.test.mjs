@@ -64,7 +64,7 @@ for (const name of ['Chats','REC sources','REC articles','Mail','FLOOR']) {
           assert.ok(!unread.labels.some(l=>l.text==='Article 0'),'old scope leaked into Unread');
         }
       } else if (name==='FLOOR') {
-        await d.click(name); await scroll(d,name,/^Session /);
+        await d.click(name); await d.click('Managed Sessions'); await scroll(d,name,/^Session /);
       } else {
         await d.click('MESS'); await d.click(name==='Mail' ? 'Mailboxes' : 'All Chats');
         if (name==='Mail') { await d.click('Test & Mail'); await d.click('Inbox'); }

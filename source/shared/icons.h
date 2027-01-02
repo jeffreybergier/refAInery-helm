@@ -27,6 +27,7 @@
 #include "player_icon_paths.h"
 #include "scale_icon_paths.h"
 #include "rec_icon_paths.h"
+#include "floor_icon_paths.h"
 
 typedef struct {
   stbtt_vertex *path;
@@ -98,6 +99,8 @@ static const Glyph glyphs[RF_ICON_COUNT] = {
   [RF_ICON_STEP] = GLYPH(forward_step, 20, 192, 192, 452),
   [RF_ICON_LIKE] = GLYPH(thumbs_up, 21, 248, 200, 496),
   [RF_ICON_NEWS] = GLYPH(newspaper, 22, 256, 192, 512),
+  [RF_ICON_ATOM] = GLYPH(atom, 20, 224, 192, 512),
+  [RF_ICON_TERMINAL] = GLYPH(terminal, 20, 256, 192, 512),
   [RF_ICON_CLOCK] = GLYPH(clock, 20, 256, 192, 512),
   [RF_ICON_HOURGLASS] = GLYPH(hourglass_half, 22, 192, 192, 512),
   [RF_ICON_CARET] = GLYPH(caret_down, 10, 160, 159, 325),

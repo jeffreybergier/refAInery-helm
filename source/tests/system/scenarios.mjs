@@ -328,7 +328,7 @@ mess(41,'Restore a message from browser history and open an uncached event',['RF
     assert.equal(await other.fragment(),chat+'/~JG91dHNpZGU');
   });
   await d.follow(chat+'/~JG91dHNpZGU');
-  await d.follow('#/floor'); await d.label('Goals');
+  await d.follow('#/floor'); await d.label('Managed Sessions');
   await d.wait(s=>s.title==='FLOOR' && !has(s,'Done'),'superseding navigation wins');
   await d.follow('#/mess/chats/%00');
   await d.label('Link unavailable');
@@ -359,14 +359,14 @@ add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-H
     assert.equal(await other.fragment(),card);
     await other.follow(job); await other.wait(s=>has(s,'A cached FLOOR transcript') && !has(s,'Done'),'job restored');
     assert.equal(await other.fragment(),job);
-    await other.follow('#/floor'); await other.label('Goals');
+    await other.follow('#/floor'); await other.label('Managed Sessions');
     await other.follow('#/floor/runs/run-sdl'); await other.label('A cached FLOOR transcript');
     assert.equal(await other.fragment(),'#/floor/runs/run-sdl');
   });
 });
 add('HELM-FLOOR-009','Keep a queued job link when its session appears',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d,fixture:f})=>{
   f.state.queuedLink=true;
-  await d.click('FLOOR'); await d.click('Queued fixture');
+  await d.click('FLOOR'); await d.click('In Progress'); await d.click('Queued fixture');
   const link=await d.fragment();
   assert.equal(link,'#/floor/jobs/request-sdl');
   f.state.queuedLink=false;
@@ -420,33 +420,33 @@ mess(40,'Synthetic wheel shows then fades its scrollbar',reading,async ({driver:
 // @relation(RF-SYST-HELM-007, RF-SWT-HELM-007, scope=range_start, role=Test)
 const list=['RF-SYS-091','RF-SW-HELM-009'];
 const detail=['RF-SYS-090','RF-SW-HELM-003'];
-async function floor(d) { await d.click('FLOOR'); return d.label('Fixture FLOOR'); }
+async function floor(d) { await d.click('FLOOR'); await d.click('Managed Sessions'); return d.label('Fixture FLOOR'); }
 async function transcript(d) { await floor(d); await d.click('Fixture FLOOR'); return d.label('A cached FLOOR transcript'); }
 add('HELM-FLOOR-001','Select scope and sort, then toggle unread',list,async ({driver:d,capture})=>{
-  const s=await floor(d); assert.ok(has(s,'Goals') && has(s,'Newest') && !has(s,'Standalone Pi'));
+  await d.click('FLOOR');
+  const menu=await d.label('In Progress');
+  assert.ok(has(menu,'Managed Sessions') && has(menu,'Pi Sessions') && has(menu,'All Sessions'));
+  await capture('scope');
+  await d.click('Managed Sessions');
+  const s=await d.label('Fixture FLOOR'); assert.ok(!has(s,'Goals') && has(s,'Newest') && !has(s,'Standalone Pi'));
   assert.equal(control(s,'Unread').selected,false);
-  await d.click('Goals'); await d.label('All'); await capture('scope');
-  await d.press('Escape'); await d.wait(s=>!has(s,'All') && has(s,'Goals'),'dismiss scope');
   await d.click('Newest'); await d.label('Oldest'); await d.click('Fixture FLOOR');
   await d.wait(s=>!has(s,'Oldest') && has(s,'Newest'),'outside tap dismisses without opening row');
   await d.click('Newest'); await d.click('Oldest');
   await d.wait(s=>has(s,'Oldest') && !has(s,'Newest'),'oldest selected');
-  await d.click('Goals');
-  // The session summary also says Pi. Wait for the actual choice, not its metadata.
-  const scope=await d.wait(s=>control(s,'Pi'),'Pi scope choice');
-  assert.equal(control(scope,'Pi').h,60);
-  await d.click('Pi');
-  const pi=await d.label('Standalone Pi'); assert.ok(has(pi,'Pi') && !has(pi,'Fixture FLOOR'));
-  await d.click('Pi'); await d.click('All');
-  const all=await d.wait(s=>has(s,'Fixture FLOOR') && has(s,'Standalone Pi'),'both scopes');
+  await d.click('< Back'); await d.click('Pi Sessions');
+  const pi=await d.label('Standalone Pi'); assert.ok(!has(pi,'Fixture FLOOR'));
+  await d.click('< Back'); await d.click('All Sessions');
+  await d.click('Newest'); await d.click('Oldest');
+  const all=await d.wait(s=>has(s,'Fixture FLOOR') && has(s,'Standalone Pi') && !has(s,'Newest'),'both scopes');
   assert.ok(labels(all,'Fixture FLOOR')[0].y < labels(all,'Standalone Pi')[0].y);
   await d.click('Oldest'); await d.click('Newest');
   const newest=await d.wait(s=>has(s,'Newest') && !has(s,'Oldest'),'newest selected');
   assert.ok(labels(newest,'Standalone Pi')[0].y < labels(newest,'Fixture FLOOR')[0].y);
   await d.click('Unread'); await d.wait(s=>control(s,'Unread')?.selected && has(s,'Fixture FLOOR') && !has(s,'Standalone Pi'),'exclude read session');
   await capture('unread');
-  await d.click('Unread'); await d.label('Standalone Pi'); await d.click('All'); await d.click('Goals');
-  const goals=await d.wait(s=>!has(s,'All') && has(s,'Goals'),'managed scope');
+  await d.click('Unread'); await d.label('Standalone Pi'); await d.click('< Back'); await d.click('Managed Sessions');
+  const goals=await d.label('Fixture FLOOR');
   assert.ok(has(goals,'Newest') && has(goals,'Fixture FLOOR') && !has(goals,'Standalone Pi'));
 });
 add('HELM-FLOOR-002','Search and clear the managed list',list,async ({driver:d})=>{

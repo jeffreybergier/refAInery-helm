@@ -134,9 +134,9 @@ static void navigation_promote_job(App *app)
 
 static int navigation_floor(App *app,const RFRoute *r)
 {
-  Pane *list=&app->panes[LIST];
-  list->q.scope=RF_SCOPE_ALL;
-  sessions_rebuild(app);
+  activate_control(app,ELEM_ROWS+3); /* All Sessions */
+  Pane *list=app->pane;
+  if (!sessions_mode(app) || list->q.scope!=RF_SCOPE_ALL) return 0;
   RFSessionModel *model=&list->smodel;
   for (size_t i=0;i<model->count;++i) {
     const RFUnit *u=&model->units[i];

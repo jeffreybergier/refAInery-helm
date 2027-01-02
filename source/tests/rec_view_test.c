@@ -200,13 +200,13 @@ static void check_history_states(App *a)
   /* 640x1136 at 2x, excluding the 20-point status bar. */
   a->width=320; a->height=548;
   assert(hit(a,38,505)==ELEM_NEW_GOAL);
-  assert(hit(a,47,520)==ELEM_SCOPE);
+  assert(hit(a,47,520)==ELEM_SORT);
   /* A focus left over from a larger menu must not slide past the last choice. */
-  RFMenuItem items[]={{.id=ELEM_SCOPE_OPTION},{.id=ELEM_SCOPE_OPTION+1},{.id=ELEM_SCOPE_OPTION+2}};
+  RFMenuItem items[]={{.id=ELEM_SORT_OPTION},{.id=ELEM_SORT_OPTION+1}};
   RFMenu menu={.items=items,.count=2,.focus=2,.fullscreen=1};
-  RFControls first={.find_id=ELEM_SCOPE_OPTION};
+  RFControls first={.find_id=ELEM_SORT_OPTION};
   choice_menu(a,&first,(SDL_Rect){8,520,100,28},&menu,174);
-  assert(first.result==ELEM_SCOPE_OPTION);
+  assert(first.result==ELEM_SORT_OPTION);
   p->screen=HOME; p->module=0;
   a->sync=(RFSyncStatus){0};
 }
@@ -267,13 +267,26 @@ static void check_floor_notified(SDL_Window *window,SDL_Renderer *renderer)
     "(2,'rev-child','card','',0,'rf-md-1','desc:4',1,'',9,'**Child**','[]','','');",
     NULL,NULL,NULL));
   activate_control(a,ELEM_FLOOR);
+  assert(a->leaf==LIST && a->pane->count==4 && !sessions_mode(a));
+  const RFIcon icons[]={RF_ICON_CLOCK,RF_ICON_ATOM,RF_ICON_TERMINAL,RF_ICON_LIST};
+  rf_ui_begin(&a->ui,renderer,a->theme,1,100);
+  for (int i=0;i<4;i++) {
+    floor_collection_draw(a,a->pane,i,0,0,320,RF_STATE_NORMAL);
+    assert(a->ui.icons[icons[i]]);
+    assert(hit(a,60,list_top(a)+i*RF_CELL_HEIGHT+10)==ELEM_ROWS+i);
+  }
+  rf_ui_purge(&a->ui);
+  for (int i=0;i<4;i++) {
+    activate_control(a,ELEM_ROWS+i);
+    assert(a->leaf==WORKSPACE_DEPTH && sessions_mode(a));
+    assert(a->pane->count==(i==1 || i==3));
+    if (i!=3) activate_control(a,ELEM_BACK);
+  }
   Pane *list=a->pane;
-  list->q.scope=RF_SCOPE_ALL;
-  sessions_rebuild(a);
-  assert(a->leaf==LIST && list->count==1);
+  assert(list->q.scope==RF_SCOPE_ALL);
   activate_control(a,ELEM_ROWS);
   Pane *p=a->pane;
-  assert(a->leaf==DETAIL && p->can_queue && p->tier==4 && p->count==1 && p->lead_only);
+  assert(a->leaf==CHAT_DEPTH && p->can_queue && p->tier==4 && p->count==1 && p->lead_only);
   activate_control(a,ELEM_AGENTS);
   activate_control(a,ELEM_ALL_AGENTS);
   assert(!p->lead_only && p->count==2);

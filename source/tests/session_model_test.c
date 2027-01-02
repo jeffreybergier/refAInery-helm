@@ -367,7 +367,21 @@ int main(int argc, char **argv)
               "2026-12-20T00:00:00Z", "Rebuild the kiln", 0);
 
   RFSessionModel model = {0};
-  RFSessionQuery q = base_query();
+  RFSessionQuery q = {.scope=RF_SCOPE_MENU};
+  sessions[3].unread=1;
+  assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK);
+  assert(!model.units && !model.children && model.badges[RF_SCOPE_MANAGED]==1 &&
+         model.badges[RF_SCOPE_PI]==1 && model.badges[RF_SCOPE_PROGRESS]==1 && !model.badges[RF_SCOPE_ALL]);
+  sessions[3].unread=0;
+  q.scope=RF_SCOPE_PROGRESS;
+  assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK);
+  assert(model.count==1 && model.children_count==2 && model.units[0].managed);
+  strcpy(requests[0].status,"completed");
+  assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK && !model.count);
+  strcpy(requests[0].status,"queued");
+  assert(rf_session_build(NULL,0,requests,1,&q,&model)==SQLITE_OK && model.count==1);
+  strcpy(requests[0].status,"running");
+  q=base_query();
   assert(rf_session_build(sessions, 4, requests, 1, &q, &model) == SQLITE_OK);
   assert(model.count == 1);
   assert(!strcmp(model.units[0].key, "request-a"));

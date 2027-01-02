@@ -146,8 +146,25 @@ static const char *group_key(const RFCatalogSession *s, Lookup *runs, size_t cap
   return s->key;
 }
 
+static int active_status(const char *status)
+{
+  static const char *const active[]={"queued","starting","running","waiting",
+                                    "cancelling","blocked","interrupted"};
+  if (!status || !*status) return 0;
+  for (size_t i=0;i<sizeof active/sizeof active[0];++i)
+    if (!strcmp(status,active[i])) return 1;
+  return 0;
+}
+
+static const char *item_status(const Item *item)
+{
+  if (!item->request && item->session && *item->session->j_status) return item->session->j_status;
+  return item->status;
+}
+
 static int in_scope(const Item *item, RFSessionScope scope)
 {
+  if (scope==RF_SCOPE_PROGRESS) return active_status(item_status(item));
   return scope == RF_SCOPE_PI ? !item->managed : scope != RF_SCOPE_MANAGED || item->managed;
 }
 
@@ -165,7 +182,7 @@ static void write_unit(RFUnit *u, const Ordered *order)
   const Item *it = order->item;
   const RFCatalogSession *s = it->session;
   const RFCatalogRequest *r = it->request;
-  const char *status = it->status, *title = r && *r->goal ? r->goal : s ? s->title : "";
+  const char *status = item_status(it), *title = r && *r->goal ? r->goal : s ? s->title : "";
   u->created_ms = order->created;
   u->managed = it->managed;
   u->unread = it->unread;
@@ -181,7 +198,6 @@ static void write_unit(RFUnit *u, const Ordered *order)
     update_preview(u, s);
     copy_text(u->session_key, sizeof u->session_key, s->key);
     copy_text(u->participant, sizeof u->participant, *s->m_kind ? s->m_kind : *s->j_root ? s->j_root : "Pi");
-    if (!r && *s->j_status) status = s->j_status;
   } else u->updated = u->created_ms / 1000;
   if (status) copy_text(u->status, sizeof u->status, status);
 }
@@ -275,6 +291,11 @@ static int build_catalog(const RFCatalogSession *sessions, size_t ns,
   int sorted = 1, oldest = q->sort == RF_SORT_OLDEST;
   for (size_t i = 0; i < count; ++i) {
     Item *it = &items[i];
+    if (q->scope==RF_SCOPE_MENU) {
+      model->badges[RF_SCOPE_PROGRESS]+=in_scope(it,RF_SCOPE_PROGRESS);
+      model->badges[it->managed ? RF_SCOPE_MANAGED : RF_SCOPE_PI]+=!!it->unread;
+      continue;
+    }
     if (!in_scope(it, q->scope) || (q->unread && !it->unread)) continue;
     if (query && !it->child_count && !match_session(it->session, query) &&
         !rf_session_contains(it->request ? it->request->goal : NULL, query)) continue;
@@ -372,15 +393,7 @@ int rf_session_build(const RFSession *sessions, size_t ns,
 
 static int rf_session_cancellable_status(const char *status, int cancel)
 {
-  if (!status || !status[0] || cancel) return 0;
-  static const char *const active[] = { "queued", "starting", "running",
-                                        "waiting", "cancelling", "blocked",
-                                        "interrupted" };
-  for (size_t i = 0; i < sizeof active / sizeof active[0]; ++i) {
-    if (!strcmp(status, active[i]))
-      return strcmp(status, "cancelling") != 0;
-  }
-  return 0;
+  return !cancel && active_status(status) && strcmp(status,"cancelling")!=0;
 }
 
 static int rf_session_wrapup_status(const char *status)

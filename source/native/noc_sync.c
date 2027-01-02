@@ -991,7 +991,7 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
   if (rf_store_begin(db) != SQLITE_OK) { free(pending); release_replies(replies, replies_n); return 0; }
   int ok = (module!=RF_FLOOR || floor_present(db,thread)) &&
     (!replace || by_id(db, "DELETE FROM entries WHERE module=2 AND thread=?1", thread));
-  if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view) && floor_receipts(db,thread,document);
+  if (module == RF_FLOOR) ok = ok && floor_detail(db,thread,document,view);
   const cJSON *item;
   int64_t last_line = 0;
   const int64_t now = time(NULL);
@@ -1102,7 +1102,8 @@ static int save_history(RFStore *db, const RFNoc *noc, RFModule module,
       ok = save_reply(db,thread,replies[i].root,replies[i].item);
   }
   if (module == RF_FLOOR) {
-    ok = ok && transcript_set(db, thread, str(document, "cursor"), older, tier);
+    ok = ok && floor_receipts(db,thread,document,view.tip) &&
+      transcript_set(db, thread, str(document, "cursor"), older, tier);
     if (ok && replace && !job && older)
       ok = by_id(db, "UPDATE noc_history_jobs SET due=0,page='pending' WHERE module=2 AND id=?1", thread);
   }

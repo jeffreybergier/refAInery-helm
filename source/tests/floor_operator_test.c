@@ -89,6 +89,24 @@ int main(void)
   assert(rf_noc_queue_floor_action(&db,RF_NOC_STEER,KEY,JOB,"agent-002","steer"));
   assert(!rf_store_draft_get(&db,RF_FLOOR,KEY,draft,sizeof draft) && !strcmp(draft,"steer"));
   assert(!rf_store_draft_get(&db,RF_FLOOR,"steer:" KEY,draft,sizeof draft) && !*draft);
+  /* Two identical sends. Only the confirmed operation leaves the local tail,
+   * including when confirmation arrives after the transcript card. */
+  assert(rf_noc_queue_floor_action(&db,RF_NOC_STEER,KEY,JOB,"agent-002","steer"));
+  sql("UPDATE outbox SET state=3");
+  RFSend sends[2];
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,sends,2,&count) && count==2);
+  detail="{\"entries\":[{\"line\":13,\"kind\":\"steering\",\"actor\":\"user\",\"title\":\"Operator steering\",\"body\":[]},"
+    "{\"line\":14,\"kind\":\"answer\",\"title\":\"Acknowledged\",\"body\":[]}],\"cursor\":\"d\"}";
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,sends,2,&count) && count==2);
+  char receipt[512];
+  snprintf(receipt,sizeof receipt,"{\"entries\":[],\"cursor\":\"e\",\"outcome\":{\"title\":\"example outcome\"},"
+    "\"confirmations\":[{\"line\":13,\"requestId\":\"" JOB "\",\"operationId\":\"%s\",\"targets\":[{\"id\":\"agent-002\"}]},"
+    "{\"line\":14,\"requestId\":\"" JOB "\",\"operationId\":\"%s\",\"targets\":[{\"id\":\"agent-002\"}]}]}",sends[0].operation,sends[1].operation);
+  detail=receipt;
+  assert(rf_noc_history(&n,&db,RF_FLOOR,KEY));
+  RFSend remaining[2];
+  assert(!rf_store_outbox(&db,RF_FLOOR,KEY,remaining,2,&count) && count==1 && !strcmp(remaining[0].operation,sends[1].operation));
   sql("UPDATE sessions SET is_root=1,m_status='completed'");
   a=rf_floor_access(&db,KEY); assert(!a.steer && a.wrap && a.cancel);
   sql("UPDATE sessions SET m_status='running',m_run='different'");

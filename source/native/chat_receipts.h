@@ -28,7 +28,7 @@ static int mess_receipts(RFStore *db,const char *room,const cJSON *row)
   return 1;
 }
 
-static int floor_receipts(RFStore *db,const char *key,const cJSON *doc)
+static int floor_receipts(RFStore *db,const char *key,const cJSON *doc,int pinned)
 {
   const cJSON *ops=get(doc,"confirmations"), *op, *target;
   const char *token=str_or(doc,"readToken"), *kind=str_or(doc,"seenKind");
@@ -47,6 +47,15 @@ static int floor_receipts(RFStore *db,const char *key,const cJSON *doc)
     cJSON_ArrayForEach(target,get(op,"targets")) {
       const char *id=str_or(target,"id"), *name=str_or(target,"title");
       if (!*id || strlen(id)>=RF_TITLE_SIZE || strlen(name)>=RF_TITLE_SIZE) continue;
+      /* The accepted local send is a placeholder, not a second message.
+       * Bind only the addressed operation to its actual projected card. */
+      if (!pinned && !mail_sql(db,
+          "WITH card AS (SELECT id FROM entries WHERE module=2 AND thread=%Q AND time=%lld "
+          "AND card='steering' AND actor='user') UPDATE outbox SET echo=(SELECT id FROM card) "
+          "WHERE operation=%Q AND module=2 AND thread=%Q AND state=%d AND (SELECT count(*) FROM card)=1 "
+          "AND echo IS NULL AND EXISTS(SELECT 1 FROM sessions WHERE key=%Q AND m_request=%Q AND m_agent=%Q) "
+          "AND EXISTS(SELECT 1 FROM noc_compose_actions a WHERE a.operation=outbox.operation AND a.kind='steer')",
+          key,anchor,str(op,"operationId"),key,RF_ACCEPTED,key,str(op,"requestId"),id)) return 0;
       if (!mail_sql(db,"INSERT INTO new_flags VALUES(2,%Q,'%lld:steering','',%Q,%Q,%d)",key,anchor,id,
           *name ? name : id,!!cJSON_IsTrue(get(op,"multiple")))) return 0;
     }

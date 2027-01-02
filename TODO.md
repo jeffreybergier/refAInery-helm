@@ -37,16 +37,18 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 
 ### Connected and device checks
 
-- [ ] In Chromium, try Find with selection, paste, undo and real Japanese conversion/cancellation. Close Find and confirm the goal draft survives. Repeat on iOS.
+- [x] Isolated Chromium verifies closing Find restores the goal draft (FLOOR system scenarios).
+- [ ] Verify Find selection, paste, undo and real Japanese conversion/cancellation in Chromium and on iOS; repeat draft restoration on iOS.
 - [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Displayed age is last activity, not necessarily creation time.
 - [ ] Watch a queued goal become a running conversation without reopening. Check scope, creation order, unread filters, receipts and Find as children update.
-- [ ] Exercise goal submission, replies, steering, ad-hoc prompts, mark read, wrap-up and confirmed cancellation against authorized synthetic targets. Verify disabled or forbidden actions, agent switching, draft isolation and actual server effects.
+- [x] Isolated Chromium scenarios exercise goal submission and targeted reply; operator scenarios cover historical permissions, steering, participant switching, statistics and bulk Read. See [FLOOR verification notes](tasks/floor-conversation/verification.md).
+- [ ] Finish the synthetic operator matrix on both targets: ad-hoc prompts, per-session Read, wrap-up, confirmed cancellation, draft isolation, disabled/forbidden paths and exact server effects. Repeat the browser-covered controls on iOS.
 - [ ] Compare mixed-card transcripts with the NOC API. Check tier changes, child backfill, ordering and reader position during live updates.
 - [ ] Verify the composer, bottom toolbar, participant switching, chart scrolling and tap targets on small iOS screens. Compare individual and combined statistics with the NOC API.
 
 ## MESS — Chats
 
-Acceptance: open at the newest message, read both sides and received artwork, type a reply and see it exactly once. Sending attachments and Phase 4 actions are out of scope.
+Acceptance: open at the newest message, read both sides and received artwork, type a reply and see it exactly once. Single-photo sending landed separately (`2e8ec81`); arbitrary chat attachments remain out of scope.
 
 ### Implemented
 
@@ -83,9 +85,11 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ### Remaining interactive checks
 
 - [ ] Compare oversized bodies, quoted roots, thread replies and mixed-script wrapping on both targets.
-- [ ] Manually check photo viewing and dismissal, pack emoji inside mixed text and reconciliation when history echoes the artwork.
+- [x] Isolated Chromium exercises photo expansion and dismissal (MESS media system scenarios).
+- [ ] Repeat photo viewing and dismissal on native iOS; verify pack emoji in mixed text and reconciliation with a real provider history echo.
 - [ ] Verify imported packs offline after a cold start and after media clear on each platform. Repeat connected artwork and recovery tests on iOS.
-- [ ] Exercise media and scrolling under memory pressure on iOS 6 and iOS 15. Verify oversized-photo derivatives.
+- [x] Implement bounded chat display renditions and thumbnail repair ([rendition checklist](tasks/chat-renditions/todo.md)); the broader shared image pipeline has [partial verification](../refAInery-spec/requirements/helm-image-verification.sdoc).
+- [ ] Verify oversized-photo derivatives under memory pressure, including scrolling on iOS 6 and iOS 15. Finish cross-target image pipeline acceptance: interrupted migration, real decode/pixel parity and matched physical frame timing during live sync.
 
 ## MESS — Mail
 
@@ -101,8 +105,10 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 ### Remaining Mail work
 
 - [ ] Repeat reply, forward, draft recovery and review/queue with an isolated NOC on iOS. Verify cross-client reconciliation after moves and read changes.
-- [ ] Add scoped search with coverage, thread navigation, HTML and body continuation, and attachment downloads.
-- [ ] Complete flag/unflag, move and restore; add new mail, Cc/Bcc, Reply All, larger drafts, outbound attachment selection and outbox status.
+- [x] Shared HELM has scoped thread navigation and canonical Markdown bodies (including converted HTML) with revision-bound continuation. Incoming attachments open on demand with shared previews or platform handoff (`12a8fd8`, `19a6db7`, `32b5d97`, `caf2306`).
+- [ ] Close target acceptance for long/HTML bodies and exact attachment bytes, limits, stale selection and handoff across iOS, Mac and WASM. See the [attachment handoff contract](../refAInery-spec/requirements/SPEC-mail-attachment-handoff.md).
+- [ ] Surface scoped search and coverage, flag/unflag, reversible move/restore and outbox status in HELM. MESS/NOC already expose the corresponding API capabilities.
+- [ ] Add HELM new mail, Cc/Bcc, Reply All, larger drafts and outbound attachment selection. Keep explicit review before queueing.
 
 ## Shared release checks
 
@@ -150,6 +156,6 @@ Acceptance: open at the newest message, read both sides and received artwork, ty
 
 ## Deferred
 
-- [ ] Simplify MESS quote/thread navigation and distinguish a retry status check from an unknown delivery outcome.
+- [x] Replace the old quote inspector with a shared sheet and explicit Thread and Done actions (`8d1629e`). Distinguish confirmed failures with a retry action from non-actionable unknown outcomes (`745934b`). Native visual verification remains in the [presentation checklist](tasks/todo.md).
 
 Defer new modules, expanded media, additional themes, specialized controls and unrelated replication optimizations. Prior engineering backlog is in Git history; release invariants still apply.

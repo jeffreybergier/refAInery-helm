@@ -284,6 +284,18 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => titleIs('refAInery'), 'SDL did not return home');
   await pw('press', tab, '2');
   await waitFor(() => titleIs('FLOOR'), 'SDL did not open FLOOR');
+  // At phone width y=110 hits both the second collection row (104–164)
+  // and the fourth tier (80–116) in detail. Enter only opens row one.
+  await pw('evaljs',tab,`(() => {
+    const host=document.querySelector('canvas').parentElement;
+    const aim=document.createElement('div'); aim.id='floor-aim';
+    Object.assign(aim.style,{position:'absolute',left:'327px',top:'109px',width:'2px',height:'2px'});
+    Object.assign(host.style,{position:'fixed',left:'0',top:'0',width:'375px',height:'640px'});
+    host.before(aim); aim.append(host); return true;
+  })()`);
+  await delay(500);
+  await pw('click',tab,'--selector','#floor-aim');
+  await delay(500); // Both lists retain the FLOOR window title during the push.
   await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture FLOOR'), 'SDL did not open the managed session');
   await waitFor(() => seen.tiers.includes('2'), 'missing default conversation tier');
@@ -295,15 +307,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   // keyboard ownership through its 340 ms exit; don't send through it.
   await delay(500);
   // Managed FLOOR exposes the four tier chips directly, not a T menu.
-  await pw('evaljs',tab,`(() => {
-    const host=document.querySelector('canvas').parentElement;
-    const aim=document.createElement('div'); aim.id='tier-aim';
-    Object.assign(aim.style,{position:'absolute',left:'327px',top:'121px',width:'2px',height:'2px'});
-    Object.assign(host.style,{position:'fixed',left:'0',top:'0',width:'375px',height:'640px'});
-    host.before(aim); aim.append(host); return true;
-  })()`);
-  await delay(500);
-  await pw('click',tab,'--selector','#tier-aim');
+  await pw('click',tab,'--selector','#floor-aim');
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
   // Reopen the actual address in a new document, without the system-test
   // input adapter or per-tab cache override. No implicit send or receipt.

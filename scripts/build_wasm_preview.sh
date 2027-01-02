@@ -22,6 +22,9 @@ if [ "${1:-}" = date-test ]; then
   exit 0
 fi
 if [ "${1:-}" = system-test ]; then
+  # The platform object calls a test-only input hook. Never share writable
+  # intermediates with a simultaneous ordinary preview build.
+  src=build/wasm-system-src
   out=build/wasm-system
   flags=-DRF_SYSTEM_TEST
 fi
@@ -87,4 +90,13 @@ if [ -n "$flags" ]; then
   sed -i 's/helm-media-v1-/helm-media-system-${sessionStorage.helmRun || (sessionStorage.helmRun = crypto.randomUUID())}-/' "$out/media-storage.mjs"
   grep -q 'helm-media-system-' "$out/media-storage.mjs"
 fi
+# Check both sides of the input hook before accepting either bundle.
+for file in helm.js boot.js; do
+  hook=
+  if grep -qF ignoreInputFragment "$out/$file"; then hook=present; fi
+  if [ "${flags:+present}" != "$hook" ]; then
+    echo "Unexpected system-test input hook configuration in $out/$file" >&2
+    exit 1
+  fi
+done
 ls "$out"

@@ -47,7 +47,7 @@ static void count_present(SDL_Renderer *renderer)
  * curve: the same header and rows must be at the same local pixels. */
 static void check_panel_push(int columns)
 {
-  int w=columns*WIDTH, target=w-WIDTH;
+  int w=columns*WIDTH+(columns-1), target=w-WIDTH;
   SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,w,HEIGHT,32,SDL_PIXELFORMAT_ARGB8888);
   App *a=calloc(1,sizeof *a);
   CHECK(a && surface && rf_store_open(&a->store,":memory:")==SQLITE_OK);
@@ -63,13 +63,14 @@ static void check_panel_push(int columns)
     advance_effects(a,a->enter_started+380);
     CHECK(!a->entering && !a->slide);
     activate_control(a,ELEM_ROWS);
-    CHECK(a->leaf==WORKSPACE_DEPTH && pane_x(a,a->leaf)==w);
+    CHECK(a->leaf==WORKSPACE_DEPTH && pane_x(a,a->leaf)==w+1);
   }
   Uint32 start=a->enter_started=UINT32_MAX-50;
   advance_effects(a,start+115);
-  CHECK(pane_x(a,a->leaf)==target+234);
-  CHECK(pane_at(a,target+234)==a->pane && !pane_at(a,target+233));
-  if (columns==3) CHECK(pane_x(a,LIST)==WIDTH);
+  int leading=target+(columns>1 ? 235 : 234);
+  CHECK(pane_x(a,a->leaf)==leading);
+  CHECK(pane_at(a,leading)==a->pane && !pane_at(a,leading-1));
+  if (columns==3) CHECK(pane_x(a,LIST)==WIDTH+1);
   if (columns==2) CHECK(pane_x(a,LIST)>0 && pane_x(a,LIST)<234);
   Uint32 moving[170][120],rest[170][120];
   SDL_Rect crop={234,0,120,170};
@@ -82,7 +83,7 @@ static void check_panel_push(int columns)
   CHECK(pane_x(a,a->leaf)==target && !a->ghost.view.lv);
   advance_effects(a,start+305);
   CHECK(pane_x(a,a->leaf)==target+14);
-  if (columns>1) CHECK(pane_x(a,LIST)+WIDTH==target);
+  if (columns>1) CHECK(pane_x(a,LIST)+WIDTH+1==target);
   advance_effects(a,start+380);
   CHECK(!a->entering && !a->slide && pane_x(a,a->leaf)==target);
   if (columns==1) {
@@ -1127,7 +1128,7 @@ int main(int argc, char **argv)
   app->pane = &app->panes[HOME];
   SDL_SetWindowSize(app->window, 800, 440);
   layout(app, app->window);
-  CHECK(app->multi && app->width == 400 && app->leaf == HOME);
+  CHECK(app->multi && app->width == 399 && app->leaf == HOME);
   SDL_Rect sync_box;
   CHECK(!box_for(app,ELEM_SYNC,&sync_box));
   CHECK(footer_top(app)==app->height);
@@ -1205,7 +1206,7 @@ int main(int argc, char **argv)
   advance_effects(app, app->factory_start + 4600);
   CHECK(!app->factory_moving);
   draw(app);
-  SDL_Rect scan = { 579, 220, 21, 1 };
+  SDL_Rect scan = { pane_x(app,HOME)+app->width-21, 220, 21, 1 };
   SDL_Color pixels[21];
   CHECK(!SDL_RenderReadPixels(app->renderer, &scan, SDL_PIXELFORMAT_RGBA32, pixels, sizeof pixels));
   /* Neither the old lift rail nor an orphan divider belongs on solo home. */
@@ -1229,7 +1230,8 @@ int main(int argc, char **argv)
   CHECK(pane_x(app, HOME) > 0 && pane_x(app, HOME) < 200);
   CHECK(pane_at(app,pane_x(app,LIST)+5) == app->pane);
   draw(app);
-  scan.x = pane_x(app,LIST);
+  scan.x = pane_x(app,LIST)-1;
+  CHECK(!pane_at(app,scan.x));
   CHECK(!SDL_RenderReadPixels(app->renderer, &scan, SDL_PIXELFORMAT_RGBA32, pixels, sizeof pixels));
   CHECK(pixels[0].r == app->theme->edge.r);
   advance_effects(app,app->enter_started+600);
@@ -1243,13 +1245,13 @@ int main(int argc, char **argv)
   int row_y = list_top(app) + 15;
   app->pane->hover = ELEM_ROWS;
   draw(app);
-  SDL_Color strip[400];
-  SDL_Rect line_scan = {pane_x(app,LIST), row_y, 400, 1};
+  SDL_Color strip[399];
+  SDL_Rect line_scan = {pane_x(app,LIST), row_y, app->width, 1};
   CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
-  CHECK(strip[0].r == app->theme->edge.r);
-  CHECK(strip[1].r == app->theme->plate.r && strip[399].r == app->theme->plate.r);
-  CHECK(hit(app,0,row_y) == ELEM_ROWS && hit(app,399,row_y) == ELEM_ROWS);
-  CHECK(hit(app,-1,row_y) == ELEM_NONE && hit(app,400,row_y) == ELEM_NONE);
+  CHECK(strip[0].r == app->theme->plate.r && strip[398].r == app->theme->plate.r);
+  CHECK(pane_at(app,398)==&app->panes[HOME] && !pane_at(app,399) && pane_at(app,400)==app->pane);
+  CHECK(hit(app,0,row_y) == ELEM_ROWS && hit(app,398,row_y) == ELEM_ROWS);
+  CHECK(hit(app,-1,row_y) == ELEM_NONE && hit(app,399,row_y) == ELEM_NONE);
   app->pane->hover = ELEM_NONE;
   CHECK(rf_store_pref_set(&app->store,"mess.service","messages")==SQLITE_OK);
   activate_control(app,ELEM_ROWS+1);
@@ -1285,10 +1287,8 @@ int main(int argc, char **argv)
         CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
         SDL_Color bg = row ? app->theme->plate : app->theme->edge;
         SDL_Color leading = row ? bg : app->theme->brass;
-        /* The split-pane divider paints over the first pixel of the row. */
-        CHECK(!memcmp(&strip[0],&app->theme->edge,sizeof leading));
-        for (int x=1;x<4;++x) CHECK(!memcmp(&strip[x],&leading,sizeof leading));
-        CHECK(!memcmp(&strip[4],&bg,sizeof bg) && !memcmp(&strip[399],&bg,sizeof bg));
+        for (int x=0;x<4;++x) CHECK(!memcmp(&strip[x],&leading,sizeof leading));
+        CHECK(!memcmp(&strip[4],&bg,sizeof bg) && !memcmp(&strip[398],&bg,sizeof bg));
       }
       /* Leaving the unread row must not shrink its background into the text inset. */
       parent->hover = ELEM_NONE;
@@ -1297,8 +1297,8 @@ int main(int argc, char **argv)
       CHECK(!SDL_RenderReadPixels(app->renderer,&line_scan,SDL_PIXELFORMAT_RGBA32,strip,sizeof strip));
       SDL_Color unread = strip[385];
       CHECK(memcmp(&unread,&app->theme->soot,sizeof unread));
-      CHECK(!memcmp(&strip[1],&app->theme->brass,sizeof unread));
-      CHECK(!memcmp(&strip[4],&unread,sizeof unread) && !memcmp(&strip[399],&unread,sizeof unread));
+      CHECK(!memcmp(&strip[0],&app->theme->brass,sizeof unread));
+      CHECK(!memcmp(&strip[4],&unread,sizeof unread) && !memcmp(&strip[398],&unread,sizeof unread));
     }
     route_pointer(app,0,488,list_top(app)+15,1);
     route_pointer(app,2,488,list_top(app)+15,1);
@@ -1397,7 +1397,7 @@ int main(int argc, char **argv)
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   route_pointer(app, 0, 435, list_top(app) + 15, 1);
   route_pointer(app, 2, 435, list_top(app) + 15, 1);
-  CHECK(app->leaf == CHAT_DEPTH && app->offset == 800 && app->pane->thread[0]);
+  CHECK(app->leaf == CHAT_DEPTH && app->offset == 799 && app->pane->thread[0]);
   CHECK(advance(app, 0) == 1 && render_frame(app, NULL) == 0);
   app->pane->lv.pos = 188;
   prepare_rows(app);
@@ -1497,7 +1497,7 @@ int main(int argc, char **argv)
   route_pointer(app, 0, 185, list_y, 1);
   route_pointer(app, 1, 355, list_y, 1);
   route_pointer(app, 2, 355, list_y, 1);
-  CHECK(app->offset == 630 && list->pos == list_pos && app->leaf == CHAT_DEPTH);
+  CHECK(app->offset == 629 && list->pos == list_pos && app->leaf == CHAT_DEPTH);
   char first_thread[RF_ID_SIZE];
   strcpy(first_thread, app->pane->thread);
   strcpy(app->pane->draft, "save on sibling navigation");
@@ -1513,11 +1513,11 @@ int main(int argc, char **argv)
   char saved[RF_TEXT_SIZE];
   CHECK(rf_store_draft_get(&app->store, RF_MESS, first_thread, saved, sizeof saved) == SQLITE_OK);
   CHECK(!strcmp(saved, "save on sibling navigation") && !app->pane->draft[0]);
-  CHECK(app->offset == 800 && list->pos == list_pos);
+  CHECK(app->offset == 799 && list->pos == list_pos);
   SDL_Event key = { .key = { .type = SDL_KEYDOWN, .keysym = { .sym = SDLK_LEFT } } };
-  CHECK(input(app, app->window, &key) && app->offset == 400 && app->leaf == CHAT_DEPTH);
+  CHECK(input(app, app->window, &key) && app->offset == 399 && app->leaf == CHAT_DEPTH);
   key.key.keysym.sym = SDLK_RIGHT;
-  CHECK(input(app, app->window, &key) && app->offset == 800 && app->leaf == CHAT_DEPTH);
+  CHECK(input(app, app->window, &key) && app->offset == 799 && app->leaf == CHAT_DEPTH);
   SDL_Rect compose = composer_box(app);
   x = pane_x(app, CHAT_DEPTH) + compose.x + 5;
   route_pointer(app, 0, x, compose.y + 5, 1);
@@ -1557,10 +1557,10 @@ int main(int argc, char **argv)
   CHECK(text_cluster("🇯🇵A", strlen("🇯🇵A")) == strlen("🇯🇵"));
   SDL_SetWindowSize(app->window, 1180, 740);
   layout(app, app->window);
-  CHECK(app->offset == 392 && app->width == 393 && pane_x(app, LIST) == 1);
+  CHECK(app->offset == 391 && app->width == 392 && pane_x(app, LIST) == 2);
   SDL_SetWindowSize(app->window, 1370, 740);
   layout(app, app->window);
-  CHECK(app->multi && app->offset == 390 && pane_x(app, LIST) == 50);
+  CHECK(app->multi && app->offset == 393 && pane_x(app, LIST) == 48);
   CHECK(pane_at(app, pane_x(app,CHAT_DEPTH) + 20) == app->pane);
   CHECK(hit(app,app->width-76,30) == ELEM_FINISH);
   CHECK(hit(app,app->width-30,30) == ELEM_BACK);

@@ -66,6 +66,7 @@ extern int rf_web_media_namespace(char *,size_t);
 #endif
 #define MIN_PANE 360
 #define MAX_PANE 440
+#define PANE_DIVIDER 1
 #define MEDIA_PREVIEWS 24
 #define MEDIA_CACHE (MEDIA_PREVIEWS + 1) /* Last slot is for the open photo only. */
 #define FAILED_MEDIA_CACHE 16
@@ -454,11 +455,17 @@ static void cancel_navigation_motion(App *app)
   ghost_clear(&app->ghost);
 }
 
+/* Width is drawable content only. The strip owns the gap between panes. */
+static int pane_stride(const App *app)
+{
+  return app->width + PANE_DIVIDER;
+}
+
 static int pane_x(const App *app, int depth)
 {
   if (!app->multi) return app->slide && depth == app->leaf ? app->panel_gap : 0;
   int center = app->leaf == HOME ? (app->viewport_w - app->width)/2 : 0;
-  return center + app->strip_shift + depth * app->width - app->offset +
+  return center + app->strip_shift + depth * pane_stride(app) - app->offset +
     (depth == app->leaf ? app->panel_gap : 0);
 }
 
@@ -475,7 +482,7 @@ static Pane *pane_at(App *app, int x)
 
 static int strip_width(const App *app)
 {
-  return app->multi ? ((int)app->leaf + 1) * app->width : app->viewport_w;
+  return app->multi ? (int)app->leaf * pane_stride(app) + app->width : app->viewport_w;
 }
 
 static void pan_to(App *app, int offset)
@@ -2061,9 +2068,13 @@ static void draw_panes(App *app)
       app->pane = &app->panes[i];
       (void)SDL_RenderSetViewport(app->renderer, &bounds);
       draw_pane(app);
-      if (i > HOME) rf_fill(app->renderer,(SDL_Rect){0,0,1,app->height},app->theme->edge);
     }
     (void)SDL_RenderSetViewport(app->renderer, &surface);
+    for (int i = LIST; i <= (int)app->leaf; ++i) {
+      int x = pane_x(app,i);
+      if (x > 0 && x-PANE_DIVIDER < app->viewport_w)
+        rf_fill(app->renderer,(SDL_Rect){x-PANE_DIVIDER,0,PANE_DIVIDER,app->height},app->theme->edge);
+    }
     int content = strip_width(app);
     if (content > app->viewport_w) {
       int thumb_x = (int)((double)app->offset * app->viewport_w / content);
@@ -2758,7 +2769,8 @@ static int go(App *app, int next)
   if (app->animate_feedback && !(private_pop && next == HOME)) {
     if (app->multi) app->strip_from = app->strip_shift = from - pane_x(app,HOME);
     if (push) {
-      int travel = app->viewport_w - (app->multi ? next*app->width - app->offset : 0);
+      /* On a wide push the leading divider enters with its pane. */
+      int travel = app->viewport_w - (app->multi ? next*pane_stride(app) - app->offset - PANE_DIVIDER : 0);
       app->push_distance = SDL_max(travel,app->strip_from);
       advance_push(app,0);
     } else {
@@ -3895,7 +3907,8 @@ static void layout_surface(App *app, int w, int h, int top)
   app->viewport_h = full;
   /* Pick the same width for the entire path, so adding detail doesn't
    * push the factory offscreen when three usable columns fit. */
-  app->width = multi ? width / (width >= 3 * MIN_PANE ? 3 : 2) : width;
+  int columns = !multi ? 1 : width >= 3 * MIN_PANE ? 3 : 2;
+  app->width = (width - (columns-1)*PANE_DIVIDER) / columns;
   if (multi && app->width > MAX_PANE) app->width = MAX_PANE;
   cancel_navigation_motion(app);
   for (int i = HOME; i <= (int)app->leaf; ++i) {
@@ -4144,7 +4157,7 @@ static int input(App *app, SDL_Window *window, const SDL_Event *event)
       else if (app->multi && !app->text_pane &&
                (event->key.keysym.sym == SDLK_LEFT || event->key.keysym.sym == SDLK_RIGHT)) {
         clear_hover(app);
-        pan_to(app, app->offset + (event->key.keysym.sym == SDLK_LEFT ? -app->width : app->width));
+        pan_to(app, app->offset + (event->key.keysym.sym == SDLK_LEFT ? -1 : 1) * pane_stride(app));
       }
       else if (app->pane->screen == HOME && event->key.keysym.sym>=SDLK_1 &&
                event->key.keysym.sym<SDLK_1+room_count(app)) {

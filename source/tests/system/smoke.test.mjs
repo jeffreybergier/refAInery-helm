@@ -103,6 +103,8 @@ test('wide Chats preserves Home and MESS, then opens the room to the right', {ti
     await d.click('MESS'); await d.click('All Chats');
     const list=await d.label('Fixture LINE');
     assert.deepEqual(list.panes.map(p=>p.screen),[0,1,2]);
+    for (const [left,right] of [[0,1],[1,2]])
+      assert.equal(list.panes[right].x,list.panes[left].x+list.panes[left].width+1);
     assert.ok(list.labels.some(l=>l.screen===0 && l.text==='HELM'));
     const mail=list.labels.find(l=>l.screen===1 && l.text==='Mailboxes');
     assert.ok(mail && mail.x<list.panes[2].x);
@@ -418,7 +420,8 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     await d.click('Inbox'); await d.click('Test letter');
     const state=await d.label('Hello mail');
     const list=state.panes.find(p=>p.screen===4), reader=state.panes.find(p=>p.screen===5);
-    assert.equal(list.x,0); assert.equal(reader.x,list.width);
+    assert.equal(reader.x+reader.width,state.width);
+    assert.equal(reader.x,list.x+list.width+1);
     assert.ok(state.labels.some(l=>l.screen===5 && l.y<44 && l.text==='Test letter'));
     assert.ok(state.controls.some(c=>c.screen===5 && c.text==='Close detail'));
     assert.ok(!state.controls.some(c=>c.screen===5 && ['Prev','Next','Close'].includes(c.text)));
@@ -437,7 +440,7 @@ test('desktop Mail keeps the envelope list beside the reader and distinguishes u
     const unread={x:list.x,y:list.top+8,w:4,h:40};
     assert.ok(await d.count([255,163,120],unread)>40);
     assert.equal(await d.count([255,163,120],{...unread,y:unread.y+60}),0);
-    const marker={x:list.width-4,y:list.top+8,w:4,h:40};
+    const marker={x:list.x+list.width-4,y:list.top+8,w:4,h:40};
     assert.ok(await d.count([255,163,120],marker)>40);
     await d.at(list.x+120,list.top+80);
     await d.label('Second body');

@@ -46,7 +46,7 @@ test('FLOOR places activity and status beneath full-width session titles on a ph
   const floor=(method,input)=>method==='floor.sessionSnapshot' ? {result:{requests:[],rows:[{
     revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified,unread:true,answerPreview:'Hidden preview'},
   },{
-    revision:'managed',session:{key:'b'.repeat(64),title:'Managed example',modified,
+    revision:'managed',session:{key:'b'.repeat(64),title:'Managed example',modified,unread:true,
       managed:{isRoot:true,kind:'planner',runId:'run-one',agentId:'agent-001',status:'running'}},
   }]}} : sample(method,input);
   await withBrowser(async ({driver:d})=>{
@@ -71,6 +71,18 @@ test('FLOOR places activity and status beneath full-width session titles on a ph
     const meta=match(managed,expected+' · Planner'), status=match(managed,'Running');
     assert.equal(match(managed,'Managed example').x,16,'managed title reclaims the avatar column');
     assert.ok(meta && status && meta.x===16 && meta.y>match(managed,'Managed example').y && meta.x+meta.w<=status.x);
+    await d.press('Escape'); await d.label('In Progress'); await d.resize(800,640);
+    await d.click('In Progress');
+    const split=await d.label('Managed example');
+    const list=split.panes.find(p=>p.screen===split.leaf), menu=split.panes.find(p=>p.screen===split.leaf-1);
+    const divider=menu.x+menu.width;
+    assert.equal(list.x,divider+1);
+    const column=x=>({x,y:list.top+10,w:1,h:32});
+    assert.ok(await d.count([64,64,87],column(divider)),'independent divider');
+    for (const side of [-1,1]) {
+      for (let i=1;i<=4;i++) assert.ok(await d.count(accent,column(divider+side*i)),`stripe ${side*i}`);
+      assert.equal(await d.count(accent,column(divider+side*5)),0);
+    }
   },{floor});
 });
 

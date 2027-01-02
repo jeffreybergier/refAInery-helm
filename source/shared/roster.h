@@ -80,7 +80,7 @@ static void session_cell(App *app, SDL_Rect box, const RFUnit *u, const Pane *ch
   for (char *p=status;*p;++p) if (*p=='_') *p=' ';
   int alert=!strcmp(u->status,"blocked") || !strcmp(u->status,"failed") || !strcmp(u->status,"interrupted");
   rf_cell_draw(&app->ui,box,(RFCell){
-    .style=RF_CELL_SUMMARY, .image=CELL_AGENT, .title=u->title, .metadata=1,
+    .style=RF_CELL_SUMMARY, .image=CELL_NONE, .title=u->title, .metadata=1,
     .subtitle=session_metadata(meta,u,rf_date_today()),
     .detail=status, .unread=u->unread,
     .detail_tone=alert ? CELL_ALERT : !strcmp(u->status,"running") ? CELL_SIGNAL : CELL_DEFAULT,

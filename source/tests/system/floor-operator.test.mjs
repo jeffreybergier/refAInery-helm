@@ -44,7 +44,7 @@ test('FLOOR places activity and status beneath full-width session titles on a ph
   const modified=Date.UTC(2024,0,15,13,47);
   const sample=floorSample();
   const floor=(method,input)=>method==='floor.sessionSnapshot' ? {result:{requests:[],rows:[{
-    revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified,answerPreview:'Hidden preview'},
+    revision:'older-timestamp',session:{key:'a'.repeat(64),title:'Archived session',modified,unread:true,answerPreview:'Hidden preview'},
   },{
     revision:'managed',session:{key:'b'.repeat(64),title:'Managed example',modified,
       managed:{isRoot:true,kind:'planner',runId:'run-one',agentId:'agent-001',status:'running'}},
@@ -59,12 +59,17 @@ test('FLOOR places activity and status beneath full-width session titles on a ph
     const s=await d.state(), stamp=match(s,expected), title=match(s,'Archived session');
     assert.ok(stamp,'full local date and time must be painted');
     const pi=match(s,'Pi');
+    assert.equal(title.x,16,'Pi title reclaims the avatar column');
     assert.ok(stamp.x===title.x && stamp.y>title.y && stamp.x+stamp.w<=pi.x);
+    const accent=[255,163,120];
+    assert.ok(await d.count(accent,{x:9,y:60,w:4,h:24}),'unread stripe remains');
+    assert.equal(await d.count(accent,{x:42,y:81,w:10,h:10}),0,'no avatar dot over the timestamp');
     assert.ok(!match(s,'Hidden preview'));
     await d.resize(430,640); await d.press('Escape'); await d.click('Managed Sessions');
     const managed=await d.label('Managed example');
     const meta=match(managed,expected+' · Planner'), status=match(managed,'Running');
-    assert.ok(meta && status && meta.y>match(managed,'Managed example').y && meta.x+meta.w<=status.x);
+    assert.equal(match(managed,'Managed example').x,16,'managed title reclaims the avatar column');
+    assert.ok(meta && status && meta.x===16 && meta.y>match(managed,'Managed example').y && meta.x+meta.w<=status.x);
   },{floor});
 });
 

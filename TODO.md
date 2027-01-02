@@ -37,6 +37,8 @@ The visual design and MESS filter decisions are settled. Checked items below ide
 
 ### Connected and device checks
 
+January 2, 2027 partial walkthrough (`27059e9`): all nine isolated Chromium FLOOR scenarios and all eight operator tests passed. A connected, disposable ARMv7 iOS 6 app switched to Pi, opened the synthetic transcript and displayed the fixture Stats (42 records, 5 s). The deployed browser opened FLOOR, and read-only NOC requests returned a live multi-agent goal's transcript tiers and statistics; the production canvas did not expose controls to the browser CLI, so this was not a live UI-to-API comparison. No deployed mutations were performed.
+
 - [x] Isolated Chromium verifies closing Find restores the goal draft (FLOOR system scenarios).
 - [ ] Verify Find selection, paste, undo and real Japanese conversion/cancellation in Chromium and on iOS; repeat draft restoration on iOS.
 - [ ] Recheck Pi in both sort directions, scope menus and Unread on deployed data. Displayed age is last activity, not necessarily creation time.

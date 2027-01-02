@@ -7,6 +7,43 @@ import { sampleCards, sampleStats } from './sample-cards.mjs';
 
 const enabled = (s,name) => match(s,name,'controls')?.disabled === false;
 
+// @relation(RF-SYST-HELM-008, scope=range_start, role=Test)
+test('FLOOR scope survives reload, traversal and a goal leaving In Progress', {timeout:120000},async()=>{
+  const floor=floorSample();
+  await withBrowser(async ({driver:d})=>{
+    for (const [name,scope] of [['Pi Sessions','pi'],['All Sessions','all'],['Managed Sessions','managed'],['In Progress','progress']]) {
+      await d.follow('#/floor'); await d.wait(s=>s.leaf===1 && match(s,name),'collection menu');
+      await d.click(name); await d.label('Mark All Read');
+      const link=await d.fragment();
+      assert.equal(link,`#/floor?scope=${scope}`);
+      await d.reload(link); await d.wait(s=>s.leaf===2 && match(s,name),`restored ${scope}`);
+      if (scope==='pi') {
+        await d.click(/^Why is the preview/); await d.wait(s=>s.leaf===3,'Pi transcript');
+        const pi=await d.fragment();
+        assert.match(pi,/^#\/floor\/sessions\/[a-f0-9]{64}\?scope=pi$/);
+        await d.reload(pi); await d.wait(s=>s.leaf===3 && match(s,/^Why is the preview/),'restored Pi transcript');
+        await d.press('Escape'); await d.wait(s=>s.leaf===2 && match(s,name),'Pi parent');
+        assert.equal(await d.fragment(),link);
+      }
+    }
+    await d.click(/^Restore offline/); await d.label('2 Chat');
+    const job=await d.fragment();
+    assert.equal(job,'#/floor/jobs/request-demo-0?scope=progress');
+    await d.read('(history.back(),true)'); await d.wait(s=>s.leaf===2 && match(s,'In Progress'),'history parent');
+    await d.read('(history.forward(),true)'); await d.label('2 Chat');
+    assert.equal(await d.fragment(),job);
+    // This completed, read goal is no longer in the restored collection.
+    const ended='#/floor/jobs/request-demo-2?scope=progress';
+    await d.reload(ended); await d.label('2 Chat');
+    assert.equal(await d.fragment(),ended);
+    await d.press('Escape'); await d.wait(s=>s.leaf===2 && match(s,'In Progress'),'original collection');
+    assert.equal(await d.fragment(),'#/floor?scope=progress');
+    assert.ok(!match(await d.state(),/^Fix the midnight/));
+  },{floor});
+});
+
+// @relation(RF-SYST-HELM-008, scope=range_end)
+
 async function openRestore(d) {
   await d.click('FLOOR'); await d.click('Managed Sessions'); await d.click(/^Restore offline/);
 }

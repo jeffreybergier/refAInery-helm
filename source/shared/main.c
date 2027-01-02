@@ -2825,6 +2825,8 @@ static int go(App *app, int next)
     app->pane->screen = next == HOME ? HOME :
       next >= WORKSPACE_DEPTH && origin->workspace == CHAT_LIST ? DETAIL : LIST;
     app->pane->module = module;
+    if (module==RF_FLOOR && app->pane->screen==DETAIL)
+      app->pane->q.scope=list_owner(app)->q.scope;
   }
   reveal_leaf(app);
   app->dir = push ? 1 : -1;

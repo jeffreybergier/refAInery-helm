@@ -263,6 +263,9 @@ static void check_routes(void)
   const char *cases[]={"/", "/mess", "/mess/line", "/mess/messages", "/mess/chats", "/mess/chats/~IWE6Yg", "/mess/chats/r/~JGU",
     "/mess/threads/r/root", "/mess/threads/r/root/reply", "/mess/mail", "/mess/mail/a",
     "/mess/mail/a/~SU4vQk9Y", "/mess/mail/a/~SU4vQk9Y/~6ZuqIyU", "/mess/mail/~fllR", "/mess/mail/~JTJG", "/floor",
+    "/floor?scope=progress", "/floor?scope=managed", "/floor?scope=pi", "/floor?scope=all",
+    "/floor/jobs/request?scope=progress", "/floor/runs/run?scope=managed", "/floor/sessions/s?scope=pi",
+    "/floor/entries/s/2/~NDU6MDAwMDAx?scope=all", "/floor/sessions/~YT9i?scope=pi",
     "/floor/jobs/request", "/floor/runs/run", "/floor/sessions/s", "/floor/entries/s/2/~NDU6MDAwMDAx"};
   for (size_t i=0;i<SDL_arraysize(cases);++i) {
     CHECK(rf_route_parse(cases[i],&r));
@@ -276,7 +279,9 @@ static void check_routes(void)
   CHECK(strlen(r.id[0])==RF_ID_SIZE-1 && r.id[0][RF_ID_SIZE-2]=='?');
   const char *bad[]={"/mess/mail/~", "/mess/mail/~a", "/mess/mail/~YQ", "/mess/mail/~Lx", "/mess/mail/~Lw==",
     "/mess/mail/~AA", "/mess/mail/~wIA", "/mess/mail/%2F", "/mess/", "/mess/chats//e", "/mess/mail/a/b/c/d", "/floor/jobs/%00", "/floor/jobs/%",
-    "/floor/jobs/%GG", "/mess/mail/%0A", "/mess/mail/%C0%80", "/floor/entries/s/5/x", "/floor/jobs/a?token=x"};
+    "/floor/jobs/%GG", "/mess/mail/%0A", "/mess/mail/%C0%80", "/floor/entries/s/5/x", "/floor/jobs/a?token=x",
+    "/floor?", "/floor?scope=", "/floor?scope=x", "/floor?scope=pi&scope=pi", "/floor?scope=all&",
+    "/floor?scope=pi&token=a", "/mess?scope=managed", "/floor/jobs/?scope=progress"};
   for (size_t i=0;i<SDL_arraysize(bad);++i) CHECK(!rf_route_parse(bad[i],&r));
   memset(url,'z',sizeof url); memcpy(url,"/floor/jobs/",12); url[sizeof url-1]=0;
   CHECK(!rf_route_parse(url,&r));

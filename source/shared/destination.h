@@ -1,6 +1,6 @@
 #ifndef RF_DESTINATION_H
 #define RF_DESTINATION_H
-#include "store.h"
+#include "session_model.h"
 #include <string.h>
 
 // @relation(RF-SW-HELM-018, scope=range_start, role=Implementation)
@@ -16,7 +16,21 @@ typedef enum {
   LINK_REC_PODCASTS, LINK_REC_POD_SCOPE, LINK_REC_EPISODE, LINK_REC_POD_SETTINGS,
   LINK_BUNK, LINK_CONTACTS, LINK_CONTACT, LINK_CALENDAR, LINK_DAY, LINK_OCCURRENCE, LINK_COUNT
 } RFDestination;
-typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; } RFRoute;
+/* Fragment options are separate from source IDs. Zero means absent; each
+ * nonzero value is one plus its model enum. Table order is canonical. */
+typedef enum { RF_PARAM_SCOPE, RF_PARAM_COUNT } RFRouteParam;
+typedef struct { RFDestination kind; char id[3][RF_ID_SIZE]; unsigned params[RF_PARAM_COUNT]; } RFRoute;
+static const struct {
+  RFRouteParam param;
+  RFDestination first,last;
+  unsigned value;
+  const char *token;
+} rf_options[]={
+  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_PROGRESS+1,"scope=progress"},
+  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_MANAGED+1,"scope=managed"},
+  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_PI+1,"scope=pi"},
+  {RF_PARAM_SCOPE,LINK_FLOOR,LINK_CARD,RF_SCOPE_ALL+1,"scope=all"}
+};
 static const struct { const char *path; int count; } rf_paths[LINK_COUNT] = {
   {"/",0}, {"/mess",0}, {"/mess/chats",0}, {"/mess/line",0}, {"/mess/messages",0},
   {"/mess/chats",1}, {"/mess/chats",2},
@@ -135,7 +149,7 @@ static int route_segment(const char **cursor,char *out)
   int encoded=*s=='~';
   if (encoded) ++s;
   unsigned n=0, bits=0, acc=0;
-  while (*s && *s!='/') {
+  while (*s && *s!='/' && *s!='?') {
     if (n>=RF_ID_SIZE-1) return 0;
     if (!encoded) { out[n++]=*s++; continue; }
     const char *digit=strchr(route_alphabet,*s++);
@@ -156,6 +170,23 @@ static int route_segment(const char **cursor,char *out)
   return route_encoding(out)==1+encoded;
 }
 
+static inline int route_options(const char *s,RFRoute *r)
+{
+  if (!*s) return 1;
+  /* Only literal, allowlisted pairs in canonical order. */
+  for (size_t i=0;i<sizeof rf_options/sizeof *rf_options;++i) {
+    RFRouteParam param=rf_options[i].param;
+    if (r->kind<rf_options[i].first || r->kind>rf_options[i].last || r->params[param]) continue;
+    size_t n=strlen(rf_options[i].token);
+    if (strncmp(s+1,rf_options[i].token,n)) continue;
+    r->params[param]=rf_options[i].value;
+    s+=1+n;
+    if (!*s) return 1;
+    if (*s!='&') return 0;
+  }
+  return 0;
+}
+
 static inline int rf_route_parse(const char *url,RFRoute *r)
 {
   for (int k=0;k<LINK_COUNT;++k) {
@@ -169,7 +200,8 @@ static inline int rf_route_parse(const char *url,RFRoute *r)
       ++s;
       if (!route_segment(&s,r->id[i])) return 0;
     }
-    if (*s || i!=rf_paths[k].count) continue;
+    if ((*s && *s!='?') || i!=rf_paths[k].count) continue;
+    if (!route_options(s,r)) return 0;
     return rf_route_media_valid(r) && rf_route_podcast_valid(r) && rf_route_bunk_valid(r) &&
       (k!=LINK_CARD || (r->id[1][0]>='1' && r->id[1][0]<='4' && !r->id[1][1]));
   }
@@ -205,8 +237,21 @@ static inline int rf_route_format(const RFRoute *r,char out[RF_URL_SIZE])
     }
     if (bits) out[n++]=route_alphabet[(acc<<(6-bits))&63];
   }
+  size_t pending=0;
+  for (int i=0;i<RF_PARAM_COUNT;++i) pending+=r->params[i]!=0;
+  char separator='?';
+  for (size_t i=0;pending && i<sizeof rf_options/sizeof *rf_options;++i) {
+    if (r->params[rf_options[i].param]!=rf_options[i].value) continue;
+    size_t len=strlen(rf_options[i].token);
+    if (r->kind<rf_options[i].first || r->kind>rf_options[i].last || n+1+len>=RF_URL_SIZE) return 0;
+    out[n++]=separator;
+    memcpy(out+n,rf_options[i].token,len);
+    n+=len;
+    separator='&';
+    --pending;
+  }
   out[n]=0;
-  return 1;
+  return !pending;
 }
 // @relation(RF-SW-HELM-018, scope=range_end)
 #endif

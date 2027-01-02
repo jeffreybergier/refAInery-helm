@@ -7,6 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { services } from './services.mjs';
 import { pixels } from './evidence.mjs';
 
+const fragmentPattern=/^#\/[a-zA-Z0-9._~/-]*(?:\?[a-z]+=[a-z0-9_-]+(?:&[a-z]+=[a-z0-9_-]+)*)?$/;
+
 async function pw(...args) {
   const {stdout} = await promisify(execFile)(join(homedir(),'.local/bin/pw'),args,
     {timeout:15000, maxBuffer:16*1024*1024});
@@ -98,13 +100,13 @@ class Browser {
     await pw('goto',this.tab,this.url+fragment);
   }
   async fresh(fragment,verify) {
-    assert.match(fragment,/^#\/[a-zA-Z0-9._~/-]*$/);
+    assert.match(fragment,fragmentPattern);
     const tab=String((await pw('open',this.url+fragment)).tabId);
     try { await verify(new Browser(tab,this.url)); }
     finally { await pw('close',tab); }
   }
   async reload(fragment='') {
-    if (fragment) assert.match(fragment,/^#\/[a-zA-Z0-9._~/-]*$/);
+    if (fragment) assert.match(fragment,fragmentPattern);
     // Explicit full navigation even if the current URL has a test fragment.
     await this.state();
     await pw('goto',this.tab,'about:blank');

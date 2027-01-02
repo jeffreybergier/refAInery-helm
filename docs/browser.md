@@ -16,10 +16,13 @@ Copy the address bar after selecting an object. The connected WASM client uses `
 | `/mess/chats/<room>[/<event>]` | Conversation or selected Matrix event |
 | `/mess/threads/<room>/<root>[/<reply>]` | Thread or reply reader |
 | `/mess/mail/<account>[/<mailbox>[/<id>]]` | Account, mailbox or message placement |
+| `/floor?scope=progress`, `/floor?scope=managed`, `/floor?scope=pi`, `/floor?scope=all` | In Progress, Managed Sessions, Pi Sessions and All Sessions |
 | `/floor/jobs/<request>`, `/floor/runs/<run>`, `/floor/sessions/<session>` | Job (including queued), run or individual session |
 | `/floor/entries/<session>/<tier>/<card>` | Source session, projection tier and source line with within-line ordinal |
 
 Identifiers containing only ASCII letters, digits, `_`, `-` and `.` are literal. Otherwise the **entire** identifier is `~` followed by unpadded Base64url of its UTF-8 bytes: `a/b` becomes `~YS9i`. No percent escapes or padding. This is reversible encoding, not secrecy. Do not share a link with someone who should not see its identifiers. Never include credentials or content. Inbox shortcuts use the same canonical URLs as the full Mailboxes browser. Opening an external mail link resolves its account and folder through that browser. Mail links name a placement, not a subject or Internet Message-ID; moving or deleting a placement can invalidate its link. Transcript coordinates are scoped to the source projection, not a local row or page. Transient controls, drafts and unsent outbox items do not acquire source identities.
+
+FLOOR keeps the collection in the fragment, after the path: `#/floor/jobs/request-123?scope=progress`. The same suffix applies to runs, sessions and entries. Reload and browser traversal restore the parent collection even if the selected goal has since left it. The parameter does not filter source resolution or change access. Bare `#/floor` opens the menu; unqualified object links open under All Sessions. Unknown or repeated options are invalid. Sort, search and other view controls are not encoded.
 
 History follows explicit selection and dismissal, not scrolling. Opening a selection takes precedence over the saved reading position. Browser history is a platform adapter; native OS link registration is out of scope.
 

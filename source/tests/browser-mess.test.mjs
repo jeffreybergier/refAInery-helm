@@ -295,6 +295,7 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   })()`);
   await delay(500);
   await pw('click',tab,'--selector','#floor-aim');
+  await waitFor(async () => new URL(await address()).hash==='#/floor?scope=managed','missing collection URL');
   await delay(500); // Both lists retain the FLOOR window title during the push.
   await pw('press', tab, 'Enter');
   await waitFor(() => titleIs('Fixture FLOOR'), 'SDL did not open the managed session');
@@ -311,6 +312,13 @@ for (const trustedLocal of [true, false]) test(`the shared SDL client opens MESS
   await waitFor(() => seen.tiers.includes('4'), 'Thinking tier was not fetched');
   // Reopen the actual address in a new document, without the system-test
   // input adapter or per-tab cache override. No implicit send or receipt.
+  const goal=await address();
+  assert.equal(new URL(goal).hash,'#/floor/jobs/request-sdl?scope=managed');
+  await pw('goto',tab,'about:blank');
+  await pw('goto',tab,goal);
+  await waitFor(() => titleIs('Fixture FLOOR'),'the scoped job did not reopen');
+  await pw('press',tab,'Escape');
+  await waitFor(async () => new URL(await address()).hash==='#/floor?scope=managed','lost parent collection');
   await pw('goto',tab,'about:blank');
   await pw('goto',tab,copied);
   await waitFor(() => titleIs('Fixture MESS'), 'the copied room URL did not reopen');

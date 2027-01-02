@@ -41,6 +41,7 @@ static int navigation_url(const Pane *p,char *url)
       p->workspace==REC_ITEMS ? LINK_REC_SCOPE : LINK_ARTICLE;
     strcpy(r.id[0],p->thread);
   } else if (p->module==RF_FLOOR) {
+    if (floor_list(p) || p->screen==DETAIL) r.params[RF_PARAM_SCOPE]=p->q.scope+1;
     if (p->screen==LIST) r.kind=LINK_FLOOR;
     else if (*reader->selection) {
       r.kind=LINK_CARD;
@@ -132,12 +133,21 @@ static void navigation_promote_job(App *app)
   rf_session_clear(&all);
 }
 
-static int navigation_floor(App *app,const RFRoute *r)
+static int navigation_collection(App *app,const RFRoute *r)
 {
-  activate_control(app,ELEM_ROWS+3); /* All Sessions */
-  Pane *list=app->pane;
-  if (!sessions_mode(app) || list->q.scope!=RF_SCOPE_ALL) return 0;
-  RFSessionModel *model=&list->smodel;
+  unsigned value=r->params[RF_PARAM_SCOPE];
+  RFSessionScope scope=value ? (RFSessionScope)(value-1) : RF_SCOPE_ALL;
+  for (int i=0;i<(int)SDL_arraysize(floor_collections);++i) {
+    if (floor_collections[i].scope!=scope) continue;
+    activate_control(app,ELEM_ROWS+i);
+    return sessions_mode(app) && app->pane->q.scope==scope;
+  }
+  return 0;
+}
+
+/* -1: absent from this projection; 0: found but could not open; 1: opened. */
+static int navigation_floor_target(App *app,const RFRoute *r,const RFSessionModel *model)
+{
   for (size_t i=0;i<model->count;++i) {
     const RFUnit *u=&model->units[i];
     const char *key=r->kind==LINK_JOB ? u->request_id : r->kind==LINK_RUN ? u->run_id : u->session_key;
@@ -160,7 +170,22 @@ static int navigation_floor(App *app,const RFRoute *r)
       return r->kind!=LINK_CARD || navigation_reader(app,r->id[2]);
     }
   }
-  return 0;
+  return -1;
+}
+
+static int navigation_floor(App *app,const RFRoute *r)
+{
+  if (!navigation_collection(app,r)) return 0;
+  Pane *list=app->pane;
+  int result=navigation_floor_target(app,r,&list->smodel);
+  if (result>=0 || list->q.scope==RF_SCOPE_ALL) return result>0;
+  /* The selected job may have left In Progress. Resolve against the full
+   * catalog without changing the parent list or inserting a filtered row. */
+  RFSessionModel all={0};
+  RFSessionQuery query={.scope=RF_SCOPE_ALL};
+  int ok=rf_session_refresh(&app->store,&query,&all)==SQLITE_OK && navigation_floor_target(app,r,&all)>0;
+  rf_session_clear(&all);
+  return ok;
 }
 
 /* Resolve account and folder using source IDs, never rendered names. The
@@ -247,6 +272,7 @@ static int navigation_start(App *app,const RFRoute *r)
   }
   activate_control(app,r->kind>=LINK_FLOOR ? ELEM_FLOOR : ELEM_MESS);
   if (app->leaf!=LIST) return -1;
+  if (r->kind==LINK_FLOOR && r->params[RF_PARAM_SCOPE]) return navigation_collection(app,r) ? 1 : -1;
   if (r->kind==LINK_MESS || r->kind==LINK_FLOOR) return 1;
   if (r->kind<LINK_FLOOR) {
     /* Resolve old placement links through the full browser, never by a

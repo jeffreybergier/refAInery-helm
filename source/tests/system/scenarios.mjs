@@ -293,7 +293,7 @@ mess(35,'Quote, inspect both replies and restore parent position',['RF-SYS-059',
   await d.open(room); await d.label('Refused attachment'); await d.wheel(-4000);
   const before=await d.label('MESS message'); await d.click('MESS message'); await d.click('Quote');
   const quote=await d.label('REPLIES 2'); assert.ok(has(quote,'QUOTED MESSAGE') && labels(quote,'The quoted root message').length===2);
-  await capture('quote'); await d.click('REPLIES 2'); await d.label('Thread · read only'); await d.wheel(-4000);
+  await capture('quote'); await d.click('REPLIES 2'); await d.label(/^First thread/); await d.wheel(-4000);
   await d.wait(s=>has(s,/^First thread/) && has(s,/^Second thread/) && !control(s,'Send'),'two distinct replies');
   await capture('thread'); await d.click('< Back'); await d.wait(s=>has(s,'MESS message') && pane(s).pos===pane(before).pos,'parent position');
 });
@@ -350,10 +350,10 @@ mess(42,'Share a mail placement without percent escapes',['RF-SYS-HELM-003','RF-
 add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d})=>{
   await transcript(d);
   const job=await d.fragment();
-  assert.equal(job,'#/floor/jobs/request-sdl');
+  assert.equal(job,'#/floor/jobs/request-sdl?scope=managed');
   await d.click('A cached FLOOR transcript'); await d.label('Done');
   const card=await d.fragment();
-  assert.equal(card,`#/floor/entries/${'1'.repeat(64)}/2/~MTowMDAwMDA`);
+  assert.equal(card,`#/floor/entries/${'1'.repeat(64)}/2/~MTowMDAwMDA?scope=managed`);
   await d.fresh(card,async other=>{
     await other.label('Done'); await other.label('A cached FLOOR transcript');
     assert.equal(await other.fragment(),card);
@@ -361,14 +361,17 @@ add('HELM-FLOOR-008','Share a managed job and source transcript card',['RF-SYS-H
     assert.equal(await other.fragment(),job);
     await other.follow('#/floor'); await other.label('Managed Sessions');
     await other.follow('#/floor/runs/run-sdl'); await other.label('A cached FLOOR transcript');
-    assert.equal(await other.fragment(),'#/floor/runs/run-sdl');
+    assert.equal(await other.fragment(),'#/floor/runs/run-sdl?scope=all');
+    await other.press('Escape'); await other.label('Fixture FLOOR');
+    assert.equal(await other.fragment(),'#/floor?scope=all');
   });
 });
 add('HELM-FLOOR-009','Keep a queued job link when its session appears',['RF-SYS-HELM-003','RF-SW-HELM-018'],async ({driver:d,fixture:f})=>{
   f.state.queuedLink=true;
   await d.click('FLOOR'); await d.click('In Progress'); await d.click('Queued fixture');
+  await d.wait(s=>s.leaf===3,'queued job opened');
   const link=await d.fragment();
-  assert.equal(link,'#/floor/jobs/request-sdl');
+  assert.equal(link,'#/floor/jobs/request-sdl?scope=progress');
   f.state.queuedLink=false;
   await d.label('A cached FLOOR transcript');
   assert.equal(await d.fragment(),link);
@@ -378,7 +381,8 @@ mess(43,'Restore a thread reply and reject missing events',['RF-SYS-HELM-003','R
   const thread=`#/mess/threads/${roomPath}/~JGhlbG0tcm9vdA`;
   await d.follow(thread+'/~JGhlbG0tcmVwbHktb25l');
   await d.label('Done'); await d.label('First thread reply under the root');
-  await d.click('Done'); await d.wait(s=>has(s,'Thread · read only') && !has(s,'Done'),'reader closed');
+  await d.click('Done');
+  await d.wait(s=>has(s,'First thread reply under the root') && !has(s,'Done') && !control(s,'Send'),'read-only thread restored');
   assert.equal(await d.fragment(),thread);
   // A Matrix event can also be present in the main room history.
   await d.follow(`#/mess/chats/${roomPath}/~JGhlbG0tcmVwbHktb25l`);

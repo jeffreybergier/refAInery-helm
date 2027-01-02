@@ -148,8 +148,7 @@ static const char *group_key(const RFCatalogSession *s, Lookup *runs, size_t cap
 
 static int active_status(const char *status)
 {
-  static const char *const active[]={"queued","starting","running","waiting",
-                                    "cancelling","blocked","interrupted"};
+  static const char *const active[]={"queued","starting","running","waiting","cancelling"};
   if (!status || !*status) return 0;
   for (size_t i=0;i<sizeof active/sizeof active[0];++i)
     if (!strcmp(status,active[i])) return 1;
@@ -164,7 +163,8 @@ static const char *item_status(const Item *item)
 
 static int in_scope(const Item *item, RFSessionScope scope)
 {
-  if (scope==RF_SCOPE_PROGRESS) return active_status(item_status(item));
+  if (scope==RF_SCOPE_PROGRESS)
+    return item->managed && (item->unread || active_status(item_status(item)));
   return scope == RF_SCOPE_PI ? !item->managed : scope != RF_SCOPE_MANAGED || item->managed;
 }
 
@@ -280,8 +280,10 @@ static int build_catalog(const RFCatalogSession *sessions, size_t ns,
     Lookup *slot = lookup(keys, capacity_keys, key);
     if (!slot->key) continue;
     Item *parent = &items[slot->index];
-    if (!in_scope(parent, q->scope) || (q->unread && !s->unread) || !match_session(s, query)) continue;
+    /* Decide In Progress membership only after every child has contributed.
+     * A search may match the root while a different participant is unread. */
     parent->unread |= s->unread;
+    if ((q->unread && !s->unread) || !match_session(s,query)) continue;
     if (parent->child_count++) pending[parent->last_child].next = c;
     else parent->first_child = c;
     parent->last_child = c;
@@ -391,11 +393,6 @@ int rf_session_build(const RFSession *sessions, size_t ns,
   return rc;
 }
 
-static int rf_session_cancellable_status(const char *status, int cancel)
-{
-  return !cancel && active_status(status) && strcmp(status,"cancelling")!=0;
-}
-
 static int rf_session_wrapup_status(const char *status)
 {
   if (!status || !status[0]) return 0;
@@ -409,7 +406,9 @@ static int rf_session_wrapup_status(const char *status)
 
 int rf_session_cancellable(const RFRequest *request)
 {
-  return request ? rf_session_cancellable_status(request->status, request->cancel) : 0;
+  return request && !request->cancel &&
+    (!strcmp(request->status,"queued") || !strcmp(request->status,"starting") ||
+     rf_session_wrapup_status(request->status));
 }
 
 int rf_session_wrapup(const RFRequest *request)

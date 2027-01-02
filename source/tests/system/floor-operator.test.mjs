@@ -40,6 +40,41 @@ test('FLOOR retention: a confirmed Keep Forever change updates the entire conver
 });
 // @relation(RF-SYST-HELM-010, scope=range_end)
 
+test('In Progress counts active or unread goals once and drops acknowledged results', {timeout:45000},async()=>{
+  const sample=floorSample(), modified=Date.now()-1000;
+  let read=false;
+  const floor=(method,input)=>{
+    if (method==='floor.sessionOperation' && input.op==='read' && !input.key) {
+      read=true;
+      return {result:{marked:6}};
+    }
+    if (method!=='floor.sessionSnapshot') return sample(method,input);
+    const row=(id,title,run,status,unread,root=true)=>({revision:`${id}-${read}`,session:{
+      key:id.repeat(64),title,modified,unread:unread && !read,
+      managed:run ? {requestId:`request-${run}`,runId:`run-${run}`,kind:'planner',isRoot:root,agentId:`agent-${id}`,status} : null,
+      ...(run && {job:{status}})}});
+    return {result:{requests:[],rows:[row('a','Still working','one','running',false),
+      row('b','Finished goal','two','completed',false),row('c','Worker A','two','completed',true,false),
+      row('d','Worker B','two','completed',true,false),row('e','Read blocker','three','blocked',false),
+      row('f','Standalone Pi',null,null,true)]}};
+  };
+  await withBrowser(async ({driver:d})=>{
+    await d.resize(375,640); await d.click('FLOOR');
+    const badge=(s,n)=>{
+      const title=match(s,'In Progress'), count=match(s,n);
+      return title && count && Math.abs(title.y-count.y)<12;
+    };
+    await d.wait(s=>badge(s,'2'),'active goal plus one unread group');
+    await d.click('In Progress');
+    const list=await d.label('Finished goal');
+    assert.ok(match(list,'Still working') && !match(list,'Read blocker') && !match(list,'Standalone Pi'));
+    await d.click('Mark All Read'); await d.click('Mark All Read');
+    await d.wait(s=>read && match(s,'Still working') && !match(s,'Finished goal'),'only active goals remain');
+    await d.press('Escape'); await d.wait(s=>badge(s,'1'),'progress badge follows read receipts');
+    await d.click('Managed Sessions'); await d.label('Finished goal'); await d.label('Read blocker');
+  },{floor});
+});
+
 test('FLOOR places activity and status beneath full-width session titles on a phone', async()=>{
   const modified=Date.UTC(2024,0,15,13,47);
   const sample=floorSample();

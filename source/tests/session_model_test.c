@@ -141,7 +141,8 @@ static void catalog_parity(void)
           assert(fingerprint_model(0, &refresh) == fingerprint_model(0, &build));
           hash = fingerprint_model(hash, &refresh);
         }
-  assert(hash == UINT64_C(0x0ee4077ade04b39f3));
+  /* Even the hidden-prompt search retains worker-z's unread bit on request-a. */
+  assert(hash == UINT64_C(0x8ed82971389e1de3));
   rf_session_clear(&build);
   RFSessionQuery all = {.scope = RF_SCOPE_ALL};
   assert(rf_session_refresh(&db, &all, &refresh) == SQLITE_OK);
@@ -344,6 +345,54 @@ static void catalog_cost(int goals, int profile)
   rf_store_close(&db);
 }
 
+static void progress_visibility(void)
+{
+  static const struct { const char *status; int active; } cases[] = {
+    {"queued",1}, {"starting",1}, {"running",1}, {"waiting",1}, {"cancelling",1},
+    {"blocked",0}, {"interrupted",0}, {"cancelled",0}, {"completed",0}, {"failed",0}
+  };
+  RFSession rows[4];
+  RFSessionModel model={0};
+  set_session(&rows[0],"root","Primary goal",10,"run-a",1,"planner","running",0,NULL,NULL);
+  set_session(&rows[1],"first","First child",11,"run-a",0,"worker","completed",0,NULL,NULL);
+  set_session(&rows[2],"last","Last child",12,"run-a",0,"worker","completed",0,NULL,NULL);
+  set_session(&rows[3],"pi","Standalone",13,NULL,1,NULL,NULL,1,NULL,NULL);
+  for (size_t i=0;i<sizeof cases/sizeof cases[0];++i) {
+    strcpy(rows[0].j_status,cases[i].status); /* Job status supersedes the agent state. */
+    for (int unread=0;unread<=1;++unread) {
+      rows[0].unread=unread;
+      int visible=cases[i].active || unread;
+      RFSessionQuery q={.scope=RF_SCOPE_MENU};
+      assert(!rf_session_build(rows,4,NULL,0,&q,&model));
+      assert(model.badges[RF_SCOPE_PROGRESS]==visible && model.badges[RF_SCOPE_PI]==1);
+      q.scope=RF_SCOPE_PROGRESS;
+      assert(!rf_session_build(rows,4,NULL,0,&q,&model));
+      assert(model.count==(size_t)visible && (!visible || model.units[0].managed));
+      q.unread=1;
+      assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.count==(size_t)unread);
+    }
+  }
+  /* A late unread child admits the group, including earlier read siblings.
+   * Search must not discard the unread evidence when only the root matches. */
+  rows[0].unread=0;
+  rows[2].unread=1;
+  RFSessionQuery q={.scope=RF_SCOPE_PROGRESS};
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model));
+  assert(model.count==1 && model.units[0].unread && model.children_count==2);
+  q.search="Primary";
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.count==1 && model.units[0].unread);
+  q.scope=RF_SCOPE_MANAGED;
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.count==1 && model.units[0].unread);
+  rows[1].unread=1;
+  q=(RFSessionQuery){.scope=RF_SCOPE_MENU};
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.badges[RF_SCOPE_PROGRESS]==1);
+  rows[1].unread=rows[2].unread=0;
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model) && !model.badges[RF_SCOPE_PROGRESS]);
+  rows[2].unread=1;
+  assert(!rf_session_build(rows,4,NULL,0,&q,&model) && model.badges[RF_SCOPE_PROGRESS]==1);
+  rf_session_clear(&model);
+}
+
 int main(int argc, char **argv)
 {
   if (argc == 2 && !strcmp(argv[1], "--profile-catalog")) {
@@ -351,6 +400,7 @@ int main(int argc, char **argv)
     catalog_cost(3072, 1);
     return 0;
   }
+  progress_visibility();
   catalog_parity();
   catalog_snapshot();
   catalog_cost(384, 0);
@@ -377,7 +427,8 @@ int main(int argc, char **argv)
   assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK);
   assert(model.count==1 && model.children_count==2 && model.units[0].managed);
   strcpy(requests[0].status,"completed");
-  assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK && !model.count);
+  assert(rf_session_build(sessions,4,requests,1,&q,&model)==SQLITE_OK && model.count==1);
+  assert(rf_session_build(NULL,0,requests,1,&q,&model)==SQLITE_OK && !model.count);
   strcpy(requests[0].status,"queued");
   assert(rf_session_build(NULL,0,requests,1,&q,&model)==SQLITE_OK && model.count==1);
   strcpy(requests[0].status,"running");
@@ -477,7 +528,10 @@ int main(int argc, char **argv)
   assert(rf_session_build(pi, 3, NULL, 0, &q, &model) == SQLITE_OK);
   assert(model.count == 3 && !strcmp(model.units[0].key, "c") && !strcmp(model.units[2].key, "b"));
 
-  /* Action gates. */
+  /* Collection membership must not change existing command gates. */
+  strcpy(requests[0].status,"blocked");
+  assert(rf_session_cancellable(&requests[0]) && rf_session_wrapup(&requests[0]));
+  strcpy(requests[0].status,"running");
   assert(rf_session_cancellable(&requests[0]));
   requests[0].cancel = 1;
   assert(!rf_session_cancellable(&requests[0]) && !rf_session_wrapup(&requests[0]));

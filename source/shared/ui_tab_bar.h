@@ -8,7 +8,7 @@ static SDL_Rect rf_tab_bar(RFControls *pass,SDL_Rect bar,int base,const RFTab *t
   SDL_Rect anchor=bar;
   RFUIContext *ui=pass->paint;
   for (int i=0;i<count;i++) {
-    int x=i*bar.w/count,active=i==current,menu=active && tabs[i].menu;
+    int x=i*bar.w/count,active=i==current;
     SDL_Rect b={bar.x+x,bar.y,(i+1)*bar.w/count-x,bar.h};
     if (active) anchor=b;
     RFState state=rf_control(pass,(RFControl){.id=base+i,.frame=b,.style=RF_CUSTOM,
@@ -16,9 +16,9 @@ static SDL_Rect rf_tab_bar(RFControls *pass,SDL_Rect bar,int base,const RFTab *t
     if (!ui) continue;
     SDL_Color ink=active || state!=RF_STATE_NORMAL ? ui->theme->brass : ui->theme->ink;
     if (active) rf_fill(ui->renderer,(SDL_Rect){b.x+4,b.y+b.h-3,b.w-8,3},ink);
-    if (menu) {
-      rf_icon(ui,RF_ICON_DOWN,b.x+b.w-11,b.y+b.h/2,ink);
-      b.w-=18;
+    if (tabs[i].menu) {
+      rf_icon(ui,RF_ICON_CARET,b.x+b.w-9,b.y+b.h/2,ink);
+      b.w-=14;
     }
     rf_center_label(ui,b,tabs[i].title,bar.w/count<90 ? 13 : 15,ink);
   }

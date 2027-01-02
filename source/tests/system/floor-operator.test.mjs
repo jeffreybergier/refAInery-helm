@@ -323,7 +323,14 @@ test('FLOOR uses a Stats button and shared equal-width top tabs with checked men
     await check(['Stats']);
     const lead=await d.label('2 Chat');
     for (const name of ['Mark as Read','2 Chat','View','Actions']) assert.equal(match(lead,name,'controls').h,44);
-    await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
+    await d.click('Stats');
+    const overview=await d.label('Overview');
+    for (const title of ['Tools','Agents']) {
+      const before=match(overview,title);
+      await d.click(title);
+      const selected=await d.wait(s=>match(s,title,'controls')?.selected,`${title} selected`);
+      assert.equal(match(selected,title).x,before.x,`${title} label stays fixed`);
+    }
     const tabs=await d.label('All Agents');
     for (const title of ['Overview','Usage','Tools','Agents']) {
       const tab=match(tabs,title,'controls');

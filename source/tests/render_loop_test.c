@@ -1694,6 +1694,14 @@ int main(int argc, char **argv)
   CHECK(hit(app,frame.x+10,frame.y+24)==ELEM_STATUS_BASE);
   CHECK(hit(app,30,frame.y+24)==ELEM_ROWS);
   activate_control(app,ELEM_STATUS_BASE);
+  char goal_expiry[40];
+  RFActionSheet goal_sheet=pane_actions(app,goal_expiry);
+  CHECK(!goal_sheet.heading);
+  RFActionLayout plain=action_layout(app,&goal_sheet);
+  CHECK(plain.group.y==plain.body.y && plain.group.h==goal_sheet.count*ACTION_ROW);
+  goal_sheet.heading="Conversation";
+  RFActionLayout titled=action_layout(app,&goal_sheet);
+  CHECK(titled.group.y==plain.group.y-ACTION_HEADER && titled.dismiss.y==plain.dismiss.y);
   CHECK(pane_layer(app->pane)==PRESENT_ACTIONS && box_for(app,ELEM_TOOL0+2,&frame));
   CHECK(!box_for(app,ELEM_TOOL0,&frame));
   activate_control(app,ELEM_TOOL0+2);

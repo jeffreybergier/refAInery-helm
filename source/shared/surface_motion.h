@@ -41,7 +41,8 @@ static int surface_rows(App *a,int kind,int *first,int *stride)
     }
     case PRESENT_ACTIONS: {
       char expiry[40];
-      return action_layout(a,pane_actions(a,expiry).count).overflow;
+      RFActionSheet sheet=pane_actions(a,expiry);
+      return action_layout(a,&sheet).overflow;
     }
     case PRESENT_AGENTS:
       *first=p->agent_first; *stride=RF_CELL_HEIGHT;

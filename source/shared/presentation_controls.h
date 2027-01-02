@@ -136,7 +136,7 @@ static RFActionSheet pane_actions(const App *app,char expiry[40])
     p->access.keep ? "Kept Forever" : "Conversation"};
   RFActionItem *items=sheet.items;
   int goal=*p->goal_action.selection!=0;
-  if (goal) sheet.heading=p->goal_action.status;
+  if (goal) sheet.heading=NULL;
   else if (floor_controls(app)) {
     for (int i=0;i<2;i++) items[sheet.count++]=(RFActionItem){.id=i==p->newest ? ELEM_ORDER_CURRENT : ELEM_ORDER,
       .title=floor_orders[i],.checked=i==p->newest};

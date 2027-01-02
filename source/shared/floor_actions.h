@@ -83,7 +83,6 @@ static void goal_status_action(App *app,int id)
     if (!p->can_cancel && !p->can_wrap && !*p->goal_action.read_key) return;
     strcpy(p->goal_action.selection,target);
     strcpy(p->request_id,u->request_id);
-    session_status(p->goal_action.status,u);
     p->more_open=1;
     p->notice=NULL;
     suspend_editor(app);

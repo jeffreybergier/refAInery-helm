@@ -244,7 +244,7 @@ typedef struct {
   RFStoreVersion session_version;
   char list_cursor[RF_CURSOR_SIZE];
   struct {
-    char selection[RF_ID_SIZE], cursor[RF_CURSOR_SIZE], status[RF_SMALL_SIZE];
+    char selection[RF_ID_SIZE], cursor[RF_CURSOR_SIZE];
     char read_key[65];
   } goal_action;
   RFSessionQuery built_query;

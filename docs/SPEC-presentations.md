@@ -55,7 +55,7 @@ Center a compact title, explanation and actions on a dim backdrop. Stack actions
 
 ### action-sheet
 
-Bottom-align within the originating pane at every width, with 12-unit side and bottom margins. Use a 44-unit heading and full-width 46-unit action rows. Keep the separate **Dismiss** row pinned below an 8-unit gap. Scroll overflowing commands independently of the heading and Dismiss. Center action labels horizontally by rendered ink, including checked options and alert buttons. Dim the pane behind the sheet. Outside tap and Escape dismiss without invoking a command. Selecting Cancel Goal presents the confirmation alert, not a command submission. Anchored choice menus and confirmation-specific cancellation labels remain distinct.
+Bottom-align within the originating pane at every width, with 12-unit side and bottom margins. Use full-width 46-unit action rows. Reserve 44 units for an optional heading only when present. FLOOR goal status sheets start directly with the first action. Keep the separate **Dismiss** row pinned below an 8-unit gap. Scroll overflowing commands independently of the heading and Dismiss. Center action labels horizontally by rendered ink, including checked options and alert buttons. Dim the pane behind the sheet. Outside tap and Escape dismiss without invoking a command. Selecting Cancel Goal presents the confirmation alert, not a command submission. Anchored choice menus and confirmation-specific cancellation labels remain distinct.
 
 ### sheet
 

@@ -20,12 +20,14 @@ typedef struct {
   int overflow;
 } RFActionLayout;
 
-static RFActionLayout action_layout(const App *a,int count)
+static RFActionLayout action_layout(const App *a,const RFActionSheet *sheet)
 {
+  int count=sheet->count;
   int width=a->width-2*ACTION_MARGIN, bottom=a->height-ACTION_MARGIN;
   SDL_Rect dismiss={ACTION_MARGIN,bottom-ACTION_ROW,width,ACTION_ROW};
   int end=dismiss.y-ACTION_GAP;
-  int header=SDL_min(ACTION_HEADER,SDL_max(0,end-ACTION_MARGIN-ACTION_ROW));
+  int header=sheet->heading && *sheet->heading ?
+    SDL_min(ACTION_HEADER,SDL_max(0,end-ACTION_MARGIN-ACTION_ROW)) : 0;
   int height=SDL_max(0,SDL_min(count*ACTION_ROW,end-ACTION_MARGIN-header));
   SDL_Rect body={ACTION_MARGIN,end-height,width,height};
   SDL_Rect group={body.x,body.y-header,width,height+header};
@@ -57,7 +59,7 @@ static void action_row(App *a,RFControls *pass,SDL_Rect row,int id,const char *t
 
 static void action_sheet(App *a,RFControls *pass,const RFActionSheet *sheet)
 {
-  RFActionLayout g=action_layout(a,sheet->count);
+  RFActionLayout g=action_layout(a,sheet);
   SDL_Rect bounds=g.group;
   bounds.h+=ACTION_GAP+ACTION_ROW;
   backdrop(a,pass,bounds,sheet->dismiss);

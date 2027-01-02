@@ -206,9 +206,18 @@ static void dashboard_action(App *app, int id)
 {
   Pane *p = app->pane;
   app->dirty = 1;
+  if (p->stats_menu) {
+    p->stats_menu=0;
+    if (id<ELEM_STATS_SORT || id>=ELEM_STATS_SORT+(p->stats_tab==3 ? 6 : 2)) return;
+  } else if (p->session_managed && id>=ELEM_STATS_SORT && id<ELEM_STATS_SORT+6) return;
   if (id==ELEM_STATCLOSE) {
     p->stats_open=p->stats_loading=0;
   } else if (id>=ELEM_STATS_TAB && id<ELEM_STATS_TAB+4) {
+    if (p->session_managed && p->stats_tab==id-ELEM_STATS_TAB) {
+      p->stats_menu=p->stats_tab>=2;
+      p->presentation.touch=(RFTouch){0};
+      return;
+    }
     p->stats_tab=id-ELEM_STATS_TAB;
     p->stats_scroll=0;
     p->presentation.touch=(RFTouch){0};
@@ -216,6 +225,7 @@ static void dashboard_action(App *app, int id)
     if (p->stats_tab==3) p->agent_order=id-ELEM_STATS_SORT;
     else p->tool_order=id-ELEM_STATS_SORT;
     stats_sort(p);
+    p->presentation.touch=(RFTouch){0};
     p->stats_scroll=0;
   } else if (id==ELEM_COVERAGE) p->stats_coverage=!p->stats_coverage;
   else if (id>=ELEM_BUCKET && id<ELEM_BUCKET+RF_BUCKETS)

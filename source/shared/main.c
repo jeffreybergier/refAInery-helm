@@ -271,7 +271,7 @@ typedef struct {
   char agent_id[RF_SMALL_SIZE];
   RFStatistics stats;
   int stats_open, stats_loading, stats_ready, stats_scroll, stats_scope, bucket, span;
-  int stats_tab, agent_order, tool_order, stats_model, stats_coverage, lead_only;
+  int stats_tab, stats_menu, agent_order, tool_order, stats_model, stats_coverage, lead_only;
   char stats_key[RF_ID_SIZE];
   RFFloorTimeline timeline;
   int scrubbing, seek_x, seek_pending;
@@ -3371,6 +3371,7 @@ static void activate_control(App *app, int id)
       app->dirty = 1;
       return;
     }
+    if (id==ELEM_TOOL0+3 && detail->session_managed && !detail->access.root) return;
     if (id == ELEM_TIER || id == ELEM_ORDER || id == ELEM_TOOL0 + 3) {
       suspend_editor(app);
       if (id == ELEM_TIER) {
@@ -3392,13 +3393,12 @@ static void activate_control(App *app, int id)
         rf_statistics_clear(&detail->stats);
         detail->stats_open = 1;
         detail->stats_scroll = detail->stats_scope = detail->stats_ready = detail->stats_tab = 0;
-        detail->stats_coverage=0;
+        detail->stats_menu=detail->stats_coverage=0;
+        if (detail->session_managed) detail->agent_order=detail->tool_order=0;
         detail->bucket = detail->span = detail->stats_model = -1;
         snprintf(detail->stats_key,sizeof detail->stats_key,"%s",detail->thread);
         if (detail->session_managed) {
           load_agents(app);
-          if (detail->agent_count) snprintf(detail->stats_key,sizeof detail->stats_key,"%s",
-            detail->smodel.units[detail->agent_root].session_key);
           rf_session_clear(&detail->smodel);
         }
 #ifdef RF_NOC_CLIENT
@@ -4613,6 +4613,8 @@ static int advance(App *app, int snapshot_chat)
           p->stats=report->stats;
           report->stats=(RFStatistics){0};
           p->stats_scope=p->stats.combined;
+          if (p->stats_ready && p->session_managed && !p->stats.combined)
+            p->stats_ready=stats_single_lead(p);
           stats_sort(p);
         }
         rf_statistics_clear(&report->stats);

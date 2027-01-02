@@ -17,7 +17,8 @@ typedef struct {
   int badge;
 } RFAgentCount;
 typedef struct {
-  int records, responses, partial[6], cost_partial, provider_costs, cost_records;
+  int64_t records, responses;
+  int partial[6], cost_partial, provider_costs, cost_records;
   int64_t first, duration, width, calls, errors, priced, prices;
   double tokens[6], cost, baseline, read, input, assistant, other;
   char fetched[48], proxies[160];

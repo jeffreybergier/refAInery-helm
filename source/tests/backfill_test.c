@@ -532,6 +532,7 @@ int main(void)
   assert(large.agent[0].badge==89 && large.agent[0].calls==5300000000LL);
   assert(large.scope[1].tool[0].calls==5300000000LL && large.scope[1].tool[0].errors<0);
   assert(large.scope[1].tool[1].calls<0);
+  assert(large.scope[1].responses<0 && large.scope[1].records<0 && large.scope[1].compactions<0);
   rf_statistics_clear(&large);
   rf_statistics_clear(&stats);
   // @relation(RF-SWT-HELM-014, scope=range_end)

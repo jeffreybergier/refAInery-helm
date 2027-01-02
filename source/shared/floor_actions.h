@@ -108,6 +108,7 @@ static int floor_action(App *app,int id)
 {
   Pane *p=app->pane;
   if (p->module!=RF_FLOOR) return 0;
+  if (p->session_managed && (id==ELEM_F_TOTALS || id==ELEM_F_RESPONSES)) return 1;
   if (p->confirm_read_all) {
     p->confirm_read_all=0;
 #ifdef RF_NOC_CLIENT

@@ -1840,6 +1840,9 @@ int main(int argc, char **argv)
   CHECK(!app->pane->delegation_landing);
   activate_control(app,ELEM_BACK);
   CHECK(app->pane==middle);
+  CHECK(!box_for(app,ELEM_TOOL0+3,&frame) && timeline_box(app).w==app->width-2*RF_BAR_MARGIN);
+  activate_control(app,ELEM_TOOL0+3);
+  CHECK(!middle->stats_open);
   activate_control(app,ELEM_BACK);
   CHECK(app->pane==parent);
   CHECK(sqlite3_exec(app->store.db,"DELETE FROM floor_lines WHERE owner IN ('root','child');"
@@ -1865,19 +1868,49 @@ int main(int argc, char **argv)
   CHECK(box_for(app,ELEM_STATS_TAB+3,&frame) && !box_for(app,ELEM_F_RESPONSES,&frame));
   CHECK(!box_for(app,ELEM_COMBINED,&frame) && !box_for(app,ELEM_SINGLE,&frame));
   activate_control(app,ELEM_STATS_TAB+2);
-  CHECK(box_for(app,ELEM_STATS_SORT,&frame) && !box_for(app,ELEM_F_TOTALS,&frame));
+  // @relation(RF-SWT-HELM-037, scope=range_start, role=Test)
+  CHECK(!box_for(app,ELEM_STATS_SORT,&frame) && !box_for(app,ELEM_F_TOTALS,&frame));
+  activate_control(app,ELEM_STATS_TAB+2);
+  CHECK(box_for(app,ELEM_STATS_SORT+1,&frame));
+  activate_control(app,ELEM_STATS_SORT+1);
+  CHECK(app->pane->tool_order==1 && !box_for(app,ELEM_STATS_SORT,&frame));
   activate_control(app,ELEM_STATS_TAB+3);
   CHECK(app->pane->stats_tab==3);
   for (int sort=0;sort<6;sort++) {
+    CHECK(!box_for(app,ELEM_STATS_SORT+sort,&frame));
+    activate_control(app,ELEM_STATS_TAB+3);
     CHECK(box_for(app,ELEM_STATS_SORT+sort,&frame));
     activate_control(app,ELEM_STATS_SORT+sort);
     CHECK(app->pane->agent_order==sort);
   }
   activate_control(app,ELEM_STATS_TAB+1);
-  CHECK(box_for(app,ELEM_F_RESPONSES,&frame) && box_for(app,ELEM_F_TOTALS,&frame));
-  activate_control(app,ELEM_F_TOTALS);
-  CHECK(app->pane->panel.section==FLOOR_USAGE);
-  activate_control(app,ELEM_F_DONE);
+  CHECK(app->pane->tool_order==1);
+  CHECK(!box_for(app,ELEM_F_RESPONSES,&frame) && !box_for(app,ELEM_F_TOTALS,&frame));
+  activate_control(app,ELEM_F_RESPONSES);
+  CHECK(!app->pane->panel.section);
+  // @relation(RF-SWT-HELM-037, scope=range_end)
+  // @relation(RF-SWT-HELM-038, scope=range_start, role=Test)
+  char metric[48];
+  CHECK(!strcmp(rf_count(5300000000LL).text,"5,300,000,000"));
+  CHECK(!strcmp(rf_ratio(874,1000).text,"87.4%") && !strcmp(rf_ratio(0,0).text,"—"));
+  stat_number(metric,1234567,0); CHECK(!strcmp(metric,"1,234,567"));
+  stat_number(metric,123.45,1); CHECK(!strcmp(metric,"$123.45"));
+  stat_number(metric,.0032,1); CHECK(!strcmp(metric,"$0.0032"));
+  stat_number(metric,.00000001,1); CHECK(strcmp(metric,"$0.00"));
+  stat_number(metric,0,1); CHECK(!strcmp(metric,"$0.00"));
+  stat_number(metric,-1,0); CHECK(!strcmp(metric,"—"));
+  duration_text(metric,sizeof metric,8072000); CHECK(!strcmp(metric,"2h 14m 32s"));
+  RFAgentCount ranks[]={{.badge=1,.cost=1.001},{.badge=2,.cost=1.002},{.badge=3,.cost=-1}};
+  parent->stats.agent=ranks; parent->stats.agents=3; parent->agent_order=0;
+  stats_sort(parent);
+  CHECK(ranks[0].badge==2 && ranks[2].badge==3);
+  parent->stats.agent=NULL; parent->stats.agents=0;
+  // @relation(RF-SWT-HELM-038, scope=range_end)
+  parent->agent_count=2;
+  CHECK(!stats_single_lead(parent));
+  parent->agent_count=1;
+  CHECK(stats_single_lead(parent) && parent->stats.agents==1 && parent->stats.agent->badge==1);
+  rf_statistics_clear(&parent->stats);
   CHECK(pane_layer(app->pane)==PRESENT_STATS);
   activate_control(app,ELEM_STATCLOSE);
   CHECK(rf_store_entry(&app->store, RF_FLOOR, "root", "a", 1, "User", "first") == SQLITE_OK);

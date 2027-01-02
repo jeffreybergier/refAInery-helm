@@ -26,7 +26,7 @@ typedef struct {
 } RFMenuItem;
 typedef struct {
   RFMenuItem *items;
-  int count,focus,dismiss,fullscreen;
+  int count,focus,dismiss,fullscreen,below;
   enum { MENU_SINGLE, MENU_MULTIPLE, MENU_COMMAND } mode;
 } RFMenu;
 
@@ -49,20 +49,21 @@ static void choice_menu(App *app,RFControls *pass,SDL_Rect anchor,const RFMenu *
   if (menu->count<=0) return;
   int extent=menu->fullscreen ? app->viewport_w : app->width;
   int space=menu->fullscreen ? anchor.y-24 : app->height-24;
+  if (menu->below) space-=anchor.y+anchor.h;
   /* A full-screen toolbar menu must expose every choice by touch, including
    * on short landscape displays where a single column cannot fit. */
   int columns=1,rows=menu->count;
-  while (menu->fullscreen && rows>1 && rows*44>space) {
+  while ((menu->fullscreen || menu->below) && rows>1 && rows*44>space) {
     ++columns;
     rows=(menu->count+columns-1)/columns;
   }
   int width=SDL_min(extent-16,preferred*columns);
   int stride=SDL_min(RF_CELL_HEIGHT,SDL_max(44,space/rows));
-  int count=menu->fullscreen ? menu->count : SDL_min(menu->count,SDL_max(1,space/stride));
+  int count=(menu->fullscreen || menu->below) ? menu->count : SDL_min(menu->count,SDL_max(1,space/stride));
   int first=menu->focus<count ? 0 : SDL_min(menu->count-count,menu->focus-count+1);
   int height=SDL_min(rows,count)*stride+8;
   int x=SDL_max(8,SDL_min(anchor.x,extent-width-8));
-  int y=anchor.y-height-6;
+  int y=menu->below ? anchor.y+anchor.h+4 : anchor.y-height-6;
   if (y<8) y=(int)fmax(0,fmin(anchor.y+anchor.h+6,app->height-height));
   SDL_Rect body={x,y,width,height};
   backdrop_width(app,pass,body,ELEM_LIST_DISMISS,extent);

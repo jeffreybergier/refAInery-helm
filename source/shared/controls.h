@@ -105,9 +105,8 @@ static void screen_controls(App *app, RFControls *pass, Screen screen, RFModule 
 }
 
 #include "floor_panel.h"
-#include "dashboard.h"
-
 #include "presentation_controls.h"
+#include "dashboard.h"
 
 #ifdef RF_HELM_MEDIA
 static void player_rate_menu(App *app,RFControls *pass,double rate)

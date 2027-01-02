@@ -28,12 +28,12 @@ static int project_summary(RFSummary *s,const cJSON *data)
 {
   const cJSON *usage=get(data,"usage"),*a=get(data,"activity"),*item;
   const cJSON *base=get(data,"baseline"),*cache=get(usage,"inputCache");
-  s->records=count_metric(usage,"records");
+  s->records=recorded_count(usage,"records");
   s->unreadable=count_metric(data,"unreadable");
   s->first=rf_iso_ms(str(data,"firstActivity"));
   s->duration=recorded_count(data,"spanMs");
   s->width=recorded_count(a,"widthMs");
-  s->responses=count_metric(data,"assistantResponses");
+  s->responses=recorded_count(data,"assistantResponses");
   s->calls=recorded_count(data,"toolCalls");
   s->errors=recorded_count(data,"toolErrors");
   s->cost=metric_value(usage,"cost");
@@ -68,6 +68,7 @@ static int project_summary(RFSummary *s,const cJSON *data)
     if (n>2147483647-s->compactions) return 0;
     s->compactions+=n;
   }
+  if (!cJSON_IsArray(get(a,"buckets")) && !get(get(a,"undated"),"compactions")) s->compactions=-1;
   s->delegation=stats_vector(get(a,"delegations"),sizeof *s->delegation,&s->spans);
   s->tool=stats_vector(get(data,"byTool"),sizeof *s->tool,&s->tools);
   s->model=stats_vector(get(data,"byModel"),sizeof *s->model,&s->models);

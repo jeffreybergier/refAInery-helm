@@ -304,7 +304,7 @@ test('FLOOR prevents another tier request while loading', async()=>{
   },{floor});
 });
 
-test('FLOOR header and Stats use rounded buttons with centered labels', async()=>{
+test('FLOOR uses a Stats button and shared equal-width top tabs with checked menus', async()=>{
   await withBrowser(async ({driver:d})=>{
     async function check(names) {
       const s=await d.label(names[0]);
@@ -324,7 +324,15 @@ test('FLOOR header and Stats use rounded buttons with centered labels', async()=
     const lead=await d.label('2 Chat');
     for (const name of ['Mark as Read','2 Chat','View','Actions']) assert.equal(match(lead,name,'controls').h,44);
     await d.click('Stats'); await d.label('Overview'); await d.click('Agents');
-    await check(['Cost','Errors','Timeline','Overview','Usage','Tools','Agents']);
+    const tabs=await d.label('All Agents');
+    for (const title of ['Overview','Usage','Tools','Agents']) {
+      const tab=match(tabs,title,'controls');
+      assert.ok(tab.h===44 && Math.abs(tab.w-375/4)<1);
+    }
+    // The underlying transcript also has a Timeline control.
+    assert.ok(!enabled(tabs,'Cost'));
+    await d.click('Agents'); assert.ok(match(await d.label('Cost'),'Cost','controls').selected);
+    await d.press('Escape'); await d.wait(s=>enabled(s,'Agents') && !enabled(s,'Cost'),'cancel menu only');
   },{floor:floorSample()});
 });
 
@@ -486,19 +494,20 @@ test('89 agents: inspect the whole job and return to a ranked delegate without s
     assert.ok(enabled(header,'View') && !enabled(header,'Agents') && !enabled(header,'Hide Controls'));
     await d.click('2 Chat'); await d.click('4 · Thinking');
     await d.wait(s=>enabled(s,'4 Thinking') && f.events.some(e=>e.key===root.key && e.tier==='4'),'thinking loaded');
-    await d.click('Stats'); await d.click('Tools'); await d.click('Most Errors');
+    await d.click('Stats'); await d.click('Tools'); await d.click('Tools'); await d.click('Most Errors');
     await d.label('bash'); await d.label('0');
     await d.click('Agents'); await d.label(/^89 Agents/);
-    for (const sort of ['Tokens','Duration','Tool Calls','Timeline','Cost','Errors']) await d.click(sort);
+    for (const sort of ['Tokens','Duration','Tool Calls','Timeline','Cost','Errors']) { await d.click('Agents'); await d.click(sort); }
     await d.click('Review main for HELM 89');
     const last=[...members.keys()].at(-1);
     await d.wait(s=>!enabled(s,'Done') && enabled(s,'4 Thinking') && match(s,'Station 89 ready') &&
       f.events.some(e=>e.key===last && e.tier==='4'),'last agent in Thinking');
     assert.ok(!(await d.state()).controls.some(c=>c.text==='Actions'));
-    await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details');
-    await d.label('Total'); await d.click('Done'); await d.click('Agents'); await d.label(/^89 Agents/);
-    await d.click('Done'); await d.click('< Back');
+    assert.ok(!enabled(await d.state(),'Stats'));
+    await d.click('< Back');
     await d.wait(s=>s.leaf===3 && enabled(s,'4 Thinking'),'Back restores lead and tier');
+    await d.click('Stats'); await d.click('Usage'); await d.label('Token Mix');
+    await d.click('Agents'); await d.label(/^89 Agents/); await d.click('Done');
     assert.deepEqual(f.events.filter(e=>e.op==='statistics').map(e=>e.key),[root.key,root.key]);
     assert.ok(!f.events.some(e=>['steer','reply','prompt','cancel','wrap'].includes(e.op)));
   },{floor});
@@ -585,11 +594,11 @@ test('running lead can steer and follows the live branch without an inspector', 
     await d.click('Dismiss'); await d.click('View');
     const view=await d.label('Show Errors');
     assert.ok(!match(view,'Branches','controls') && !match(view,'Show Errors','controls').selected);
-    await d.press('Escape'); await d.click('Stats'); await d.click('Usage'); await d.click('Usage Details'); await d.label('Total');
+    await d.press('Escape'); await d.click('Stats'); await d.click('Usage'); await d.label('Assistant Tokens');
   },{floor});
 });
 
-test('FLOOR toolbar confirms bulk read; response details open from Stats', {timeout:45000}, async()=>{
+test('FLOOR toolbar confirms bulk read; managed Usage stays inline', {timeout:45000}, async()=>{
   await withBrowser(async ({driver:d,fixture:f})=>{
     await d.resize(375,640); await d.click('FLOOR'); await d.click('Managed Sessions');
     assert.ok(!match(await d.label('Mark All Read'),'Manage','controls'));
@@ -599,8 +608,10 @@ test('FLOOR toolbar confirms bulk read; response details open from Stats', {time
     await d.click('Mark All Read'); await d.click('Mark All Read');
     await d.wait(()=>reads().length===1,'one confirmed read');
     assert.ok(!reads()[0].key);
-    await d.click('Fixture FLOOR'); await d.click('Stats'); await d.click('Usage'); await d.click('Responses');
-    await d.label('Response 1 · Line 1'); await d.label('Not Recorded');
+    await d.click('Fixture FLOOR'); await d.click('Stats'); await d.click('Usage');
+    const usage=await d.label('Token Mix');
+    assert.ok(!enabled(usage,'Usage Details') && !enabled(usage,'Responses') && match(usage,'All Agents'));
+    assert.ok(!f.events.some(e=>e.op==='responses'));
     assert.equal(reads().length,1);
   });
 });

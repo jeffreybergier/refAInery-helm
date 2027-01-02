@@ -30,7 +30,7 @@ static void dismiss_presentation(App *app,int id,Uint32 now)
 {
   RFPresentation *layer=app_layer(app) ? &app->overlay : &app->pane->presentation;
   if (layer->dismiss) return;
-  if (!app_layer(app) && app->pane->goal_open) { activate_control(app,id); return; }
+  if (!app_layer(app) && (app->pane->goal_open || app->pane->stats_menu)) { activate_control(app,id); return; }
   if (!app->animate_feedback || !layer->kind || layer->moving) {
     activate_control(app,id);
     return;

@@ -5,6 +5,8 @@
 typedef struct {
   int tip,hide_errors,usage,steer,wrap,cancel,reply,prompt;
   int retention,keep,removed;
+  int spawned,done;
+  char status[RF_SMALL_SIZE];
   int64_t deadline;
   char request[RF_OPERATION_SIZE],agent[RF_SMALL_SIZE],title[RF_TITLE_SIZE];
 } RFFloorAccess;

@@ -50,13 +50,15 @@ int rf_group_schedule(RFStore *store,const char *root)
 
 /* Read only index keys here. Bodies, relation metadata and documents are
  * resolved for the mounted window. Never write a staging B-tree on open. */
+/* Recheck cached projections: a replica may still contain pre-upgrade Goal cards. */
+#define GOAL_GATE " AND (?2>=2 OR (e.card!='spawn' AND NOT (e.card='report' AND e.agent_ref!=''))) "
 #define STREAM_KEYS GROUP_PROJECTIONS \
   ", eligible AS (SELECT k,tier FROM projections WHERE k=?1 OR (matches AND (tier=?2 OR tier IS NULL))) " \
   "SELECT e.rowid,e.occurred_ms FROM eligible CROSS JOIN entries e INDEXED BY floor_event_time ON e.thread=eligible.k AND e.module=2 WHERE " \
-  "(e.thread=?1 OR e.card IN ('goal','spawn','report') " \
+  "(e.thread=?1 OR e.card IN ('goal','spawn','report') OR (e.actor='user' AND e.card IN ('prompt','steering')) " \
   "OR (eligible.tier=?2 AND e.card IN ('usage','error','result')) " \
-  "OR (?2>=2 AND (e.card IN ('steering','answer','prompt') OR e.actor='harness')) OR (?2>=3 AND e.card!='thinking') OR ?2=4) "
-#define SINGLE_KEYS "SELECT e.rowid,e.occurred_ms FROM entries e INDEXED BY floor_event_time WHERE e.module=2 AND e.thread=?1 "
+  "OR (?2>=2 AND (e.card IN ('steering','answer','prompt') OR e.actor='harness')) OR (?2>=3 AND e.card!='thinking') OR ?2=4) " GOAL_GATE
+#define SINGLE_KEYS "SELECT e.rowid,e.occurred_ms FROM entries e INDEXED BY floor_event_time WHERE e.module=2 AND e.thread=?1 " GOAL_GATE
 #define TIME_ASC " ORDER BY (e.occurred_ms=0 AND e.time>=0),e.occurred_ms,e.thread,e.time,e.id"
 #define TIME_DESC " ORDER BY (e.occurred_ms=0 AND e.time>=0) DESC,e.occurred_ms DESC,e.thread DESC,e.time DESC,e.id"
 
@@ -89,7 +91,7 @@ int rf_group_index(RFStore *store,const char *thread,int tier,int all,int newest
   sqlite3_stmt *q=NULL;
   rc=sqlite3_prepare_v2(store->db,query,-1,&q,NULL);
   if (rc==SQLITE_OK) rc=BIND_TEXT(q,1,thread);
-  if (rc==SQLITE_OK && group) rc=sqlite3_bind_int(q,2,tier);
+  if (rc==SQLITE_OK) rc=sqlite3_bind_int(q,2,tier);
   size_t capacity=0;
   while (rc==SQLITE_OK && (rc=sqlite3_step(q))==SQLITE_ROW) {
     if ((size_t)t.count==capacity) {

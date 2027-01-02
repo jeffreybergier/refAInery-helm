@@ -1688,7 +1688,16 @@ int main(int argc, char **argv)
   activate_control(app, ELEM_ROWS + index);
   CHECK(!strcmp(app->pane->thread, "root"));
   // @relation(RF-SWT-HELM-012, scope=range_start, role=Test)
-  CHECK(app->pane->lead_only);
+  CHECK(app->pane->lead_only && !app->pane->access.spawned);
+  /* Counts follow a run snapshot, not the one locally cached child. */
+  root.m_spawned=88;
+  CHECK(rf_store_session(&app->store,&root)==SQLITE_OK);
+  refresh_visible_detail(app);
+  CHECK(app->pane->access.spawned==88 && app->pane->access.done==0);
+  root.m_done=76;
+  CHECK(rf_store_session(&app->store,&root)==SQLITE_OK);
+  refresh_visible_detail(app);
+  CHECK(app->pane->access.spawned==88 && app->pane->access.done==76);
   CHECK(sqlite3_exec(app->store.db,"UPDATE sessions SET m_parent='root' WHERE key='child';"
     "INSERT INTO floor_lines VALUES('root',9,0,'','',1,0,'child');"
     "INSERT INTO entries(module,thread,id,time,author,body,card,occurred_ms,agent_ref,context) VALUES"

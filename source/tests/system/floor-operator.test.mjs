@@ -147,6 +147,13 @@ test('delegation and return push the same child at opposite ends', {timeout:9000
   };
   await withBrowser(async ({driver:d})=>{
     await d.resize(375,640); await d.click('FLOOR'); await d.click(/^Restore offline/);
+    await d.label('Delegated to 062');
+    await d.click('1 Goal');
+    const goal=await d.label('3/4 Agents Done'); // Run totals, even with only one cached child.
+    assert.ok(!match(goal,'Delegated to 062') && !match(goal,'Returned from 062'));
+    assert.ok(match(goal,/^Running ·/));
+    await d.click('3/4 Agents Done'); await d.label('Selected Agent Progress'); await d.click('Done');
+    await d.click('2 Chat');
     for (const order of ['Oldest First','Newest First']) {
       if (order==='Newest First') { await d.click('Oldest First'); await d.click(order); }
       for (const [heading,endpoint] of [['Delegated to 062','agent-001 · Assignment'],['Returned from 062','agent-062 · Report']]) {

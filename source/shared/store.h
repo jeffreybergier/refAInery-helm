@@ -180,6 +180,7 @@ typedef struct {
   char m_kind[RF_SMALL_SIZE];
   char m_agent[RF_SMALL_SIZE];
   char m_parent[RF_SMALL_SIZE];
+  int m_spawned, m_done; /* Coordinator totals, excluding the lead. */
   char m_run[RF_OPERATION_SIZE];
   char m_request[RF_OPERATION_SIZE];
   int is_root;

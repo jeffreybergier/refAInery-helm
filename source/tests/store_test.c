@@ -914,10 +914,12 @@ static void test_floor_stream(void)
       "CASE WHEN i=1 THEN 'goal' WHEN i<=89 THEN 'spawn' WHEN i<=178 THEN 'report' WHEN i<=609 THEN 'answer' "
       "WHEN i<=19704 THEN 'call' ELSE 'thinking' END,1000+(i-1)/2 FROM n; COMMIT",tier,sizes[tier-1]+1,sizes[tier]);
     OK(sqlite3_exec(db.db,setup,NULL,NULL,NULL)); sqlite3_free(setup);
-    /* 88 child assignments and 88 compact parent returns surround the
-     * original timeline. Receipt bodies are never rendered as reports. */
-    int events=sizes[tier]+176;
+    /* All Agents includes each child's own goal and report. Only Chat
+     * and above add the 88 pairs of parent-side navigation cards. */
+    int events=sizes[tier]+(tier==1 ? 0 : 176);
     if (tier==1) {
+      OK(rf_group_index(&db,"s001",tier,0,0,&t));
+      assert(t.count==2); /* Root goal and own report, even with stale Chat rows. */
       /* Grouping must not inspect unrelated transcripts. */
       OK(sqlite3_exec(db.db,"SAVEPOINT other; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20000) "
         "INSERT INTO entries(module,thread,id,time,author,body,card) SELECT 2,'other',i,i,'','','report' FROM n",NULL,NULL,NULL));
@@ -951,6 +953,10 @@ static void test_floor_stream(void)
             continue;
           }
           index-=88;
+          if (tier==1) {
+            assert(!*e->delegate && (!strcmp(e->card,"report") || !strcmp(e->card,"goal")));
+            continue;
+          }
           if (index>=sizes[tier]) {
             assert(e->occurred_ms==50000 && *e->delegate && *e->delegate_key);
             continue;
